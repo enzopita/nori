@@ -386,6 +386,31 @@ func TestSessionIsReadableOnlyByItsOwnUser(t *testing.T) {
 	}
 }
 
+// endless is input that never ends. It comes a little at a time, so that a
+// login that reads all of it runs out of patience before the computer runs out
+// of memory.
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) {
+	time.Sleep(time.Millisecond)
+	return copy(p, strings.Repeat("A", 512)), nil
+}
+
+func TestLoginGivesUpOnInputThatNeverEnds(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	login := newComputer(t).command(ctx, "login", "127.0.0.1")
+	login.Stdin = endless{}
+	login.Run()
+	if ctx.Err() != nil {
+		t.Fatal("login kept reading")
+	}
+	if code := login.ProcessState.ExitCode(); code != exitUnauthenticated {
+		t.Errorf("login exited with %d, want %d", code, exitUnauthenticated)
+	}
+}
+
 func TestLoginCanBeStoppedWhileItWaitsForAScript(t *testing.T) {
 	t.Parallel()
 	login := newComputer(t).command(t.Context(), "login", "127.0.0.1")
