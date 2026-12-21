@@ -145,7 +145,8 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 		if e, ok := errors.AsType[*url.Error](err); ok {
 			err = e.Err // without the method and the URL, which mean nothing to a person
 		}
-		return c.failure(err)
+		// Only a failure to reach the server or to trust it is its fault.
+		return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusMultipleChoices {
@@ -179,9 +180,4 @@ func (c *Client) refusal(response *http.Response) error {
 		return fmt.Errorf("%w: %s", ErrDenied, message.String())
 	}
 	return errors.New(message.String())
-}
-
-// failure blames the server for a failure to reach it or to trust it.
-func (c *Client) failure(err error) error {
-	return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
 }
