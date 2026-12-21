@@ -70,6 +70,8 @@ func TestCommandsFailInJSON(t *testing.T) {
 		"before signing in":                    {"whoami", "--json"},
 		"with an unknown flag":                 {"whoami", "--unknown", "--json"},
 		"with an unknown flag and --json=true": {"whoami", "--unknown", "--json=true"},
+		"with an unknown command":              {"unknown", "--json"},
+		"with --json=false as a permission":    {"token", "create", "laptop", "--json", "--permission", "--json=false"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -92,6 +94,7 @@ func TestCommandsFailInTextUnlessAskedForJSON(t *testing.T) {
 	for name, args := range map[string][]string{
 		"with --json=false":             {"whoami", "--unknown", "--json=false"},
 		"with a name that reads --json": {"token", "revoke", "--", "--json"},
+		"with --json as a permission":   {"token", "create", "laptop", "--permission", "--json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

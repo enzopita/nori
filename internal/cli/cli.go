@@ -64,20 +64,34 @@ Exit codes:
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
-	if err := root.ExecuteContext(ctx); err != nil {
-		if asksForJSON(args) {
-			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()}) //nolint:errcheck // nothing else can take the error
-		} else {
-			fmt.Fprintln(stderr, "Error:", err)
-		}
-		return exitCode(err)
+	// A mistake in the flags stops the command before it has read all of them.
+	readFlags := true
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		readFlags = false
+		return err
+	})
+
+	command, err := root.ExecuteContextC(ctx)
+	if err == nil {
+		return exitOK
 	}
-	return exitOK
+	if asksForJSON(command, readFlags, args) {
+		_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()}) //nolint:errcheck // nothing else can take the error
+	} else {
+		fmt.Fprintln(stderr, "Error:", err)
+	}
+	return exitCode(err)
 }
 
-// asksForJSON reports whether the arguments ask for JSON. Run cannot ask the
-// command, because a mistake in the arguments stops it before it reads --json.
-func asksForJSON(args []string) bool {
+// asksForJSON reports whether the arguments ask for JSON. The command that
+// failed knows, once it has read its flags. A mistake in the arguments stops it
+// before that, and then the arguments have to say, although the one that reads
+// --json can be the value of another flag.
+func asksForJSON(command *cobra.Command, readFlags bool, args []string) bool {
+	if readFlags && command.Flags().Parsed() {
+		asks, err := command.Flags().GetBool("json")
+		return err == nil && asks
+	}
 	asks := false
 	for _, arg := range args {
 		if arg == "--" {
