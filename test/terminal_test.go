@@ -25,6 +25,13 @@ type terminal struct {
 
 func (c *computer) openTerminal(args ...string) *terminal {
 	c.t.Helper()
+	return c.openTerminalFor(func(*exec.Cmd) {}, args...)
+}
+
+// openTerminalFor opens a terminal for a command that change prepares, which
+// by then has the terminal as its input and its outputs.
+func (c *computer) openTerminalFor(change func(*exec.Cmd), args ...string) *terminal {
+	c.t.Helper()
 	control, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
 		c.t.Fatal(err)
@@ -45,6 +52,7 @@ func (c *computer) openTerminal(args ...string) *terminal {
 	term := &terminal{t: c.t, cmd: c.command(context.Background(), args...), control: control, exited: make(chan struct{})}
 	term.cmd.Stdin, term.cmd.Stdout, term.cmd.Stderr = window, window, window
 	term.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	change(term.cmd)
 	if err := term.cmd.Start(); err != nil {
 		c.t.Fatal(err)
 	}
@@ -165,4 +173,20 @@ func TestLoginThatEndsEarlyGivesTheTerminalBack(t *testing.T) {
 			term.checkGivenBack()
 		})
 	}
+}
+
+func TestLoginThatCannotAskGivesTheTerminalBack(t *testing.T) {
+	t.Parallel()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read.Close() // nobody reads what the command says
+	defer write.Close()
+
+	term := newComputer(t).openTerminalFor(func(cmd *exec.Cmd) { cmd.Stderr = write }, "login", "127.0.0.1")
+	if code := term.exitCode(); code == 0 {
+		t.Error("login exited with 0")
+	}
+	term.checkGivenBack()
 }
