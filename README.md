@@ -45,6 +45,7 @@ Install [mise](https://mise.jdx.dev), which brings the right versions of the oth
 mise install
 mise run build   # static binaries for Linux, in dist/
 mise run test
+mise run test:race   # the same tests, on a nori that stops at a data race
 mise run lint
 ```
 

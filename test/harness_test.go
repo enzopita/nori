@@ -23,6 +23,7 @@ const patience = 10 * time.Second
 
 var (
 	noriBinary   string
+	raceReports  string // a nori built to detect data races writes them to files that start with this
 	tokenPattern = regexp.MustCompile(`nori_\S+`)
 	readyPattern = regexp.MustCompile(`(?m)^(?:Listening on |{.*"address":")([^"\s]+).*\n`)
 )
@@ -39,14 +40,34 @@ func run(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 
-	noriBinary = filepath.Join(dir, "nori")
-	build := exec.Command("go", "build", "-o", noriBinary, "../cmd/nori")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	noriBinary, raceReports = filepath.Join(dir, "nori"), filepath.Join(dir, "race")
+	flags, cgo := []string{"build"}, "CGO_ENABLED=0"
+	if os.Getenv("NORI_TEST_RACE") != "" {
+		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
+	}
+	build := exec.Command("go", append(flags, "-o", noriBinary, "../cmd/nori")...)
+	build.Env = append(os.Environ(), cgo)
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build nori: %v\n%s", err, out)
 		return 1
 	}
-	return m.Run()
+
+	code := m.Run()
+	// A test can pass although its nori had a data race, so the reports decide.
+	reports, err := filepath.Glob(raceReports + ".*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	for _, report := range reports {
+		found, err := os.ReadFile(report)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		fmt.Fprintf(os.Stderr, "nori had a data race:\n%s\n", found)
+		code = 1
+	}
+	return code
 }
 
 // computer is where a person runs nori: a home directory of its own.
@@ -69,7 +90,8 @@ func (c *computer) in(t *testing.T) *computer {
 
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, noriBinary, args...)
-	cmd.Env = []string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH")}
+	// GORACE is for a nori built to detect data races: it reports them there.
+	cmd.Env = []string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH"), "GORACE=log_path=" + raceReports}
 	return cmd
 }
 
