@@ -197,6 +197,41 @@ func TestLoginSendsNothingToAnImpostor(t *testing.T) {
 	}
 }
 
+func TestServerThatHangsUpIsNotTakenForAnImpostor(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]string{
+		"before it answers":           "",
+		"in the middle of its answer": "\x16\x03\x03", // the start of a TLS record
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { listener.Close() })
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				conn.Read(make([]byte, 4096)) // until the client has said hello
+				conn.Write([]byte(answer))
+			}()
+
+			token := "nori_" + strings.Repeat("0", 64) + "_A"
+			r := newComputer(t).nori(token, "login", listener.Addr().String())
+			if r.exitCode != 1 {
+				t.Errorf("login exited with %d, want 1: %s", r.exitCode, r.stderr)
+			}
+			if !strings.Contains(r.stderr, "cannot use the server") {
+				t.Errorf("printed %q, want it to say that the server cannot be used", r.stderr)
+			}
+		})
+	}
+}
+
 func TestSignedInCommandSendsNothingToAnImpostor(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)

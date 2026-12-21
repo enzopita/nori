@@ -54,13 +54,19 @@ func Dial(ctx context.Context, address string, server Fingerprint) (net.Conn, er
 	}
 	secure := tls.Client(conn, clientConfig(server))
 	if err := secure.HandshakeContext(ctx); err != nil {
-		_, isNetwork := errors.AsType[net.Error](err)
-		if !isNetwork && ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrUntrustedServer) {
+		if !lostConnection(ctx, err) && !errors.Is(err, ErrUntrustedServer) {
 			err = fmt.Errorf("%w: %w", ErrUntrustedServer, err)
 		}
 		return nil, errors.Join(err, conn.Close())
 	}
 	return secure, nil
+}
+
+// lostConnection reports whether a handshake failed because the connection
+// failed or ended, which says nothing about who the server is.
+func lostConnection(ctx context.Context, err error) bool {
+	_, isNetwork := errors.AsType[net.Error](err)
+	return isNetwork || ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func clientConfig(server Fingerprint) *tls.Config {
