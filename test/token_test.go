@@ -2,6 +2,7 @@ package test
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -9,15 +10,13 @@ import (
 // createToken creates an access token as the person signed in on the computer.
 func (c *computer) createToken(name, permission string) string {
 	c.t.Helper()
-	r := c.nori("", "token", "create", name, "--permission", permission)
-	if r.exitCode != 0 {
-		c.t.Fatalf("token create exited with %d: %s", r.exitCode, r.stderr)
+	r := c.nori("", "token", "create", name, "--permission", permission, "--json")
+	created := parseJSON(c.t, r.stdout)
+	want := map[string]string{"name": name, "user": "admin", "permission": permission, "access_token": created["access_token"]}
+	if r.exitCode != 0 || !maps.Equal(created, want) || !tokenPattern.MatchString(created["access_token"]) {
+		c.t.Fatalf("token create exited with %d and answered %v: %s", r.exitCode, created, r.stderr)
 	}
-	token := tokenPattern.FindString(r.stdout)
-	if token == "" {
-		c.t.Fatalf("token create printed no access token:\n%s", r.stdout)
-	}
-	return token
+	return created["access_token"]
 }
 
 // startServerAndSignIn starts a server on the computer of an administrator, who
@@ -105,8 +104,8 @@ func TestRevokedAccessTokenStopsWorkingOnTheNextCommand(t *testing.T) {
 		t.Fatalf("whoami exited with %d: %s", r.exitCode, r.stderr)
 	}
 
-	if r := admin.nori("", "token", "revoke", "laptop"); r.exitCode != 0 {
-		t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
+	if r := admin.nori("", "token", "revoke", "laptop", "--json"); r.exitCode != 0 || parseJSON(t, r.stdout)["name"] != "laptop" {
+		t.Fatalf("token revoke exited with %d and printed %q: %s", r.exitCode, r.stdout, r.stderr)
 	}
 
 	if r := c.nori("", "whoami"); r.exitCode != exitUnauthenticated {
