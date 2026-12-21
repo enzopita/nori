@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/api"
 )
 
 func newTokenCommand() *cobra.Command {
@@ -49,7 +49,7 @@ func newTokenListCommand() *cobra.Command {
 			}
 			rows := [][]string{{"NAME", "USER", "PERMISSION"}}
 			for _, token := range list.AccessTokens {
-				rows = append(rows, []string{token.Name, token.User, string(token.Permission)})
+				rows = append(rows, []string{string(token.Name), token.User, string(token.Permission)})
 			}
 			return answer(command, list, table(rows))
 		},
@@ -69,14 +69,14 @@ func newTokenCreateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			created, err := c.CreateToken(command.Context(), args[0], access.Permission(permission))
+			created, err := c.CreateToken(command.Context(), args[0], api.Permission(permission))
 			if err != nil {
 				return err
 			}
 			return answer(command, created, fmt.Sprintf("The access token %s, with %s permission, shown only this once:\n\n  %s\n",
-				created.Name, created.Permission, created.AccessToken))
+				created.Name, created.Permission, created.Secret))
 		},
 	}
-	command.Flags().StringVar(&permission, "permission", string(access.PermissionRead), "what the access token allows: read, operate or admin")
+	command.Flags().StringVar(&permission, "permission", "read", "what the access token allows: read, operate or admin")
 	return command
 }

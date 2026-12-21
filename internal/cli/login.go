@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -38,7 +38,7 @@ standard input. The address is a host name or an IP address, with an optional po
 			}
 			return answer(command, struct {
 				Address string `json:"address"`
-				access.Identity
+				api.Identity
 			}{address, identity}, fmt.Sprintf("Signed in to %s as %s, with %s permission.\n",
 				address, identity.User, identity.Permission))
 		},

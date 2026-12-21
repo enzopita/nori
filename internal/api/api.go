@@ -56,18 +56,24 @@ func NewHandler(control *access.Control) (http.Handler, error) {
 	return authenticate(control, mux), nil
 }
 
+// Identity is who the server says is behind an access token.
+type Identity struct {
+	User       string     `json:"user" doc:"Name of the user the access token acts for"`
+	Permission Permission `json:"permission" doc:"What the access token allows"`
+}
+
 func registerWhoAmI(api huma.API) {
+	type response struct{ Body Identity }
 	huma.Register(api, huma.Operation{
 		OperationID: "whoami",
 		Method:      http.MethodGet,
 		Path:        WhoAmIPath,
 		Summary:     "Show the user and the permission of the access token in use",
-	}, func(ctx context.Context, _ *struct{}) (*whoAmIResponse, error) {
-		return &whoAmIResponse{Body: identityFrom(ctx)}, nil
+	}, func(ctx context.Context, _ *struct{}) (*response, error) {
+		identity := identityFrom(ctx)
+		return &response{Body: Identity{User: identity.User, Permission: Permission(identity.Permission)}}, nil
 	})
 }
-
-type whoAmIResponse struct{ Body access.Identity }
 
 type identityKey struct{}
 
@@ -117,6 +123,16 @@ func apiError(err error) error {
 func internalError(err error) huma.StatusError {
 	slog.Error("a request failed", "error", err)
 	return huma.Error500InternalServerError("the server failed, and its log says why")
+}
+
+// each converts every item. The result is never nil, so that an empty list is
+// [] in JSON, not null.
+func each[T, U any](items []T, convert func(T) U) []U {
+	converted := make([]U, 0, len(items))
+	for _, item := range items {
+		converted = append(converted, convert(item))
+	}
+	return converted
 }
 
 func writeError(w http.ResponseWriter, err huma.StatusError) {

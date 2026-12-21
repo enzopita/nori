@@ -34,9 +34,9 @@ func (e DeniedError) Error() string {
 
 // Identity is who is behind an access token, and what the token allows.
 type Identity struct {
-	User            string     `json:"user" doc:"Name of the user the access token acts for"`
-	Permission      Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
-	AccessTokenName string     `json:"-"`
+	User            string // name of the user the access token acts for
+	Permission      Permission
+	AccessTokenName string
 }
 
 // Control decides who may do what on one server, and records it in the audit

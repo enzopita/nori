@@ -3,15 +3,26 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/enzopita/nori/internal/access"
 )
 
+// AuditEntry says who did what, and when.
+type AuditEntry struct {
+	Time            time.Time `json:"time" doc:"When it happened"`
+	User            string    `json:"user,omitempty" doc:"Name of the user, unless nobody could be identified"`
+	AccessTokenName string    `json:"access_token_name,omitempty" doc:"Name of the access token that was used, if any"`
+	Action          string    `json:"action" doc:"What was done, or attempted"`
+	Target          string    `json:"target,omitempty" doc:"What the action was about, if anything"`
+	Result          string    `json:"result" enum:"success,denied" doc:"Whether it was done, or denied"`
+}
+
 // AuditLog is the newest part of the audit log.
 type AuditLog struct {
-	Entries []access.AuditEntry `json:"entries" doc:"Entries, oldest first"`
+	Entries []AuditEntry `json:"entries" doc:"Entries, oldest first"`
 }
 
 // registerAuditLog offers the audit log only to read: no one can edit or
@@ -32,6 +43,6 @@ func registerAuditLog(api huma.API, control *access.Control) {
 		if err != nil {
 			return nil, apiError(err)
 		}
-		return &listResponse{Body: AuditLog{Entries: entries}}, nil
+		return &listResponse{Body: AuditLog{Entries: each(entries, func(e access.AuditEntry) AuditEntry { return AuditEntry(e) })}}, nil
 	})
 }
