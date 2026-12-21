@@ -82,7 +82,8 @@ func TestServerRefusesDataOfAVersionItDoesNotKnow(t *testing.T) {
 		version int
 		message string
 	}{
-		"newer": {1000, "newer version of Nori"},
+		"newer":          {1000, "newer version of Nori"},
+		"that cannot be": {-1, "is damaged"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
