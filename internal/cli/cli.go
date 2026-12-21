@@ -66,7 +66,7 @@ Exit codes:
 
 	if err := root.ExecuteContext(ctx); err != nil {
 		if asksForJSON(args) {
-			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()}) //nolint:errcheck // nothing else can take the error
 		} else {
 			fmt.Fprintln(stderr, "Error:", err)
 		}

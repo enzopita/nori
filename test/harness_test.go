@@ -63,6 +63,7 @@ func newComputer(t *testing.T) *computer {
 // in is the same computer, for a subtest to use, so that a failure stops the
 // subtest that failed and not the test around it.
 func (c *computer) in(t *testing.T) *computer {
+	t.Helper()
 	return &computer{t: t, home: c.home}
 }
 

@@ -1,28 +1,127 @@
 version: "2"
 
 linters:
+  default: standard
   enable:
+    # Mistakes that compile.
+    - asasalint
     - bodyclose
+    - contextcheck
+    - durationcheck
     - errorlint
-    - gosec
-    - misspell
+    - exhaustive
+    - fatcontext
+    - forcetypeassert
+    - gocritic
+    - makezero
+    - musttag
+    - nilerr
+    - nilnesserr
+    - nilnil
     - noctx
+    - reassign
+    - recvcheck
+    - rowserrcheck
+    - sqlclosecheck
+    - wastedassign
+    # Security.
+    - bidichk
+    - gosec
+    # What the coding standards and the packages ask for.
+    - containedctx
+    - depguard
+    - errname
+    - gochecknoinits
+    - godox
+    - nolintlint
     - revive
+    - sloglint
+    # Simpler code.
+    - canonicalheader
+    - mirror
+    - modernize
+    - nosprintfhostport
+    - predeclared
     - unconvert
     - unparam
+    - unqueryvet
+    - usestdlibvars
+    # Tests.
+    - paralleltest
+    - thelper
+    - tparallel
+    - usetesting
+    # Comments.
+    - gocheckcompilerdirectives
+    - misspell
   settings:
+    depguard:
+      rules:
+        sqlite-only-in-store:
+          files: ["$all", "!**/internal/store/**", "!**/test/**"] # a test prepares data of another version
+          deny:
+            - pkg: database/sql
+              desc: only the store package knows about SQLite
+            - pkg: modernc.org/sqlite
+              desc: only the store package knows about SQLite
+        cobra-only-in-cli:
+          files: ["$all", "!**/internal/cli/**"]
+          deny:
+            - pkg: github.com/spf13/cobra
+              desc: only the cli package knows about the command line
+        huma-only-in-api-and-client:
+          files: ["$all", "!**/internal/api/**", "!**/internal/client/**"]
+          deny:
+            - pkg: github.com/danielgtaylor/huma
+              desc: only the api package and its client know the format of the API
+    errcheck:
+      check-blank: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocritic:
+      enabled-tags: [diagnostic, performance]
+      disabled-checks:
+        - hugeParam # passing a struct by value is clearer than a pointer nobody changes
+    godox:
+      keywords: [TODO, FIXME, HACK, XXX] # unfinished work goes to an issue, not to a comment
     gosec:
       excludes:
         - G304 # opening the files that the user chose is what Nori does
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # the order of fields is for the reader
+        - shadow # err := inside an if is how Go checks errors
     misspell:
       locale: US
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    sloglint:
+      no-mixed-args: false # kv-only already refuses them
+      kv-only: true
+    staticcheck:
+      checks: [all]
   exclusions:
+    warn-unused: true
     presets:
       - std-error-handling
     rules:
+      # Cobra gives each command its context, which contextcheck cannot follow.
+      - path: internal/cli/
+        linters: [contextcheck]
+      # Huma takes (nil, nil) from a handler as an answer without content.
+      - path: internal/api/
+        linters: [nilnil]
       # Tests run commands and read files that they chose themselves.
       - path: _test\.go
-        linters: [bodyclose, errcheck, gosec, noctx]
+        linters: [bodyclose, gosec, noctx]
+
+# Show every issue: the defaults hide some of them.
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
 
 formatters:
   enable:

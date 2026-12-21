@@ -173,8 +173,8 @@ func (tool *tool) call(method, path, authorization string) *http.Response {
 
 // openAPIDocument is what the server says about its API.
 type openAPIDocument struct {
-	OpenAPI string
-	Paths   map[string]map[string]any
+	OpenAPI string                    `json:"openapi"`
+	Paths   map[string]map[string]any `json:"paths"`
 }
 
 func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
