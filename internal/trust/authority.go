@@ -43,20 +43,24 @@ type Authority struct {
 func OpenAuthority(ctx context.Context, s *store.Store) (*Authority, error) {
 	certificate, key, err := s.Authority(ctx)
 	if errors.Is(err, store.ErrNotFound) {
-		if certificate, key, err = createAuthority(); err == nil {
-			err = s.SaveAuthority(ctx, certificate, key)
-		}
+		return createAuthority(ctx, s)
 	}
 	if err != nil {
 		return nil, err
 	}
+	return parseAuthority(certificate, key)
+}
 
-	a := &Authority{}
-	if a.certificate, err = x509.ParseCertificate(certificate); err != nil {
+func parseAuthority(certificate, key []byte) (*Authority, error) {
+	parsedCertificate, err := x509.ParseCertificate(certificate)
+	if err != nil {
 		return nil, err
 	}
-	a.key, err = x509.ParseECPrivateKey(key)
-	return a, err
+	parsedKey, err := x509.ParseECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return &Authority{certificate: parsedCertificate, key: parsedKey}, nil
 }
 
 // Fingerprint identifies this authority.
@@ -82,7 +86,8 @@ func (a *Authority) ServerCertificate() (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der, a.certificate.Raw}, PrivateKey: key}, nil
 }
 
-func createAuthority() (certificate, key []byte, err error) {
+// createAuthority creates the authority and keeps it in the store.
+func createAuthority(ctx context.Context, s *store.Store) (*Authority, error) {
 	template := newTemplate("Nori certificate authority")
 	template.IsCA = true
 	template.KeyUsage = x509.KeyUsageCertSign
@@ -90,13 +95,20 @@ func createAuthority() (certificate, key []byte, err error) {
 
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if certificate, err = x509.CreateCertificate(rand.Reader, template, template, private.Public(), private); err != nil {
-		return nil, nil, err
+	certificate, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)
+	if err != nil {
+		return nil, err
 	}
-	key, err = x509.MarshalECPrivateKey(private)
-	return certificate, key, err
+	key, err := x509.MarshalECPrivateKey(private)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SaveAuthority(ctx, certificate, key); err != nil {
+		return nil, err
+	}
+	return parseAuthority(certificate, key)
 }
 
 func newTemplate(name string) *x509.Certificate {

@@ -32,13 +32,16 @@ func NewCredential(server Fingerprint) string {
 
 // ParseCredential returns the fingerprint of the server that created a
 // credential, or ErrNotCredential.
-func ParseCredential(credential string) (server Fingerprint, err error) {
+func ParseCredential(credential string) (Fingerprint, error) {
 	match := credentialPattern.FindStringSubmatch(credential)
 	if match == nil {
-		return server, ErrNotCredential
+		return Fingerprint{}, ErrNotCredential
 	}
-	_, err = hex.Decode(server[:], []byte(match[1]))
-	return server, err
+	var server Fingerprint
+	if _, err := hex.Decode(server[:], []byte(match[1])); err != nil {
+		return Fingerprint{}, err
+	}
+	return server, nil
 }
 
 // Dial connects to the server at address, as host:port. It fails with
