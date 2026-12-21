@@ -59,7 +59,10 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		return err
 	}
 
-	address := listener.Addr().(*net.TCPAddr).AddrPort()
+	address, err := netip.ParseAddrPort(listener.Addr().String())
+	if err != nil {
+		return err
+	}
 	public := isPublic(address.Addr())
 	if public {
 		if err := control.RecordPublicAddress(ctx, address.String()); err != nil {
