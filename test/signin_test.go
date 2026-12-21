@@ -86,8 +86,11 @@ func TestSignInSurvivesARestartOfTheServer(t *testing.T) {
 	}
 }
 
-// exitUntrusted is the exit code for a server that is not the expected one.
-const exitUntrusted = 4
+// Exit codes a tool can rely on.
+const (
+	exitUnauthenticated = 3 // the access token is missing or refused
+	exitUntrusted       = 4 // the server is not the expected one
+)
 
 func TestLoginRefusesAnotherServer(t *testing.T) {
 	t.Parallel()
@@ -140,4 +143,52 @@ func TestSignedInCommandSendsNothingToAnImpostor(t *testing.T) {
 		t.Errorf("whoami exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
 	}
 	i.checkReceivedNothing(t)
+}
+
+func TestMissingOrWrongAccessTokenIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	token := s.token()
+	unknown := token[:len(token)-4] + "AAAA"
+
+	for name, test := range map[string]struct {
+		stdin   string
+		args    []string
+		message string
+	}{
+		"before signing in":             {"", []string{"whoami"}, "nori login"},
+		"login without an access token": {"\n", []string{"login", s.address}, "no access token"},
+		"login with something else":     {"hunter2", []string{"login", s.address}, "not a Nori token"},
+		"login with an unknown token":   {unknown, []string{"login", s.address}, "refused the access token"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newComputer(t)
+			r := c.nori(test.stdin, test.args...)
+			if r.exitCode != exitUnauthenticated {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitUnauthenticated)
+			}
+			if !strings.Contains(r.stderr, test.message) {
+				t.Errorf("printed %q, want it to mention %q", r.stderr, test.message)
+			}
+			if r := c.nori("", "whoami"); r.exitCode != exitUnauthenticated {
+				t.Errorf("whoami afterwards exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
+			}
+		})
+	}
+}
+
+func TestFailedLoginKeepsTheCurrentSession(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	s := c.startServer()
+	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
+		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	c.nori("hunter2", "login", s.address)
+
+	if r := c.nori("", "whoami"); r.exitCode != 0 {
+		t.Errorf("whoami exited with %d: %s", r.exitCode, r.stderr)
+	}
 }

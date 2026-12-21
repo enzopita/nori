@@ -15,6 +15,9 @@ import (
 	"github.com/enzopita/nori/internal/trust"
 )
 
+// ErrTokenRefused means that the server does not accept the access token.
+var ErrTokenRefused = errors.New("it refused the access token")
+
 // Client calls one server with one access token.
 type Client struct {
 	address, token string
@@ -52,11 +55,19 @@ func (c *Client) get(ctx context.Context, path string, into any) error {
 		if e, ok := errors.AsType[*url.Error](err); ok {
 			err = e.Err // without the method and the URL, which mean nothing to a person
 		}
-		return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
+		return c.failure(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("the server at %s answered %s", c.address, response.Status)
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return c.failure(ErrTokenRefused)
+	default:
+		return c.failure(fmt.Errorf("it answered %s", response.Status))
 	}
 	return json.NewDecoder(response.Body).Decode(into)
+}
+
+func (c *Client) failure(err error) error {
+	return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
 }

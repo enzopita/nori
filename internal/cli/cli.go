@@ -9,18 +9,23 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/trust"
 )
 
 // Exit codes, so that a tool can tell failures apart without reading messages.
 const (
-	exitOK        = 0
-	exitFailure   = 1
-	exitUntrusted = 4
+	exitOK              = 0
+	exitFailure         = 1
+	exitUnauthenticated = 3
+	exitUntrusted       = 4
 )
 
 func exitCode(err error) int {
 	switch {
+	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken),
+		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused):
+		return exitUnauthenticated
 	case errors.Is(err, trust.ErrUntrustedServer):
 		return exitUntrusted
 	default:

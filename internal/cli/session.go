@@ -3,9 +3,13 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
+
+var errNotSignedIn = errors.New("you are not signed in: use nori login <address>")
 
 // session is the server a person signed in to. It holds the access token, so
 // only that person can read its file.
@@ -26,10 +30,16 @@ func loadSession() (session, error) {
 		return s, err
 	}
 	content, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, errNotSignedIn
+	}
 	if err != nil {
 		return s, err
 	}
-	return s, json.Unmarshal(content, &s)
+	if err := json.Unmarshal(content, &s); err != nil {
+		return s, fmt.Errorf("read %s: %w", path, err)
+	}
+	return s, nil
 }
 
 func (s session) save() error {
