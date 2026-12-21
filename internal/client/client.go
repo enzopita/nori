@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -32,8 +33,11 @@ func New(address, token string) (*Client, error) {
 		return nil, err
 	}
 	return &Client{address: address, token: token, http: http.Client{
-		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: trust.ClientConfig(server)},
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			DialContext:     (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			TLSClientConfig: trust.ClientConfig(server),
+		},
 	}}, nil
 }
 
