@@ -2,11 +2,11 @@
 
 Nori manages and deploys containerized applications across one or more machines, without root.
 
-**Nori is not usable yet.** It cannot manage applications or machines. All it can do today is start a server and let you sign in to it from the command line.
+**Nori is not usable yet.** It cannot manage apps or machines. All it can do today is start a server and let you sign in to it from the command line.
 
 ## Try it
 
-Start the server. The first start prints an access token, only once:
+[Build](#build-and-test) `nori` for your computer: `dist/nori-linux-amd64` or `dist/nori-linux-arm64`. Then start the server. The first start prints an access token, only once:
 
 ```sh
 nori server

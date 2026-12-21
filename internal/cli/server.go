@@ -45,7 +45,7 @@ func newServerCommand() *cobra.Command {
 				}
 				if started.AccessToken != "" {
 					fmt.Fprintf(&out, "Your access token, shown only this once:\n\n  %s\n\n"+
-						"Sign in on this machine with: nori login %s\n\n", started.AccessToken, started.Address)
+						"Sign in on this computer with: nori login %s\n\n", started.AccessToken, started.Address)
 				}
 				fmt.Fprintf(&out, "Fingerprint %s\nListening on %s\n", started.Fingerprint, started.Address)
 				return answer(command, struct {

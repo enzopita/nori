@@ -96,7 +96,7 @@ func listen(ctx context.Context, address string) (net.Listener, error) {
 var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 
 // isPublic reports whether the internet may reach an address. That includes the
-// unspecified address, which stands for all addresses of the machine.
+// unspecified address, which stands for all addresses of the computer.
 func isPublic(address netip.Addr) bool {
 	address = address.Unmap()
 	return !address.IsLoopback() && !address.IsPrivate() && !address.IsLinkLocalUnicast() &&
