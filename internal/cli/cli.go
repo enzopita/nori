@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -57,8 +57,7 @@ Exit codes:
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	var asJSON bool
-	root.PersistentFlags().BoolVar(&asJSON, "json", false, "answer in JSON")
+	root.PersistentFlags().Bool("json", false, "answer in JSON")
 	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
@@ -66,8 +65,7 @@ Exit codes:
 	root.SetErr(stderr)
 
 	if err := root.ExecuteContext(ctx); err != nil {
-		// A mistake in the arguments can come before --json is read.
-		if asJSON || slices.Contains(args, "--json") {
+		if asksForJSON(args) {
 			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()})
 		} else {
 			fmt.Fprintln(stderr, "Error:", err)
@@ -75,6 +73,25 @@ Exit codes:
 		return exitCode(err)
 	}
 	return exitOK
+}
+
+// asksForJSON reports whether the arguments ask for JSON. Run cannot ask the
+// command, because a mistake in the arguments stops it before it reads --json.
+func asksForJSON(args []string) bool {
+	asks := false
+	for _, arg := range args {
+		if arg == "--" {
+			break // what follows are not flags
+		}
+		if arg == "--json" {
+			asks = true
+		}
+		if value, found := strings.CutPrefix(arg, "--json="); found {
+			chosen, err := strconv.ParseBool(value)
+			asks = err == nil && chosen
+		}
+	}
+	return asks
 }
 
 // answer prints the result of a command: value for a tool that asked for JSON,

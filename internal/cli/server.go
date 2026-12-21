@@ -35,13 +35,20 @@ func newServerCommand() *cobra.Command {
 					return err
 				}
 			}
+			asJSON, err := command.Flags().GetBool("json")
+			if err != nil {
+				return err
+			}
 			return server.Run(command.Context(), config, func(started server.Started) error {
 				var out strings.Builder
 				var warning string
 				if started.Public {
 					warning = fmt.Sprintf("the internet may be able to reach %s. "+
 						"A private network between your machines, such as Tailscale or WireGuard, is safer.", started.Address)
-					fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning)
+					// A tool reads the warning in the answer, and expects nothing else.
+					if !asJSON {
+						fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning)
+					}
 				}
 				if started.AccessToken != "" {
 					fmt.Fprintf(&out, "Your access token, shown only this once:\n\n  %s\n\n"+
