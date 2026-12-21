@@ -4,10 +4,11 @@ export LC_ALL=C # read bytes: grep on Windows cannot match past an emoji
 
 fail() { echo "message refused: $1" >&2; exit 1; }
 
-message=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1")
+# An editor on Windows ends each line with a carriage return as well.
+message=$(tr -d '\r' < "$1" | sed -e '/^# -* >8 -*$/,$d' -e '/^#/d')
 
 printf '%s\n' "$message" | sed '/./,$!d' | head -n 1 | grep -qE \
-  '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ]|Merge |fixup! |squash! )' ||
+  '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^[:space:]]|Merge |fixup! |squash! )' ||
   fail 'the first line must follow Conventional Commits, like "feat(agent): list containers"'
 
 printf '%s\n' "$message" | grep -qiE \
