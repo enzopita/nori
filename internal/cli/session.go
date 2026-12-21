@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/spf13/cobra"
+
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -44,13 +46,20 @@ func loadSession() (session, error) {
 	return s, nil
 }
 
-// signedInClient returns a client for the server the person signed in to.
-func signedInClient() (*client.Client, error) {
-	s, err := loadSession()
-	if err != nil {
-		return nil, err
+// signedIn returns what a command does, with a client of the server the person
+// signed in to.
+func signedIn(run func(command *cobra.Command, c *client.Client, args []string) error) func(*cobra.Command, []string) error {
+	return func(command *cobra.Command, args []string) error {
+		s, err := loadSession()
+		if err != nil {
+			return err
+		}
+		c, err := client.New(s.Address, s.AccessToken)
+		if err != nil {
+			return err
+		}
+		return run(command, c, args)
 	}
-	return client.New(s.Address, s.AccessToken)
 }
 
 func (s session) save() error {
