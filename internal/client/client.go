@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -163,14 +164,17 @@ func (c *Client) refusal(response *http.Response) error {
 		// reached or trusted: this one answered.
 		return fmt.Errorf("the server at %s answered %s", c.address, response.Status)
 	}
-	message := problem.Detail
+	var message strings.Builder
+	message.WriteString(problem.Detail)
 	for _, detail := range problem.Errors {
-		message += ": " + detail.Error()
+		// The value is whatever was sent, so it is quoted: as it is, it could
+		// take control of the terminal that shows it.
+		fmt.Fprintf(&message, ": %s (%s: %q)", detail.Message, detail.Location, fmt.Sprint(detail.Value))
 	}
 	if response.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("%w: %s", ErrDenied, message)
+		return fmt.Errorf("%w: %s", ErrDenied, message.String())
 	}
-	return errors.New(message)
+	return errors.New(message.String())
 }
 
 func (c *Client) failure(err error) error {
