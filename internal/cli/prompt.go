@@ -64,7 +64,10 @@ func readInput(command *cobra.Command) ([]byte, error) {
 		}
 		return []byte(line), nil
 	})
-	if err := errors.Join(err, term.Restore(terminal, before)); err != nil {
+	if restoreErr := term.Restore(terminal, before); restoreErr != nil {
+		return nil, errors.Join(err, restoreErr)
+	}
+	if err != nil {
 		// The error goes below what was asked, and matters more than this line.
 		fmt.Fprintln(stderr) //nolint:errcheck // see above
 		if errors.Is(err, io.EOF) {
