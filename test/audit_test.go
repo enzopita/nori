@@ -198,7 +198,7 @@ func TestAuditLogKeepsEveryEntry(t *testing.T) {
 	t.Parallel()
 	data := t.TempDir()
 	admin := newComputer(t)
-	s := admin.startServer("--data", data)
+	s := admin.startServer("--data", data, "--listen", ownAddress())
 	admin.signIn(s)
 	assistant := newComputer(t)
 	assistant.signInWith(admin.createToken("assistant", "read"), s)
