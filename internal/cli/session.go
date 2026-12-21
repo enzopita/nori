@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/client"
+	"github.com/enzopita/nori/internal/private"
 )
 
 var errNotSignedIn = errors.New("you are not signed in: use nori login <address>")
@@ -74,21 +75,5 @@ func (s session) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	// A temporary file is readable only by its owner, and renaming it never
-	// leaves half a session behind, once its content is on the disk.
-	file, err := os.CreateTemp(filepath.Dir(path), "session-")
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(content)
-	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
-		return errors.Join(err, os.Remove(file.Name()))
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		return errors.Join(err, os.Remove(file.Name()))
-	}
-	return nil
+	return private.WriteFile(path, content)
 }
