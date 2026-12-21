@@ -175,3 +175,21 @@ func TestUnknownCommandFails(t *testing.T) {
 		}
 	}
 }
+
+func TestRevokingSomethingThatCannotBeANameBlamesTheName(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	for _, name := range []string{".", "..", ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.nori("", "token", "revoke", "--", name)
+			if r.exitCode != 1 {
+				t.Errorf("exited with %d, want 1", r.exitCode)
+			}
+			if !strings.Contains(r.stderr, "letters, digits") {
+				t.Errorf("printed %q, want it to explain what a name is", r.stderr)
+			}
+		})
+	}
+}
