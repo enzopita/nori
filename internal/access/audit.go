@@ -3,8 +3,6 @@ package access
 import (
 	"context"
 	"time"
-
-	"github.com/enzopita/nori/internal/store"
 )
 
 // Actions, as the audit log names them.
@@ -38,16 +36,16 @@ type AuditEntry struct {
 // RecordPublicAddress records in the audit log that the server listens on an
 // address that the internet may reach. Nori allows it, but recommends against
 // it (ADR 0005).
-func RecordPublicAddress(ctx context.Context, s *store.Store, address string) error {
-	return s.AddAuditEntry(ctx, Identity{}.entry(actionListenOnPublicAddress, address, resultSuccess))
+func (c *Control) RecordPublicAddress(ctx context.Context, address string) error {
+	return c.store.AddAuditEntry(ctx, Identity{}.entry(actionListenOnPublicAddress, address, resultSuccess))
 }
 
 // AuditLog returns the newest entries of the audit log, oldest first.
-func AuditLog(ctx context.Context, s *store.Store, by Identity, limit int) ([]AuditEntry, error) {
-	if err := by.requireAdmin(ctx, s, actionListAuditLog, ""); err != nil {
+func (c *Control) AuditLog(ctx context.Context, by Identity, limit int) ([]AuditEntry, error) {
+	if err := c.requireAdmin(ctx, by, actionListAuditLog, ""); err != nil {
 		return nil, err
 	}
-	stored, err := s.AuditLog(ctx, limit)
+	stored, err := c.store.AuditLog(ctx, limit)
 	entries := make([]AuditEntry, 0, len(stored))
 	for _, entry := range stored {
 		entries = append(entries, AuditEntry(entry))

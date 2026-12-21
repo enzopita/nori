@@ -7,7 +7,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/enzopita/nori/internal/access"
-	"github.com/enzopita/nori/internal/store"
 )
 
 // AuditLog is the newest part of the audit log.
@@ -17,7 +16,7 @@ type AuditLog struct {
 
 // registerAuditLog offers the audit log only to read: no one can edit or
 // delete its entries.
-func registerAuditLog(api huma.API, s *store.Store) {
+func registerAuditLog(api huma.API, control *access.Control) {
 	type listResponse struct{ Body AuditLog }
 	huma.Register(api, huma.Operation{
 		OperationID: "list-audit-log",
@@ -29,7 +28,7 @@ func registerAuditLog(api huma.API, s *store.Store) {
 		Limit int `query:"limit" minimum:"1" default:"100" doc:"How many of the newest entries to list"`
 	},
 	) (*listResponse, error) {
-		entries, err := access.AuditLog(ctx, s, identityFrom(ctx), request.Limit)
+		entries, err := control.AuditLog(ctx, identityFrom(ctx), request.Limit)
 		if err != nil {
 			return nil, apiError(err)
 		}

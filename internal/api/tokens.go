@@ -9,8 +9,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/enzopita/nori/internal/access"
-	"github.com/enzopita/nori/internal/store"
-	"github.com/enzopita/nori/internal/trust"
 )
 
 // AccessTokenName is the name of an access token. Wherever the API receives
@@ -65,7 +63,7 @@ type AccessTokens struct {
 	AccessTokens []access.Token `json:"access_tokens" doc:"Access tokens, by name"`
 }
 
-func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint) {
+func registerAccessTokens(api huma.API, control *access.Control) {
 	type listResponse struct{ Body AccessTokens }
 	huma.Register(api, huma.Operation{
 		OperationID: "list-access-tokens",
@@ -74,7 +72,7 @@ func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint
 		Summary:     "List the access tokens, without the tokens themselves",
 		Errors:      []int{http.StatusForbidden},
 	}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		tokens, err := access.Tokens(ctx, s, identityFrom(ctx))
+		tokens, err := control.Tokens(ctx, identityFrom(ctx))
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -90,7 +88,7 @@ func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusForbidden, http.StatusConflict},
 	}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
-		token, secret, err := access.CreateToken(ctx, s, identityFrom(ctx), server, string(request.Body.Name), request.Body.Permission)
+		token, secret, err := control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), request.Body.Permission)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -107,7 +105,7 @@ func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint
 		Name AccessTokenName `path:"name" doc:"Name of the access token"`
 	},
 	) (*struct{}, error) {
-		if err := access.RevokeToken(ctx, s, identityFrom(ctx), string(request.Name)); err != nil {
+		if err := control.RevokeToken(ctx, identityFrom(ctx), string(request.Name)); err != nil {
 			return nil, apiError(err)
 		}
 		return nil, nil

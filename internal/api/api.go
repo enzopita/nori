@@ -15,8 +15,6 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/enzopita/nori/internal/access"
-	"github.com/enzopita/nori/internal/store"
-	"github.com/enzopita/nori/internal/trust"
 )
 
 const (
@@ -30,10 +28,9 @@ const (
 	openAPIPath = "/api/openapi.json"
 )
 
-// NewHandler returns the whole API of the server with this fingerprint. It
-// answers nothing, not even which paths exist, to a caller without a valid
-// access token.
-func NewHandler(s *store.Store, server trust.Fingerprint) (http.Handler, error) {
+// NewHandler returns the whole API. It answers nothing, not even which paths
+// exist, to a caller without a valid access token.
+func NewHandler(control *access.Control) (http.Handler, error) {
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
@@ -46,8 +43,8 @@ func NewHandler(s *store.Store, server trust.Fingerprint) (http.Handler, error) 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
 	registerWhoAmI(api)
-	registerAccessTokens(api, s, server)
-	registerAuditLog(api, s)
+	registerAccessTokens(api, control)
+	registerAuditLog(api, control)
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
@@ -56,7 +53,7 @@ func NewHandler(s *store.Store, server trust.Fingerprint) (http.Handler, error) 
 		w.Header().Set("Content-Type", "application/openapi+json")
 		_, _ = w.Write(document)
 	})
-	return authenticate(s, mux), nil
+	return authenticate(control, mux), nil
 }
 
 func registerWhoAmI(api huma.API) {
@@ -78,13 +75,13 @@ func identityFrom(ctx context.Context) access.Identity {
 	return ctx.Value(identityKey{}).(access.Identity)
 }
 
-func authenticate(s *store.Store, next http.Handler) http.Handler {
+func authenticate(control *access.Control, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 		if !strings.EqualFold(scheme, "Bearer") {
 			token = ""
 		}
-		identity, err := access.Authenticate(r.Context(), s, token)
+		identity, err := control.Authenticate(r.Context(), token)
 		switch {
 		case errors.Is(err, access.ErrUnauthenticated):
 			w.Header().Set("WWW-Authenticate", "Bearer")

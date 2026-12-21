@@ -53,7 +53,8 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
-	handler, err := api.NewHandler(s, authority.Fingerprint())
+	control := access.New(s, authority.Fingerprint())
+	handler, err := api.NewHandler(control)
 	if err != nil {
 		return err
 	}
@@ -61,7 +62,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	address := listener.Addr().(*net.TCPAddr).AddrPort()
 	public := isPublic(address.Addr())
 	if public {
-		if err := access.RecordPublicAddress(ctx, s, address.String()); err != nil {
+		if err := control.RecordPublicAddress(ctx, address.String()); err != nil {
 			return err
 		}
 	}
@@ -74,7 +75,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		})
 	}
 	// Once the token is shown, stopping the server must not lose it.
-	created, err := access.CreateFirstToken(context.WithoutCancel(ctx), s, authority.Fingerprint(), announce)
+	created, err := control.CreateFirstToken(context.WithoutCancel(ctx), announce)
 	if err == nil && !created {
 		err = announce("")
 	}
