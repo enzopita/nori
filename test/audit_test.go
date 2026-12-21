@@ -247,13 +247,22 @@ func TestAuditLogRefusesALimitBelowOne(t *testing.T) {
 func TestAuditLogCannotTakeControlOfTheTerminal(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
-	assistant := newComputer(t)
-	assistant.signInWith(admin.createToken("assistant", "read"), s)
+	assistant := admin.createToken("assistant", "read")
 
-	const clearScreen = "\x1b[2J"
-	assistant.nori("", "token", "revoke", "x"+clearScreen)
+	// The audit log names what a denied attempt was about. The command line
+	// refuses such a name itself, so this calls the server as another tool
+	// would.
+	const clearScreen = "%1B%5B2J"
+	response := newTool(t, s).call(http.MethodDelete, "/api/v1/access-tokens/x"+clearScreen, "Bearer "+assistant)
+	if response.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("the server answered %s to a name that clears the screen", response.Status)
+	}
 
-	if r := admin.nori("", "audit", "list"); strings.Contains(r.stdout, "\x1b") {
+	r := admin.nori("", "audit", "list")
+	if r.exitCode != 0 {
+		t.Fatalf("audit list exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if strings.Contains(r.stdout, "\x1b") {
 		t.Errorf("audit list shows a control character:\n%q", r.stdout)
 	}
 }
