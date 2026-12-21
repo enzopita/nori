@@ -2,6 +2,10 @@
 go = "1.27.5"
 golangci-lint = "2.16.0"
 
+[hooks]
+# Git then checks each commit and each push with the hooks in .githooks.
+postinstall = "git config --get core.hooksPath || git config core.hooksPath .githooks" # keeps a path that someone chose
+
 [tasks.fmt]
 description = "Format the code"
 run = "golangci-lint fmt"

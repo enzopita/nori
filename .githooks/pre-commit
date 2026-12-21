@@ -1,0 +1,14 @@
+#!/bin/sh
+# Refuses a commit when the code fails "mise run lint", which CI runs as well.
+# It checks the files as they are on the disk, staged or not.
+
+fail() { echo "commit refused: $1" >&2; exit 1; }
+
+# A commit that changes no code and no tool has nothing to check.
+git diff --cached --quiet -- '*.go' go.mod go.sum .golangci.yml mise.toml && exit 0
+
+command -v mise >/dev/null 2>&1 ||
+  fail 'mise runs the checks, and it is not installed: https://mise.jdx.dev'
+
+mise run lint ||
+  fail 'fix what "mise run lint" reports ("mise run fmt" fixes the format)'
