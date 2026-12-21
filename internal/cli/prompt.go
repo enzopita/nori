@@ -29,11 +29,15 @@ func readToken(command *cobra.Command) (string, error) {
 	return token, nil
 }
 
+// maxInput is far more than an access token takes, and far less than what
+// would fill the memory.
+const maxInput = 4096
+
 func readInput(command *cobra.Command) ([]byte, error) {
 	ctx, stdin := command.Context(), command.InOrStdin()
 	file, ok := stdin.(*os.File)
 	if !ok || !term.IsTerminal(int(file.Fd())) {
-		return waitFor(ctx, func() ([]byte, error) { return io.ReadAll(stdin) })
+		return waitFor(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, maxInput)) })
 	}
 
 	// The terminal stops showing what is typed before it asks, and shows it
