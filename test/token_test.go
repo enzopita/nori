@@ -256,6 +256,25 @@ func TestAccessTokenIsRefusedAnUnclearName(t *testing.T) {
 	}
 }
 
+func TestRefusedNameCannotTakeControlOfTheTerminal(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	const clearScreen = "\x1b[2J"
+	for _, command := range []string{"create", "revoke"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori("", "token", command, "x"+clearScreen)
+			if r.exitCode != 1 {
+				t.Errorf("exited with %d, want 1", r.exitCode)
+			}
+			if strings.Contains(r.stderr, "\x1b") {
+				t.Errorf("printed a control character: %q", r.stderr)
+			}
+		})
+	}
+}
+
 func TestRevokingSomethingThatCannotBeANameBlamesTheName(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
