@@ -117,6 +117,64 @@ func TestLoginRefusesAnotherServer(t *testing.T) {
 	}
 }
 
+func TestLoginRefusesWhatIsNotAnAddress(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	for name, address := range map[string]string{
+		"nothing":             "",
+		"a port and no host":  ":6674",
+		"a host and a colon":  "127.0.0.1:",
+		"a port out of range": "127.0.0.1:99999",
+		"a space":             "my server",
+		"a user":              "admin@" + s.address,
+		"a path":              s.address + "/api/openapi.json",
+		"a query":             s.address + "?",
+		"a fragment":          s.address + "#",
+		"another scheme":      "http://" + s.address,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newComputer(t)
+			r := c.nori(s.token(), "login", address)
+			if r.exitCode != 1 {
+				t.Errorf("login exited with %d, want 1", r.exitCode)
+			}
+			if !strings.Contains(r.stderr, "not the address of a server") {
+				t.Errorf("printed %q, want it to blame the address", r.stderr)
+			}
+			if r := c.nori("", "whoami"); r.exitCode != exitUnauthenticated {
+				t.Errorf("whoami afterwards exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
+			}
+		})
+	}
+}
+
+func TestLoginAcceptsAnAddressInOtherForms(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	_, port, err := net.SplitHostPort(s.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, address := range map[string]string{
+		"a URL":       "https://" + s.address + "/",
+		"a host name": "localhost:" + port,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newComputer(t)
+			if r := c.nori(s.token(), "login", address); r.exitCode != 0 {
+				t.Errorf("login exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if r := c.nori("", "whoami"); r.exitCode != 0 {
+				t.Errorf("whoami afterwards exited with %d: %s", r.exitCode, r.stderr)
+			}
+		})
+	}
+}
+
 func TestLoginSendsNothingToAnImpostor(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()

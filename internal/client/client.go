@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -35,6 +37,9 @@ type Client struct {
 // New returns a client for the server at address, as host:port.
 // The client sends nothing to any server but the one that created the token.
 func New(address, token string) (*Client, error) {
+	if !isAddress(address) {
+		return nil, fmt.Errorf("%q is not the address of a server: it needs a host name or an IP address, and a port", address)
+	}
 	server, err := trust.ParseCredential(token)
 	if err != nil {
 		return nil, err
@@ -49,6 +54,25 @@ func New(address, token string) (*Client, error) {
 			},
 		},
 	}}, nil
+}
+
+var hostNamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+
+// isAddress reports whether address is only a host and a port. The address
+// starts every URL that the client calls, so a path or a query in it would send
+// the requests somewhere else on the server.
+func isAddress(address string) bool {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	return hostNamePattern.MatchString(host)
 }
 
 // WhoAmI returns who the server says is behind the access token.
