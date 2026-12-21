@@ -60,16 +60,16 @@ type AccessTokens struct {
 	AccessTokens []AccessToken `json:"access_tokens" doc:"Access tokens, by name"`
 }
 
-func registerAccessTokens(api huma.API, control *access.Control) {
+func (r routes) registerAccessTokens() {
 	type listResponse struct{ Body AccessTokens }
-	huma.Register(api, huma.Operation{
+	huma.Register(r.api, huma.Operation{
 		OperationID: "list-access-tokens",
 		Method:      http.MethodGet,
 		Path:        AccessTokensPath,
 		Summary:     "List the access tokens, without the tokens themselves",
 		Errors:      []int{http.StatusForbidden},
 	}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		tokens, err := control.Tokens(ctx, identityFrom(ctx))
+		tokens, err := r.control.Tokens(ctx, identityFrom(ctx))
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -77,7 +77,7 @@ func registerAccessTokens(api huma.API, control *access.Control) {
 	})
 
 	type createResponse struct{ Body CreatedAccessToken }
-	huma.Register(api, huma.Operation{
+	huma.Register(r.api, huma.Operation{
 		OperationID:   "create-access-token",
 		Method:        http.MethodPost,
 		Path:          AccessTokensPath,
@@ -85,14 +85,14 @@ func registerAccessTokens(api huma.API, control *access.Control) {
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusForbidden, http.StatusConflict},
 	}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
-		token, secret, err := control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), access.Permission(request.Body.Permission))
+		token, secret, err := r.control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), access.Permission(request.Body.Permission))
 		if err != nil {
 			return nil, apiError(err)
 		}
 		return &createResponse{Body: CreatedAccessToken{AccessToken: accessTokenOf(token), Secret: secret}}, nil
 	})
 
-	huma.Register(api, huma.Operation{
+	huma.Register(r.api, huma.Operation{
 		OperationID: "revoke-access-token",
 		Method:      http.MethodDelete,
 		Path:        AccessTokensPath + "/{name}",
@@ -102,7 +102,7 @@ func registerAccessTokens(api huma.API, control *access.Control) {
 		Name AccessTokenName `path:"name" doc:"Name of the access token"`
 	},
 	) (*struct{}, error) {
-		if err := control.RevokeToken(ctx, identityFrom(ctx), string(request.Name)); err != nil {
+		if err := r.control.RevokeToken(ctx, identityFrom(ctx), string(request.Name)); err != nil {
 			return nil, apiError(err)
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content

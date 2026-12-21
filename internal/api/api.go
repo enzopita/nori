@@ -50,10 +50,11 @@ func NewHandler(control *access.Control, listensOn string) (http.Handler, error)
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
-	registerWhoAmI(api)
-	registerAccessTokens(api, control)
-	registerAuditLog(api, control)
-	registerMachines(api, control, listensOn)
+	r := routes{api: api, control: control, listensOn: listensOn}
+	r.registerWhoAmI()
+	r.registerAccessTokens()
+	r.registerAuditLog()
+	r.registerMachines()
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
@@ -65,15 +66,22 @@ func NewHandler(control *access.Control, listensOn string) (http.Handler, error)
 	return authenticate(control, mux), nil
 }
 
+// routes registers the operations of the API.
+type routes struct {
+	api       huma.API
+	control   *access.Control
+	listensOn string // address of the server
+}
+
 // Identity is who the server says is behind an access token.
 type Identity struct {
 	User       string     `json:"user" doc:"Name of the user the access token acts for"`
 	Permission Permission `json:"permission" doc:"What the access token allows"`
 }
 
-func registerWhoAmI(api huma.API) {
+func (r routes) registerWhoAmI() {
 	type response struct{ Body Identity }
-	huma.Register(api, huma.Operation{
+	huma.Register(r.api, huma.Operation{
 		OperationID: "whoami",
 		Method:      http.MethodGet,
 		Path:        WhoAmIPath,

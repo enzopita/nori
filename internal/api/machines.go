@@ -79,15 +79,15 @@ type JoinedMachine struct {
 	Certificate []byte `json:"certificate" doc:"Certificate with which the agent connects, in DER"`
 }
 
-func registerMachines(api huma.API, control *access.Control, listensOn string) {
+func (r routes) registerMachines() {
 	type listResponse struct{ Body Machines }
-	huma.Register(api, huma.Operation{
+	huma.Register(r.api, huma.Operation{
 		OperationID: "list-machines",
 		Method:      http.MethodGet,
 		Path:        MachinesPath,
 		Summary:     "List the machines",
 	}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		machines, err := control.Machines(ctx)
+		machines, err := r.control.Machines(ctx)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -95,7 +95,7 @@ func registerMachines(api huma.API, control *access.Control, listensOn string) {
 	})
 
 	type createResponse struct{ Body CreatedJoinToken }
-	huma.Register(api, huma.Operation{
+	huma.Register(r.api, huma.Operation{
 		OperationID:   "create-join-token",
 		Method:        http.MethodPost,
 		Path:          JoinTokensPath,
@@ -103,15 +103,15 @@ func registerMachines(api huma.API, control *access.Control, listensOn string) {
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusForbidden},
 	}, func(ctx context.Context, _ *struct{}) (*createResponse, error) {
-		token, expiresAt, err := control.AddMachine(ctx, identityFrom(ctx))
+		token, expiresAt, err := r.control.AddMachine(ctx, identityFrom(ctx))
 		if err != nil {
 			return nil, apiError(err)
 		}
-		return &createResponse{Body: CreatedJoinToken{Secret: token, ExpiresAt: expiresAt, ListensOn: listensOn}}, nil
+		return &createResponse{Body: CreatedJoinToken{Secret: token, ExpiresAt: expiresAt, ListensOn: r.listensOn}}, nil
 	})
 
 	type joinResponse struct{ Body JoinedMachine }
-	huma.Register(api, huma.Operation{
+	huma.Register(r.api, huma.Operation{
 		OperationID:   "join",
 		Method:        http.MethodPost,
 		Path:          JoinPath,
@@ -125,7 +125,7 @@ func registerMachines(api huma.API, control *access.Control, listensOn string) {
 			Architecture:  request.Body.Architecture,
 			PodmanVersion: string(request.Body.PodmanVersion),
 		}
-		certificate, err := control.Join(ctx, joiningFrom(ctx), machine, request.Body.CertificateRequest)
+		certificate, err := r.control.Join(ctx, joiningFrom(ctx), machine, request.Body.CertificateRequest)
 		if err != nil {
 			return nil, apiError(err)
 		}
