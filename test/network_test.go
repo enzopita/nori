@@ -33,7 +33,7 @@ func (c *computer) startServerInNetwork(addresses []string, args ...string) *ser
 	nori := c.command(context.Background(), append([]string{"server"}, args...)...)
 	cmd := exec.Command("unshare", append([]string{"--map-root-user", "--net", "sh", "-ec", script, "sh"}, nori.Args...)...)
 	cmd.Env = nori.Env
-	return start(c.t, cmd)
+	return startServerWith(c.t, cmd)
 }
 
 // listening returns every address on which something accepts connections in the
