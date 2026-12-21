@@ -123,6 +123,11 @@ func ownAddress() string {
 	return fmt.Sprintf("127.%d.%d.%d:6674", 1+os.Getpid()%254, n>>8&0xff, n&0xff)
 }
 
+// kill ends a command that a test may have ended already.
+func kill(cmd *exec.Cmd) {
+	cmd.Process.Kill() //nolint:errcheck // it fails only when the command has ended
+}
+
 func start(t *testing.T, cmd *exec.Cmd) *server {
 	t.Helper()
 	s := &server{t: t, cmd: cmd, exited: make(chan struct{})}
@@ -130,8 +135,11 @@ func start(t *testing.T, cmd *exec.Cmd) *server {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	go func() { cmd.Wait(); close(s.exited) }()
-	t.Cleanup(func() { cmd.Process.Kill(); <-s.exited })
+	go func() {
+		defer close(s.exited)
+		cmd.Wait() //nolint:errcheck // how the server ended is for stop to check
+	}()
+	t.Cleanup(func() { kill(cmd); <-s.exited })
 
 	deadline := time.After(patience)
 	for {

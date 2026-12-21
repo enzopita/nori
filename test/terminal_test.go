@@ -49,11 +49,11 @@ func (c *computer) openTerminal(args ...string) *terminal {
 		c.t.Fatal(err)
 	}
 	go func() {
-		io.Copy(&term.screen, control) // fails when the command closes the terminal
-		term.cmd.Wait()
-		close(term.exited)
+		defer close(term.exited)
+		io.Copy(&term.screen, control) //nolint:errcheck // it ends with an error when the command closes the terminal
+		term.cmd.Wait()                //nolint:errcheck // how the command ended is for exitCode to tell
 	}()
-	c.t.Cleanup(func() { term.cmd.Process.Kill(); <-term.exited; control.Close() })
+	c.t.Cleanup(func() { kill(term.cmd); <-term.exited; control.Close() })
 	return term
 }
 
