@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strings"
 
@@ -12,8 +10,6 @@ import (
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/client"
 )
-
-var errNoToken = errors.New("no access token was given")
 
 func newLoginCommand() *cobra.Command {
 	return &cobra.Command{
@@ -25,13 +21,9 @@ standard input. The address is a host name or an IP address, with an optional po
 		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			address := withPort(args[0])
-			input, err := io.ReadAll(command.InOrStdin())
+			token, err := readToken(command)
 			if err != nil {
 				return err
-			}
-			token := strings.TrimSpace(string(input))
-			if token == "" {
-				return errNoToken
 			}
 			server, err := client.New(address, token)
 			if err != nil {

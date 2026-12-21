@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const patience = 15 * time.Second
+const patience = 10 * time.Second
 
 var (
 	noriBinary   string
