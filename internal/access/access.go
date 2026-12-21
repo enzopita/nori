@@ -4,6 +4,7 @@ package access
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
@@ -14,6 +15,15 @@ type Permission string
 
 // PermissionAdmin allows everything.
 const PermissionAdmin Permission = "admin"
+
+// ErrUnauthenticated means that the access token is missing or unknown.
+var ErrUnauthenticated = errors.New("unauthenticated")
+
+// Identity is who is behind an access token, and what the token allows.
+type Identity struct {
+	User       string     `json:"user" doc:"Name of the user the access token acts for"`
+	Permission Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
+}
 
 // firstUser is the name of the user created on the first start.
 const firstUser = "admin"
@@ -28,6 +38,15 @@ func CreateFirstToken(ctx context.Context, s *store.Store, server trust.Fingerpr
 		return "", err
 	}
 	return token, nil
+}
+
+// Authenticate returns who is behind an access token, or ErrUnauthenticated.
+func Authenticate(ctx context.Context, s *store.Store, token string) (Identity, error) {
+	user, permission, err := s.FindAccessToken(ctx, hash(token))
+	if errors.Is(err, store.ErrNotFound) {
+		return Identity{}, ErrUnauthenticated
+	}
+	return Identity{User: user, Permission: Permission(permission)}, err
 }
 
 // hash is what the server keeps of a token. A token is long and random, so it

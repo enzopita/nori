@@ -11,7 +11,10 @@ import (
 	"github.com/enzopita/nori/internal/server"
 )
 
-const defaultListen = "127.0.0.1:6674"
+const (
+	defaultPort   = "6674" // "nori" on a phone keypad
+	defaultListen = "127.0.0.1:" + defaultPort
+)
 
 func newServerCommand() *cobra.Command {
 	var config server.Config

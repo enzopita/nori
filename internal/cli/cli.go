@@ -3,11 +3,30 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
 	"github.com/spf13/cobra"
+
+	"github.com/enzopita/nori/internal/trust"
 )
+
+// Exit codes, so that a tool can tell failures apart without reading messages.
+const (
+	exitOK        = 0
+	exitFailure   = 1
+	exitUntrusted = 4
+)
+
+func exitCode(err error) int {
+	switch {
+	case errors.Is(err, trust.ErrUntrustedServer):
+		return exitUntrusted
+	default:
+		return exitFailure
+	}
+}
 
 // Run executes one command and returns its exit code.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -17,7 +36,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	root.AddCommand(newServerCommand())
+	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)
@@ -25,7 +44,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(stderr, "Error:", err)
-		return 1
+		return exitCode(err)
 	}
-	return 0
+	return exitOK
 }

@@ -1,8 +1,10 @@
 package test
 
 import (
+	"crypto/x509"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,4 +54,90 @@ func TestServerDataIsReadableOnlyByItsOwnUser(t *testing.T) {
 	if files == 0 {
 		t.Error("the server created no data")
 	}
+}
+
+func TestSignInFromAnotherComputer(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	laptop := newComputer(t)
+	if r := laptop.nori(s.token()+"\n", "login", s.address); r.exitCode != 0 {
+		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	r := laptop.nori("", "whoami")
+	if want := "User:       admin\nPermission: admin\n"; r.exitCode != 0 || r.stdout != want {
+		t.Errorf("whoami exited with %d and printed %q, want %q\n%s", r.exitCode, r.stdout, want, r.stderr)
+	}
+}
+
+func TestSignInSurvivesARestartOfTheServer(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	s := c.startServer()
+	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
+		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+	}
+	s.stop()
+	c.startServer("--listen", s.address)
+
+	if r := c.nori("", "whoami"); r.exitCode != 0 {
+		t.Errorf("whoami exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+// exitUntrusted is the exit code for a server that is not the expected one.
+const exitUntrusted = 4
+
+func TestLoginRefusesAnotherServer(t *testing.T) {
+	t.Parallel()
+	mine := newComputer(t).startServer()
+	other := newComputer(t).startServer()
+
+	c := newComputer(t)
+	r := c.nori(mine.token(), "login", other.address)
+	if r.exitCode != exitUntrusted {
+		t.Errorf("login exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "not the server") {
+		t.Errorf("login did not explain the refusal: %s", r.stderr)
+	}
+}
+
+func TestLoginSendsNothingToAnImpostor(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	stolen := publicCertificates(t, s.address)
+
+	for name, certificates := range map[string][]*x509.Certificate{
+		"with its own certificate":                         nil,
+		"that also presents the certificates of my server": stolen,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startImpostor(t, "127.0.0.1:0", certificates...)
+			r := newComputer(t).nori(s.token(), "login", i.listener.Addr().String())
+			if r.exitCode != exitUntrusted {
+				t.Errorf("login exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
+			}
+			i.checkReceivedNothing(t)
+		})
+	}
+}
+
+func TestSignedInCommandSendsNothingToAnImpostor(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	s := c.startServer()
+	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
+		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+	}
+	stolen := publicCertificates(t, s.address)
+	s.stop()
+
+	i := startImpostor(t, s.address, stolen...)
+	if r := c.nori("", "whoami"); r.exitCode != exitUntrusted {
+		t.Errorf("whoami exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
+	}
+	i.checkReceivedNothing(t)
 }

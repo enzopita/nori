@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // CreateFirstUser creates a user with an access token, unless a user already
@@ -26,4 +27,16 @@ func (s *Store) CreateFirstUser(ctx context.Context, name, permission string, to
 		return err
 	})
 	return created && err == nil, err
+}
+
+// FindAccessToken returns the user and the permission of an access token, or
+// ErrNotFound.
+func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (user, permission string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT users.name, access_tokens.permission
+		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
+		WHERE access_tokens.hash = ?`, hash).Scan(&user, &permission)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return user, permission, err
 }

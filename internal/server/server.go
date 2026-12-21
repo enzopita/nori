@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -64,7 +65,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	}
 
 	return serve(ctx, listener, &http.Server{
-		Handler:           http.NotFoundHandler(),
+		Handler:           api.NewHandler(s),
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

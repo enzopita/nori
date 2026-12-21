@@ -1,0 +1,54 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/enzopita/nori/internal/client"
+)
+
+func newLoginCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "login <address>",
+		Short: "Sign in to a server",
+		Long: `Sign in to a server with an access token, read from the terminal or from
+standard input. The address is a host name or an IP address, with an optional port.`,
+		Example: "  nori login 127.0.0.1\n  nori login nori.example.com:6674 < token.txt",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			address := withPort(args[0])
+			input, err := io.ReadAll(command.InOrStdin())
+			if err != nil {
+				return err
+			}
+			token := strings.TrimSpace(string(input))
+			server, err := client.New(address, token)
+			if err != nil {
+				return err
+			}
+			identity, err := server.WhoAmI(command.Context())
+			if err != nil {
+				return err
+			}
+			if err := (session{Address: address, AccessToken: token}).save(); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(command.OutOrStdout(), "Signed in to %s as %s, with %s permission.\n",
+				address, identity.User, identity.Permission)
+			return err
+		},
+	}
+}
+
+// withPort completes an address that has no port with the default one.
+func withPort(address string) string {
+	address = strings.TrimSuffix(strings.TrimPrefix(address, "https://"), "/")
+	if _, _, err := net.SplitHostPort(address); err == nil {
+		return address
+	}
+	return net.JoinHostPort(strings.Trim(address, "[]"), defaultPort)
+}
