@@ -1,13 +1,16 @@
 package test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -149,23 +152,55 @@ func TestTokenRevokeAnswersInJSON(t *testing.T) {
 
 func TestAccessTokenThatCannotBeShownDoesNotStay(t *testing.T) {
 	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer full.Close()
+	for name, open := range map[string]func(*testing.T) *os.File{
+		"the disk is full": func(t *testing.T) *os.File {
+			t.Helper()
+			full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return full
+		},
+		"nobody reads the pipe": func(t *testing.T) *os.File {
+			t.Helper()
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			read.Close()
+			return write
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin := startServerAndSignIn(t)
+			output := open(t)
+			defer output.Close()
 
-	ctx, cancel := context.WithTimeout(t.Context(), patience)
-	defer cancel()
-	create := admin.command(ctx, "token", "create", "unseen", "--permission", "admin")
-	create.Stdout = full
-	if err := create.Run(); err == nil {
-		t.Error("token create succeeded without showing the access token")
-	}
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			defer cancel()
+			var stderr bytes.Buffer
+			create := admin.command(ctx, "token", "create", "unseen", "--permission", "admin")
+			create.Stdout, create.Stderr = output, &stderr
+			err := create.Run()
+			if exit := new(exec.ExitError); !errors.As(err, &exit) {
+				t.Fatalf("token create did not run until it failed: %v", err)
+			}
+			if code := create.ProcessState.ExitCode(); code != exitFailure {
+				t.Errorf("token create exited with %d, want %d: %s", code, exitFailure, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "so it was revoked") {
+				t.Errorf("token create does not say that it revoked the access token: %s", stderr.String())
+			}
 
-	if list := admin.nori("", "token", "list").stdout; strings.Contains(list, "unseen") {
-		t.Errorf("an access token that nobody has seen stays valid:\n%s", list)
+			list := admin.nori("", "token", "list")
+			if list.exitCode != 0 {
+				t.Fatalf("token list exited with %d: %s", list.exitCode, list.stderr)
+			}
+			if strings.Contains(list.stdout, "unseen") {
+				t.Errorf("an access token that nobody has seen stays valid:\n%s", list.stdout)
+			}
+		})
 	}
 }
 
