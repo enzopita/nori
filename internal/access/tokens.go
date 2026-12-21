@@ -38,12 +38,14 @@ func (c *Control) CreateToken(ctx context.Context, by Identity, name string, per
 		return Token{}, "", err
 	}
 	token := trust.NewCredential(c.server)
-	err := c.store.CreateAccessToken(ctx, store.AccessToken{Name: name, User: by.User, Permission: string(permission)}, hash(token),
-		by.entry(actionCreateToken, name, resultSuccess))
-	if errors.Is(err, store.ErrNameTaken) {
-		err = ErrTokenNameTaken
+	created := Token{Name: name, User: by.User, Permission: string(permission)}
+	switch err := c.store.CreateAccessToken(ctx, created, hash(token), by.entry(actionCreateToken, name, resultSuccess)); {
+	case errors.Is(err, store.ErrNameTaken):
+		return Token{}, "", ErrTokenNameTaken
+	case err != nil:
+		return Token{}, "", err
 	}
-	return Token{Name: name, User: by.User, Permission: string(permission)}, token, err
+	return created, token, nil
 }
 
 // RevokeToken revokes an access token, which stops working at once.

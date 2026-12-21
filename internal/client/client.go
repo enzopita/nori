@@ -53,23 +53,18 @@ func New(address, token string) (*Client, error) {
 
 // WhoAmI returns who the server says is behind the access token.
 func (c *Client) WhoAmI(ctx context.Context) (api.Identity, error) {
-	var identity api.Identity
-	err := c.call(ctx, http.MethodGet, api.WhoAmIPath, nil, &identity)
-	return identity, err
+	return fetch[api.Identity](ctx, c, http.MethodGet, api.WhoAmIPath, nil)
 }
 
 // CreateToken creates an access token for the user of this client.
 func (c *Client) CreateToken(ctx context.Context, name string, permission api.Permission) (api.CreatedAccessToken, error) {
-	var created api.CreatedAccessToken
-	err := c.call(ctx, http.MethodPost, api.AccessTokensPath, api.NewAccessToken{Name: api.AccessTokenName(name), Permission: permission}, &created)
-	return created, err
+	return fetch[api.CreatedAccessToken](ctx, c, http.MethodPost, api.AccessTokensPath,
+		api.NewAccessToken{Name: api.AccessTokenName(name), Permission: permission})
 }
 
 // Tokens lists the access tokens.
 func (c *Client) Tokens(ctx context.Context) (api.AccessTokens, error) {
-	var tokens api.AccessTokens
-	err := c.call(ctx, http.MethodGet, api.AccessTokensPath, nil, &tokens)
-	return tokens, err
+	return fetch[api.AccessTokens](ctx, c, http.MethodGet, api.AccessTokensPath, nil)
 }
 
 // RevokeToken revokes an access token.
@@ -82,10 +77,18 @@ func (c *Client) RevokeToken(ctx context.Context, name string) error {
 
 // AuditLog returns the newest entries of the audit log, oldest first.
 func (c *Client) AuditLog(ctx context.Context, limit int) (api.AuditLog, error) {
-	var log api.AuditLog
 	path := api.AuditLogPath + "?" + url.Values{"limit": {strconv.Itoa(limit)}}.Encode()
-	err := c.call(ctx, http.MethodGet, path, nil, &log)
-	return log, err
+	return fetch[api.AuditLog](ctx, c, http.MethodGet, path, nil)
+}
+
+// fetch calls the server and returns its answer, or only an error.
+func fetch[T any](ctx context.Context, c *Client, method, path string, body any) (T, error) {
+	var answer T
+	if err := c.call(ctx, method, path, body, &answer); err != nil {
+		var nothing T
+		return nothing, err
+	}
+	return answer, nil
 }
 
 // call sends body, unless it is nil, and reads the answer into answer, unless
