@@ -51,7 +51,11 @@ func createKey(path string) ([]byte, error) {
 		return nil, err
 	}
 	_, err = file.Write(key)
-	return key, errors.Join(err, file.Sync(), file.Close())
+	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
+		// Half a key would make every later start fail, with nothing to restore.
+		return nil, errors.Join(err, os.Remove(path))
+	}
+	return key, nil
 }
 
 // seal encrypts a secret. The label names what the secret is, so that one
