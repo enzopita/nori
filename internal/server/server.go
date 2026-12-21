@@ -34,7 +34,7 @@ type Started struct {
 func Run(ctx context.Context, config Config, started func(Started) error) (err error) {
 	// Listening comes first: if the address is taken, the only copy of the first
 	// access token must not have been created yet.
-	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", config.Listen)
+	listener, err := listen(ctx, config.Listen)
 	if err != nil {
 		return err
 	}
@@ -79,6 +79,15 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	})
+}
+
+func listen(ctx context.Context, address string) (net.Listener, error) {
+	network := "tcp"
+	// Without this, 0.0.0.0 would also mean every IPv6 address.
+	if ip, err := netip.ParseAddrPort(address); err == nil && ip.Addr().Is4() {
+		network = "tcp4"
+	}
+	return new(net.ListenConfig).Listen(ctx, network, address)
 }
 
 // sharedAddresses are private to a carrier or to a VPN such as Tailscale.

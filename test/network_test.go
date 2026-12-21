@@ -83,6 +83,19 @@ func TestServerListensOnlyOn127001ByDefault(t *testing.T) {
 	}
 }
 
+func TestServerListensOnlyOnTheChosenAddress(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{"10.0.0.1:7000", "0.0.0.0:7000", "[::1]:7000"} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+			s := newComputer(t).startServerInNetwork([]string{"10.0.0.1/32"}, "--listen", address)
+			if got, want := s.listening(), []string{address}; !slices.Equal(got, want) {
+				t.Errorf("the server listens on %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestServerWarnsWhenItsAddressIsPublic(t *testing.T) {
 	t.Parallel()
 	for address, public := range map[string]bool{
