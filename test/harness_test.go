@@ -136,14 +136,14 @@ func (c *computer) startServer(args ...string) *server {
 
 var ownAddresses atomic.Uint32
 
-// ownAddress returns an address that nothing else listens on, for a server
-// that stops and starts again at the same address. A free port of 127.0.0.1
-// would not do, because another test can take it in between. The whole of
-// 127.0.0.0/8 is this computer, so each test gets an address of its own, and
-// each run of the tests a range of its own.
+// ownAddress returns an address for a server that stops and starts again where
+// it was. On 127.0.0.1, another test can take the port of the server in
+// between. The whole of 127.0.0.0/8 is this computer, so each test gets an
+// address of its own, where the server takes a free port. The tests of another
+// run would have to share both the address and the port to be in the way.
 func ownAddress() string {
 	n := ownAddresses.Add(1)
-	return fmt.Sprintf("127.%d.%d.%d:6674", 1+os.Getpid()%254, n>>8&0xff, n&0xff)
+	return fmt.Sprintf("127.%d.%d.%d:0", 1+os.Getpid()%254, n>>8&0xff, n&0xff)
 }
 
 // kill ends a command that a test may have ended already.
