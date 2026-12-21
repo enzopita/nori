@@ -2,7 +2,9 @@ package test
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -224,12 +226,31 @@ func TestFailedFirstStartDoesNotLoseTheAccessToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer busy.Close()
-
-	c := newComputer(t)
-	if r := c.nori("", "server", "--listen", busy.Addr().String()); r.exitCode == 0 {
-		t.Fatal("the server started on an address in use")
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	c.startServer().token()
+	defer full.Close()
+
+	for name, test := range map[string]struct {
+		address string
+		output  io.Writer
+	}{
+		"address in use":           {busy.Addr().String(), io.Discard},
+		"output cannot be written": {"127.0.0.1:0", full},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newComputer(t)
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			defer cancel()
+			failing := c.command(ctx, "server", "--listen", test.address)
+			failing.Stdout = test.output
+			if err := failing.Run(); err == nil || ctx.Err() != nil {
+				t.Fatalf("the server did not fail: %v", err)
+			}
+			c.startServer().token()
+		})
+	}
 }
 
 func TestSessionIsReadableOnlyByItsOwnUser(t *testing.T) {

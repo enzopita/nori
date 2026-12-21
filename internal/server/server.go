@@ -30,10 +30,9 @@ type Started struct {
 	AccessToken string // only on the first start
 }
 
-// Run serves until ctx is done. It calls started once, when it is ready.
+// Run serves until ctx is done. It calls started once, when it is ready to
+// answer, and gives up if started fails.
 func Run(ctx context.Context, config Config, started func(Started) error) (err error) {
-	// Listening comes first: if the address is taken, the only copy of the first
-	// access token must not have been created yet.
 	listener, err := listen(ctx, config.Listen)
 	if err != nil {
 		return err
@@ -58,18 +57,21 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
-	// Creating the token is the last step that can fail, because it is shown once.
-	token, err := access.CreateFirstToken(ctx, s, authority.Fingerprint())
-	if err != nil {
-		return err
-	}
+
 	address := listener.Addr().(*net.TCPAddr).AddrPort()
-	if err := started(Started{
-		Address:     address.String(),
-		Public:      isPublic(address.Addr()),
-		Fingerprint: authority.Fingerprint(),
-		AccessToken: token,
-	}); err != nil {
+	announce := func(token string) error {
+		return started(Started{
+			Address:     address.String(),
+			Public:      isPublic(address.Addr()),
+			Fingerprint: authority.Fingerprint(),
+			AccessToken: token,
+		})
+	}
+	created, err := access.CreateFirstToken(ctx, s, authority.Fingerprint(), announce)
+	if err == nil && !created {
+		err = announce("")
+	}
+	if err != nil {
 		return err
 	}
 

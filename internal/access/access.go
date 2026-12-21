@@ -28,16 +28,13 @@ type Identity struct {
 // firstUser is the name of the user created on the first start.
 const firstUser = "admin"
 
-// CreateFirstToken creates the first user on the first start and returns its
-// access token. Later it returns an empty string. The token is not kept
-// anywhere, so the caller has the only copy.
-func CreateFirstToken(ctx context.Context, s *store.Store, server trust.Fingerprint) (string, error) {
+// CreateFirstToken creates the first user and its access token, unless a user
+// already exists. It reports whether it did. The token is not kept anywhere, so
+// show receives the only copy. If show fails, nothing is created, and the next
+// start tries again.
+func CreateFirstToken(ctx context.Context, s *store.Store, server trust.Fingerprint, show func(token string) error) (created bool, err error) {
 	token := trust.NewCredential(server)
-	created, err := s.CreateFirstUser(ctx, firstUser, string(PermissionAdmin), hash(token))
-	if err != nil || !created {
-		return "", err
-	}
-	return token, nil
+	return s.CreateFirstUser(ctx, firstUser, string(PermissionAdmin), hash(token), func() error { return show(token) })
 }
 
 // Authenticate returns who is behind an access token, or ErrUnauthenticated.
