@@ -68,7 +68,10 @@ func identityFrom(ctx context.Context) access.Identity {
 
 func authenticate(s *store.Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !strings.EqualFold(scheme, "Bearer") {
+			token = ""
+		}
 		identity, err := access.Authenticate(r.Context(), s, token)
 		switch {
 		case errors.Is(err, access.ErrUnauthenticated):

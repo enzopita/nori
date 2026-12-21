@@ -102,15 +102,13 @@ func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
 		}
 	}
 	tool := http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: authority}}}
-	get := func(token string) *http.Response {
+	get := func(authorization string) *http.Response {
 		t.Helper()
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+s.address+"/api/openapi.json", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if token != "" {
-			request.Header.Set("Authorization", "Bearer "+token)
-		}
+		request.Header.Set("Authorization", authorization)
 		response, err := tool.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -119,11 +117,13 @@ func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
 		return response
 	}
 
-	if response := get(""); response.StatusCode != http.StatusUnauthorized {
-		t.Errorf("without an access token the server answered %s", response.Status)
+	for _, authorization := range []string{"", s.token(), "Basic " + s.token()} {
+		if response := get(authorization); response.StatusCode != http.StatusUnauthorized {
+			t.Errorf("with the authorization %q the server answered %s", authorization, response.Status)
+		}
 	}
 
-	response := get(s.token())
+	response := get("bearer " + s.token()) // the name of the scheme is case-insensitive
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("the server answered %s", response.Status)
 	}
