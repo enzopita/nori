@@ -131,11 +131,15 @@ func TestLoginRefusesWhatIsNotAnAddress(t *testing.T) {
 		"a port out of range": "127.0.0.1:99999",
 		"a space":             "my server",
 		"a host name with nothing between two dots": "my..server:6674",
-		"a user":         "admin@" + s.address,
-		"a path":         s.address + "/api/openapi.json",
-		"a query":        s.address + "?",
-		"a fragment":     s.address + "#",
-		"another scheme": "http://" + s.address,
+		"an IPv4 address in brackets":               "[127.0.0.1]:6674",
+		"a host name in brackets":                   "[localhost]:6674",
+		"an IPv6 address with a zone":               "[fe80::1%eth0]:6674",
+		"an IPv6 address with a path in it":         "[::1%/api/openapi.json?]:6674",
+		"a user":                                    "admin@" + s.address,
+		"a path":                                    s.address + "/api/openapi.json",
+		"a query":                                   s.address + "?",
+		"a fragment":                                s.address + "#",
+		"another scheme":                            "http://" + s.address,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
