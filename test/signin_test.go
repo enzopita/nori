@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -216,8 +218,9 @@ func TestServerThatHangsUpIsNotTakenForAnImpostor(t *testing.T) {
 					return
 				}
 				defer conn.Close()
-				conn.Read(make([]byte, 4096)) // until the client has said hello
-				conn.Write([]byte(answer))
+				// Both fail when the client left, and then the check below says so.
+				conn.Read(make([]byte, 4096)) //nolint:errcheck // until the client has said hello
+				conn.Write([]byte(answer))    //nolint:errcheck // see above
 			}()
 
 			token := "nori_" + strings.Repeat("0", 64) + "_A"
@@ -437,9 +440,12 @@ func TestLoginGivesUpOnInputThatNeverEnds(t *testing.T) {
 	defer cancel()
 	login := newComputer(t).command(ctx, "login", "127.0.0.1")
 	login.Stdin = endless{}
-	login.Run()
+	err := login.Run()
 	if ctx.Err() != nil {
 		t.Fatal("login kept reading")
+	}
+	if exit := new(exec.ExitError); !errors.As(err, &exit) {
+		t.Fatalf("login did not run until it failed: %v", err)
 	}
 	if code := login.ProcessState.ExitCode(); code != exitUnauthenticated {
 		t.Errorf("login exited with %d, want %d", code, exitUnauthenticated)
@@ -462,13 +468,13 @@ func TestLoginCanBeStoppedWhileItWaitsForAScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kill := time.AfterFunc(patience, func() { login.Process.Kill() })
-	defer kill.Stop()
-	login.Wait()
+	giveUp := time.AfterFunc(patience, func() { kill(login) })
+	defer giveUp.Stop()
+	err = login.Wait()
 	if !login.ProcessState.Exited() {
 		t.Fatalf("login did not stop by itself: %v", login.ProcessState)
 	}
-	if login.ProcessState.ExitCode() == 0 {
+	if err == nil {
 		t.Error("login exited with 0, although it never got an access token")
 	}
 }
@@ -502,12 +508,17 @@ func TestServerStoppedWhileShowingTheFirstAccessTokenKeepsIt(t *testing.T) {
 	}
 	write.Close()
 	waitForPipe(t, first.Process.Pid, "write")
-	first.Process.Signal(syscall.SIGTERM)
+	if err := first.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
 	// No output tells when the server has handled the signal. Waiting lets it
 	// handle the signal while it still waits on the pipe, which is when the bug
 	// shows; a fixed server passes with or without the wait.
 	time.Sleep(200 * time.Millisecond)
-	shown, _ := io.ReadAll(read)
+	shown, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := first.Wait(); err != nil {
 		t.Errorf("the server stopped with %v\n%s", err, stderr.String())
 	}

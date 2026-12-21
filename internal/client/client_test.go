@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -33,7 +34,7 @@ func TestClientDoesNotFollowItsServerToAnotherOne(t *testing.T) {
 	var called atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called.Store(true)
-		w.Write([]byte(`{"user":"impostor","permission":"admin"}`))
+		fmt.Fprint(w, `{"user":"impostor","permission":"admin"}`)
 	}))
 	t.Cleanup(other.Close)
 	mine := httptest.NewUnstartedServer(http.RedirectHandler(other.URL, http.StatusFound))

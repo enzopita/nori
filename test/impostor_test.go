@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"math/big"
 	"net"
 	"sync"
@@ -65,10 +66,13 @@ func startImpostor(t *testing.T, address string, certificate tls.Certificate) *i
 			}
 			clients.Go(func() {
 				defer conn.Close()
-				conn.SetDeadline(time.Now().Add(patience))
+				if err := conn.SetDeadline(time.Now().Add(patience)); err != nil {
+					fmt.Fprintf(&i.received, "(the impostor could not listen: %v)", err)
+					return
+				}
 				request := make([]byte, 4096)
-				n, _ := conn.Read(request)
-				i.received.Write(request[:n])
+				n, _ := conn.Read(request) //nolint:errcheck // it fails when the client refuses the impostor, and then n is 0
+				fmt.Fprintf(&i.received, "%s", request[:n])
 			})
 		}
 	}()
