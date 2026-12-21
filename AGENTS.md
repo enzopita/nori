@@ -4,6 +4,10 @@ Write commits, branches, pull requests, issues, code and docs in en-US.
 
 Commit messages and pull request titles follow Conventional Commits, with one semantic change per commit, and credit only the human author. `.githooks/commit-msg` refuses anything else. Enable it once per clone: `git config core.hooksPath .githooks`.
 
+## Coding standards
+
+Go code and its tests follow `CODING_STANDARDS.md`; read it before writing or reviewing either.
+
 ## Agent skills
 
 ### Issue tracker
