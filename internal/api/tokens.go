@@ -1,0 +1,75 @@
+package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/store"
+	"github.com/enzopita/nori/internal/trust"
+)
+
+// NewAccessToken is what a caller chooses when creating an access token.
+type NewAccessToken struct {
+	Name       string            `json:"name" maxLength:"64" pattern:"^[A-Za-z0-9][A-Za-z0-9._-]*$" patternDescription:"made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit" doc:"Name that tells the access token apart from the others"`
+	Permission access.Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
+}
+
+// CreatedAccessToken is a new access token, along with its only copy.
+type CreatedAccessToken struct {
+	access.Token
+	AccessToken string `json:"access_token" doc:"The access token itself. The server does not keep it, so it cannot be shown again"`
+}
+
+// AccessTokens lists access tokens.
+type AccessTokens struct {
+	AccessTokens []access.Token `json:"access_tokens" doc:"Access tokens, by name"`
+}
+
+func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint) {
+	type listResponse struct{ Body AccessTokens }
+	huma.Register(api, huma.Operation{
+		OperationID: "list-access-tokens",
+		Method:      http.MethodGet,
+		Path:        AccessTokensPath,
+		Summary:     "List the access tokens, without the tokens themselves",
+		Errors:      []int{http.StatusForbidden},
+	}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
+		tokens, err := access.Tokens(ctx, s, identityFrom(ctx))
+		if err != nil {
+			return nil, apiError(err)
+		}
+		return &listResponse{Body: AccessTokens{AccessTokens: tokens}}, nil
+	})
+
+	type createResponse struct{ Body CreatedAccessToken }
+	huma.Register(api, huma.Operation{
+		OperationID:   "create-access-token",
+		Method:        http.MethodPost,
+		Path:          AccessTokensPath,
+		Summary:       "Create an access token",
+		DefaultStatus: http.StatusCreated,
+		Errors:        []int{http.StatusForbidden, http.StatusConflict},
+	}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
+		token, secret, err := access.CreateToken(ctx, s, identityFrom(ctx), server, request.Body.Name, request.Body.Permission)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		return &createResponse{Body: CreatedAccessToken{Token: token, AccessToken: secret}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "revoke-access-token",
+		Method:      http.MethodDelete,
+		Path:        AccessTokensPath + "/{name}",
+		Summary:     "Revoke an access token, which stops working at once",
+		Errors:      []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+	}, func(ctx context.Context, request *struct {
+		Name string `path:"name" doc:"Name of the access token"`
+	},
+	) (*struct{}, error) {
+		return nil, apiError(access.RevokeToken(ctx, s, identityFrom(ctx), request.Name))
+	})
+}

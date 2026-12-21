@@ -2,6 +2,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,13 +12,19 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/trust"
 )
 
-// ErrTokenRefused means that the server does not accept the access token.
-var ErrTokenRefused = errors.New("it refused the access token")
+var (
+	// ErrTokenRefused means that the server does not accept the access token.
+	ErrTokenRefused = errors.New("it refused the access token")
+	// ErrDenied means that the access token is valid but may not do this.
+	ErrDenied = errors.New("the permission is not enough")
+)
 
 // Client calls one server with one access token.
 type Client struct {
@@ -47,14 +54,44 @@ func New(address, token string) (*Client, error) {
 // WhoAmI returns who the server says is behind the access token.
 func (c *Client) WhoAmI(ctx context.Context) (access.Identity, error) {
 	var identity access.Identity
-	err := c.get(ctx, api.WhoAmIPath, &identity)
+	err := c.call(ctx, http.MethodGet, api.WhoAmIPath, nil, &identity)
 	return identity, err
 }
 
-func (c *Client) get(ctx context.Context, path string, into any) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+c.address+path, http.NoBody)
+// CreateToken creates an access token for the user of this client.
+func (c *Client) CreateToken(ctx context.Context, name string, permission access.Permission) (api.CreatedAccessToken, error) {
+	var created api.CreatedAccessToken
+	err := c.call(ctx, http.MethodPost, api.AccessTokensPath, api.NewAccessToken{Name: name, Permission: permission}, &created)
+	return created, err
+}
+
+// Tokens lists the access tokens.
+func (c *Client) Tokens(ctx context.Context) (api.AccessTokens, error) {
+	var tokens api.AccessTokens
+	err := c.call(ctx, http.MethodGet, api.AccessTokensPath, nil, &tokens)
+	return tokens, err
+}
+
+// RevokeToken revokes an access token.
+func (c *Client) RevokeToken(ctx context.Context, name string) error {
+	return c.call(ctx, http.MethodDelete, api.AccessTokensPath+"/"+url.PathEscape(name), nil, nil)
+}
+
+// call sends body, unless it is nil, and reads the answer into answer, unless
+// it is nil.
+func (c *Client) call(ctx context.Context, method, path string, body, answer any) error {
+	var content bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&content).Encode(body); err != nil {
+			return err
+		}
+	}
+	request, err := http.NewRequestWithContext(ctx, method, "https://"+c.address+path, &content)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	response, err := c.http.Do(request)
@@ -65,14 +102,32 @@ func (c *Client) get(ctx context.Context, path string, into any) error {
 		return c.failure(err)
 	}
 	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized:
+	if response.StatusCode >= http.StatusMultipleChoices {
+		return c.refusal(response)
+	}
+	if answer == nil {
+		return nil
+	}
+	return json.NewDecoder(response.Body).Decode(answer)
+}
+
+// refusal explains why the server did not do what it was asked.
+func (c *Client) refusal(response *http.Response) error {
+	if response.StatusCode == http.StatusUnauthorized {
 		return c.failure(ErrTokenRefused)
-	default:
+	}
+	var problem huma.ErrorModel
+	if err := json.NewDecoder(response.Body).Decode(&problem); err != nil || problem.Detail == "" {
 		return c.failure(fmt.Errorf("it answered %s", response.Status))
 	}
-	return json.NewDecoder(response.Body).Decode(into)
+	message := problem.Detail
+	for _, detail := range problem.Errors {
+		message += ": " + detail.Error()
+	}
+	if response.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%w: %s", ErrDenied, message)
+	}
+	return errors.New(message)
 }
 
 func (c *Client) failure(err error) error {

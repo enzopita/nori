@@ -95,6 +95,7 @@ func TestSignInSurvivesARestartOfTheServer(t *testing.T) {
 const (
 	exitUnauthenticated = 3 // the access token is missing or refused
 	exitUntrusted       = 4 // the server is not the expected one
+	exitDenied          = 5 // the permission is not enough
 )
 
 func TestLoginRefusesAnotherServer(t *testing.T) {

@@ -1,28 +1,32 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 )
 
-// CreateFirstUser creates a user with an access token, unless a user already
-// exists. It reports whether it did. Nothing is created if beforeSaving fails.
-func (s *Store) CreateFirstUser(ctx context.Context, name, permission string, tokenHash []byte, beforeSaving func() error) (created bool, err error) {
+// AccessToken is what the store keeps of an access token, besides its hash.
+type AccessToken struct {
+	Name       string
+	User       string // name of the user it acts for
+	Permission string
+}
+
+// CreateFirstUser creates the user of an access token, and the token, unless a
+// user already exists. It reports whether it did. Nothing is created if
+// beforeSaving fails.
+func (s *Store) CreateFirstUser(ctx context.Context, token AccessToken, hash []byte, beforeSaving func() error) (created bool, err error) {
 	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `INSERT INTO users (name) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM users)`, name)
+		result, err := tx.ExecContext(ctx, `INSERT INTO users (name) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM users)`, token.User)
 		if err != nil {
 			return err
 		}
 		if rows, err := result.RowsAffected(); err != nil || rows == 0 {
 			return err
 		}
-		user, err := result.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO access_tokens (user_id, permission, hash) VALUES (?, ?, ?)`,
-			user, permission, tokenHash); err != nil {
+		if err := createAccessToken(ctx, tx, token, hash); err != nil {
 			return err
 		}
 		created = true
@@ -31,14 +35,88 @@ func (s *Store) CreateFirstUser(ctx context.Context, name, permission string, to
 	return created && err == nil, err
 }
 
-// FindAccessToken returns the user and the permission of an access token, or
-// ErrNotFound.
-func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (user, permission string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT users.name, access_tokens.permission
+// ErrNameTaken means that another access token has the same name.
+var ErrNameTaken = errors.New("name taken")
+
+// CreateAccessToken creates an access token for a user that exists, or returns
+// ErrNameTaken.
+func (s *Store) CreateAccessToken(ctx context.Context, token AccessToken, hash []byte) error {
+	return s.inTransaction(ctx, func(tx *sql.Tx) error {
+		return createAccessToken(ctx, tx, token, hash)
+	})
+}
+
+func createAccessToken(ctx context.Context, tx *sql.Tx, token AccessToken, hash []byte) error {
+	result, err := tx.ExecContext(ctx, `INSERT INTO access_tokens (user_id, name, permission, hash)
+		SELECT id, ?, ?, ? FROM users WHERE name = ?
+		ON CONFLICT (name) WHERE revoked_at IS NULL DO NOTHING`, token.Name, token.Permission, hash, token.User)
+	if err != nil {
+		return err
+	}
+	if rows, err := result.RowsAffected(); err != nil || rows == 0 {
+		return cmp.Or(err, ErrNameTaken)
+	}
+	return nil
+}
+
+// AccessTokens returns every access token that is not revoked, by name.
+func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT access_tokens.name, users.name, access_tokens.permission
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
-		WHERE access_tokens.hash = ?`, hash).Scan(&user, &permission)
+		WHERE access_tokens.revoked_at IS NULL
+		ORDER BY access_tokens.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var tokens []AccessToken
+	for rows.Next() {
+		var token AccessToken
+		if err := rows.Scan(&token.Name, &token.User, &token.Permission); err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens, rows.Err()
+}
+
+// ErrLastAdmin means that an access token is the last one with admin
+// permission. Without it, nobody could manage access anymore.
+var ErrLastAdmin = errors.New("last access token with admin permission")
+
+// RevokeAccessToken revokes the access token with a name. It returns
+// ErrNotFound if there is none, and ErrLastAdmin instead of revoking the last
+// access token with admin permission.
+func (s *Store) RevokeAccessToken(ctx context.Context, name string) error {
+	return s.inTransaction(ctx, func(tx *sql.Tx) error {
+		var admins int
+		var permission string
+		err := tx.QueryRowContext(ctx, `SELECT permission,
+				(SELECT count(*) FROM access_tokens WHERE permission = 'admin' AND revoked_at IS NULL)
+			FROM access_tokens WHERE name = ? AND revoked_at IS NULL`, name).Scan(&permission, &admins)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		case permission == "admin" && admins == 1:
+			return ErrLastAdmin
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE access_tokens SET revoked_at = unixepoch()
+			WHERE name = ? AND revoked_at IS NULL`, name)
+		return err
+	})
+}
+
+// FindAccessToken returns the access token with a hash, unless it is revoked,
+// or ErrNotFound.
+func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (AccessToken, error) {
+	var token AccessToken
+	err := s.db.QueryRowContext(ctx, `SELECT access_tokens.name, users.name, access_tokens.permission
+		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
+		WHERE access_tokens.hash = ? AND access_tokens.revoked_at IS NULL`, hash).Scan(&token.Name, &token.User, &token.Permission)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
-	return user, permission, err
+	return token, err
 }

@@ -37,6 +37,11 @@ var migrations = []string{
 		permission TEXT NOT NULL CHECK (permission IN ('read', 'operate', 'admin')),
 		hash       BLOB NOT NULL UNIQUE
 	) STRICT;`,
+	// Until now, the only access token was the one of the first start. A
+	// revoked token is kept, so that its name can be reused.
+	`ALTER TABLE access_tokens ADD COLUMN name TEXT NOT NULL DEFAULT 'first';
+	ALTER TABLE access_tokens ADD COLUMN revoked_at INTEGER;
+	CREATE UNIQUE INDEX access_token_names ON access_tokens (name) WHERE revoked_at IS NULL;`,
 }
 
 // Store is an open database.

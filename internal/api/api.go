@@ -14,16 +14,22 @@ import (
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/store"
+	"github.com/enzopita/nori/internal/trust"
 )
 
-// WhoAmIPath is where a caller learns who the server thinks it is.
-const WhoAmIPath = "/api/v1/whoami"
+const (
+	// WhoAmIPath is where a caller learns who the server thinks it is.
+	WhoAmIPath = "/api/v1/whoami"
+	// AccessTokensPath is where access tokens are managed.
+	AccessTokensPath = "/api/v1/access-tokens" //nolint:gosec // G101: a path, not a credential
 
-const openAPIPath = "/api/openapi.json"
+	openAPIPath = "/api/openapi.json"
+)
 
-// NewHandler returns the whole API. It answers nothing, not even which paths
-// exist, to a caller without a valid access token.
-func NewHandler(s *store.Store) (http.Handler, error) {
+// NewHandler returns the whole API of the server with this fingerprint. It
+// answers nothing, not even which paths exist, to a caller without a valid
+// access token.
+func NewHandler(s *store.Store, server trust.Fingerprint) (http.Handler, error) {
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
@@ -35,7 +41,8 @@ func NewHandler(s *store.Store) (http.Handler, error) {
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
-	register(api)
+	registerWhoAmI(api)
+	registerAccessTokens(api, s, server)
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
@@ -47,7 +54,7 @@ func NewHandler(s *store.Store) (http.Handler, error) {
 	return authenticate(s, mux), nil
 }
 
-func register(api huma.API) {
+func registerWhoAmI(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "whoami",
 		Method:      http.MethodGet,
@@ -83,6 +90,20 @@ func authenticate(s *store.Store, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, identity)))
 		}
 	})
+}
+
+// apiError is how the API answers when an action was not possible.
+func apiError(err error) error {
+	if _, denied := errors.AsType[access.DeniedError](err); denied {
+		return huma.Error403Forbidden(err.Error())
+	}
+	if errors.Is(err, access.ErrTokenNotFound) {
+		return huma.Error404NotFound(err.Error())
+	}
+	if errors.Is(err, access.ErrTokenNameTaken) || errors.Is(err, access.ErrLastAdminToken) {
+		return huma.Error409Conflict(err.Error())
+	}
+	return err
 }
 
 func writeError(w http.ResponseWriter, err huma.StatusError) {
