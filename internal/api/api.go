@@ -84,8 +84,14 @@ const (
 
 type identityKey struct{}
 
+// identityFrom returns who makes the request. authenticate wraps every
+// handler, so a request without an identity is a mistake in this package.
 func identityFrom(ctx context.Context) access.Identity {
-	return ctx.Value(identityKey{}).(access.Identity)
+	identity, ok := ctx.Value(identityKey{}).(access.Identity)
+	if !ok {
+		panic("api: a handler ran without authenticate")
+	}
+	return identity
 }
 
 func authenticate(control *access.Control, next http.Handler) http.Handler {
