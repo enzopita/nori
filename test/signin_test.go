@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestFirstStartPrintsAnAccessTokenOnce(t *testing.T) {
@@ -279,5 +281,27 @@ func TestSessionIsReadableOnlyByItsOwnUser(t *testing.T) {
 	})
 	if err != nil || !found {
 		t.Errorf("found the session: %v, %v", found, err)
+	}
+}
+
+func TestLoginCanBeStoppedWhileItWaitsForAScript(t *testing.T) {
+	t.Parallel()
+	login := newComputer(t).command(t.Context(), "login", "127.0.0.1")
+	script, err := login.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer script.Close()
+	if err := login.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // until it handles signals and waits
+	login.Process.Signal(syscall.SIGTERM)
+
+	kill := time.AfterFunc(patience, func() { login.Process.Kill() })
+	defer kill.Stop()
+	login.Wait()
+	if !login.ProcessState.Exited() {
+		t.Errorf("login did not stop: %v", login.ProcessState)
 	}
 }
