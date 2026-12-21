@@ -96,6 +96,13 @@ func TestServerListensOnlyOnTheChosenAddress(t *testing.T) {
 	}
 }
 
+func TestServerRefusesAnEmptyAddress(t *testing.T) {
+	t.Parallel()
+	if r := newComputer(t).nori("", "server", "--listen", ""); r.exitCode == 0 || !strings.Contains(r.stderr, "--listen") {
+		t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
 func TestServerWarnsWhenItsAddressIsPublic(t *testing.T) {
 	t.Parallel()
 	for address, public := range map[string]bool{

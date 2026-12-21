@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,11 @@ func newServerCommand() *cobra.Command {
 		Short: "Run the server",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			// An empty address would mean every address of the computer, which a
+			// script could ask for by accident with an unset variable.
+			if config.Listen == "" {
+				return errors.New("--listen needs an address, such as " + defaultListen)
+			}
 			if config.Data == "" {
 				var err error
 				if config.Data, err = defaultData(); err != nil {
