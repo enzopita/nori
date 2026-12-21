@@ -92,7 +92,10 @@ func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
 		}
 		tokens = append(tokens, token)
 	}
-	return tokens, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return tokens, nil
 }
 
 // ErrLastAdmin means that an access token is the last one with admin
@@ -133,8 +136,11 @@ func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (AccessToken, 
 			access_tokens.revoked_at IS NOT NULL
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
 		WHERE access_tokens.hash = ?`, hash).Scan(&token.Name, &token.User, &token.Permission, &token.Revoked)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = ErrNotFound
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return AccessToken{}, ErrNotFound
+	case err != nil:
+		return AccessToken{}, err
 	}
-	return token, err
+	return token, nil
 }
