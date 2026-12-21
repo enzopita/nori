@@ -123,5 +123,9 @@ func serve(ctx context.Context, listener net.Listener, s *http.Server) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	return s.Shutdown(ctx)
+	if err := s.Shutdown(ctx); err != nil {
+		// A request that did not end in time must not outlive the data.
+		return errors.Join(err, s.Close())
+	}
+	return nil
 }
