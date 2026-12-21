@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -27,8 +28,17 @@ func newTokenCreateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return answer(command, created, fmt.Sprintf("The access token %s, with %s permission, shown only this once:\n\n  %s\n",
+			err = answer(command, created, fmt.Sprintf("The access token %s, with %s permission, shown only this once:\n\n  %s\n",
 				created.Name, created.Permission, created.Secret))
+			if err == nil {
+				return nil
+			}
+			// Nobody has the access token, and it would still count as one that
+			// can manage access. Stopping the command must not leave it either.
+			if revokeErr := c.RevokeToken(context.WithoutCancel(command.Context()), string(created.Name)); revokeErr != nil {
+				return fmt.Errorf("the access token %s could not be shown (%w), nor revoked afterwards: %w", created.Name, err, revokeErr)
+			}
+			return fmt.Errorf("the access token %s could not be shown, so it was revoked: %w", created.Name, err)
 		}),
 	}
 	command.Flags().StringVar(&permission, "permission", "read", "what the access token allows: read, operate or admin")
