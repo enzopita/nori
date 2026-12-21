@@ -60,7 +60,11 @@ func New(address, token string) (*Client, error) {
 	}}, nil
 }
 
-var hostNamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+// hostNamePattern takes the names that a resolver takes: parts with letters,
+// digits, - and _ between dots, and a dot to end the name where it is whole.
+var hostNamePattern = regexp.MustCompile(`^` + hostNamePart + `(\.` + hostNamePart + `)*\.?$`)
+
+const hostNamePart = `[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?`
 
 // isAddress reports whether address is only a host and a port. The address
 // starts every URL that the client calls, so a path or a query in it would send

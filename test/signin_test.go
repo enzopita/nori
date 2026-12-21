@@ -130,11 +130,12 @@ func TestLoginRefusesWhatIsNotAnAddress(t *testing.T) {
 		"a host and a colon":  "127.0.0.1:",
 		"a port out of range": "127.0.0.1:99999",
 		"a space":             "my server",
-		"a user":              "admin@" + s.address,
-		"a path":              s.address + "/api/openapi.json",
-		"a query":             s.address + "?",
-		"a fragment":          s.address + "#",
-		"another scheme":      "http://" + s.address,
+		"a host name with nothing between two dots": "my..server:6674",
+		"a user":         "admin@" + s.address,
+		"a path":         s.address + "/api/openapi.json",
+		"a query":        s.address + "?",
+		"a fragment":     s.address + "#",
+		"another scheme": "http://" + s.address,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -162,8 +163,9 @@ func TestLoginAcceptsAnAddressInOtherForms(t *testing.T) {
 	}
 
 	for name, address := range map[string]string{
-		"a URL":       "https://" + s.address + "/",
-		"a host name": "localhost:" + port,
+		"a URL":                            "https://" + s.address + "/",
+		"a host name":                      "localhost:" + port,
+		"a host name that ends with a dot": "localhost.:" + port,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
