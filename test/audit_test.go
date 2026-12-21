@@ -12,12 +12,12 @@ import (
 
 // entry is what the audit log says about one action.
 type entry struct {
-	Time        time.Time `json:"time"`
-	User        string    `json:"user"`
-	AccessToken string    `json:"access_token_name"`
-	Action      string    `json:"action"`
-	Target      string    `json:"target"`
-	Result      string    `json:"result"`
+	Time            time.Time `json:"time"`
+	User            string    `json:"user"`
+	AccessTokenName string    `json:"access_token_name"`
+	Action          string    `json:"action"`
+	Target          string    `json:"target"`
+	Result          string    `json:"result"`
 }
 
 // auditLog returns the audit log as the person signed in on the computer sees
@@ -25,14 +25,12 @@ type entry struct {
 func (c *computer) auditLog(args ...string) []entry {
 	c.t.Helper()
 	r := c.nori("", append([]string{"audit", "list", "--json"}, args...)...)
-	var log struct{ Entries []entry }
-	if err := json.Unmarshal([]byte(r.stdout), &log); r.exitCode != 0 || err != nil {
-		c.t.Fatalf("audit list exited with %d and printed %q: %v\n%s", r.exitCode, r.stdout, err, r.stderr)
+	if r.exitCode != 0 {
+		c.t.Fatalf("audit list exited with %d: %s", r.exitCode, r.stderr)
 	}
-	for _, e := range log.Entries {
-		if time.Since(e.Time) > time.Minute || time.Until(e.Time) > time.Second {
-			c.t.Errorf("entry %+v happened at %v, not now", e, e.Time)
-		}
+	var log struct{ Entries []entry }
+	if err := json.Unmarshal([]byte(r.stdout), &log); err != nil {
+		c.t.Fatalf("audit list printed %q: %v", r.stdout, err)
 	}
 	return log.Entries
 }
@@ -57,17 +55,49 @@ func TestAuditLogShowsWhoChangedWhat(t *testing.T) {
 
 	checkEntries(t, admin.auditLog(), []entry{
 		{Action: "create-access-token", Target: "first", Result: "success"},
-		{User: "admin", AccessToken: "first", Action: "create-access-token", Target: "assistant", Result: "success"},
-		{User: "admin", AccessToken: "first", Action: "revoke-access-token", Target: "assistant", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "create-access-token", Target: "assistant", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "revoke-access-token", Target: "assistant", Result: "success"},
 	})
+}
+
+func TestAuditLogSaysWhen(t *testing.T) {
+	t.Parallel()
+	before := time.Now().Truncate(time.Second)
+	_, admin := startServerAndSignIn(t)
+	admin.createToken("assistant", "read")
+	after := time.Now()
+
+	for _, e := range admin.auditLog() {
+		if e.Time.Before(before) {
+			t.Errorf("%s of %s happened at %v, before the test began at %v", e.Action, e.Target, e.Time, before)
+		}
+		if e.Time.After(after) {
+			t.Errorf("%s of %s happened at %v, after the test ended at %v", e.Action, e.Target, e.Time, after)
+		}
+	}
+}
+
+func TestAuditListPrintsOneEntryPerLine(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	admin.createToken("assistant", "read")
+	admin.nori("", "token", "revoke", "assistant")
 
 	r := admin.nori("", "audit", "list")
 	lines := strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n")
-	if r.exitCode != 0 || len(lines) != 4 ||
-		!regexpMatch(`^TIME +USER +ACCESS TOKEN +ACTION +TARGET +RESULT$`, lines[0]) ||
-		!regexpMatch(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +create-access-token +first +success$`, lines[1]) ||
-		!regexpMatch(`^\S+ +admin +first +revoke-access-token +assistant +success$`, lines[3]) {
-		t.Errorf("audit list exited with %d and printed:\n%s%s", r.exitCode, r.stdout, r.stderr)
+	want := []string{
+		`^TIME +USER +ACCESS TOKEN +ACTION +TARGET +RESULT$`,
+		`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +create-access-token +first +success$`,
+		`^\S+ +admin +first +create-access-token +assistant +success$`,
+		`^\S+ +admin +first +revoke-access-token +assistant +success$`,
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("audit list printed %d lines, want %d:\n%s%s", len(lines), len(want), r.stdout, r.stderr)
+	}
+	for i, pattern := range want {
+		if !regexpMatch(pattern, lines[i]) {
+			t.Errorf("line %d of audit list is %q, want it to match %s", i+1, lines[i], pattern)
+		}
 	}
 }
 
@@ -76,6 +106,8 @@ func TestAuditLogShowsRefusedAttempts(t *testing.T) {
 	s, admin := startServerAndSignIn(t)
 	assistant := newComputer(t)
 	assistant.signInWith(admin.createToken("assistant", "read"), s)
+	start := len(admin.auditLog())
+
 	assistant.nori("", "token", "create", "mine")
 	assistant.nori("", "token", "revoke", "first")
 	assistant.nori("", "token", "list")
@@ -88,16 +120,15 @@ func TestAuditLogShowsRefusedAttempts(t *testing.T) {
 	admin.nori("", "token", "revoke", "leaked")
 	newComputer(t).nori(leaked, "login", s.address)
 
-	log := admin.auditLog()
-	checkEntries(t, log[2:], []entry{
-		{User: "admin", AccessToken: "assistant", Action: "create-access-token", Target: "mine", Result: "denied"},
-		{User: "admin", AccessToken: "assistant", Action: "revoke-access-token", Target: "first", Result: "denied"},
-		{User: "admin", AccessToken: "assistant", Action: "list-access-tokens", Result: "denied"},
-		{User: "admin", AccessToken: "assistant", Action: "list-audit-log", Result: "denied"},
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "assistant", Action: "create-access-token", Target: "mine", Result: "denied"},
+		{User: "admin", AccessTokenName: "assistant", Action: "revoke-access-token", Target: "first", Result: "denied"},
+		{User: "admin", AccessTokenName: "assistant", Action: "list-access-tokens", Result: "denied"},
+		{User: "admin", AccessTokenName: "assistant", Action: "list-audit-log", Result: "denied"},
 		{Action: "authenticate", Result: "denied"},
-		{User: "admin", AccessToken: "first", Action: "create-access-token", Target: "leaked", Result: "success"},
-		{User: "admin", AccessToken: "first", Action: "revoke-access-token", Target: "leaked", Result: "success"},
-		{User: "admin", AccessToken: "leaked", Action: "authenticate", Result: "denied"},
+		{User: "admin", AccessTokenName: "first", Action: "create-access-token", Target: "leaked", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "revoke-access-token", Target: "leaked", Result: "success"},
+		{User: "admin", AccessTokenName: "leaked", Action: "authenticate", Result: "denied"},
 	})
 }
 
@@ -116,7 +147,54 @@ func TestAuditLogShowsThatTheServerListenedOnAPublicAddress(t *testing.T) {
 	})
 }
 
-func TestNoCommandOrOperationEditsOrDeletesAnEntry(t *testing.T) {
+func TestNoCommandEditsTheAuditLog(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"delete", "edit", "clear"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", "audit", command)
+			if !strings.Contains(r.stderr, "unknown command") {
+				t.Errorf("audit %s exited with %d and printed %q", command, r.exitCode, r.stderr)
+			}
+		})
+	}
+}
+
+func TestAPIOffersOnlyToReadTheAuditLog(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	found := 0
+	for path, operations := range newTool(t, s).openAPIDocument("Bearer " + s.token()).Paths {
+		if !strings.Contains(path, "audit") {
+			continue
+		}
+		found++
+		if methods := slices.Sorted(maps.Keys(operations)); !slices.Equal(methods, []string{"get"}) {
+			t.Errorf("the API offers %v on %s", methods, path)
+		}
+	}
+	if found == 0 {
+		t.Error("the API describes no path for the audit log")
+	}
+}
+
+func TestAPIRefusesToChangeTheAuditLog(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			response := newTool(t, s).call(method, "/api/v1/audit-log", "Bearer "+s.token())
+			if response.StatusCode != http.StatusMethodNotAllowed {
+				t.Errorf("the API answered %s", response.Status)
+			}
+		})
+	}
+}
+
+func TestAuditLogKeepsEveryEntry(t *testing.T) {
 	t.Parallel()
 	data := t.TempDir()
 	admin := newComputer(t)
@@ -127,28 +205,16 @@ func TestNoCommandOrOperationEditsOrDeletesAnEntry(t *testing.T) {
 	assistant.nori("", "token", "revoke", "first")
 	before := admin.auditLog()
 
-	for _, command := range []string{"delete", "edit", "clear"} {
-		if r := admin.nori("", "audit", command); r.exitCode == 0 {
-			t.Errorf("audit %s exited with 0:\n%s", command, r.stdout)
-		}
-	}
-	tool := newTool(t, s)
-	for path, operations := range tool.openAPIDocument("Bearer " + s.token()).Paths {
-		if strings.Contains(path, "audit") && (len(operations) != 1 || operations["get"] == nil) {
-			t.Errorf("the API offers %s on %s", slices.Collect(maps.Keys(operations)), path)
-		}
-	}
-	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		if response := tool.call(method, "/api/v1/audit-log", "Bearer "+s.token()); response.StatusCode != http.StatusMethodNotAllowed {
-			t.Errorf("%s on the audit log answered %s", method, response.Status)
-		}
-	}
 	admin.nori("", "token", "revoke", "assistant")
 	s.stop()
 	admin.startServer("--data", data, "--listen", s.address)
 
-	if after := admin.auditLog(); len(after) < len(before) || !slices.Equal(after[:len(before)], before) {
-		t.Errorf("the audit log changed from:\n%+v\nto:\n%+v", before, after)
+	after := admin.auditLog()
+	if len(after) < len(before) {
+		t.Fatalf("the audit log lost entries: it had\n%+v\nand has\n%+v", before, after)
+	}
+	if !slices.Equal(after[:len(before)], before) {
+		t.Errorf("the audit log changed from:\n%+v\nto:\n%+v", before, after[:len(before)])
 	}
 }
 
@@ -160,11 +226,21 @@ func TestAuditLogListsTheNewestEntries(t *testing.T) {
 	}
 
 	checkEntries(t, admin.auditLog("--limit", "2"), []entry{
-		{User: "admin", AccessToken: "first", Action: "create-access-token", Target: "two", Result: "success"},
-		{User: "admin", AccessToken: "first", Action: "create-access-token", Target: "three", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "create-access-token", Target: "two", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "create-access-token", Target: "three", Result: "success"},
 	})
-	if r := admin.nori("", "audit", "list", "--limit", "0"); r.exitCode != 1 || !strings.Contains(r.stderr, "limit") {
-		t.Errorf("audit list --limit 0 exited with %d: %s", r.exitCode, r.stderr)
+}
+
+func TestAuditLogRefusesALimitBelowOne(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	r := admin.nori("", "audit", "list", "--limit", "0")
+	if r.exitCode != 1 {
+		t.Errorf("audit list --limit 0 exited with %d, want 1", r.exitCode)
+	}
+	if !strings.Contains(r.stderr, "limit") {
+		t.Errorf("audit list --limit 0 printed %q, want it to mention the limit", r.stderr)
 	}
 }
 

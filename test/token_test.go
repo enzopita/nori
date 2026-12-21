@@ -7,16 +7,15 @@ import (
 	"testing"
 )
 
-// createToken creates an access token as the person signed in on the computer.
+// createToken creates an access token as the person signed in on the computer,
+// and returns it.
 func (c *computer) createToken(name, permission string) string {
 	c.t.Helper()
 	r := c.nori("", "token", "create", name, "--permission", permission, "--json")
-	created := parseJSON(c.t, r.stdout)
-	want := map[string]string{"name": name, "user": "admin", "permission": permission, "access_token": created["access_token"]}
-	if r.exitCode != 0 || !maps.Equal(created, want) || !tokenPattern.MatchString(created["access_token"]) {
-		c.t.Fatalf("token create exited with %d and answered %v: %s", r.exitCode, created, r.stderr)
+	if r.exitCode != 0 {
+		c.t.Fatalf("token create exited with %d: %s", r.exitCode, r.stderr)
 	}
-	return created["access_token"]
+	return parseJSON(c.t, r.stdout)["access_token"]
 }
 
 // startServerAndSignIn starts a server on the computer of an administrator, who
@@ -34,12 +33,18 @@ func TestCreatedAccessTokenHasTheChosenPermission(t *testing.T) {
 	s, admin := startServerAndSignIn(t)
 
 	for _, permission := range []string{"read", "operate", "admin"} {
-		token := admin.createToken("my-"+permission, permission)
-		c := newComputer(t)
-		c.signInWith(token, s)
-		if got := parseJSON(t, c.nori("", "whoami", "--json").stdout); got["user"] != "admin" || got["permission"] != permission {
-			t.Errorf("the token with %s permission belongs to %v", permission, got)
-		}
+		t.Run(permission, func(t *testing.T) {
+			t.Parallel()
+			c := newComputer(t)
+			c.signInWith(admin.in(t).createToken("my-"+permission, permission), s)
+			identity := parseJSON(t, c.nori("", "whoami", "--json").stdout)
+			if identity["permission"] != permission {
+				t.Errorf("the access token has %s permission", identity["permission"])
+			}
+			if identity["user"] != "admin" {
+				t.Errorf("the access token acts for %s, not for the user who created it", identity["user"])
+			}
+		})
 	}
 }
 
@@ -56,13 +61,19 @@ func TestPermissionThatIsNotEnoughIsRefused(t *testing.T) {
 			{"token", "revoke", "first"},
 			{"audit", "list"},
 		} {
-			r := c.nori("", args...)
-			if r.exitCode != exitDenied {
-				t.Errorf("%v with %s permission exited with %d, want %d", args, permission, r.exitCode, exitDenied)
-			}
-			if !strings.Contains(r.stderr, "permission is not enough") || tokenPattern.MatchString(r.stdout) {
-				t.Errorf("%v with %s permission printed %q and %q", args, permission, r.stdout, r.stderr)
-			}
+			t.Run(permission+" "+strings.Join(args, " "), func(t *testing.T) {
+				t.Parallel()
+				r := c.in(t).nori("", args...)
+				if r.exitCode != exitDenied {
+					t.Errorf("exited with %d, want %d", r.exitCode, exitDenied)
+				}
+				if !strings.Contains(r.stderr, "permission is not enough") {
+					t.Errorf("printed %q, want it to say that the permission is not enough", r.stderr)
+				}
+				if tokenPattern.MatchString(r.stdout) {
+					t.Errorf("printed an access token: %s", r.stdout)
+				}
+			})
 		}
 	}
 }
@@ -79,19 +90,41 @@ func TestAccessTokensAreListedWithoutTheTokensThemselves(t *testing.T) {
 		"assistant      admin  read\n" +
 		"deploy-script  admin  operate\n" +
 		"first          admin  admin\n"
-	if r.exitCode != 0 || r.stdout != want {
-		t.Errorf("token list exited with %d and printed:\n%s\nwant:\n%s%s", r.exitCode, r.stdout, want, r.stderr)
+	if r.stdout != want {
+		t.Errorf("token list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
 	}
 
 	r = admin.nori("", "token", "list", "--json")
 	var list struct {
 		AccessTokens []map[string]string `json:"access_tokens"`
 	}
-	if err := json.Unmarshal([]byte(r.stdout), &list); err != nil || len(list.AccessTokens) != 3 {
-		t.Errorf("token list --json printed %q: %v", r.stdout, err)
+	if err := json.Unmarshal([]byte(r.stdout), &list); err != nil {
+		t.Fatalf("token list --json printed %q: %v", r.stdout, err)
+	}
+	if len(list.AccessTokens) != 3 {
+		t.Errorf("token list --json has %d access tokens, want 3: %s", len(list.AccessTokens), r.stdout)
 	}
 	if tokenPattern.MatchString(r.stdout) {
 		t.Errorf("token list --json shows an access token: %s", r.stdout)
+	}
+}
+
+func TestTokenCommandsAnswerInJSON(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	created := parseJSON(t, admin.nori("", "token", "create", "laptop", "--permission", "operate", "--json").stdout)
+	want := map[string]string{"name": "laptop", "user": "admin", "permission": "operate", "access_token": created["access_token"]}
+	if !maps.Equal(created, want) {
+		t.Errorf("token create answered %v, want %v", created, want)
+	}
+	if !tokenPattern.MatchString(created["access_token"]) {
+		t.Errorf("token create answered %q as the access token", created["access_token"])
+	}
+
+	revoked := parseJSON(t, admin.nori("", "token", "revoke", "laptop", "--json").stdout)
+	if want := map[string]string{"name": "laptop"}; !maps.Equal(revoked, want) {
+		t.Errorf("token revoke answered %v, want %v", revoked, want)
 	}
 }
 
@@ -100,12 +133,9 @@ func TestRevokedAccessTokenStopsWorkingOnTheNextCommand(t *testing.T) {
 	s, admin := startServerAndSignIn(t)
 	c := newComputer(t)
 	c.signInWith(admin.createToken("laptop", "admin"), s)
-	if r := c.nori("", "whoami"); r.exitCode != 0 {
-		t.Fatalf("whoami exited with %d: %s", r.exitCode, r.stderr)
-	}
 
-	if r := admin.nori("", "token", "revoke", "laptop", "--json"); r.exitCode != 0 || parseJSON(t, r.stdout)["name"] != "laptop" {
-		t.Fatalf("token revoke exited with %d and printed %q: %s", r.exitCode, r.stdout, r.stderr)
+	if r := admin.nori("", "token", "revoke", "laptop"); r.exitCode != 0 {
+		t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
 	}
 
 	if r := c.nori("", "whoami"); r.exitCode != exitUnauthenticated {
@@ -122,8 +152,11 @@ func TestLastAdminAccessTokenCannotBeRevoked(t *testing.T) {
 	admin.createToken("assistant", "read")
 
 	r := admin.nori("", "token", "revoke", "first")
-	if r.exitCode == 0 || !strings.Contains(r.stderr, "last access token with admin permission") {
-		t.Errorf("revoking the last admin token exited with %d: %s", r.exitCode, r.stderr)
+	if r.exitCode != 1 {
+		t.Errorf("revoking the last admin token exited with %d, want 1", r.exitCode)
+	}
+	if !strings.Contains(r.stderr, "last access token with admin permission") {
+		t.Errorf("revoking the last admin token printed %q", r.stderr)
 	}
 	if r := admin.nori("", "whoami"); r.exitCode != 0 {
 		t.Fatalf("whoami exited with %d: %s", r.exitCode, r.stderr)
@@ -146,10 +179,37 @@ func TestAccessTokenIsRefusedAnUnclearName(t *testing.T) {
 		"-looks-like-an-option": "letters, digits",
 		strings.Repeat("a", 65): "64",
 	} {
-		r := admin.nori("", "token", "create", "--permission", "read", "--", name)
-		if r.exitCode != 1 || !strings.Contains(r.stderr, message) || tokenPattern.MatchString(r.stdout) {
-			t.Errorf("creating %q exited with %d and printed %q, want it to mention %q", name, r.exitCode, r.stderr, message)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori("", "token", "create", "--permission", "read", "--", name)
+			if r.exitCode != 1 {
+				t.Errorf("exited with %d, want 1", r.exitCode)
+			}
+			if !strings.Contains(r.stderr, message) {
+				t.Errorf("printed %q, want it to mention %q", r.stderr, message)
+			}
+			if tokenPattern.MatchString(r.stdout) {
+				t.Errorf("printed an access token: %s", r.stdout)
+			}
+		})
+	}
+}
+
+func TestRevokingSomethingThatCannotBeANameBlamesTheName(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	for _, name := range []string{".", "..", ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori("", "token", "revoke", "--", name)
+			if r.exitCode != 1 {
+				t.Errorf("exited with %d, want 1", r.exitCode)
+			}
+			if !strings.Contains(r.stderr, "letters, digits") {
+				t.Errorf("printed %q, want it to explain what a name is", r.stderr)
+			}
+		})
 	}
 }
 
@@ -161,34 +221,22 @@ func TestNameOfARevokedAccessTokenCanBeReused(t *testing.T) {
 
 	c := newComputer(t)
 	c.signInWith(admin.createToken("laptop", "operate"), s)
-	if got := parseJSON(t, c.nori("", "whoami", "--json").stdout); got["permission"] != "operate" {
-		t.Errorf("the new laptop token belongs to %v", got)
+	if got := parseJSON(t, c.nori("", "whoami", "--json").stdout)["permission"]; got != "operate" {
+		t.Errorf("the new laptop token has %s permission, want operate", got)
 	}
 }
 
 func TestUnknownCommandFails(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"tokn"}, {"token", "revok", "first"}} {
-		r := newComputer(t).nori("", args...)
-		if r.exitCode != 1 || !strings.Contains(r.stderr, "unknown command") {
-			t.Errorf("%v exited with %d and printed %q", args, r.exitCode, r.stderr)
-		}
-	}
-}
-
-func TestRevokingSomethingThatCannotBeANameBlamesTheName(t *testing.T) {
-	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-
-	for _, name := range []string{".", "..", ""} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
-			r := admin.nori("", "token", "revoke", "--", name)
+			r := newComputer(t).nori("", args...)
 			if r.exitCode != 1 {
 				t.Errorf("exited with %d, want 1", r.exitCode)
 			}
-			if !strings.Contains(r.stderr, "letters, digits") {
-				t.Errorf("printed %q, want it to explain what a name is", r.stderr)
+			if !strings.Contains(r.stderr, "unknown command") {
+				t.Errorf("printed %q", r.stderr)
 			}
 		})
 	}

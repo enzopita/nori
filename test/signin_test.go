@@ -340,7 +340,10 @@ func TestServerStoppedWhileShowingTheFirstAccessTokenKeepsIt(t *testing.T) {
 	write.Close()
 	waitForPipeWrite(t, first.Process.Pid)
 	first.Process.Signal(syscall.SIGTERM)
-	time.Sleep(200 * time.Millisecond) // so that it handles the signal while it still waits
+	// No output tells when the server has handled the signal. Waiting lets it
+	// handle the signal while it still waits on the pipe, which is when the bug
+	// shows; a fixed server passes with or without the wait.
+	time.Sleep(200 * time.Millisecond)
 	shown, _ := io.ReadAll(read)
 	if err := first.Wait(); err != nil {
 		t.Errorf("the server stopped with %v\n%s", err, stderr.String())

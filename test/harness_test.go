@@ -59,6 +59,12 @@ func newComputer(t *testing.T) *computer {
 	return &computer{t: t, home: t.TempDir()}
 }
 
+// in is the same computer, for a subtest to use, so that a failure stops the
+// subtest that failed and not the test around it.
+func (c *computer) in(t *testing.T) *computer {
+	return &computer{t: t, home: c.home}
+}
+
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, noriBinary, args...)
 	cmd.Env = []string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH")}
