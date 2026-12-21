@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -88,25 +90,36 @@ func authenticate(s *store.Store, next http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, huma.Error401Unauthorized("the access token is missing or not valid"))
 		case err != nil:
-			writeError(w, huma.Error500InternalServerError("the server could not check the access token"))
+			writeError(w, internalError(fmt.Errorf("check an access token: %w", err)))
 		default:
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, identity)))
 		}
 	})
 }
 
-// apiError is how the API answers when an action was not possible.
+// apiError is how the API answers when an action was not possible. The caller
+// learns why when it can do something about it. Anything else is a failure of
+// the server.
 func apiError(err error) error {
-	if _, denied := errors.AsType[access.DeniedError](err); denied {
+	_, denied := errors.AsType[access.DeniedError](err)
+	switch {
+	case denied:
 		return huma.Error403Forbidden(err.Error())
-	}
-	if errors.Is(err, access.ErrTokenNotFound) {
+	case errors.Is(err, access.ErrTokenNotFound):
 		return huma.Error404NotFound(err.Error())
-	}
-	if errors.Is(err, access.ErrTokenNameTaken) || errors.Is(err, access.ErrLastAdminToken) {
+	case errors.Is(err, access.ErrTokenNameTaken), errors.Is(err, access.ErrLastAdminToken):
 		return huma.Error409Conflict(err.Error())
+	default:
+		return internalError(err)
 	}
-	return err
+}
+
+// internalError writes a failure of the server to its log, and answers without
+// it: it means nothing to the caller, and could tell a stranger how the server
+// works.
+func internalError(err error) huma.StatusError {
+	slog.Error("a request failed", "error", err)
+	return huma.Error500InternalServerError("the server failed, and its log says why")
 }
 
 func writeError(w http.ResponseWriter, err huma.StatusError) {

@@ -107,6 +107,9 @@ func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint
 		Name AccessTokenName `path:"name" doc:"Name of the access token"`
 	},
 	) (*struct{}, error) {
-		return nil, apiError(access.RevokeToken(ctx, s, identityFrom(ctx), string(request.Name)))
+		if err := access.RevokeToken(ctx, s, identityFrom(ctx), string(request.Name)); err != nil {
+			return nil, apiError(err)
+		}
+		return nil, nil
 	})
 }
