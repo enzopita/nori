@@ -98,8 +98,12 @@ func TestServerListensOnlyOnTheChosenAddress(t *testing.T) {
 
 func TestServerRefusesAnEmptyAddress(t *testing.T) {
 	t.Parallel()
-	if r := newComputer(t).nori("", "server", "--listen", ""); r.exitCode == 0 || !strings.Contains(r.stderr, "--listen") {
-		t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
+	r := newComputer(t).nori("", "server", "--listen", "")
+	if r.exitCode == 0 {
+		t.Error("exited with 0")
+	}
+	if !strings.Contains(r.stderr, "--listen") {
+		t.Errorf("printed %q, want it to mention --listen", r.stderr)
 	}
 }
 
