@@ -15,7 +15,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -53,14 +52,14 @@ func New(address, token string) (*Client, error) {
 }
 
 // WhoAmI returns who the server says is behind the access token.
-func (c *Client) WhoAmI(ctx context.Context) (access.Identity, error) {
-	var identity access.Identity
+func (c *Client) WhoAmI(ctx context.Context) (api.Identity, error) {
+	var identity api.Identity
 	err := c.call(ctx, http.MethodGet, api.WhoAmIPath, nil, &identity)
 	return identity, err
 }
 
 // CreateToken creates an access token for the user of this client.
-func (c *Client) CreateToken(ctx context.Context, name string, permission access.Permission) (api.CreatedAccessToken, error) {
+func (c *Client) CreateToken(ctx context.Context, name string, permission api.Permission) (api.CreatedAccessToken, error) {
 	var created api.CreatedAccessToken
 	err := c.call(ctx, http.MethodPost, api.AccessTokensPath, api.NewAccessToken{Name: api.AccessTokenName(name), Permission: permission}, &created)
 	return created, err

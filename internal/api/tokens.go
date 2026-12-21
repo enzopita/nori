@@ -11,6 +11,14 @@ import (
 	"github.com/enzopita/nori/internal/access"
 )
 
+// Permission is what an access token allows.
+type Permission string
+
+// Schema lists the permissions.
+func (Permission) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Enum: []any{"read", "operate", "admin"}}
+}
+
 // AccessTokenName is the name of an access token. Wherever the API receives
 // one, it accepts only names that are easy to type and safe to show in a
 // terminal, because they end up in the audit log.
@@ -46,21 +54,32 @@ func (n AccessTokenName) Check() error {
 	return nil
 }
 
+// AccessToken describes an access token, without the token itself.
+type AccessToken struct {
+	Name       AccessTokenName `json:"name" doc:"Name that tells the access token apart from the others"`
+	User       string          `json:"user" doc:"Name of the user the access token acts for"`
+	Permission Permission      `json:"permission" doc:"What the access token allows"`
+}
+
+func accessTokenOf(token access.Token) AccessToken {
+	return AccessToken{Name: AccessTokenName(token.Name), User: token.User, Permission: Permission(token.Permission)}
+}
+
 // NewAccessToken is what a caller chooses when creating an access token.
 type NewAccessToken struct {
-	Name       AccessTokenName   `json:"name" doc:"Name that tells the access token apart from the others"`
-	Permission access.Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
+	Name       AccessTokenName `json:"name" doc:"Name that tells the access token apart from the others"`
+	Permission Permission      `json:"permission" doc:"What the access token allows"`
 }
 
 // CreatedAccessToken is a new access token, along with its only copy.
 type CreatedAccessToken struct {
-	access.Token
-	AccessToken string `json:"access_token" doc:"The access token itself. The server does not keep it, so it cannot be shown again"`
+	AccessToken
+	Secret string `json:"access_token" doc:"The access token itself. The server does not keep it, so it cannot be shown again"`
 }
 
 // AccessTokens lists access tokens.
 type AccessTokens struct {
-	AccessTokens []access.Token `json:"access_tokens" doc:"Access tokens, by name"`
+	AccessTokens []AccessToken `json:"access_tokens" doc:"Access tokens, by name"`
 }
 
 func registerAccessTokens(api huma.API, control *access.Control) {
@@ -76,7 +95,7 @@ func registerAccessTokens(api huma.API, control *access.Control) {
 		if err != nil {
 			return nil, apiError(err)
 		}
-		return &listResponse{Body: AccessTokens{AccessTokens: tokens}}, nil
+		return &listResponse{Body: AccessTokens{AccessTokens: each(tokens, accessTokenOf)}}, nil
 	})
 
 	type createResponse struct{ Body CreatedAccessToken }
@@ -88,11 +107,11 @@ func registerAccessTokens(api huma.API, control *access.Control) {
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusForbidden, http.StatusConflict},
 	}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
-		token, secret, err := control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), request.Body.Permission)
+		token, secret, err := control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), access.Permission(request.Body.Permission))
 		if err != nil {
 			return nil, apiError(err)
 		}
-		return &createResponse{Body: CreatedAccessToken{Token: token, AccessToken: secret}}, nil
+		return &createResponse{Body: CreatedAccessToken{AccessToken: accessTokenOf(token), Secret: secret}}, nil
 	})
 
 	huma.Register(api, huma.Operation{

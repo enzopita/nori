@@ -8,12 +8,9 @@ import (
 	"github.com/enzopita/nori/internal/trust"
 )
 
-// Token describes an access token. It never holds the token itself.
-type Token struct {
-	Name       string     `json:"name" doc:"Name that tells the access token apart from the others"`
-	User       string     `json:"user" doc:"Name of the user the access token acts for"`
-	Permission Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
-}
+// Token is what the server keeps of an access token, which is never the token
+// itself.
+type Token = store.AccessToken
 
 var (
 	// ErrTokenNotFound means that no access token has the name that was given.
@@ -31,12 +28,7 @@ func (c *Control) Tokens(ctx context.Context, by Identity) ([]Token, error) {
 	if err := c.requireAdmin(ctx, by, actionListTokens, ""); err != nil {
 		return nil, err
 	}
-	stored, err := c.store.AccessTokens(ctx)
-	tokens := make([]Token, 0, len(stored))
-	for _, token := range stored {
-		tokens = append(tokens, Token{Name: token.Name, User: token.User, Permission: Permission(token.Permission)})
-	}
-	return tokens, err
+	return c.store.AccessTokens(ctx)
 }
 
 // CreateToken creates an access token that acts for the user who creates it.
@@ -51,7 +43,7 @@ func (c *Control) CreateToken(ctx context.Context, by Identity, name string, per
 	if errors.Is(err, store.ErrNameTaken) {
 		err = ErrTokenNameTaken
 	}
-	return Token{Name: name, User: by.User, Permission: permission}, token, err
+	return Token{Name: name, User: by.User, Permission: string(permission)}, token, err
 }
 
 // RevokeToken revokes an access token, which stops working at once.
