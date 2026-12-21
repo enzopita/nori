@@ -30,22 +30,40 @@ func readToken(command *cobra.Command) (string, error) {
 }
 
 func readInput(command *cobra.Command) ([]byte, error) {
-	stdin := command.InOrStdin()
-	read := func() ([]byte, error) { return io.ReadAll(stdin) }
-	undo := func() error { return nil }
-
-	if file, ok := stdin.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
-		terminal := int(file.Fd())
-		before, err := term.GetState(terminal)
-		if err != nil {
-			return nil, err
-		}
-		read = func() ([]byte, error) { return term.ReadPassword(terminal) }
-		undo = func() error { return term.Restore(terminal, before) }
-		fmt.Fprint(command.ErrOrStderr(), "Access token: ")
-		defer fmt.Fprintln(command.ErrOrStderr())
+	ctx, stdin := command.Context(), command.InOrStdin()
+	file, ok := stdin.(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
+		return waitFor(ctx, func() ([]byte, error) { return io.ReadAll(stdin) })
 	}
 
+	// The terminal stops showing what is typed before it asks, and shows it
+	// again however the reading ends.
+	terminal := int(file.Fd())
+	before, err := term.MakeRaw(terminal)
+	if err != nil {
+		return nil, err
+	}
+	prompt := term.NewTerminal(struct {
+		io.Reader
+		io.Writer
+	}{file, command.ErrOrStderr()}, "")
+	input, err := waitFor(ctx, func() ([]byte, error) {
+		line, err := prompt.ReadPassword("Access token: ")
+		return []byte(line), err
+	})
+	if err := errors.Join(err, term.Restore(terminal, before)); err != nil {
+		fmt.Fprintln(command.ErrOrStderr()) // the error goes below what was asked
+		if errors.Is(err, io.EOF) {
+			return nil, errNoToken // Ctrl+C or Ctrl+D
+		}
+		return nil, err
+	}
+	return input, nil
+}
+
+// waitFor returns what read returns, or why ctx ended before it did. A read
+// cannot be canceled, so it is left behind.
+func waitFor(ctx context.Context, read func() ([]byte, error)) ([]byte, error) {
 	type result struct {
 		input []byte
 		err   error
@@ -57,9 +75,11 @@ func readInput(command *cobra.Command) ([]byte, error) {
 	}()
 	select {
 	case r := <-done:
-		return r.input, r.err
-	case <-command.Context().Done():
-		// The read cannot be canceled, so only undo what it did to the terminal.
-		return nil, errors.Join(context.Cause(command.Context()), undo())
+		if r.err != nil {
+			return nil, r.err
+		}
+		return r.input, nil
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
 	}
 }
