@@ -113,8 +113,7 @@ func TestAuditLogShowsRefusedAttempts(t *testing.T) {
 	assistant.nori("", "token", "list")
 	assistant.nori("", "audit", "list")
 
-	token := s.token()
-	newComputer(t).nori(token[:len(token)-4]+"AAAA", "login", s.address)
+	newComputer(t).nori(otherToken(s.token()), "login", s.address)
 
 	leaked := admin.createToken("leaked", "admin")
 	admin.nori("", "token", "revoke", "leaked")

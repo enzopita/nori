@@ -159,6 +159,15 @@ func (s *server) token() string {
 	return token
 }
 
+// otherToken returns an access token that the server of token never created.
+func otherToken(token string) string {
+	last := "A"
+	if strings.HasSuffix(token, last) {
+		last = "B"
+	}
+	return token[:len(token)-1] + last
+}
+
 // signIn signs in to a server with the access token of its first start.
 func (c *computer) signIn(s *server) {
 	c.t.Helper()
