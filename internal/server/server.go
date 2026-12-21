@@ -67,7 +67,8 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 			AccessToken: token,
 		})
 	}
-	created, err := access.CreateFirstToken(ctx, s, authority.Fingerprint(), announce)
+	// Once the token is shown, stopping the server must not lose it.
+	created, err := access.CreateFirstToken(context.WithoutCancel(ctx), s, authority.Fingerprint(), announce)
 	if err == nil && !created {
 		err = announce("")
 	}

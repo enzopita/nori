@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestFirstStartPrintsAnAccessTokenOnce(t *testing.T) {
@@ -303,5 +305,46 @@ func TestLoginCanBeStoppedWhileItWaitsForAScript(t *testing.T) {
 	login.Wait()
 	if !login.ProcessState.Exited() {
 		t.Errorf("login did not stop: %v", login.ProcessState)
+	}
+}
+
+func TestServerStoppedWhileShowingTheFirstAccessTokenKeepsIt(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	data := t.TempDir()
+
+	// Output that nobody reads yet: the server waits there to show the token.
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	size, err := unix.FcntlInt(write.Fd(), unix.F_GETPIPE_SZ, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := write.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	var stderr bytes.Buffer
+	first := c.command(ctx, "server", "--listen", "127.0.0.1:0", "--data", data)
+	first.Stdout, first.Stderr = write, &stderr
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	write.Close()
+	time.Sleep(time.Second) // until it waits to show the token
+	first.Process.Signal(syscall.SIGTERM)
+	shown, _ := io.ReadAll(read)
+	if err := first.Wait(); err != nil {
+		t.Errorf("the server stopped with %v\n%s", err, stderr.String())
+	}
+
+	s := c.startServer("--data", data)
+	if r := c.nori(tokenPattern.FindString(string(shown)), "login", s.address); r.exitCode != 0 {
+		t.Errorf("login with the token it showed exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
