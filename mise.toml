@@ -18,6 +18,11 @@ run = ["golangci-lint fmt --diff", "golangci-lint run", "go mod tidy -diff"]
 description = "Drive the real nori command. Needs Linux"
 run = "go test -count=1 ./..." # Go's test cache does not see that the binary changed
 
+[tasks."test:race"]
+description = "Run the tests on a nori that stops at a data race. Needs a C compiler"
+env = { NORI_TEST_RACE = "1" }
+run = "go test -count=1 ./..."
+
 [tasks.build]
 description = "Build static binaries for Linux, from any system"
 depends = ["build:*"]
