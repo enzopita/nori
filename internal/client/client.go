@@ -74,11 +74,15 @@ func isAddress(address string) bool {
 	if err != nil {
 		return false
 	}
+	// A URL takes brackets around an IPv6 address, and around nothing else.
+	if net.JoinHostPort(host, port) != address {
+		return false
+	}
 	if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
 		return false
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return true
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Zone() == "" // a zone can be any text, and a URL would need it escaped
 	}
 	return hostNamePattern.MatchString(host)
 }
