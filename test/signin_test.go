@@ -458,13 +458,18 @@ func TestLoginCanBeStoppedWhileItWaitsForAScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPipe(t, login.Process.Pid, "read") // by then, it handles signals
-	login.Process.Signal(syscall.SIGTERM)
+	if err := login.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
 
 	kill := time.AfterFunc(patience, func() { login.Process.Kill() })
 	defer kill.Stop()
 	login.Wait()
 	if !login.ProcessState.Exited() {
-		t.Errorf("login did not stop: %v", login.ProcessState)
+		t.Fatalf("login did not stop by itself: %v", login.ProcessState)
+	}
+	if login.ProcessState.ExitCode() == 0 {
+		t.Error("login exited with 0, although it never got an access token")
 	}
 }
 
