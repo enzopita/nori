@@ -24,7 +24,7 @@ import (
 
 var (
 	// ErrTokenRefused means that the server does not accept the access token.
-	ErrTokenRefused = errors.New("it refused the access token")
+	ErrTokenRefused = errors.New("the server refused the access token")
 	// ErrDenied means that the access token is valid but may not do this.
 	ErrDenied = errors.New("the permission is not enough")
 )
@@ -153,15 +153,15 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 	return json.NewDecoder(response.Body).Decode(answer)
 }
 
-// refusal explains why the server did not do what it was asked.
+// refusal explains why the server did not do what it was asked. It never says
+// "cannot use the server", which is for a server that cannot be reached or
+// trusted: this one answered.
 func (c *Client) refusal(response *http.Response) error {
 	if response.StatusCode == http.StatusUnauthorized {
-		return c.failure(ErrTokenRefused)
+		return fmt.Errorf("%w: %s does not know it, or it was revoked", ErrTokenRefused, c.address)
 	}
 	var problem huma.ErrorModel
 	if err := json.NewDecoder(response.Body).Decode(&problem); err != nil || problem.Detail == "" {
-		// Not "cannot use the server", which is for a server that cannot be
-		// reached or trusted: this one answered.
 		return fmt.Errorf("the server at %s answered %s", c.address, response.Status)
 	}
 	var message strings.Builder
@@ -177,6 +177,7 @@ func (c *Client) refusal(response *http.Response) error {
 	return errors.New(message.String())
 }
 
+// failure blames the server for a failure to reach it or to trust it.
 func (c *Client) failure(err error) error {
 	return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
 }
