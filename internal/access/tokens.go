@@ -16,7 +16,7 @@ type Token struct {
 }
 
 var (
-	// ErrTokenNotFound means that no access token has a name.
+	// ErrTokenNotFound means that no access token has the name that was given.
 	ErrTokenNotFound = errors.New("no access token has this name")
 	// ErrTokenNameTaken means that another access token has the same name.
 	ErrTokenNameTaken = errors.New("another access token already has this name")
@@ -26,7 +26,7 @@ var (
 		"create another one before revoking it")
 )
 
-// Tokens describes every access token.
+// Tokens describes every access token that is not revoked.
 func Tokens(ctx context.Context, s *store.Store, by Identity) ([]Token, error) {
 	if err := by.requireAdmin(ctx, s, actionListTokens, ""); err != nil {
 		return nil, err

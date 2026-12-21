@@ -27,7 +27,7 @@ nori token list
 nori token revoke assistant
 ```
 
-The audit log shows who did what, with which access token and when, including what was denied. Nobody can edit or delete its entries:
+The audit log shows who did what, with which access token and when, including what was denied. Nori offers no way to edit or delete its entries:
 
 ```sh
 nori audit list

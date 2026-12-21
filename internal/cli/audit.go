@@ -8,7 +8,7 @@ import (
 )
 
 func newAuditCommand() *cobra.Command {
-	return newGroupCommand("audit", "Read the audit log, which no one can edit", newAuditListCommand())
+	return newGroupCommand("audit", "Read the audit log, which Nori never edits", newAuditListCommand())
 }
 
 func newAuditListCommand() *cobra.Command {
