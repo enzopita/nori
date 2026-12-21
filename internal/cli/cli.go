@@ -15,6 +15,7 @@ import (
 )
 
 // Exit codes, so that a tool can tell failures apart without reading messages.
+// Keep the help of the root command in step.
 const (
 	exitOK              = 0
 	exitFailure         = 1
@@ -37,8 +38,15 @@ func exitCode(err error) int {
 // Run executes one command and returns its exit code.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	root := &cobra.Command{
-		Use:           "nori",
-		Short:         "Manage containerized applications across machines, without root",
+		Use:   "nori",
+		Short: "Manage containerized applications across machines, without root",
+		Long: `Manage containerized applications across machines, without root.
+
+Exit codes:
+  0  success
+  1  failure
+  3  the access token is missing or was refused
+  4  the server is not the one that created the access token`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
