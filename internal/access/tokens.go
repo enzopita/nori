@@ -27,11 +27,11 @@ var (
 )
 
 // Tokens describes every access token that is not revoked.
-func Tokens(ctx context.Context, s *store.Store, by Identity) ([]Token, error) {
-	if err := by.requireAdmin(ctx, s, actionListTokens, ""); err != nil {
+func (c *Control) Tokens(ctx context.Context, by Identity) ([]Token, error) {
+	if err := c.requireAdmin(ctx, by, actionListTokens, ""); err != nil {
 		return nil, err
 	}
-	stored, err := s.AccessTokens(ctx)
+	stored, err := c.store.AccessTokens(ctx)
 	tokens := make([]Token, 0, len(stored))
 	for _, token := range stored {
 		tokens = append(tokens, Token{Name: token.Name, User: token.User, Permission: Permission(token.Permission)})
@@ -41,12 +41,12 @@ func Tokens(ctx context.Context, s *store.Store, by Identity) ([]Token, error) {
 
 // CreateToken creates an access token that acts for the user who creates it.
 // The token is not kept anywhere, so the caller receives the only copy.
-func CreateToken(ctx context.Context, s *store.Store, by Identity, server trust.Fingerprint, name string, permission Permission) (Token, string, error) {
-	if err := by.requireAdmin(ctx, s, actionCreateToken, name); err != nil {
+func (c *Control) CreateToken(ctx context.Context, by Identity, name string, permission Permission) (Token, string, error) {
+	if err := c.requireAdmin(ctx, by, actionCreateToken, name); err != nil {
 		return Token{}, "", err
 	}
-	token := trust.NewCredential(server)
-	err := s.CreateAccessToken(ctx, store.AccessToken{Name: name, User: by.User, Permission: string(permission)}, hash(token),
+	token := trust.NewCredential(c.server)
+	err := c.store.CreateAccessToken(ctx, store.AccessToken{Name: name, User: by.User, Permission: string(permission)}, hash(token),
 		by.entry(actionCreateToken, name, resultSuccess))
 	if errors.Is(err, store.ErrNameTaken) {
 		err = ErrTokenNameTaken
@@ -55,11 +55,11 @@ func CreateToken(ctx context.Context, s *store.Store, by Identity, server trust.
 }
 
 // RevokeToken revokes an access token, which stops working at once.
-func RevokeToken(ctx context.Context, s *store.Store, by Identity, name string) error {
-	if err := by.requireAdmin(ctx, s, actionRevokeToken, name); err != nil {
+func (c *Control) RevokeToken(ctx context.Context, by Identity, name string) error {
+	if err := c.requireAdmin(ctx, by, actionRevokeToken, name); err != nil {
 		return err
 	}
-	switch err := s.RevokeAccessToken(ctx, name, by.entry(actionRevokeToken, name, resultSuccess)); {
+	switch err := c.store.RevokeAccessToken(ctx, name, by.entry(actionRevokeToken, name, resultSuccess)); {
 	case errors.Is(err, store.ErrNotFound):
 		return ErrTokenNotFound
 	case errors.Is(err, store.ErrLastAdmin):

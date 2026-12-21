@@ -39,6 +39,18 @@ type Identity struct {
 	AccessTokenName string     `json:"-"`
 }
 
+// Control decides who may do what on one server, and records it in the audit
+// log.
+type Control struct {
+	store  *store.Store
+	server trust.Fingerprint
+}
+
+// New returns the access control of the server with this fingerprint.
+func New(s *store.Store, server trust.Fingerprint) *Control {
+	return &Control{store: s, server: server}
+}
+
 // Names of what the first start creates.
 const (
 	firstUser  = "admin"
@@ -49,42 +61,42 @@ const (
 // already exists. It reports whether it did. The token is not kept anywhere, so
 // show receives the only copy. If show fails, nothing is created, and the next
 // start tries again.
-func CreateFirstToken(ctx context.Context, s *store.Store, server trust.Fingerprint, show func(token string) error) (created bool, err error) {
-	token := trust.NewCredential(server)
+func (c *Control) CreateFirstToken(ctx context.Context, show func(token string) error) (created bool, err error) {
+	token := trust.NewCredential(c.server)
 	first := store.AccessToken{Name: firstToken, User: firstUser, Permission: string(PermissionAdmin)}
 	entry := Identity{}.entry(actionCreateToken, firstToken, resultSuccess)
-	return s.CreateFirstUser(ctx, first, hash(token), entry, func() error { return show(token) })
+	return c.store.CreateFirstUser(ctx, first, hash(token), entry, func() error { return show(token) })
 }
 
 // Authenticate returns who is behind an access token. If the token is missing,
 // unknown or revoked, it records the attempt in the audit log and returns
 // ErrUnauthenticated.
-func Authenticate(ctx context.Context, s *store.Store, token string) (Identity, error) {
-	found, err := s.FindAccessToken(ctx, hash(token))
+func (c *Control) Authenticate(ctx context.Context, token string) (Identity, error) {
+	found, err := c.store.FindAccessToken(ctx, hash(token))
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return Identity{}, err
 	}
 	identity := Identity{User: found.User, Permission: Permission(found.Permission), AccessTokenName: found.Name}
 	if err != nil || found.Revoked {
-		return Identity{}, identity.deny(ctx, s, actionAuthenticate, "", ErrUnauthenticated)
+		return Identity{}, c.deny(ctx, identity, actionAuthenticate, "", ErrUnauthenticated)
 	}
 	return identity, nil
 }
 
 // requireAdmin returns a DeniedError, and records it in the audit log, unless
 // the access token has admin permission.
-func (i Identity) requireAdmin(ctx context.Context, s *store.Store, action, target string) error {
-	if i.Permission == PermissionAdmin {
+func (c *Control) requireAdmin(ctx context.Context, by Identity, action, target string) error {
+	if by.Permission == PermissionAdmin {
 		return nil
 	}
-	return i.deny(ctx, s, action, target, DeniedError{Has: i.Permission, Needs: PermissionAdmin})
+	return c.deny(ctx, by, action, target, DeniedError{Has: by.Permission, Needs: PermissionAdmin})
 }
 
 // deny records in the audit log that an action was denied, and returns why.
-func (i Identity) deny(ctx context.Context, s *store.Store, action, target string, why error) error {
+func (c *Control) deny(ctx context.Context, by Identity, action, target string, why error) error {
 	// The caller can hang up as soon as it is denied, which must not erase the
 	// attempt.
-	if err := s.AddAuditEntry(context.WithoutCancel(ctx), i.entry(action, target, resultDenied)); err != nil {
+	if err := c.store.AddAuditEntry(context.WithoutCancel(ctx), by.entry(action, target, resultDenied)); err != nil {
 		return err
 	}
 	return why
