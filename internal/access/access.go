@@ -38,6 +38,9 @@ type Identity struct {
 	User            string // name of the user the access token acts for
 	Permission      Permission
 	AccessTokenName string
+	// accessToken is how the store tells the access token apart. Its name does
+	// not, because the name of a revoked access token can go to another.
+	accessToken int64
 }
 
 // nobody acts without an access token: the server itself, or a caller whose
@@ -77,14 +80,19 @@ func (c *Control) CreateFirstToken(ctx context.Context, show func(token string) 
 // unknown or revoked, it records the attempt in the audit log and returns
 // ErrUnauthenticated.
 func (c *Control) Authenticate(ctx context.Context, token string) (Identity, error) {
-	found, err := c.store.FindAccessToken(ctx, hash(token))
+	id, found, err := c.store.FindAccessToken(ctx, hash(token))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return Identity{}, c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
 	case err != nil:
 		return Identity{}, err
 	}
-	identity := Identity{User: found.User, Permission: Permission(found.Permission), AccessTokenName: found.Name}
+	identity := Identity{
+		User:            found.User,
+		Permission:      Permission(found.Permission),
+		AccessTokenName: found.Name,
+		accessToken:     id,
+	}
 	if found.Revoked {
 		return Identity{}, c.deny(ctx, identity, actionAuthenticate, "", ErrUnauthenticated)
 	}

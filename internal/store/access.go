@@ -42,11 +42,32 @@ func (s *Store) CreateFirstUser(ctx context.Context, token AccessToken, hash []b
 // ErrNameTaken means that another access token has the same name.
 var ErrNameTaken = errors.New("name taken")
 
-// CreateAccessToken creates an access token for a user, and adds entry to the
-// audit log. It returns ErrNotFound if there is no such user, and ErrNameTaken
-// if another access token has the same name.
-func (s *Store) CreateAccessToken(ctx context.Context, token AccessToken, hash []byte, entry AuditEntry) error {
+// ErrRevoked means that the access token that asks was revoked.
+var ErrRevoked = errors.New("access token revoked")
+
+// requireActive returns ErrRevoked if the access token with an id was revoked.
+// A request can wait, already authenticated, while its access token is revoked.
+// Checking in the transaction that changes the data leaves no moment in between.
+func requireActive(ctx context.Context, tx *sql.Tx, id int64) error {
+	var revoked bool
+	if err := tx.QueryRowContext(ctx, `SELECT revoked_at IS NOT NULL FROM access_tokens WHERE id = ?`, id).Scan(&revoked); err != nil {
+		return err
+	}
+	if revoked {
+		return ErrRevoked
+	}
+	return nil
+}
+
+// CreateAccessToken creates an access token for a user, on behalf of the access
+// token with the id by, and adds entry to the audit log. It returns ErrRevoked
+// if by was revoked, ErrNotFound if there is no such user, and ErrNameTaken if
+// another access token has the same name.
+func (s *Store) CreateAccessToken(ctx context.Context, by int64, token AccessToken, hash []byte, entry AuditEntry) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
+		if err := requireActive(ctx, tx, by); err != nil {
+			return err
+		}
 		if err := createAccessToken(ctx, tx, token, hash); err != nil {
 			return err
 		}
@@ -102,11 +123,16 @@ func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
 // permission. Without it, nobody could manage access anymore.
 var ErrLastAdmin = errors.New("last access token with admin permission")
 
-// RevokeAccessToken revokes the access token with a name, and adds entry to the
-// audit log. It returns ErrNotFound if there is none, and ErrLastAdmin instead
-// of revoking the last access token with admin permission.
-func (s *Store) RevokeAccessToken(ctx context.Context, name string, entry AuditEntry) error {
+// RevokeAccessToken revokes the access token with a name, on behalf of the
+// access token with the id by, and adds entry to the audit log. It returns
+// ErrRevoked if by was revoked, ErrNotFound if no access token has the name,
+// and ErrLastAdmin instead of revoking the last access token with admin
+// permission.
+func (s *Store) RevokeAccessToken(ctx context.Context, by int64, name string, entry AuditEntry) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
+		if err := requireActive(ctx, tx, by); err != nil {
+			return err
+		}
 		var admins int
 		var permission string
 		err := tx.QueryRowContext(ctx, `SELECT permission,
@@ -129,18 +155,18 @@ func (s *Store) RevokeAccessToken(ctx context.Context, name string, entry AuditE
 }
 
 // FindAccessToken returns the access token with a hash, even if it is revoked,
-// or ErrNotFound.
-func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (AccessToken, error) {
-	var token AccessToken
-	err := s.db.QueryRowContext(ctx, `SELECT access_tokens.name, users.name, access_tokens.permission,
+// or ErrNotFound. The id tells the access token apart for as long as the data
+// exists, while its name can go to another once it is revoked.
+func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (id int64, token AccessToken, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission,
 			access_tokens.revoked_at IS NOT NULL
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
-		WHERE access_tokens.hash = ?`, hash).Scan(&token.Name, &token.User, &token.Permission, &token.Revoked)
+		WHERE access_tokens.hash = ?`, hash).Scan(&id, &token.Name, &token.User, &token.Permission, &token.Revoked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return AccessToken{}, ErrNotFound
+		return 0, AccessToken{}, ErrNotFound
 	case err != nil:
-		return AccessToken{}, err
+		return 0, AccessToken{}, err
 	}
-	return token, nil
+	return id, token, nil
 }
