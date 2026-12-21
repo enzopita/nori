@@ -216,7 +216,7 @@ func TestMissingOrWrongAccessTokenIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()
 	token := s.token()
-	unknown := token[:len(token)-4] + "AAAA"
+	unknown := otherToken(token)
 
 	for name, test := range map[string]struct {
 		stdin   string
