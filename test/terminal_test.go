@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -107,5 +109,34 @@ func TestLoginCanBeInterrupted(t *testing.T) {
 	term.typeKeys("\x03")
 	if code := term.exitCode(); code == 0 {
 		t.Error("an interrupted login exited with 0")
+	}
+}
+
+func TestSessionIsReadableOnlyByItsOwnUser(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	c := newComputer(t)
+	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
+		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	found := false
+	err := filepath.WalkDir(c.home, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(content), s.token()) {
+			return err
+		}
+		found = true
+		info, err := entry.Info()
+		if err == nil && info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s holds the access token and has mode %v", path, info.Mode())
+		}
+		return err
+	})
+	if err != nil || !found {
+		t.Errorf("found the session: %v, %v", found, err)
 	}
 }
