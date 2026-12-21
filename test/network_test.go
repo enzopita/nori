@@ -41,6 +41,7 @@ type socket struct{ address, state, inode string }
 
 // States of a socket, as the kernel writes them.
 const (
+	connected   = "01" // is one side of a TCP connection
 	listens     = "0A" // accepts TCP connections
 	unconnected = "07" // receives UDP from anyone
 )

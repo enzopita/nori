@@ -135,6 +135,8 @@ func (c *Client) CreateJoinToken(ctx context.Context) (api.CreatedJoinToken, err
 
 // Join joins a machine. It needs a client with a join token.
 func (c *Client) Join(ctx context.Context, machine api.JoiningMachine) (api.JoinedMachine, error) {
+	// The agent then opens a connection of another kind, and needs no other.
+	defer c.http.CloseIdleConnections()
 	joined, err := fetch[api.JoinedMachine](ctx, c, http.MethodPost, api.JoinPath, machine)
 	if errors.Is(err, ErrTokenRefused) {
 		return api.JoinedMachine{}, fmt.Errorf("%w: it was used already, it expired, or %s does not know it. "+

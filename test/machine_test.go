@@ -284,8 +284,9 @@ func TestJoinedAgentRefusesAnImpostor(t *testing.T) {
 	i.checkReceivedNothing(t)
 }
 
-// ports returns the addresses at which a process can be reached.
-func (p *process) ports() []string {
+// ownSockets returns the sockets of the process, among those that the tables
+// with these names list in a state.
+func (p *process) ownSockets(state string, tables ...string) []socket {
 	p.t.Helper()
 	files := fmt.Sprintf("/proc/%d/fd", p.cmd.Process.Pid)
 	entries, err := os.ReadDir(files)
@@ -299,15 +300,29 @@ func (p *process) ports() []string {
 			own[target] = true
 		}
 	}
-	reachable := slices.DeleteFunc(p.sockets("tcp", "tcp6"), func(s socket) bool { return s.state != listens })
-	reachable = append(reachable, slices.DeleteFunc(p.sockets("udp", "udp6"), func(s socket) bool { return s.state != unconnected })...)
+	return slices.DeleteFunc(p.sockets(tables...), func(s socket) bool {
+		return s.state != state || !own["socket:["+s.inode+"]"]
+	})
+}
+
+// ports returns the addresses at which a process can be reached.
+func (p *process) ports() []string {
+	p.t.Helper()
 	var ports []string
-	for _, s := range reachable {
-		if own["socket:["+s.inode+"]"] {
-			ports = append(ports, s.address)
-		}
+	for _, s := range append(p.ownSockets(listens, "tcp", "tcp6"), p.ownSockets(unconnected, "udp", "udp6")...) {
+		ports = append(ports, s.address)
 	}
 	return ports
+}
+
+func TestAgentThatJoinedKeepsOneConnection(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	agent := newMachine(t, "5.4.2").join(admin, "web")
+
+	if open := agent.ownSockets(connected, "tcp", "tcp6"); len(open) != 1 {
+		t.Errorf("the agent has %d connections, want 1: %v", len(open), open)
+	}
 }
 
 func TestAgentOpensNoPort(t *testing.T) {
