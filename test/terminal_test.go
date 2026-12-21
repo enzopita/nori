@@ -95,8 +95,12 @@ func TestLoginAsksForTheAccessTokenWithoutShowingIt(t *testing.T) {
 	if code := term.exitCode(); code != 0 {
 		t.Errorf("login exited with %d", code)
 	}
-	if screen := term.screen.String(); strings.Contains(screen, s.token()) || !strings.Contains(screen, "Signed in") {
-		t.Errorf("the terminal shows:\n%s", screen)
+	screen := term.screen.String()
+	if strings.Contains(screen, s.token()) {
+		t.Errorf("the terminal shows the access token:\n%s", screen)
+	}
+	if !strings.Contains(screen, "Signed in") {
+		t.Errorf("the terminal does not say that the person signed in:\n%s", screen)
 	}
 }
 

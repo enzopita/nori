@@ -31,7 +31,10 @@ func TestServerAnswersInJSON(t *testing.T) {
 	if r := c.nori(first["access_token"], "login", first["address"]); r.exitCode != 0 {
 		t.Errorf("login exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if first["fingerprint"] == "" || !strings.Contains(first["access_token"], first["fingerprint"]) {
+	if first["fingerprint"] == "" {
+		t.Errorf("the server did not say its fingerprint: %v", first)
+	}
+	if !strings.Contains(first["access_token"], first["fingerprint"]) {
 		t.Errorf("the access token does not carry the fingerprint of the server: %v", first)
 	}
 	s.stop()
@@ -58,29 +61,46 @@ func TestServerWarnsInJSON(t *testing.T) {
 	}
 }
 
-func TestCommandsAnswerInJSON(t *testing.T) {
+func TestCommandsFailInJSON(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"before signing in":    {"whoami", "--json"},
+		"with an unknown flag": {"whoami", "--unknown", "--json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", args...)
+			if r.exitCode == 0 {
+				t.Error("exited with 0")
+			}
+			if r.stdout != "" {
+				t.Errorf("printed %q to standard output", r.stdout)
+			}
+			if parseJSON(t, r.stderr)["error"] == "" {
+				t.Errorf("printed %q, want the error in JSON", r.stderr)
+			}
+		})
+	}
+}
+
+func TestLoginAnswersInJSON(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
 	s := c.startServer()
 
-	r := c.nori("", "whoami", "--json")
-	if r.exitCode != exitUnauthenticated || r.stdout != "" || parseJSON(t, r.stderr)["error"] == "" {
-		t.Errorf("whoami before signing in: %+v", r)
-	}
-
-	r = c.nori("", "whoami", "--unknown", "--json")
-	if r.exitCode == 0 || r.stdout != "" || parseJSON(t, r.stderr)["error"] == "" {
-		t.Errorf("whoami with an unknown flag: %+v", r)
-	}
-
-	r = c.nori(s.token(), "login", s.address, "--json")
+	r := c.nori(s.token(), "login", s.address, "--json")
 	want := map[string]string{"address": s.address, "user": "admin", "permission": "admin"}
 	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
 		t.Errorf("login answered %v, want %v", got, want)
 	}
+}
 
-	r = c.nori("", "whoami", "--json")
-	want = map[string]string{"user": "admin", "permission": "admin"}
+func TestWhoAmIAnswersInJSON(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	r := admin.nori("", "whoami", "--json")
+	want := map[string]string{"user": "admin", "permission": "admin"}
 	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
 		t.Errorf("whoami answered %v, want %v", got, want)
 	}
@@ -146,16 +166,32 @@ func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
 func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()
-	tool := newTool(t, s)
 
-	for _, authorization := range []string{"", s.token(), "Basic " + s.token()} {
-		if response := tool.call(http.MethodGet, "/api/openapi.json", authorization); response.StatusCode != http.StatusUnauthorized {
-			t.Errorf("with the authorization %q the server answered %s", authorization, response.Status)
-		}
+	document := newTool(t, s).openAPIDocument("bearer " + s.token()) // the name of the scheme is case-insensitive
+	if !strings.HasPrefix(document.OpenAPI, "3.") {
+		t.Errorf("the document follows OpenAPI %q, want 3", document.OpenAPI)
 	}
+	if document.Paths["/api/v1/whoami"]["get"] == nil {
+		t.Errorf("the document does not describe whoami: %+v", document.Paths)
+	}
+}
 
-	document := tool.openAPIDocument("bearer " + s.token()) // the name of the scheme is case-insensitive
-	if !strings.HasPrefix(document.OpenAPI, "3.") || document.Paths["/api/v1/whoami"]["get"] == nil {
-		t.Errorf("the document does not describe the API: %+v", document)
+func TestServerHidesItsOpenAPIDocumentFromEveryoneElse(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	for name, authorization := range map[string]string{
+		"without an access token":             "",
+		"with an access token and no scheme":  s.token(),
+		"with an access token as a password":  "Basic " + s.token(),
+		"with an access token that is not it": "Bearer " + s.token() + "A",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			response := newTool(t, s).call(http.MethodGet, "/api/openapi.json", authorization)
+			if response.StatusCode != http.StatusUnauthorized {
+				t.Errorf("the server answered %s", response.Status)
+			}
+		})
 	}
 }

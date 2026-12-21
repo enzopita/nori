@@ -74,8 +74,11 @@ func TestSignInFromAnotherComputer(t *testing.T) {
 	laptop.signIn(s)
 
 	r := laptop.nori("", "whoami")
-	if want := "User:       admin\nPermission: admin\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("whoami exited with %d and printed %q, want %q\n%s", r.exitCode, r.stdout, want, r.stderr)
+	if r.exitCode != 0 {
+		t.Errorf("whoami exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "User:       admin\nPermission: admin\n"; r.stdout != want {
+		t.Errorf("whoami printed %q, want %q", r.stdout, want)
 	}
 }
 
@@ -209,8 +212,11 @@ func TestAccessTokenIsNotReadableInTheServerData(t *testing.T) {
 	check := func() {
 		t.Helper()
 		files, err := os.ReadDir(data)
-		if err != nil || len(files) == 0 {
-			t.Fatalf("read the data: %d files, %v", len(files), err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) == 0 {
+			t.Fatal("the server keeps no data to look at")
 		}
 		for _, file := range files {
 			content, err := os.ReadFile(filepath.Join(data, file.Name()))
@@ -233,12 +239,12 @@ func TestFailedFirstStartDoesNotLoseTheAccessToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer busy.Close()
+	t.Cleanup(func() { busy.Close() })
 	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer full.Close()
+	t.Cleanup(func() { full.Close() })
 
 	for name, test := range map[string]struct {
 		address string
@@ -248,13 +254,18 @@ func TestFailedFirstStartDoesNotLoseTheAccessToken(t *testing.T) {
 		"output cannot be written": {"127.0.0.1:0", full},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newComputer(t)
 			ctx, cancel := context.WithTimeout(t.Context(), patience)
 			defer cancel()
 			failing := c.command(ctx, "server", "--listen", test.address)
 			failing.Stdout = test.output
-			if err := failing.Run(); err == nil || ctx.Err() != nil {
-				t.Fatalf("the server did not fail: %v", err)
+			err := failing.Run()
+			if ctx.Err() != nil {
+				t.Fatalf("the server kept running: %v", err)
+			}
+			if err == nil {
+				t.Fatal("the server did not fail")
 			}
 			c.startServer().token()
 		})
@@ -283,8 +294,11 @@ func TestSessionIsReadableOnlyByItsOwnUser(t *testing.T) {
 		}
 		return err
 	})
-	if err != nil || !found {
-		t.Errorf("found the session: %v, %v", found, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Error("no file holds the access token, so the session was not found")
 	}
 }
 
@@ -299,7 +313,7 @@ func TestLoginCanBeStoppedWhileItWaitsForAScript(t *testing.T) {
 	if err := login.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond) // until it handles signals and waits
+	waitForPipe(t, login.Process.Pid, "read") // by then, it handles signals
 	login.Process.Signal(syscall.SIGTERM)
 
 	kill := time.AfterFunc(patience, func() { login.Process.Kill() })
@@ -338,7 +352,7 @@ func TestServerStoppedWhileShowingTheFirstAccessTokenKeepsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	write.Close()
-	waitForPipeWrite(t, first.Process.Pid)
+	waitForPipe(t, first.Process.Pid, "write")
 	first.Process.Signal(syscall.SIGTERM)
 	// No output tells when the server has handled the signal. Waiting lets it
 	// handle the signal while it still waits on the pipe, which is when the bug
@@ -355,8 +369,9 @@ func TestServerStoppedWhileShowingTheFirstAccessTokenKeepsIt(t *testing.T) {
 	}
 }
 
-// waitForPipeWrite waits until a thread of a process waits to write to a pipe.
-func waitForPipeWrite(t *testing.T, pid int) {
+// waitForPipe waits until a thread of a process waits to read from a pipe, or
+// to write to one.
+func waitForPipe(t *testing.T, pid int, operation string) {
 	t.Helper()
 	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/wchan", pid))
@@ -364,10 +379,10 @@ func waitForPipeWrite(t *testing.T, pid int) {
 			t.Fatal(err)
 		}
 		for _, thread := range threads {
-			if waiting, err := os.ReadFile(thread); err == nil && strings.Contains(string(waiting), "pipe_write") {
+			if waiting, err := os.ReadFile(thread); err == nil && strings.Contains(string(waiting), "pipe_"+operation) {
 				return
 			}
 		}
 	}
-	t.Fatal("the process never waited to write to a pipe")
+	t.Fatalf("the process never waited to %s a pipe", operation)
 }
