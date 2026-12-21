@@ -1,0 +1,71 @@
+# Nori
+
+Nori manages and deploys containerized applications across one or more machines, without root.
+
+## Language
+
+### Infrastructure
+
+**Rootless**:
+The guarantee that everything Nori runs, including the **Apps** it manages, runs as an unprivileged user. Root is used only once, to prepare a **Machine**.
+_Avoid_: Unprivileged mode, non-root mode
+
+**Server**:
+The central Nori process that people and tools talk to, and that every **Agent** connects to.
+_Avoid_: Control plane, master, panel, dashboard
+
+**Machine**:
+A Linux host, physical or virtual, whose containers are managed by Nori.
+_Avoid_: Server, node, host, VPS
+
+**Agent**:
+The Nori process that runs on a **Machine** and manages the containers of that **Machine**. It never means an AI agent, which is just a holder of an **Access Token**.
+_Avoid_: Worker, daemon, node
+
+**Builder**:
+A **Machine** chosen to build the images of a **Project**. Any **Machine** can be a **Builder**, including the one where the **App** runs.
+_Avoid_: Build server, runner, CI
+
+**Runtime**:
+The container engine a **Machine** uses to run containers, such as Podman.
+_Avoid_: Engine, language runtime (Node.js, Go and Python are not **Runtimes**)
+
+**Gateway**:
+The public entry point of a **Machine**. It routes each request to an **App** by its host name and answers everything else as not found.
+_Avoid_: Proxy, ingress, load balancer, edge
+
+### Applications
+
+**Project**:
+A group of **Apps** that belong together. It is the boundary for private networking, for isolation and for **Permissions**.
+_Avoid_: Stack, environment, workspace, namespace
+
+**App**:
+One image running as one container on one chosen **Machine**. A website with an API, a worker and a database is one **Project** with several **Apps**.
+_Avoid_: Service, application, container, resource
+
+**Unmanaged Container**:
+A container on a **Machine** that belongs to the `nori` user but was not created by Nori. It is visible but never changed by Nori. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
+_Avoid_: External container, orphan
+
+**Drift**:
+The state of an **App** that was changed outside Nori and no longer matches what Nori recorded. Nori reports it and never corrects it on its own.
+_Avoid_: Out of sync, divergence
+
+### Access
+
+**Permission**:
+One of three fixed levels, `read`, `operate` or `admin`, granted over the whole installation or over specific **Projects**.
+_Avoid_: Role, scope, policy
+
+**Access Token**:
+A credential that lets a tool, script or AI act on behalf of the user who created it, limited by its own **Permission**.
+_Avoid_: API key, service account, bot
+
+**Join Token**:
+A single-use credential that lets the **Agent** of a new **Machine** connect to the **Server** for the first time.
+_Avoid_: Access Token (a different credential), enrollment key
+
+**Audit Log**:
+The permanent record of who did what, and when, across all **Machines**, including attempts that were denied.
+_Avoid_: Activity feed, history, application logs
