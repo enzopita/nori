@@ -37,11 +37,23 @@ var migrations = []string{
 		permission TEXT NOT NULL CHECK (permission IN ('read', 'operate', 'admin')),
 		hash       BLOB NOT NULL UNIQUE
 	) STRICT;`,
-	// Until now, the only access token was the one of the first start. A
-	// revoked token is kept, so that the audit log can name it when someone
-	// still uses it. Its name can go to a new token.
-	`ALTER TABLE access_tokens ADD COLUMN name TEXT NOT NULL DEFAULT 'first';
-	ALTER TABLE access_tokens ADD COLUMN revoked_at INTEGER;
+	// Access tokens get a name. Until now, the only one was the one of the
+	// first start. SQLite adds a column that cannot be null only with a default,
+	// which would outlive this migration, so the table is made again. A revoked
+	// token is kept, so that the audit log can name it when someone still uses
+	// it. Its name can go to a new token.
+	`CREATE TABLE named_access_tokens (
+		id         INTEGER PRIMARY KEY,
+		user_id    INTEGER NOT NULL REFERENCES users (id),
+		name       TEXT NOT NULL,
+		permission TEXT NOT NULL CHECK (permission IN ('read', 'operate', 'admin')),
+		hash       BLOB NOT NULL UNIQUE,
+		revoked_at INTEGER
+	) STRICT;
+	INSERT INTO named_access_tokens (id, user_id, name, permission, hash)
+		SELECT id, user_id, 'first', permission, hash FROM access_tokens;
+	DROP TABLE access_tokens;
+	ALTER TABLE named_access_tokens RENAME TO access_tokens;
 	CREATE UNIQUE INDEX access_token_names ON access_tokens (name) WHERE revoked_at IS NULL;`,
 	// Entries keep names rather than references, so that they stay as they
 	// were written.
