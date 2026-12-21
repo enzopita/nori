@@ -1,8 +1,11 @@
 package test
 
 import (
+	"bytes"
 	"crypto/x509"
 	"io/fs"
+	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -191,4 +194,50 @@ func TestFailedLoginKeepsTheCurrentSession(t *testing.T) {
 	if r := c.nori("", "whoami"); r.exitCode != 0 {
 		t.Errorf("whoami exited with %d: %s", r.exitCode, r.stderr)
 	}
+}
+
+func TestAccessTokenIsNotReadableInTheServerData(t *testing.T) {
+	t.Parallel()
+	data := t.TempDir()
+	c := newComputer(t)
+	s := c.startServer("--data", data)
+	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
+		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+	}
+	secret := s.token()[strings.LastIndex(s.token(), "_")+1:]
+
+	check := func() {
+		t.Helper()
+		files, err := os.ReadDir(data)
+		if err != nil || len(files) == 0 {
+			t.Fatalf("read the data: %d files, %v", len(files), err)
+		}
+		for _, file := range files {
+			content, err := os.ReadFile(filepath.Join(data, file.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(content, []byte(secret)) {
+				t.Errorf("%s contains the access token", file.Name())
+			}
+		}
+	}
+	check()
+	s.stop()
+	check()
+}
+
+func TestFailedFirstStartDoesNotLoseTheAccessToken(t *testing.T) {
+	t.Parallel()
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+
+	c := newComputer(t)
+	if r := c.nori("", "server", "--listen", busy.Addr().String()); r.exitCode == 0 {
+		t.Fatal("the server started on an address in use")
+	}
+	c.startServer().token()
 }
