@@ -8,12 +8,12 @@ import (
 
 // AuditEntry is one entry of the audit log. Entries are only ever added.
 type AuditEntry struct {
-	Time        time.Time // set by the store
-	User        string    // empty if nobody could be identified
-	AccessToken string    // name of the access token that was used
-	Action      string
-	Target      string
-	Result      string
+	Time            time.Time // set by the store
+	User            string    // empty if nobody could be identified
+	AccessTokenName string
+	Action          string
+	Target          string
+	Result          string
 }
 
 // AddAuditEntry adds an entry to the audit log.
@@ -23,7 +23,7 @@ func (s *Store) AddAuditEntry(ctx context.Context, entry AuditEntry) error {
 
 func addAuditEntry(ctx context.Context, tx *sql.Tx, entry AuditEntry) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO audit_log (user_name, access_token_name, action, target, result)
-		VALUES (?, ?, ?, ?, ?)`, entry.User, entry.AccessToken, entry.Action, entry.Target, entry.Result)
+		VALUES (?, ?, ?, ?, ?)`, entry.User, entry.AccessTokenName, entry.Action, entry.Target, entry.Result)
 	return err
 }
 
@@ -39,7 +39,7 @@ func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
 	for rows.Next() {
 		var e AuditEntry
 		var unix int64
-		if err := rows.Scan(&unix, &e.User, &e.AccessToken, &e.Action, &e.Target, &e.Result); err != nil {
+		if err := rows.Scan(&unix, &e.User, &e.AccessTokenName, &e.Action, &e.Target, &e.Result); err != nil {
 			return nil, err
 		}
 		e.Time = time.Unix(unix, 0).UTC()

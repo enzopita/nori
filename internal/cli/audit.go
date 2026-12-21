@@ -30,7 +30,7 @@ func newAuditListCommand() *cobra.Command {
 			for _, e := range log.Entries {
 				rows = append(rows, []string{
 					e.Time.UTC().Format(time.RFC3339),
-					cmp.Or(e.User, "-"), cmp.Or(e.AccessToken, "-"), e.Action, cmp.Or(e.Target, "-"), e.Result,
+					cmp.Or(e.User, "-"), cmp.Or(e.AccessTokenName, "-"), e.Action, cmp.Or(e.Target, "-"), e.Result,
 				})
 			}
 			return answer(command, log, table(rows))
