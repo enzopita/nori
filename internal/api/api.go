@@ -53,12 +53,12 @@ func register(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        WhoAmIPath,
 		Summary:     "Show the user and the permission of the access token in use",
-	}, func(ctx context.Context, _ *struct{}) (*response[access.Identity], error) {
-		return &response[access.Identity]{Body: identityFrom(ctx)}, nil
+	}, func(ctx context.Context, _ *struct{}) (*whoAmIResponse, error) {
+		return &whoAmIResponse{Body: identityFrom(ctx)}, nil
 	})
 }
 
-type response[T any] struct{ Body T }
+type whoAmIResponse struct{ Body access.Identity }
 
 type identityKey struct{}
 

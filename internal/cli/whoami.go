@@ -18,11 +18,11 @@ func newWhoAmICommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			server, err := client.New(s.Address, s.AccessToken)
+			c, err := client.New(s.Address, s.AccessToken)
 			if err != nil {
 				return err
 			}
-			identity, err := server.WhoAmI(command.Context())
+			identity, err := c.WhoAmI(command.Context())
 			if err != nil {
 				return err
 			}

@@ -25,11 +25,11 @@ standard input. The address is a host name or an IP address, with an optional po
 			if err != nil {
 				return err
 			}
-			server, err := client.New(address, token)
+			c, err := client.New(address, token)
 			if err != nil {
 				return err
 			}
-			identity, err := server.WhoAmI(command.Context())
+			identity, err := c.WhoAmI(command.Context())
 			if err != nil {
 				return err
 			}
