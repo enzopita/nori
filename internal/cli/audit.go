@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/enzopita/nori/internal/client"
 )
 
 func newAuditCommand() *cobra.Command {
@@ -17,11 +19,7 @@ func newAuditListCommand() *cobra.Command {
 		Use:   "list",
 		Short: "List who did what, and when, including what was denied",
 		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			c, err := signedInClient()
-			if err != nil {
-				return err
-			}
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			log, err := c.AuditLog(command.Context(), limit)
 			if err != nil {
 				return err
@@ -34,7 +32,7 @@ func newAuditListCommand() *cobra.Command {
 				})
 			}
 			return answer(command, log, table(rows))
-		},
+		}),
 	}
 	command.Flags().IntVar(&limit, "limit", 100, "how many of the newest entries to list")
 	return command
