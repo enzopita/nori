@@ -84,11 +84,11 @@ func TestPermissionThatIsNotEnoughIsRefused(t *testing.T) {
 	}
 }
 
-func TestAccessTokensAreListedWithoutTheTokensThemselves(t *testing.T) {
+func TestAccessTokensAreListedByName(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
-	admin.createToken("assistant", "read")
 	admin.createToken("deploy-script", "operate")
+	admin.createToken("assistant", "read")
 
 	r := admin.nori("", "token", "list")
 	want := "" +
@@ -99,8 +99,15 @@ func TestAccessTokensAreListedWithoutTheTokensThemselves(t *testing.T) {
 	if r.stdout != want {
 		t.Errorf("token list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
 	}
+}
 
-	r = admin.nori("", "token", "list", "--json")
+func TestAccessTokensAreListedWithoutTheTokensThemselves(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	admin.createToken("assistant", "read")
+	admin.createToken("deploy-script", "operate")
+
+	r := admin.nori("", "token", "list", "--json")
 	var list struct {
 		AccessTokens []map[string]string `json:"access_tokens"`
 	}
@@ -115,7 +122,7 @@ func TestAccessTokensAreListedWithoutTheTokensThemselves(t *testing.T) {
 	}
 }
 
-func TestTokenCommandsAnswerInJSON(t *testing.T) {
+func TestTokenCreateAnswersInJSON(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 
@@ -127,6 +134,12 @@ func TestTokenCommandsAnswerInJSON(t *testing.T) {
 	if !tokenPattern.MatchString(created["access_token"]) {
 		t.Errorf("token create answered %q as the access token", created["access_token"])
 	}
+}
+
+func TestTokenRevokeAnswersInJSON(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	admin.createToken("laptop", "operate")
 
 	revoked := parseJSON(t, admin.nori("", "token", "revoke", "laptop", "--json").stdout)
 	if want := map[string]string{"name": "laptop"}; !maps.Equal(revoked, want) {
@@ -317,6 +330,35 @@ func TestRevokingSomethingThatCannotBeANameBlamesTheName(t *testing.T) {
 	}
 }
 
+func TestRevokingAnAccessTokenThatDoesNotExistSaysSo(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	r := admin.nori("", "token", "revoke", "nothing")
+	if r.exitCode != 1 {
+		t.Errorf("exited with %d, want 1", r.exitCode)
+	}
+	if !strings.Contains(r.stderr, "no access token has this name") {
+		t.Errorf("printed %q, want it to say that no access token has this name", r.stderr)
+	}
+}
+
+func TestAccessTokenIsRefusedAPermissionThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	r := admin.nori("", "token", "create", "laptop", "--permission", "root")
+	if r.exitCode != 1 {
+		t.Errorf("exited with %d, want 1", r.exitCode)
+	}
+	if !strings.Contains(r.stderr, "read, operate, admin") {
+		t.Errorf("printed %q, want it to list the permissions", r.stderr)
+	}
+	if list := admin.nori("", "token", "list").stdout; strings.Contains(list, "laptop") {
+		t.Errorf("the access token was created:\n%s", list)
+	}
+}
+
 func TestNameOfARevokedAccessTokenCanBeReused(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
@@ -327,6 +369,27 @@ func TestNameOfARevokedAccessTokenCanBeReused(t *testing.T) {
 	c.signInWith(admin.createToken("laptop", "operate"), s)
 	if got := parseJSON(t, c.nori("", "whoami", "--json").stdout)["permission"]; got != "operate" {
 		t.Errorf("the new laptop token has %s permission, want operate", got)
+	}
+}
+
+func TestCommandThatOnlyGroupsOthersListsThem(t *testing.T) {
+	t.Parallel()
+	for group, commands := range map[string][]string{
+		"token": {"create", "list", "revoke"},
+		"audit": {"list"},
+	} {
+		t.Run(group, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", group)
+			if r.exitCode != 0 {
+				t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
+			}
+			for _, command := range commands {
+				if !strings.Contains(r.stdout, "\n  "+command+" ") {
+					t.Errorf("printed no line about %s:\n%s", command, r.stdout)
+				}
+			}
+		})
 	}
 }
 
