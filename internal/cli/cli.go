@@ -59,7 +59,7 @@ Exit codes:
 	}
 	var asJSON bool
 	root.PersistentFlags().BoolVar(&asJSON, "json", false, "answer in JSON")
-	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand())
+	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
@@ -22,12 +21,6 @@ const (
 	PermissionAdmin   Permission = "admin"
 )
 
-// allows reports whether a permission is at least the needed one.
-func (p Permission) allows(needed Permission) bool {
-	order := []Permission{PermissionRead, PermissionOperate, PermissionAdmin}
-	return slices.Contains(order, needed) && slices.Index(order, p) >= slices.Index(order, needed)
-}
-
 // ErrUnauthenticated means that the access token is missing or unknown.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
@@ -41,8 +34,9 @@ func (e DeniedError) Error() string {
 
 // Identity is who is behind an access token, and what the token allows.
 type Identity struct {
-	User       string     `json:"user" doc:"Name of the user the access token acts for"`
-	Permission Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
+	User        string     `json:"user" doc:"Name of the user the access token acts for"`
+	Permission  Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
+	AccessToken string     `json:"-"` // name of the access token
 }
 
 // Names of what the first start creates.
@@ -58,24 +52,47 @@ const (
 func CreateFirstToken(ctx context.Context, s *store.Store, server trust.Fingerprint, show func(token string) error) (created bool, err error) {
 	token := trust.NewCredential(server)
 	first := store.AccessToken{Name: firstToken, User: firstUser, Permission: string(PermissionAdmin)}
-	return s.CreateFirstUser(ctx, first, hash(token), func() error { return show(token) })
+	entry := Identity{}.entry(actionCreateToken, firstToken, resultSuccess)
+	return s.CreateFirstUser(ctx, first, hash(token), entry, func() error { return show(token) })
 }
 
-// Authenticate returns who is behind an access token, or ErrUnauthenticated.
+// Authenticate returns who is behind an access token. If the token is missing,
+// unknown or revoked, it records the attempt in the audit log and returns
+// ErrUnauthenticated.
 func Authenticate(ctx context.Context, s *store.Store, token string) (Identity, error) {
 	found, err := s.FindAccessToken(ctx, hash(token))
-	if errors.Is(err, store.ErrNotFound) {
-		return Identity{}, ErrUnauthenticated
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return Identity{}, err
 	}
-	return Identity{User: found.User, Permission: Permission(found.Permission)}, err
+	identity := Identity{User: found.User, Permission: Permission(found.Permission), AccessToken: found.Name}
+	if err != nil || found.Revoked {
+		return Identity{}, identity.deny(ctx, s, actionAuthenticate, "", ErrUnauthenticated)
+	}
+	return identity, nil
 }
 
-// authorize returns a DeniedError unless the permission is enough.
-func (i Identity) authorize(needed Permission) error {
-	if !i.Permission.allows(needed) {
-		return DeniedError{Has: i.Permission, Needs: needed}
+// requireAdmin returns a DeniedError, and records it in the audit log, unless
+// the access token has admin permission.
+func (i Identity) requireAdmin(ctx context.Context, s *store.Store, action, target string) error {
+	if i.Permission == PermissionAdmin {
+		return nil
 	}
-	return nil
+	return i.deny(ctx, s, action, target, DeniedError{Has: i.Permission, Needs: PermissionAdmin})
+}
+
+// deny records in the audit log that an action was denied, and returns why.
+func (i Identity) deny(ctx context.Context, s *store.Store, action, target string, why error) error {
+	// The caller can hang up as soon as it is denied, which must not erase the
+	// attempt.
+	if err := s.AddAuditEntry(context.WithoutCancel(ctx), i.entry(action, target, resultDenied)); err != nil {
+		return err
+	}
+	return why
+}
+
+// entry is what the audit log says about an action of this identity.
+func (i Identity) entry(action, target, result string) store.AuditEntry {
+	return store.AuditEntry{User: i.User, AccessToken: i.AccessToken, Action: action, Target: target, Result: result}
 }
 
 // hash is what the server keeps of a token. A token is long and random, so it

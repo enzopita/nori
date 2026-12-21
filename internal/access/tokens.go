@@ -28,7 +28,7 @@ var (
 
 // Tokens describes every access token.
 func Tokens(ctx context.Context, s *store.Store, by Identity) ([]Token, error) {
-	if err := by.authorize(PermissionAdmin); err != nil {
+	if err := by.requireAdmin(ctx, s, actionListTokens, ""); err != nil {
 		return nil, err
 	}
 	stored, err := s.AccessTokens(ctx)
@@ -42,11 +42,12 @@ func Tokens(ctx context.Context, s *store.Store, by Identity) ([]Token, error) {
 // CreateToken creates an access token that acts for the user who creates it.
 // The token is not kept anywhere, so the caller receives the only copy.
 func CreateToken(ctx context.Context, s *store.Store, by Identity, server trust.Fingerprint, name string, permission Permission) (Token, string, error) {
-	if err := by.authorize(PermissionAdmin); err != nil {
+	if err := by.requireAdmin(ctx, s, actionCreateToken, name); err != nil {
 		return Token{}, "", err
 	}
 	token := trust.NewCredential(server)
-	err := s.CreateAccessToken(ctx, store.AccessToken{Name: name, User: by.User, Permission: string(permission)}, hash(token))
+	err := s.CreateAccessToken(ctx, store.AccessToken{Name: name, User: by.User, Permission: string(permission)}, hash(token),
+		by.entry(actionCreateToken, name, resultSuccess))
 	if errors.Is(err, store.ErrNameTaken) {
 		err = ErrTokenNameTaken
 	}
@@ -55,10 +56,10 @@ func CreateToken(ctx context.Context, s *store.Store, by Identity, server trust.
 
 // RevokeToken revokes an access token, which stops working at once.
 func RevokeToken(ctx context.Context, s *store.Store, by Identity, name string) error {
-	if err := by.authorize(PermissionAdmin); err != nil {
+	if err := by.requireAdmin(ctx, s, actionRevokeToken, name); err != nil {
 		return err
 	}
-	switch err := s.RevokeAccessToken(ctx, name); {
+	switch err := s.RevokeAccessToken(ctx, name, by.entry(actionRevokeToken, name, resultSuccess)); {
 	case errors.Is(err, store.ErrNotFound):
 		return ErrTokenNotFound
 	case errors.Is(err, store.ErrLastAdmin):

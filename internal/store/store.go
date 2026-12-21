@@ -42,6 +42,17 @@ var migrations = []string{
 	`ALTER TABLE access_tokens ADD COLUMN name TEXT NOT NULL DEFAULT 'first';
 	ALTER TABLE access_tokens ADD COLUMN revoked_at INTEGER;
 	CREATE UNIQUE INDEX access_token_names ON access_tokens (name) WHERE revoked_at IS NULL;`,
+	// Entries keep names rather than references, so that they stay as they
+	// were written.
+	`CREATE TABLE audit_log (
+		id                INTEGER PRIMARY KEY,
+		time              INTEGER NOT NULL DEFAULT (unixepoch()),
+		user_name         TEXT NOT NULL,
+		access_token_name TEXT NOT NULL,
+		action            TEXT NOT NULL,
+		target            TEXT NOT NULL,
+		result            TEXT NOT NULL
+	) STRICT;`,
 }
 
 // Store is an open database.
