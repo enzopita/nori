@@ -21,7 +21,7 @@ const (
 	PermissionAdmin   Permission = "admin"
 )
 
-// ErrUnauthenticated means that the access token is missing or unknown.
+// ErrUnauthenticated means that the access token is missing, unknown or revoked.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
 // DeniedError means that an access token does not have the permission that an

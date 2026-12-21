@@ -24,7 +24,8 @@ const (
 	resultDenied  = "denied"
 )
 
-// AuditEntry says who did what, and when. No one can edit or delete it.
+// AuditEntry says who did what, and when. Nori offers no way to edit or delete
+// it.
 type AuditEntry struct {
 	Time            time.Time `json:"time" doc:"When it happened"`
 	User            string    `json:"user,omitempty" doc:"Name of the user, unless nobody could be identified"`
