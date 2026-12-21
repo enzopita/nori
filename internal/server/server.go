@@ -76,11 +76,13 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	}
 	// Once the token is shown, stopping the server must not lose it.
 	created, err := control.CreateFirstToken(context.WithoutCancel(ctx), announce)
-	if err == nil && !created {
-		err = announce("")
-	}
 	if err != nil {
 		return err
+	}
+	if !created {
+		if err := announce(""); err != nil {
+			return err
+		}
 	}
 
 	return serve(ctx, listener, &http.Server{
