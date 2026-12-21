@@ -149,7 +149,7 @@ func newTool(t *testing.T, s *server) *tool {
 			authority.AddCert(certificate)
 		}
 	}
-	return &tool{t: t, server: s, http: http.Client{Transport: &http.Transport{
+	return &tool{t: t, server: s, http: http.Client{Timeout: patience, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: authority},
 		// Lets a tool that asks first wait for the server to want its request.
 		ExpectContinueTimeout: patience,

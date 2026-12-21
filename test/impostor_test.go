@@ -78,7 +78,7 @@ func startImpostor(t *testing.T, address string, certificate tls.Certificate) *i
 // publicCertificates returns what any visitor can learn about a server.
 func publicCertificates(t *testing.T, address string) [][]byte {
 	t.Helper()
-	conn, err := tls.Dial("tcp", address, &tls.Config{InsecureSkipVerify: true})
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: patience}, "tcp", address, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
