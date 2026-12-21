@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -108,6 +109,18 @@ func (c *computer) startServer(args ...string) *server {
 	c.t.Helper()
 	return start(c.t, c.command(context.Background(),
 		append([]string{"server", "--listen", "127.0.0.1:0"}, args...)...))
+}
+
+var ownAddresses atomic.Uint32
+
+// ownAddress returns an address that nothing else listens on, for a server
+// that stops and starts again at the same address. A free port of 127.0.0.1
+// would not do, because another test can take it in between. The whole of
+// 127.0.0.0/8 is this computer, so each test gets an address of its own, and
+// each run of the tests a range of its own.
+func ownAddress() string {
+	n := ownAddresses.Add(1)
+	return fmt.Sprintf("127.%d.%d.%d:6674", 1+os.Getpid()%254, n>>8&0xff, n&0xff)
 }
 
 func start(t *testing.T, cmd *exec.Cmd) *server {

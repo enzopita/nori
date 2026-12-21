@@ -85,7 +85,7 @@ func TestSignInFromAnotherComputer(t *testing.T) {
 func TestSignInSurvivesARestartOfTheServer(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
-	s := c.startServer()
+	s := c.startServer("--listen", ownAddress())
 	c.signIn(s)
 	s.stop()
 	c.startServer("--listen", s.address)
@@ -142,7 +142,7 @@ func TestLoginSendsNothingToAnImpostor(t *testing.T) {
 func TestSignedInCommandSendsNothingToAnImpostor(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
-	s := c.startServer()
+	s := c.startServer("--listen", ownAddress())
 	c.signIn(s)
 	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
 	s.stop()
