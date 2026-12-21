@@ -75,6 +75,13 @@ func registerWhoAmI(api huma.API) {
 	})
 }
 
+// How the API answers a caller without a valid access token.
+const (
+	challengeHeader        = "WWW-Authenticate"
+	challenge              = "Bearer"
+	unauthenticatedMessage = "the access token is missing or not valid"
+)
+
 type identityKey struct{}
 
 func identityFrom(ctx context.Context) access.Identity {
@@ -90,8 +97,8 @@ func authenticate(control *access.Control, next http.Handler) http.Handler {
 		identity, err := control.Authenticate(r.Context(), token)
 		switch {
 		case errors.Is(err, access.ErrUnauthenticated):
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeError(w, huma.Error401Unauthorized("the access token is missing or not valid"))
+			w.Header().Set(challengeHeader, challenge)
+			writeError(w, huma.Error401Unauthorized(unauthenticatedMessage))
 		case err != nil:
 			writeError(w, internalError(fmt.Errorf("check an access token: %w", err)))
 		default:
@@ -106,6 +113,9 @@ func authenticate(control *access.Control, next http.Handler) http.Handler {
 func apiError(err error) error {
 	_, denied := errors.AsType[access.DeniedError](err)
 	switch {
+	case errors.Is(err, access.ErrUnauthenticated):
+		// The access token was revoked after the request was authenticated.
+		return huma.ErrorWithHeaders(huma.Error401Unauthorized(unauthenticatedMessage), http.Header{challengeHeader: {challenge}})
 	case denied:
 		return huma.Error403Forbidden(err.Error())
 	case errors.Is(err, access.ErrTokenNotFound):

@@ -2,9 +2,13 @@ package test
 
 import (
 	"encoding/json"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"testing"
+	"time"
 )
 
 // createToken creates an access token as the person signed in on the computer,
@@ -144,6 +148,63 @@ func TestRevokedAccessTokenStopsWorkingOnTheNextCommand(t *testing.T) {
 	if r := admin.nori("", "token", "list"); strings.Contains(r.stdout, "laptop") {
 		t.Errorf("token list shows the revoked token:\n%s", r.stdout)
 	}
+}
+
+func TestRequestThatWaitsWhileItsAccessTokenIsRevokedIsRefused(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	leaked := admin.createToken("leaked", "admin")
+	start := len(admin.auditLog())
+
+	// A tool that asks before it sends learns that the server has authenticated
+	// the request and waits for the rest of it.
+	content, rest := io.Pipe()
+	waiting := make(chan struct{})
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got100Continue: func() { close(waiting) }})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+s.address+"/api/v1/access-tokens", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+leaked)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Expect", "100-continue")
+	tool := newTool(t, s)
+	status := make(chan string, 1)
+	go func() {
+		response, err := tool.http.Do(request)
+		if err != nil {
+			status <- err.Error()
+			return
+		}
+		defer response.Body.Close()
+		status <- response.Status
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(patience):
+		t.Fatal("the server never waited for the rest of the request")
+	}
+
+	if r := admin.nori("", "token", "revoke", "leaked"); r.exitCode != 0 {
+		t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if _, err := io.WriteString(rest, `{"name":"another","permission":"admin"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rest.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := <-status, "401 Unauthorized"; got != want {
+		t.Errorf("the server answered %s, want %s", got, want)
+	}
+	if list := admin.nori("", "token", "list").stdout; strings.Contains(list, "another") {
+		t.Errorf("the revoked access token created another:\n%s", list)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "revoke-access-token", Target: "leaked", Result: "success"},
+		{User: "admin", AccessTokenName: "leaked", Action: "create-access-token", Target: "another", Result: "denied"},
+	})
 }
 
 func TestLastAdminAccessTokenCannotBeRevoked(t *testing.T) {
