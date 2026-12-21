@@ -30,9 +30,14 @@ func newServerCommand() *cobra.Command {
 				}
 			}
 			return server.Run(command.Context(), config, func(started server.Started) error {
+				if started.Public {
+					fmt.Fprintf(command.ErrOrStderr(), "Warning: the internet may be able to reach %s. "+
+						"A private network between your machines, such as Tailscale or WireGuard, is safer.\n", started.Address)
+				}
 				var out strings.Builder
 				if started.AccessToken != "" {
-					fmt.Fprintf(&out, "Your access token, shown only this once:\n\n  %s\n\n", started.AccessToken)
+					fmt.Fprintf(&out, "Your access token, shown only this once:\n\n  %s\n\n"+
+						"Sign in on this machine with: nori login %s\n\n", started.AccessToken, started.Address)
 				}
 				fmt.Fprintf(&out, "Fingerprint %s\nListening on %s\n", started.Fingerprint, started.Address)
 				_, err := fmt.Fprint(command.OutOrStdout(), out.String())

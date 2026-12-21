@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
@@ -24,6 +25,7 @@ type Config struct {
 // Started describes a server that is ready to answer.
 type Started struct {
 	Address     string
+	Public      bool // whether the internet may reach the address
 	Fingerprint trust.Fingerprint
 	AccessToken string // only on the first start
 }
@@ -56,8 +58,10 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
+	address := listener.Addr().(*net.TCPAddr).AddrPort()
 	if err := started(Started{
-		Address:     listener.Addr().String(),
+		Address:     address.String(),
+		Public:      isPublic(address.Addr()),
 		Fingerprint: authority.Fingerprint(),
 		AccessToken: token,
 	}); err != nil {
@@ -70,6 +74,17 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	})
+}
+
+// sharedAddresses are private to a carrier or to a VPN such as Tailscale.
+var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
+
+// isPublic reports whether the internet may reach an address. That includes the
+// unspecified address, which stands for all addresses of the machine.
+func isPublic(address netip.Addr) bool {
+	address = address.Unmap()
+	return !address.IsLoopback() && !address.IsPrivate() && !address.IsLinkLocalUnicast() &&
+		!sharedAddresses.Contains(address)
 }
 
 func serve(ctx context.Context, listener net.Listener, s *http.Server) error {

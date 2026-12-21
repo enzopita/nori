@@ -1,0 +1,114 @@
+package test
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// startServerInNetwork starts a server on a computer that has these addresses
+// besides 127.0.0.1 and ::1, and no other network. It needs no root, but some
+// distributions do not let ordinary users create networks.
+func (c *computer) startServerInNetwork(addresses []string, args ...string) *server {
+	c.t.Helper()
+	if err := exec.Command("unshare", "--map-root-user", "--net", "true").Run(); err != nil {
+		if os.Getenv("CI") != "" {
+			c.t.Fatalf("this computer cannot create networks: %v", err)
+		}
+		c.t.Skipf("this computer cannot create networks: %v", err)
+	}
+	script := "ip link set lo up\n"
+	for _, address := range addresses {
+		script += fmt.Sprintf("ip address add %s dev lo\n", address)
+	}
+	script += `exec "$@"`
+
+	nori := c.command(context.Background(), append([]string{"server"}, args...)...)
+	cmd := exec.Command("unshare", append([]string{"--map-root-user", "--net", "sh", "-ec", script, "sh"}, nori.Args...)...)
+	cmd.Env = nori.Env
+	return start(c.t, cmd)
+}
+
+// listening returns every address on which something accepts connections in the
+// network of the server.
+func (s *server) listening() []string {
+	s.t.Helper()
+	var addresses []string
+	for _, table := range []string{"tcp", "tcp6"} {
+		content, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", s.cmd.Process.Pid, table))
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		for line := range strings.Lines(string(content)) {
+			const listen = "0A"
+			if fields := strings.Fields(line); fields[3] == listen {
+				addresses = append(addresses, parseKernelAddress(s.t, fields[1]))
+			}
+		}
+	}
+	return addresses
+}
+
+// parseKernelAddress reads an address such as 0100007F:1A12, in which each
+// group of four bytes is reversed.
+func parseKernelAddress(t *testing.T, text string) string {
+	t.Helper()
+	var port uint16
+	address, portText, _ := strings.Cut(text, ":")
+	ip, err := hex.DecodeString(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Sscanf(portText, "%X", &port); err != nil {
+		t.Fatal(err)
+	}
+	for group := range slices.Chunk(ip, 4) {
+		slices.Reverse(group)
+	}
+	parsed, _ := netip.AddrFromSlice(ip)
+	return netip.AddrPortFrom(parsed, port).String()
+}
+
+func TestServerListensOnlyOn127001ByDefault(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServerInNetwork([]string{"10.0.0.1/32", "8.8.4.4/32"})
+	if got, want := s.listening(), []string{"127.0.0.1:6674"}; !slices.Equal(got, want) {
+		t.Errorf("the server listens on %v, want %v", got, want)
+	}
+}
+
+func TestServerWarnsWhenItsAddressIsPublic(t *testing.T) {
+	t.Parallel()
+	for address, public := range map[string]bool{
+		"127.0.0.1":            false,
+		"::1":                  false,
+		"10.0.0.1":             false,
+		"192.168.1.10":         false,
+		"fd00::1":              false,
+		"100.64.0.1":           false, // Tailscale, the recommended way (ADR 0005)
+		"8.8.4.4":              true,
+		"2001:4860:4860::8888": true,
+		"0.0.0.0":              true,
+		"::":                   true,
+	} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+			ip := netip.MustParseAddr(address)
+			var addresses []string
+			if !ip.IsLoopback() && !ip.IsUnspecified() {
+				addresses = []string{address}
+			}
+			s := newComputer(t).startServerInNetwork(addresses, "--listen", netip.AddrPortFrom(ip, 6674).String())
+			s.stop()
+			if warned := strings.Contains(s.stderr.String(), "Warning: "); warned != public {
+				t.Errorf("warned: %v, want %v\n%s", warned, public, s.stderr.String())
+			}
+		})
+	}
+}
