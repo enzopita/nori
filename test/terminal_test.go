@@ -67,6 +67,17 @@ func (term *terminal) waitFor(text string) {
 	}
 }
 
+// showsWhatIsTyped reports whether the terminal shows the keys as they are
+// typed, and waits for a whole line, as it does until a command changes it.
+func (term *terminal) showsWhatIsTyped() bool {
+	term.t.Helper()
+	settings, err := unix.IoctlGetTermios(int(term.control.Fd()), unix.TCGETS)
+	if err != nil {
+		term.t.Fatal(err)
+	}
+	return settings.Lflag&unix.ECHO != 0 && settings.Lflag&unix.ICANON != 0
+}
+
 func (term *terminal) typeKeys(keys string) {
 	term.t.Helper()
 	if _, err := term.control.WriteString(keys); err != nil {
@@ -91,6 +102,9 @@ func TestLoginAsksForTheAccessTokenWithoutShowingIt(t *testing.T) {
 	c := newComputer(t)
 	term := c.openTerminal("login", s.address)
 	term.waitFor("Access token: ")
+	if term.showsWhatIsTyped() {
+		t.Error("the terminal shows what is typed while it asks for the access token")
+	}
 	term.typeKeys(s.token() + "\r")
 	if code := term.exitCode(); code != 0 {
 		t.Errorf("login exited with %d", code)
@@ -104,12 +118,28 @@ func TestLoginAsksForTheAccessTokenWithoutShowingIt(t *testing.T) {
 	}
 }
 
-func TestLoginCanBeInterrupted(t *testing.T) {
+func TestLoginThatEndsEarlyGivesTheTerminalBack(t *testing.T) {
 	t.Parallel()
-	term := newComputer(t).openTerminal("login", "127.0.0.1")
-	term.waitFor("Access token: ")
-	term.typeKeys("\x03")
-	if code := term.exitCode(); code == 0 {
-		t.Error("an interrupted login exited with 0")
+	for name, end := range map[string]func(*terminal){
+		"interrupted with Ctrl+C":    func(term *terminal) { term.typeKeys("\x03") },
+		"given nothing, with Ctrl+D": func(term *terminal) { term.typeKeys("\x04") },
+		"stopped from outside": func(term *terminal) {
+			if err := term.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				term.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			term := newComputer(t).openTerminal("login", "127.0.0.1")
+			term.waitFor("Access token: ")
+			end(term)
+			if code := term.exitCode(); code == 0 {
+				t.Error("login exited with 0")
+			}
+			if !term.showsWhatIsTyped() {
+				t.Error("the terminal was left as it is while it asks for the access token")
+			}
+		})
 	}
 }
