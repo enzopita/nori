@@ -1,0 +1,24 @@
+#!/bin/sh
+# Refuses a push when the code fails the checks or the tests that CI runs.
+# It checks the files as they are on the disk, committed or not.
+
+fail() { echo "push refused: $1" >&2; exit 1; }
+
+# A push that only deletes branches or tags sends no code.
+sends_code=no
+while read -r _ local_hash _ _; do
+  case $local_hash in *[!0]*) sends_code=yes ;; esac
+done
+[ "$sends_code" = yes ] || exit 0
+
+command -v mise >/dev/null 2>&1 ||
+  fail 'mise runs the checks, and it is not installed: https://mise.jdx.dev'
+
+mise run lint ||
+  fail 'fix what "mise run lint" reports ("mise run fmt" fixes the format)'
+
+# The tests need Linux. On other systems, CI runs them.
+[ "$(uname -s)" = Linux ] || exit 0
+
+mise run test ||
+  fail 'fix the tests that "mise run test" reports'

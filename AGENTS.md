@@ -2,7 +2,9 @@
 
 Write commits, branches, pull requests, issues, code and docs in en-US.
 
-Commit messages and pull request titles follow Conventional Commits, with one semantic change per commit, and credit only the human author. `.githooks/commit-msg` refuses anything else. Enable it once per clone: `git config core.hooksPath .githooks`.
+Commit messages and pull request titles follow Conventional Commits, with one semantic change per commit, and credit only the human author. `.githooks/commit-msg` refuses anything else.
+
+`mise install` turns on the hooks in `.githooks`. They also refuse a commit that fails `mise run lint`, and a push that fails the lint or `mise run test`. When a hook refuses, fix what it reports.
 
 ## Coding standards
 
