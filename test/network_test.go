@@ -14,10 +14,11 @@ import (
 
 // startServerInNetwork starts a server on a computer that has these addresses
 // besides 127.0.0.1 and ::1, and no other network. It needs no root, but some
-// distributions do not let ordinary users create networks.
+// distributions do not let ordinary users create networks, and some lack the
+// tools to do it.
 func (c *computer) startServerInNetwork(addresses []string, args ...string) *server {
 	c.t.Helper()
-	if err := exec.Command("unshare", "--map-root-user", "--net", "true").Run(); err != nil {
+	if err := exec.Command("unshare", "--map-root-user", "--net", "ip", "link", "set", "lo", "up").Run(); err != nil {
 		if os.Getenv("CI") != "" {
 			c.t.Fatalf("this computer cannot create networks: %v", err)
 		}
