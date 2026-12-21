@@ -130,6 +130,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		if version > len(migrations) {
 			return errors.New("the data was written by a newer version of Nori")
 		}
+		if version == len(migrations) {
+			return nil
+		}
 		for _, migration := range migrations[version:] {
 			if _, err := tx.ExecContext(ctx, migration); err != nil {
 				return err
