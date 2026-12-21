@@ -78,16 +78,16 @@ func (s session) save() error {
 		return err
 	}
 	// A temporary file is readable only by its owner, and renaming it never
-	// leaves half a session behind.
+	// leaves half a session behind, once its content is on the disk.
 	file, err := os.CreateTemp(filepath.Dir(path), "session-")
 	if err != nil {
 		return err
 	}
 	_, err = file.Write(content)
-	if err = errors.Join(err, file.Close()); err == nil {
-		err = os.Rename(file.Name(), path)
+	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
+		return errors.Join(err, os.Remove(file.Name()))
 	}
-	if err != nil {
+	if err := os.Rename(file.Name(), path); err != nil {
 		return errors.Join(err, os.Remove(file.Name()))
 	}
 	return nil
