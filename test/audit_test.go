@@ -161,3 +161,17 @@ func TestAuditLogListsTheNewestEntries(t *testing.T) {
 		t.Errorf("audit list --limit 0 exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
+
+func TestAuditLogCannotTakeControlOfTheTerminal(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	assistant := newComputer(t)
+	assistant.signInWith(admin.createToken("assistant", "read"), s)
+
+	const clearScreen = "\x1b[2J"
+	assistant.nori("", "token", "revoke", "x"+clearScreen)
+
+	if r := admin.nori("", "audit", "list"); strings.Contains(r.stdout, "\x1b") {
+		t.Errorf("audit list shows a control character:\n%q", r.stdout)
+	}
+}

@@ -11,9 +11,25 @@ import (
 	"github.com/enzopita/nori/internal/trust"
 )
 
+// AccessTokenName is the name of an access token. Wherever the API receives
+// one, it accepts only names that are easy to type and safe to show in a
+// terminal, because they end up in the audit log.
+type AccessTokenName string
+
+// Schema describes the names that the API accepts.
+func (AccessTokenName) Schema(huma.Registry) *huma.Schema {
+	maxLength := 64
+	return &huma.Schema{
+		Type:               huma.TypeString,
+		MaxLength:          &maxLength,
+		Pattern:            "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+		PatternDescription: "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit",
+	}
+}
+
 // NewAccessToken is what a caller chooses when creating an access token.
 type NewAccessToken struct {
-	Name       string            `json:"name" maxLength:"64" pattern:"^[A-Za-z0-9][A-Za-z0-9._-]*$" patternDescription:"made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit" doc:"Name that tells the access token apart from the others"`
+	Name       AccessTokenName   `json:"name" doc:"Name that tells the access token apart from the others"`
 	Permission access.Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
 }
 
@@ -53,7 +69,7 @@ func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusForbidden, http.StatusConflict},
 	}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
-		token, secret, err := access.CreateToken(ctx, s, identityFrom(ctx), server, request.Body.Name, request.Body.Permission)
+		token, secret, err := access.CreateToken(ctx, s, identityFrom(ctx), server, string(request.Body.Name), request.Body.Permission)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -67,9 +83,9 @@ func registerAccessTokens(api huma.API, s *store.Store, server trust.Fingerprint
 		Summary:     "Revoke an access token, which stops working at once",
 		Errors:      []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, func(ctx context.Context, request *struct {
-		Name string `path:"name" doc:"Name of the access token"`
+		Name AccessTokenName `path:"name" doc:"Name of the access token"`
 	},
 	) (*struct{}, error) {
-		return nil, apiError(access.RevokeToken(ctx, s, identityFrom(ctx), request.Name))
+		return nil, apiError(access.RevokeToken(ctx, s, identityFrom(ctx), string(request.Name)))
 	})
 }
