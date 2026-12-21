@@ -214,7 +214,3 @@ func (o *output) String() string {
 	defer o.mu.Unlock()
 	return o.buf.String()
 }
-
-func regexpMatch(pattern, text string) bool {
-	return regexp.MustCompile(pattern).MatchString(text)
-}

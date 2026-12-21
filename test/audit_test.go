@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -95,7 +96,7 @@ func TestAuditListPrintsOneEntryPerLine(t *testing.T) {
 		t.Fatalf("audit list printed %d lines, want %d:\n%s%s", len(lines), len(want), r.stdout, r.stderr)
 	}
 	for i, pattern := range want {
-		if !regexpMatch(pattern, lines[i]) {
+		if !regexp.MustCompile(pattern).MatchString(lines[i]) {
 			t.Errorf("line %d of audit list is %q, want it to match %s", i+1, lines[i], pattern)
 		}
 	}
