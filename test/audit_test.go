@@ -3,6 +3,7 @@ package test
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -131,10 +132,15 @@ func TestNoCommandOrOperationEditsOrDeletesAnEntry(t *testing.T) {
 			t.Errorf("audit %s exited with 0:\n%s", command, r.stdout)
 		}
 	}
-	document := newTool(t, s).openAPIDocument("Bearer " + s.token())
-	for path, operations := range document.Paths {
+	tool := newTool(t, s)
+	for path, operations := range tool.openAPIDocument("Bearer " + s.token()).Paths {
 		if strings.Contains(path, "audit") && (len(operations) != 1 || operations["get"] == nil) {
 			t.Errorf("the API offers %s on %s", slices.Collect(maps.Keys(operations)), path)
+		}
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if response := tool.call(method, "/api/v1/audit-log", "Bearer "+s.token()); response.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("%s on the audit log answered %s", method, response.Status)
 		}
 	}
 	admin.nori("", "token", "revoke", "assistant")
