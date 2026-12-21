@@ -16,7 +16,9 @@ type Permission string
 
 // Schema lists the permissions.
 func (Permission) Schema(huma.Registry) *huma.Schema {
-	return &huma.Schema{Type: huma.TypeString, Enum: []any{"read", "operate", "admin"}}
+	return &huma.Schema{Type: huma.TypeString, Enum: []any{
+		string(access.PermissionRead), string(access.PermissionOperate), string(access.PermissionAdmin),
+	}}
 }
 
 // AccessTokenName is the name of an access token. Wherever the API receives
