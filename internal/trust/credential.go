@@ -7,10 +7,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
+	"regexp"
 )
 
-const credentialPrefix = "nori_"
+var credentialPattern = regexp.MustCompile(`^nori_([0-9a-f]{64})_[A-Z2-7]+$`)
 
 var (
 	// ErrNotCredential means that a text is not a credential made by Nori.
@@ -24,19 +24,18 @@ var (
 // fingerprint of the server, so that whoever holds it can recognize the server
 // before sending it.
 func NewCredential(server Fingerprint) string {
-	return credentialPrefix + server.String() + "_" + rand.Text()
+	return "nori_" + server.String() + "_" + rand.Text()
 }
 
 // ParseCredential returns the fingerprint of the server that created a
 // credential, or ErrNotCredential.
 func ParseCredential(credential string) (server Fingerprint, err error) {
-	rest, hasPrefix := strings.CutPrefix(credential, credentialPrefix)
-	fingerprint, secret, hasSecret := strings.Cut(rest, "_")
-	decoded, err := hex.DecodeString(fingerprint)
-	if !hasPrefix || !hasSecret || secret == "" || err != nil || len(decoded) != len(server) {
+	match := credentialPattern.FindStringSubmatch(credential)
+	if match == nil {
 		return server, ErrNotCredential
 	}
-	return Fingerprint(decoded), nil
+	_, err = hex.Decode(server[:], []byte(match[1]))
+	return server, err
 }
 
 // ClientConfig returns a TLS configuration that only completes a connection

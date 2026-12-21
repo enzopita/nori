@@ -158,6 +158,7 @@ func TestMissingOrWrongAccessTokenIsRefused(t *testing.T) {
 		"before signing in":             {"", []string{"whoami"}, "nori login"},
 		"login without an access token": {"\n", []string{"login", s.address}, "no access token"},
 		"login with something else":     {"hunter2", []string{"login", s.address}, "not a Nori token"},
+		"login with two lines":          {token + "\nsecond", []string{"login", s.address}, "not a Nori token"},
 		"login with an unknown token":   {unknown, []string{"login", s.address}, "refused the access token"},
 	} {
 		t.Run(name, func(t *testing.T) {
