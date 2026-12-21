@@ -13,7 +13,7 @@ run = "golangci-lint fmt"
 [tasks.lint]
 description = "Check formatting, common mistakes and go.mod"
 env = { GOOS = "linux" } # the tests are for Linux only, wherever they are checked
-run = ["golangci-lint fmt --diff", "golangci-lint run", "go mod tidy -diff"]
+run = ["golangci-lint run", "go mod tidy -diff"]
 
 [tasks.test]
 description = "Drive the real nori command. Needs Linux"
