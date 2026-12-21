@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -337,8 +338,9 @@ func TestServerStoppedWhileShowingTheFirstAccessTokenKeepsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	write.Close()
-	time.Sleep(time.Second) // until it waits to show the token
+	waitForPipeWrite(t, first.Process.Pid)
 	first.Process.Signal(syscall.SIGTERM)
+	time.Sleep(200 * time.Millisecond) // so that it handles the signal while it still waits
 	shown, _ := io.ReadAll(read)
 	if err := first.Wait(); err != nil {
 		t.Errorf("the server stopped with %v\n%s", err, stderr.String())
@@ -348,4 +350,21 @@ func TestServerStoppedWhileShowingTheFirstAccessTokenKeepsIt(t *testing.T) {
 	if r := c.nori(tokenPattern.FindString(string(shown)), "login", s.address); r.exitCode != 0 {
 		t.Errorf("login with the token it showed exited with %d: %s", r.exitCode, r.stderr)
 	}
+}
+
+// waitForPipeWrite waits until a thread of a process waits to write to a pipe.
+func waitForPipeWrite(t *testing.T, pid int) {
+	t.Helper()
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/wchan", pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, thread := range threads {
+			if waiting, err := os.ReadFile(thread); err == nil && strings.Contains(string(waiting), "pipe_write") {
+				return
+			}
+		}
+	}
+	t.Fatal("the process never waited to write to a pipe")
 }
