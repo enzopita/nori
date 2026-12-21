@@ -13,15 +13,15 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@409a78585f16b1cb5a75497118d8054c35839b01 # v7.0.1
-      - uses: jdx/mise-action@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.6.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - run: mise run lint
 
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@409a78585f16b1cb5a75497118d8054c35839b01 # v7.0.1
-      - uses: jdx/mise-action@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.6.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Let the tests create networks without root
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: mise run test
@@ -35,13 +35,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@409a78585f16b1cb5a75497118d8054c35839b01 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check that files have line endings that run on Linux
         run: |
           if git ls-files --eol | grep -E 'i/(crlf|mixed)|w/(crlf|mixed)'; then
             exit 1
           fi
-      - uses: jdx/mise-action@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.6.2
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - run: mise run build
       - name: Check that the binaries are static
         run: |
