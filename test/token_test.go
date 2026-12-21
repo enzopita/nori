@@ -1,11 +1,13 @@
 package test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptrace"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +131,28 @@ func TestTokenCommandsAnswerInJSON(t *testing.T) {
 	revoked := parseJSON(t, admin.nori("", "token", "revoke", "laptop", "--json").stdout)
 	if want := map[string]string{"name": "laptop"}; !maps.Equal(revoked, want) {
 		t.Errorf("token revoke answered %v, want %v", revoked, want)
+	}
+}
+
+func TestAccessTokenThatCannotBeShownDoesNotStay(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer full.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	create := admin.command(ctx, "token", "create", "unseen", "--permission", "admin")
+	create.Stdout = full
+	if err := create.Run(); err == nil {
+		t.Error("token create succeeded without showing the access token")
+	}
+
+	if list := admin.nori("", "token", "list").stdout; strings.Contains(list, "unseen") {
+		t.Errorf("an access token that nobody has seen stays valid:\n%s", list)
 	}
 }
 
