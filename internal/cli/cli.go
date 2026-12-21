@@ -30,7 +30,8 @@ const (
 func exitCode(err error) int {
 	switch {
 	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken),
-		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused):
+		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
+		errors.Is(err, client.ErrJoinTokenRefused):
 		return exitUnauthenticated
 	case errors.Is(err, trust.ErrUntrustedServer):
 		return exitUntrusted
@@ -51,14 +52,16 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 Exit codes:
   0  success
   1  failure
-  3  the access token is missing or was refused
-  4  the server is not the one that created the access token
+  3  the access token, or the join token, is missing or was refused
+  4  the server is not the one that created the token
   5  the permission of the access token is not enough`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
 	root.PersistentFlags().Bool("json", false, "answer in JSON")
-	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand()) //nolint:contextcheck // Cobra gives each command its context when it runs
+	//nolint:contextcheck // Cobra gives each command its context when it runs
+	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand(),
+		newMachineCommand(), newAgentCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)
@@ -118,6 +121,19 @@ func answer(command *cobra.Command, value any, text string) error {
 	}
 	_, err := fmt.Fprint(command.OutOrStdout(), text)
 	return err
+}
+
+// warn shows a warning, if there is one, to a person. A tool that asked for JSON
+// reads it in the answer, and expects nothing else.
+func warn(command *cobra.Command, warning string) error {
+	asJSON, err := command.Flags().GetBool("json")
+	if err != nil {
+		return err
+	}
+	if warning != "" && !asJSON {
+		fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning) //nolint:errcheck // nothing else can take the warning
+	}
+	return nil
 }
 
 // newGroupCommand returns a command that only groups others.

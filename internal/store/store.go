@@ -66,6 +66,22 @@ var migrations = []string{
 		target            TEXT NOT NULL,
 		result            TEXT NOT NULL
 	) STRICT;`,
+	// A join token that was used or that expired is kept, so that the audit log
+	// can say who created it when someone still uses it.
+	`CREATE TABLE join_tokens (
+		id              INTEGER PRIMARY KEY,
+		access_token_id INTEGER NOT NULL REFERENCES access_tokens (id),
+		hash            BLOB NOT NULL UNIQUE,
+		expires_at      INTEGER NOT NULL,
+		used_at         INTEGER
+	) STRICT;
+	CREATE TABLE machines (
+		id             INTEGER PRIMARY KEY,
+		name           TEXT NOT NULL UNIQUE,
+		architecture   TEXT NOT NULL,
+		podman_version TEXT NOT NULL,
+		fingerprint    BLOB NOT NULL UNIQUE
+	) STRICT;`,
 }
 
 // Store is an open database.
@@ -152,4 +168,17 @@ func (s *Store) inTransaction(ctx context.Context, do func(*sql.Tx) error) error
 		return errors.Join(err, tx.Rollback())
 	}
 	return tx.Commit()
+}
+
+// changesRow runs a statement, and reports whether it changed any row.
+func changesRow(ctx context.Context, tx *sql.Tx, statement string, args ...any) (bool, error) {
+	result, err := tx.ExecContext(ctx, statement, args...)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
 }

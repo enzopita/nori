@@ -24,19 +24,27 @@ const (
 	AccessTokensPath = "/api/v1/access-tokens" //nolint:gosec // G101: a path, not a credential
 	// AuditLogPath is where the audit log is read.
 	AuditLogPath = "/api/v1/audit-log"
+	// MachinesPath is where machines are listed.
+	MachinesPath = "/api/v1/machines"
+	// JoinTokensPath is where join tokens are created.
+	JoinTokensPath = "/api/v1/join-tokens" //nolint:gosec // G101: a path, not a credential
+	// JoinPath is where a machine joins, with a join token.
+	JoinPath = "/api/v1/join"
 
 	openAPIPath = "/api/openapi.json"
 )
 
-// NewHandler returns the whole API. It answers nothing, not even which paths
-// exist, to a caller without a valid access token.
-func NewHandler(control *access.Control) (http.Handler, error) {
+// NewHandler returns the whole API of the server that listens on an address. It
+// answers nothing, not even which paths exist, to a caller without a valid
+// access token. A valid join token lets a machine join, and nothing else.
+func NewHandler(control *access.Control, listensOn string) (http.Handler, error) {
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	config.CreateHooks = nil // they only link responses to SchemasPath
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"accessToken": {Type: "http", Scheme: "bearer"},
+		"joinToken":   {Type: "http", Scheme: "bearer"},
 	}
 	config.Security = []map[string][]string{{"accessToken": {}}}
 
@@ -45,6 +53,7 @@ func NewHandler(control *access.Control) (http.Handler, error) {
 	registerWhoAmI(api)
 	registerAccessTokens(api, control)
 	registerAuditLog(api, control)
+	registerMachines(api, control, listensOn)
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
@@ -75,23 +84,29 @@ func registerWhoAmI(api huma.API) {
 	})
 }
 
-// How the API answers a caller without a valid access token.
+// How the API answers a caller without a valid token.
 const (
 	challengeHeader        = "WWW-Authenticate"
 	challenge              = "Bearer"
-	unauthenticatedMessage = "the access token is missing or not valid"
+	unauthenticatedMessage = "the token is missing or not valid"
 )
 
-type identityKey struct{}
+type callerKey struct{}
 
-// identityFrom returns who makes the request. authenticate wraps every
-// handler, so a request without an identity is a mistake in this package.
-func identityFrom(ctx context.Context) access.Identity {
-	identity, ok := ctx.Value(identityKey{}).(access.Identity)
+// identityFrom returns who makes the request, and joiningFrom which machine
+// asks to join with it.
+func identityFrom(ctx context.Context) access.Identity { return callerFrom[access.Identity](ctx) }
+func joiningFrom(ctx context.Context) access.Joining   { return callerFrom[access.Joining](ctx) }
+
+// callerFrom returns the caller that authenticate found. It wraps every
+// handler, so a request without the caller that a handler expects is a mistake
+// in this package.
+func callerFrom[T any](ctx context.Context) T {
+	caller, ok := ctx.Value(callerKey{}).(T)
 	if !ok {
 		panic("api: a handler ran without authenticate")
 	}
-	return identity
+	return caller
 }
 
 func authenticate(control *access.Control, next http.Handler) http.Handler {
@@ -100,15 +115,21 @@ func authenticate(control *access.Control, next http.Handler) http.Handler {
 		if !strings.EqualFold(scheme, "Bearer") {
 			token = ""
 		}
-		identity, err := control.Authenticate(r.Context(), token)
+		var caller any
+		var err error
+		if r.Method == http.MethodPost && r.URL.Path == JoinPath {
+			caller, err = control.AuthenticateJoinToken(r.Context(), token)
+		} else {
+			caller, err = control.Authenticate(r.Context(), token)
+		}
 		switch {
 		case errors.Is(err, access.ErrUnauthenticated):
 			w.Header().Set(challengeHeader, challenge)
 			writeError(w, huma.Error401Unauthorized(unauthenticatedMessage))
 		case err != nil:
-			writeError(w, internalError(fmt.Errorf("check an access token: %w", err)))
+			writeError(w, internalError(fmt.Errorf("check a token: %w", err)))
 		default:
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, identity)))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 		}
 	})
 }
@@ -120,14 +141,17 @@ func apiError(err error) error {
 	_, denied := errors.AsType[access.DeniedError](err)
 	switch {
 	case errors.Is(err, access.ErrUnauthenticated):
-		// The access token was revoked after the request was authenticated.
+		// The token stopped being valid after the request was authenticated.
 		return huma.ErrorWithHeaders(huma.Error401Unauthorized(unauthenticatedMessage), http.Header{challengeHeader: {challenge}})
 	case denied:
 		return huma.Error403Forbidden(err.Error())
 	case errors.Is(err, access.ErrTokenNotFound):
 		return huma.Error404NotFound(err.Error())
-	case errors.Is(err, access.ErrTokenNameTaken), errors.Is(err, access.ErrLastAdminToken):
+	case errors.Is(err, access.ErrTokenNameTaken), errors.Is(err, access.ErrLastAdminToken),
+		errors.Is(err, access.ErrMachineNameTaken):
 		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, access.ErrNotCertificateRequest):
+		return huma.Error422UnprocessableEntity(err.Error())
 	default:
 		return internalError(err)
 	}

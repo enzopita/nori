@@ -22,7 +22,9 @@ const (
 	PermissionAdmin   Permission = "admin"
 )
 
-// ErrUnauthenticated means that the access token is missing, unknown or revoked.
+// ErrUnauthenticated means that nobody could be identified: the access token is
+// missing, unknown or revoked, the join token cannot be used, or the machine is
+// unknown.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
 // DeniedError means that an access token does not have the permission that an
@@ -43,20 +45,20 @@ type Identity struct {
 	accessToken int64
 }
 
-// nobody acts without an access token: the server itself, or a caller whose
-// access token is missing or unknown.
+// nobody acts without an access token: the server itself, or a caller that could
+// not be identified.
 var nobody Identity
 
 // Control decides who may do what on one server, and records it in the audit
 // log.
 type Control struct {
-	store  *store.Store
-	server trust.Fingerprint
+	store     *store.Store
+	authority *trust.Authority
 }
 
-// New returns the access control of the server with this fingerprint.
-func New(s *store.Store, server trust.Fingerprint) *Control {
-	return &Control{store: s, server: server}
+// New returns the access control of the server with this authority.
+func New(s *store.Store, authority *trust.Authority) *Control {
+	return &Control{store: s, authority: authority}
 }
 
 // Names of what the first start creates.
@@ -70,7 +72,7 @@ const (
 // show receives the only copy. If show fails, nothing is created, and the next
 // start tries again.
 func (c *Control) CreateFirstToken(ctx context.Context, show func(token string) error) (created bool, err error) {
-	token := trust.NewCredential(c.server)
+	token := trust.NewCredential(c.authority.Fingerprint())
 	first := store.AccessToken{Name: firstToken, User: firstUser, Permission: string(PermissionAdmin)}
 	entry := nobody.entry(actionCreateToken, firstToken, resultSuccess)
 	return c.store.CreateFirstUser(ctx, first, hash(token), entry, func() error { return show(token) })

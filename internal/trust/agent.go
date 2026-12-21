@@ -1,0 +1,123 @@
+package trust
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+)
+
+// AgentProtocol is what an agent asks for when it connects, so that one port
+// serves both the API and the agents. Only a connection that asks for it needs
+// the certificate of a machine.
+const AgentProtocol = "nori-agent"
+
+// ErrNotCertificateRequest means that some bytes are not a request for a
+// certificate, or that whoever made them does not have the private key.
+var ErrNotCertificateRequest = errors.New("this is not a valid request for a certificate")
+
+// AgentKey is how an agent proves which machine it is on. The private key is
+// created on that machine and never leaves it.
+type AgentKey struct {
+	Private     []byte
+	Certificate []byte // empty until the server issues it
+}
+
+// NewAgentKey creates a private key, and the request for its certificate, which
+// is what a server needs to issue it.
+func NewAgentKey() (key AgentKey, request []byte, err error) {
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return AgentKey{}, nil, err
+	}
+	request, err = x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, private)
+	if err != nil {
+		return AgentKey{}, nil, err
+	}
+	encoded, err := x509.MarshalECPrivateKey(private)
+	if err != nil {
+		return AgentKey{}, nil, err
+	}
+	return AgentKey{Private: encoded}, request, nil
+}
+
+// AgentCertificate issues the certificate of the agent that made a request. It
+// proves nothing but which machine the agent is on, so it cannot be used to
+// pose as the server. It returns ErrNotCertificateRequest if the request is not
+// valid.
+func (a *Authority) AgentCertificate(request []byte) (certificate []byte, _ Fingerprint, err error) {
+	parsed, err := x509.ParseCertificateRequest(request)
+	if err != nil {
+		return nil, Fingerprint{}, fmt.Errorf("%w: %w", ErrNotCertificateRequest, err)
+	}
+	if err := parsed.CheckSignature(); err != nil {
+		return nil, Fingerprint{}, fmt.Errorf("%w: %w", ErrNotCertificateRequest, err)
+	}
+	// Only the public key of the request counts: the rest is for the server to
+	// decide.
+	template := newTemplate("Nori agent")
+	template.KeyUsage = x509.KeyUsageDigitalSignature
+	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	certificate, err = x509.CreateCertificate(rand.Reader, template, a.certificate, parsed.PublicKey, a.key)
+	if err != nil {
+		return nil, Fingerprint{}, err
+	}
+	return certificate, fingerprintOfRaw(certificate), nil
+}
+
+// ServerConfig is how the server proves who it is, and how it recognizes the
+// agents that it gave a certificate to.
+func (a *Authority) ServerConfig() (*tls.Config, error) {
+	certificate, err := a.ServerCertificate()
+	if err != nil {
+		return nil, err
+	}
+	authority := x509.NewCertPool()
+	authority.AddCert(a.certificate)
+	forAgents := &tls.Config{
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{AgentProtocol},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    authority,
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS13,
+		GetConfigForClient: func(client *tls.ClientHelloInfo) (*tls.Config, error) {
+			if slices.Contains(client.SupportedProtos, AgentProtocol) {
+				return forAgents, nil
+			}
+			return nil, nil //nolint:nilnil // crypto/tls then uses the config around this one
+		},
+	}, nil
+}
+
+// AgentOf returns the fingerprint of the certificate that an agent proved to
+// have when it connected.
+func AgentOf(conn *tls.Conn) (Fingerprint, error) {
+	certificates := conn.ConnectionState().PeerCertificates
+	if len(certificates) == 0 {
+		return Fingerprint{}, errors.New("the connection has no certificate of an agent")
+	}
+	return fingerprintOf(certificates[0]), nil
+}
+
+// DialAsAgent connects an agent to its server, as Dial does. The server refuses
+// a key that it does not accept only after this returns.
+func DialAsAgent(ctx context.Context, address string, server Fingerprint, key AgentKey) (net.Conn, error) {
+	private, err := x509.ParseECPrivateKey(key.Private)
+	if err != nil {
+		return nil, err
+	}
+	config := clientConfig(server)
+	config.NextProtos = []string{AgentProtocol}
+	config.Certificates = []tls.Certificate{{Certificate: [][]byte{key.Certificate}, PrivateKey: private}}
+	return dial(ctx, address, config)
+}

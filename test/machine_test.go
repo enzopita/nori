@@ -1,0 +1,694 @@
+package test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// newMachine returns a computer with a stand-in for Podman, which answers what
+// the real one of this version does.
+func newMachine(t *testing.T, podmanVersion string) *computer {
+	t.Helper()
+	m := newComputer(t)
+	m.installPodman(podmanVersion)
+	return m
+}
+
+func (c *computer) installPodman(version string) {
+	c.t.Helper()
+	bin := filepath.Join(c.home, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	script := `#!/bin/sh
+[ "$*" = --version ] && echo "podman version ` + version + `" && exit
+echo "Error: the stand-in for podman does not know: $*" >&2
+exit 125
+`
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	c.path = bin + ":" + os.Getenv("PATH")
+}
+
+// addedMachine is what "nori machine add" answers to a tool.
+type addedMachine struct {
+	Command   string `json:"command"`
+	JoinToken string `json:"join_token"`
+	Warning   string `json:"warning"`
+}
+
+func (c *computer) addMachine() addedMachine {
+	c.t.Helper()
+	r := c.nori("", "machine", "add", "--json")
+	if r.exitCode != 0 {
+		c.t.Fatalf("machine add exited with %d: %s", r.exitCode, r.stderr)
+	}
+	var added addedMachine
+	if err := json.Unmarshal([]byte(r.stdout), &added); err != nil {
+		c.t.Fatalf("machine add printed %q: %v", r.stdout, err)
+	}
+	return added
+}
+
+// arguments returns what follows nori in the command to run on the machine.
+func (m addedMachine) arguments(t *testing.T) []string {
+	t.Helper()
+	words := strings.Fields(m.Command)
+	if len(words) == 0 || words[0] != "nori" {
+		t.Fatalf("%q does not run nori", m.Command)
+	}
+	return words[1:]
+}
+
+var connectedPattern = regexp.MustCompile(`(?m)^(?:.* is connected to |{.*"server":").*\n`)
+
+// startAgent starts an agent, and waits until it is connected to its server.
+func (c *computer) startAgent(args ...string) *process {
+	c.t.Helper()
+	p := start(c.t, c.command(context.Background(), args...))
+	p.waitFor(connectedPattern)
+	return p
+}
+
+// join adds a machine as the person signed in on admin, and runs on this
+// computer the command that joins it.
+func (c *computer) join(admin *computer, name string) *process {
+	c.t.Helper()
+	return c.startAgent(append(admin.addMachine().arguments(c.t), "--name", name)...)
+}
+
+// machine is what "nori machine list" says about one machine.
+type machine struct {
+	Name          string `json:"name"`
+	Architecture  string `json:"architecture"`
+	PodmanVersion string `json:"podman_version"`
+}
+
+func (c *computer) machines() []machine {
+	c.t.Helper()
+	r := c.nori("", "machine", "list", "--json")
+	if r.exitCode != 0 {
+		c.t.Fatalf("machine list exited with %d: %s", r.exitCode, r.stderr)
+	}
+	var list struct {
+		Machines []machine `json:"machines"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &list); err != nil {
+		c.t.Fatalf("machine list printed %q: %v", r.stdout, err)
+	}
+	return list.Machines
+}
+
+func TestMachineIsListedAfterItRunsTheCommand(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newMachine(t, "5.4.2").startAgent(admin.addMachine().arguments(t)...)
+
+	want := []machine{{Name: host, Architecture: runtime.GOARCH, PodmanVersion: "5.4.2"}}
+	if got := admin.machines(); !slices.Equal(got, want) {
+		t.Errorf("the server has the machines %+v, want %+v", got, want)
+	}
+}
+
+func TestMachinesAreListedByName(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	newMachine(t, "5.4.2").join(admin, "web")
+	newMachine(t, "5.7.0-rc1").join(admin, "db-1")
+
+	r := admin.nori("", "machine", "list")
+	want := "" +
+		"NAME  ARCHITECTURE  PODMAN\n" +
+		"db-1  " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.7.0-rc1\n" +
+		"web   " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.4.2\n"
+	if r.stdout != want {
+		t.Errorf("machine list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
+	}
+}
+
+func TestMachineListIsEmptyBeforeAnyMachineJoins(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	if r := admin.nori("", "machine", "list", "--json"); r.stdout != `{"machines":[]}`+"\n" {
+		t.Errorf("machine list --json printed %q: %s", r.stdout, r.stderr)
+	}
+}
+
+func TestAnyAccessTokenListsTheMachines(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	newMachine(t, "5.4.2").join(admin, "web")
+	assistant := newComputer(t)
+	assistant.signInWith(admin.createToken("assistant", "read"), s)
+
+	if got := len(assistant.machines()); got != 1 {
+		t.Errorf("a read access token sees %d machines, want 1", got)
+	}
+}
+
+func TestMachineAddPrintsTheCommandToRun(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+
+	r := admin.nori("", "machine", "add")
+	command := regexp.MustCompile(`(?m)^  nori agent --server (\S+) --join-token nori_\S+$`).FindStringSubmatch(r.stdout)
+	if command == nil {
+		t.Fatalf("machine add printed no command to run:\n%s%s", r.stdout, r.stderr)
+	}
+	if command[1] != s.address {
+		t.Errorf("the command joins the server at %s, want %s", command[1], s.address)
+	}
+}
+
+// runAgent runs an agent that is not expected to connect.
+func (c *computer) runAgent(args ...string) result {
+	c.t.Helper()
+	r := c.nori("", args...)
+	if r.exitCode == 0 {
+		c.t.Errorf("the agent exited with 0, and printed %q", r.stdout)
+	}
+	return r
+}
+
+func TestUsedJoinTokenIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	command := admin.addMachine().arguments(t)
+	newMachine(t, "5.4.2").startAgent(append(command, "--name", "web")...)
+
+	r := newMachine(t, "5.4.2").runAgent(append(command, "--name", "other")...)
+	if r.exitCode != exitUnauthenticated {
+		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitUnauthenticated)
+	}
+	if !strings.Contains(r.stderr, "refused the join token") {
+		t.Errorf("printed %q, want it to blame the join token", r.stderr)
+	}
+	if got := len(admin.machines()); got != 1 {
+		t.Errorf("the server has %d machines, want 1", got)
+	}
+}
+
+func TestJoinTokenWorksForOneHour(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		minutes int
+		joins   bool
+	}{
+		"before the hour ends": {58, true},
+		"after an hour":        {60, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			admin, data := newComputer(t), t.TempDir()
+			s := admin.startServer("--data", data, "--listen", ownAddress())
+			admin.signIn(s)
+			command := admin.addMachine().arguments(t)
+
+			// No command makes time pass, so this moves the join token back in it.
+			s.stop()
+			changeData(t, data, `UPDATE join_tokens SET expires_at = expires_at - ?`, test.minutes*60)
+			admin.startServer("--data", data, "--listen", s.address)
+
+			m := newMachine(t, "5.4.2")
+			if test.joins {
+				m.startAgent(command...)
+				return
+			}
+			if r := m.runAgent(command...); r.exitCode != exitUnauthenticated {
+				t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
+			}
+		})
+	}
+}
+
+func TestJoinTokenOfARevokedAccessTokenIsRefused(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	leaked := newComputer(t)
+	leaked.signInWith(admin.createToken("leaked", "admin"), s)
+	command := leaked.addMachine().arguments(t)
+	admin.nori("", "token", "revoke", "leaked")
+
+	if r := newMachine(t, "5.4.2").runAgent(command...); r.exitCode != exitUnauthenticated {
+		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
+	}
+}
+
+func TestAgentSendsNothingToAnImpostor(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	joinToken := admin.addMachine().JoinToken
+
+	for name, certificate := range map[string]tls.Certificate{
+		"with a certificate of its own":           forgedCertificate(t),
+		"with the certificates of the server too": forgedCertificate(t, publicCertificates(t, s.address)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startImpostor(t, "127.0.0.1:0", certificate)
+			r := newMachine(t, "5.4.2").runAgent("agent", "--server", i.listener.Addr().String(), "--join-token", joinToken)
+			if r.exitCode != exitUntrusted {
+				t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
+			}
+			i.checkReceivedNothing(t)
+		})
+	}
+}
+
+func TestJoinedAgentRefusesAnImpostor(t *testing.T) {
+	t.Parallel()
+	admin := newComputer(t)
+	s := admin.startServer("--listen", ownAddress())
+	admin.signIn(s)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web").stop()
+	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
+	s.stop()
+
+	i := startImpostor(t, s.address, certificate)
+	if r := m.runAgent("agent"); r.exitCode != exitUntrusted {
+		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
+	}
+	i.checkReceivedNothing(t)
+}
+
+// ports returns the addresses at which a process can be reached: where it
+// accepts TCP connections, and where it receives UDP.
+func (p *process) ports() []string {
+	p.t.Helper()
+	files := fmt.Sprintf("/proc/%d/fd", p.cmd.Process.Pid)
+	entries, err := os.ReadDir(files)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	own := map[string]bool{}
+	for _, entry := range entries {
+		// A file can be closed since it was listed.
+		if target, err := os.Readlink(filepath.Join(files, entry.Name())); err == nil {
+			own[target] = true
+		}
+	}
+	const listen, unconnected = "0A", "07"
+	var ports []string
+	for table, state := range map[string]string{"tcp": listen, "tcp6": listen, "udp": unconnected, "udp6": unconnected} {
+		content, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", p.cmd.Process.Pid, table))
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		for line := range strings.Lines(string(content)) {
+			if fields := strings.Fields(line); fields[3] == state && own["socket:["+fields[9]+"]"] {
+				ports = append(ports, parseKernelAddress(p.t, fields[1]))
+			}
+		}
+	}
+	return ports
+}
+
+func TestAgentOpensNoPort(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	agent := newMachine(t, "5.4.2").join(admin, "web")
+
+	if ports := agent.ports(); len(ports) != 0 {
+		t.Errorf("the agent can be reached at %v", ports)
+	}
+	// The server shows that a port would have been seen.
+	if ports := s.ports(); !slices.Equal(ports, []string{s.address}) {
+		t.Errorf("the server can be reached at %v, want %s", ports, s.address)
+	}
+}
+
+func TestMachineAddWarnsWhenOtherMachinesCannotReachTheServer(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+
+	r := admin.nori("", "machine", "add")
+	if !strings.HasPrefix(r.stderr, "Warning: ") {
+		t.Errorf("printed %q, want a warning", r.stderr)
+	}
+	for _, part := range []string{"listens only on " + s.address, "other machines cannot reach it", "nori server --listen "} {
+		if !strings.Contains(r.stderr, part) {
+			t.Errorf("printed %q, want it to say %q", r.stderr, part)
+		}
+	}
+}
+
+func TestMachineAddWarnsInJSON(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	r := admin.nori("", "machine", "add", "--json")
+	if parseJSON(t, r.stdout)["warning"] == "" {
+		t.Errorf("no warning in %s", r.stdout)
+	}
+	if r.stderr != "" {
+		t.Errorf("printed %q besides the JSON", r.stderr)
+	}
+}
+
+// inNetworkOf puts the computer in the network of a server.
+func (c *computer) inNetworkOf(s *server) *computer {
+	c.network = s
+	return c
+}
+
+func TestMachineJoinsAcrossANetwork(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServerInNetwork([]string{"10.0.0.1/32"}, "--listen", "10.0.0.1:6674")
+	admin := newComputer(t).inNetworkOf(s)
+	admin.signIn(s)
+
+	added := admin.addMachine()
+	if added.Warning != "" {
+		t.Errorf("machine add warned about an address that other machines reach: %s", added.Warning)
+	}
+	newMachine(t, "5.4.2").inNetworkOf(s).startAgent(added.arguments(t)...)
+}
+
+func TestMachineAddWarnsWhenItsOwnAddressMeansThisComputer(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServerInNetwork(nil, "--listen", "0.0.0.0:6674")
+	s.address = "127.0.0.1:6674"
+	admin := newComputer(t).inNetworkOf(s)
+	admin.signIn(s)
+
+	if warning := admin.addMachine().Warning; !strings.Contains(warning, "127.0.0.1:6674") {
+		t.Errorf("machine add warned %q, want it to say that 127.0.0.1:6674 is only this computer", warning)
+	}
+}
+
+func TestAuditLogShowsHowMachinesJoined(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	assistant := newComputer(t)
+	assistant.signInWith(admin.createToken("assistant", "read"), s)
+	start := len(admin.auditLog())
+
+	assistant.nori("", "machine", "add")
+	command := admin.addMachine().arguments(t)
+	newMachine(t, "5.4.2").startAgent(append(command, "--name", "web")...)
+	newMachine(t, "5.4.2").nori("", append(command, "--name", "again")...)
+	newMachine(t, "5.4.2").nori("", append(admin.addMachine().arguments(t), "--name", "web")...)
+	newMachine(t, "5.4.2").nori("", "agent", "--server", s.address, "--join-token", otherToken(command[len(command)-1]))
+
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "assistant", Action: "add-machine", Result: "denied"},
+		{User: "admin", AccessTokenName: "first", Action: "add-machine", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "join-machine", Target: "web", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "join-machine", Result: "denied"}, // used already
+		{User: "admin", AccessTokenName: "first", Action: "add-machine", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "join-machine", Target: "web", Result: "denied"}, // name taken
+		{Action: "join-machine", Result: "denied"},                                                         // unknown join token
+	})
+}
+
+func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	newMachine(t, "5.4.2").join(admin, "taken")
+
+	for name, test := range map[string]struct {
+		change  func(m *computer)
+		args    []string
+		message string
+	}{
+		"because its name is taken":        {args: []string{"--name", "taken"}, message: "already has this name"},
+		"because its name is unclear":      {args: []string{"--name", "my web"}, message: "cannot be the name of a machine"},
+		"because it cannot keep its key":   {args: []string{"--data", "/proc/nori"}, message: "/proc/nori"},
+		"because it has no Podman":         {change: func(m *computer) { m.path = m.home }, message: "cannot run Podman"},
+		"because its Podman is not Podman": {change: func(m *computer) { m.installPodman("latest") }, message: "version of Podman"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			command := admin.in(t).addMachine().arguments(t)
+			m := newMachine(t, "5.4.2")
+			if test.change != nil {
+				test.change(m)
+			}
+			if r := m.runAgent(append(command, test.args...)...); !strings.Contains(r.stderr, test.message) {
+				t.Errorf("printed %q, want it to say %q", r.stderr, test.message)
+			}
+
+			free := "free-" + strconv.Itoa(len(name)) // another name for each case
+			m.installPodman("5.4.2")
+			m.startAgent(append(command, "--name", free)...)
+		})
+	}
+}
+
+func TestJoinedMachineConnectsAgainWithoutAJoinToken(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web").stop()
+
+	m.startAgent("agent")
+}
+
+func TestListShowsThePodmanVersionThatTheMachineHasNow(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web").stop()
+	m.installPodman("6.0.1")
+	m.startAgent("agent")
+
+	// The agent says that it is connected before the server writes the version.
+	waitUntil(t, "the list shows the new version", func() bool {
+		return admin.machines()[0].PodmanVersion == "6.0.1"
+	})
+}
+
+func TestMachineDoesNotJoinTwice(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web").stop()
+
+	r := m.runAgent(append(admin.addMachine().arguments(t), "--name", "other")...)
+	if !strings.Contains(r.stderr, "already joined") {
+		t.Errorf("printed %q, want it to say that the machine already joined", r.stderr)
+	}
+	if got := len(admin.machines()); got != 1 {
+		t.Errorf("the server has %d machines, want 1", got)
+	}
+}
+
+func TestAgentNeedsToJoinFirst(t *testing.T) {
+	t.Parallel()
+	if r := newMachine(t, "5.4.2").runAgent("agent"); !strings.Contains(r.stderr, "nori machine add") {
+		t.Errorf("printed %q, want it to say how to join", r.stderr)
+	}
+}
+
+func TestAgentEndsWhenItsServerStops(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	agent := newMachine(t, "5.4.2").join(admin, "web")
+
+	s.stop()
+	if code := agent.exitCode(); code != exitFailure {
+		t.Errorf("the agent exited with %d, want %d", code, exitFailure)
+	}
+	if !strings.Contains(agent.stderr.String(), s.address) {
+		t.Errorf("the agent printed %q, want it to name the server", agent.stderr.String())
+	}
+}
+
+func TestAgentAnswersInJSON(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	agent := newMachine(t, "5.4.2").startAgent(append(admin.addMachine().arguments(t), "--name", "web", "--json")...)
+
+	got := parseJSON(t, agent.stdout.String())
+	if got["name"] != "web" {
+		t.Errorf("the agent says that the machine is %q, want web", got["name"])
+	}
+	if got["server"] != s.address {
+		t.Errorf("the agent says that it is connected to %q, want %s", got["server"], s.address)
+	}
+}
+
+func TestAgentDataIsReadableOnlyByItsOwnUser(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web")
+
+	files := 0
+	err := filepath.WalkDir(filepath.Join(m.home, ".local", "share", "nori-agent"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			files++
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s has mode %v, so other users can reach it", path, info.Mode())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files == 0 {
+		t.Error("the agent keeps no data")
+	}
+}
+
+func TestJoinTokenDoesNotOpenTheAPI(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	response := newTool(t, s).call(http.MethodGet, "/api/v1/machines", "Bearer "+admin.addMachine().JoinToken)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the server answered %s to a join token", response.Status)
+	}
+}
+
+func TestAccessTokenDoesNotJoinAMachine(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	r := newMachine(t, "5.4.2").runAgent("agent", "--server", s.address, "--join-token", s.token())
+	if r.exitCode != exitUnauthenticated {
+		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
+	}
+}
+
+// joinRequest is what an agent sends to join, for a tool that acts as one.
+func joinRequest(t *testing.T, change func(request map[string]any)) (*ecdsa.PrivateKey, *bytes.Reader) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificateRequest, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := map[string]any{
+		"name": "web", "architecture": "amd64", "podman_version": "5.4.2", "certificate_request": certificateRequest,
+	}
+	change(request)
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, bytes.NewReader(body)
+}
+
+func TestJoinedMachineCannotPoseAsTheServer(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	key, body := joinRequest(t, func(map[string]any) {})
+	response := newTool(t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+admin.addMachine().JoinToken, body)
+	var joined struct {
+		Certificate []byte `json:"certificate"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&joined); err != nil {
+		t.Fatal(err)
+	}
+	if len(joined.Certificate) == 0 {
+		t.Fatalf("the server answered %s without a certificate", response.Status)
+	}
+
+	chain := append([][]byte{joined.Certificate}, publicCertificates(t, s.address)...)
+	i := startImpostor(t, "127.0.0.1:0", tls.Certificate{Certificate: chain, PrivateKey: key})
+	if r := newComputer(t).nori(s.token(), "login", i.listener.Addr().String()); r.exitCode != exitUntrusted {
+		t.Errorf("login exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
+	}
+	i.checkReceivedNothing(t)
+}
+
+func TestServerRefusesAMachineThatIsNotDescribedClearly(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	for name, change := range map[string]func(request map[string]any){
+		"in its name":                func(r map[string]any) { r["name"] = "web\x1b[2J" },
+		"in its architecture":        func(r map[string]any) { r["architecture"] = "\x1b[2J" },
+		"in its version of Podman":   func(r map[string]any) { r["podman_version"] = "5\x1b[2J" },
+		"in its certificate request": func(r map[string]any) { r["certificate_request"] = []byte("web") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, body := joinRequest(t, change)
+			response := newTool(t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+admin.in(t).addMachine().JoinToken, body)
+			if response.StatusCode != http.StatusUnprocessableEntity {
+				t.Errorf("the server answered %s", response.Status)
+			}
+		})
+	}
+}
+
+func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	s.stop()
+	backup := filepath.Join(t.TempDir(), "backup")
+	if err := os.CopyFS(backup, os.DirFS(data)); err != nil {
+		t.Fatal(err)
+	}
+	joined := admin.startServer("--data", data, "--listen", s.address)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web").stop()
+	joined.stop()
+	admin.startServer("--data", backup, "--listen", s.address)
+	start := len(admin.auditLog())
+
+	if r := m.runAgent("agent"); r.stdout != "" {
+		t.Errorf("the agent said that it is connected: %s", r.stdout)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
+}
+
+func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	for name, certificates := range map[string][]tls.Certificate{
+		"and has none":           nil,
+		"and has one of its own": {forgedCertificate(t)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			conn, err := tls.Dial("tcp", s.address, &tls.Config{
+				InsecureSkipVerify: true, NextProtos: []string{"nori-agent"}, Certificates: certificates,
+			})
+			if err != nil {
+				return // refused
+			}
+			defer conn.Close()
+			// The server refuses the certificate after the handshake of its client.
+			if n, err := conn.Read(make([]byte, 1)); err == nil || n > 0 {
+				t.Error("the server called an agent that it cannot identify")
+			}
+		})
+	}
+}

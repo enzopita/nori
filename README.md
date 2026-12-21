@@ -2,7 +2,7 @@
 
 Nori manages and deploys containerized applications across one or more machines, without root.
 
-**Nori is not usable yet.** It cannot manage apps or machines. All it can do today is start a server, let you sign in to it from the command line, and control who can do what.
+**Nori is not usable yet.** It cannot manage apps. All it can do today is start a server, let you sign in to it from the command line, control who can do what, and join machines to it.
 
 ## Try it
 
@@ -33,6 +33,21 @@ The audit log shows who did what, with which access token and when, including wh
 nori audit list
 ```
 
+Add a machine, which needs Podman and `nori`:
+
+```sh
+nori machine add
+```
+
+It prints a command to run on the new machine. The join token in it works once, within one hour. The machine joins with its host name, or with the one that you add to the command with `--name`:
+
+```sh
+nori agent --server 100.64.0.1:6674 --join-token nori_...
+nori machine list
+```
+
+The agent opens no port: it connects to the server and stays connected until you stop it, or until the connection ends. After that, start it again with `nori agent`, without flags.
+
 The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.
 
 Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token like the rest of the API.
@@ -51,7 +66,7 @@ mise run lint
 
 `mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push.
 
-The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. Some need `unshare` and `ip` to create a network of their own, and are skipped where that is not allowed.
+The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
 
 ## Learn more
 

@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -161,7 +162,12 @@ func newTool(t *testing.T, s *server) *tool {
 
 func (tool *tool) call(method, path, authorization string) *http.Response {
 	tool.t.Helper()
-	request, err := http.NewRequestWithContext(tool.t.Context(), method, "https://"+tool.server.address+path, http.NoBody)
+	return tool.send(method, path, authorization, http.NoBody)
+}
+
+func (tool *tool) send(method, path, authorization string, body io.Reader) *http.Response {
+	tool.t.Helper()
+	request, err := http.NewRequestWithContext(tool.t.Context(), method, "https://"+tool.server.address+path, body)
 	if err != nil {
 		tool.t.Fatal(err)
 	}

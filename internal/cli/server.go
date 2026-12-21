@@ -30,7 +30,7 @@ func newServerCommand() *cobra.Command {
 			}
 			if config.Data == "" {
 				var err error
-				if config.Data, err = defaultData(); err != nil {
+				if config.Data, err = defaultData("nori"); err != nil {
 					return err
 				}
 			}
@@ -46,14 +46,9 @@ func newServerCommand() *cobra.Command {
 
 // announce prints what a person or a tool needs to use the server that started.
 func announce(command *cobra.Command, started server.Started) error {
-	asJSON, err := command.Flags().GetBool("json")
-	if err != nil {
-		return err
-	}
 	warning := publicWarning(started)
-	// A tool reads the warning in the answer, and expects nothing else.
-	if warning != "" && !asJSON {
-		fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning) //nolint:errcheck // the audit log keeps it too
+	if err := warn(command, warning); err != nil {
+		return err
 	}
 	return answer(command, struct {
 		Address     string `json:"address"`
@@ -83,13 +78,14 @@ func startedText(started server.Started) string {
 		"Sign in on this computer with: nori login %s\n\n", started.AccessToken, started.Address) + text
 }
 
-func defaultData() (string, error) {
+// defaultData returns where the current user keeps the data of a program.
+func defaultData(program string) (string, error) {
 	if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
-		return filepath.Join(dir, "nori"), nil
+		return filepath.Join(dir, program), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("choose where to keep the data with --data: %w", err)
 	}
-	return filepath.Join(home, ".local", "share", "nori"), nil
+	return filepath.Join(home, ".local", "share", program), nil
 }

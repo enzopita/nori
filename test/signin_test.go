@@ -100,7 +100,7 @@ func TestSignInSurvivesARestartOfTheServer(t *testing.T) {
 // Exit codes a tool can rely on.
 const (
 	exitFailure         = 1 // anything else that went wrong
-	exitUnauthenticated = 3 // the access token is missing or refused
+	exitUnauthenticated = 3 // the access token, or the join token, is missing or refused
 	exitUntrusted       = 4 // the server is not the expected one
 	exitDenied          = 5 // the permission is not enough
 )

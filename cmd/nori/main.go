@@ -1,4 +1,4 @@
-// Command nori is the server and the command line client of Nori.
+// Command nori is the server, the agent and the command line client of Nori.
 package main
 
 import (

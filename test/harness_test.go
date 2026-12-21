@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,26 +73,37 @@ func run(m *testing.M) int {
 
 // computer is where a person runs nori: a home directory of its own.
 type computer struct {
-	t    *testing.T
-	home string
+	t       *testing.T
+	home    string
+	path    string  // where it finds programs
+	network *server // the server whose network it is in, unless it is in the one of the tests
 }
 
 func newComputer(t *testing.T) *computer {
 	t.Helper()
-	return &computer{t: t, home: t.TempDir()}
+	return &computer{t: t, home: t.TempDir(), path: os.Getenv("PATH")}
 }
 
 // in is the same computer, for a subtest to use, so that a failure stops the
 // subtest that failed and not the test around it.
 func (c *computer) in(t *testing.T) *computer {
 	t.Helper()
-	return &computer{t: t, home: c.home}
+	other := *c
+	other.t = t
+	return &other
 }
 
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, noriBinary, args...)
+	command := append([]string{noriBinary}, args...)
+	if c.network != nil {
+		command = append([]string{
+			"nsenter", "--target", strconv.Itoa(c.network.cmd.Process.Pid),
+			"--user", "--net", "--preserve-credentials",
+		}, command...)
+	}
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	// GORACE is for a nori built to detect data races: it reports them there.
-	cmd.Env = []string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH"), "GORACE=log_path=" + raceReports}
+	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path, "GORACE=log_path=" + raceReports}
 	return cmd
 }
 
@@ -249,6 +261,16 @@ func (p *process) exitCode() int {
 		p.t.Fatal("nori did not end")
 	}
 	return p.cmd.ProcessState.ExitCode()
+}
+
+// waitUntil waits for a condition that a command can observe.
+func waitUntil(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(patience); !condition(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("gave up waiting until %s", what)
+		}
+	}
 }
 
 // output is a buffer that can be read while a process writes to it.

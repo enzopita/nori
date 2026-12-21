@@ -69,6 +69,7 @@ func TestPermissionThatIsNotEnoughIsRefused(t *testing.T) {
 			{"token", "list"},
 			{"token", "revoke", "first"},
 			{"audit", "list"},
+			{"machine", "add"},
 		} {
 			t.Run(permission+" "+strings.Join(args, " "), func(t *testing.T) {
 				t.Parallel()
@@ -415,8 +416,9 @@ func TestNameOfARevokedAccessTokenCanBeReused(t *testing.T) {
 func TestCommandThatOnlyGroupsOthersListsThem(t *testing.T) {
 	t.Parallel()
 	for group, commands := range map[string][]string{
-		"token": {"create", "list", "revoke"},
-		"audit": {"list"},
+		"token":   {"create", "list", "revoke"},
+		"audit":   {"list"},
+		"machine": {"add", "list"},
 	} {
 		t.Run(group, func(t *testing.T) {
 			t.Parallel()
