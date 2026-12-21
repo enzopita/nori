@@ -1,0 +1,120 @@
+// Package store keeps everything the server remembers in one SQLite file. No
+// other package knows about SQLite.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
+
+// ErrNotFound means that the store has no such record.
+var ErrNotFound = errors.New("not found")
+
+const databaseName = "nori.db"
+
+// migrations bring a database from any earlier version to the current one. A
+// released migration never changes: add a new one instead.
+var migrations = []string{
+	`CREATE TABLE certificate_authority (
+		id          INTEGER PRIMARY KEY CHECK (id = 1),
+		certificate BLOB NOT NULL,
+		sealed_key  BLOB NOT NULL
+	) STRICT;
+	CREATE TABLE users (
+		id   INTEGER PRIMARY KEY,
+		name TEXT NOT NULL UNIQUE
+	) STRICT;
+	CREATE TABLE access_tokens (
+		id         INTEGER PRIMARY KEY,
+		user_id    INTEGER NOT NULL REFERENCES users (id),
+		permission TEXT NOT NULL CHECK (permission IN ('read', 'operate', 'admin')),
+		hash       BLOB NOT NULL UNIQUE
+	) STRICT;`,
+}
+
+// Store is an open database.
+type Store struct {
+	db     *sql.DB
+	sealer sealer
+}
+
+// Open opens the data in dir, creating it when dir has none. Only the current
+// user can read what it creates.
+func Open(ctx context.Context, dir string) (*Store, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, databaseName)
+	sealer, err := openSealer(dir, path)
+	if err != nil {
+		return nil, err
+	}
+
+	// SQLite would create the file readable by everyone, and gives its other
+	// files the permissions of this one.
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: url.Values{
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_txlock": {"immediate"},
+	}.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{db: db, sealer: sealer}
+	if err := s.migrate(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate(ctx context.Context) error {
+	return s.inTransaction(ctx, func(tx *sql.Tx) error {
+		var version int
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return err
+		}
+		if version > len(migrations) {
+			return errors.New("the data was written by a newer version of Nori")
+		}
+		for _, migration := range migrations[version:] {
+			if _, err := tx.ExecContext(ctx, migration); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)))
+		return err
+	})
+}
+
+func (s *Store) inTransaction(ctx context.Context, do func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := do(tx); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	return tx.Commit()
+}

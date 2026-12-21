@@ -1,0 +1,85 @@
+// Package server runs the central Nori process.
+package server
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/store"
+	"github.com/enzopita/nori/internal/trust"
+)
+
+// Config is what a person chooses when starting the server.
+type Config struct {
+	Listen string // address to listen on, as host:port
+	Data   string // directory of the server's data
+}
+
+// Started describes a server that is ready to answer.
+type Started struct {
+	Address     string
+	Fingerprint trust.Fingerprint
+	AccessToken string // only on the first start
+}
+
+// Run serves until ctx is done. It calls started once, when it is ready.
+func Run(ctx context.Context, config Config, started func(Started) error) (err error) {
+	// Listening comes first: if the address is taken, the only copy of the first
+	// access token must not have been created yet.
+	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", config.Listen)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+
+	s, err := store.Open(ctx, config.Data)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, s.Close()) }()
+
+	authority, err := trust.OpenAuthority(ctx, s)
+	if err != nil {
+		return err
+	}
+	certificate, err := authority.ServerCertificate()
+	if err != nil {
+		return err
+	}
+	token, err := access.CreateFirstToken(ctx, s, authority.Fingerprint())
+	if err != nil {
+		return err
+	}
+	if err := started(Started{
+		Address:     listener.Addr().String(),
+		Fingerprint: authority.Fingerprint(),
+		AccessToken: token,
+	}); err != nil {
+		return err
+	}
+
+	return serve(ctx, listener, &http.Server{
+		Handler:           http.NotFoundHandler(),
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13},
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	})
+}
+
+func serve(ctx context.Context, listener net.Listener, s *http.Server) error {
+	failed := make(chan error, 1)
+	go func() { failed <- s.ServeTLS(listener, "", "") }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return s.Shutdown(ctx)
+}

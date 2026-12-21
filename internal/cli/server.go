@@ -1,0 +1,54 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/enzopita/nori/internal/server"
+)
+
+const defaultListen = "127.0.0.1:6674"
+
+func newServerCommand() *cobra.Command {
+	var config server.Config
+	command := &cobra.Command{
+		Use:   "server",
+		Short: "Run the server",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			if config.Data == "" {
+				var err error
+				if config.Data, err = defaultData(); err != nil {
+					return err
+				}
+			}
+			return server.Run(command.Context(), config, func(started server.Started) error {
+				var out strings.Builder
+				if started.AccessToken != "" {
+					fmt.Fprintf(&out, "Your access token, shown only this once:\n\n  %s\n\n", started.AccessToken)
+				}
+				fmt.Fprintf(&out, "Fingerprint %s\nListening on %s\n", started.Fingerprint, started.Address)
+				_, err := fmt.Fprint(command.OutOrStdout(), out.String())
+				return err
+			})
+		},
+	}
+	command.Flags().StringVar(&config.Listen, "listen", defaultListen, "address to listen on")
+	command.Flags().StringVar(&config.Data, "data", "", "directory of the server's data (default ~/.local/share/nori)")
+	return command
+}
+
+func defaultData() (string, error) {
+	if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, "nori"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("choose where to keep the data with --data: %w", err)
+	}
+	return filepath.Join(home, ".local", "share", "nori"), nil
+}
