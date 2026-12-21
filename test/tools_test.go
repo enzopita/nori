@@ -55,6 +55,9 @@ func TestServerWarnsInJSON(t *testing.T) {
 	if parseJSON(t, public.stdout.String())["warning"] == "" {
 		t.Errorf("no warning in %s", public.stdout.String())
 	}
+	if text := public.stderr.String(); text != "" {
+		t.Errorf("printed %q besides the JSON", text)
+	}
 	private := newComputer(t).startServer("--json")
 	if warning, warned := parseJSON(t, private.stdout.String())["warning"]; warned {
 		t.Errorf("unexpected warning: %s", warning)
@@ -64,8 +67,9 @@ func TestServerWarnsInJSON(t *testing.T) {
 func TestCommandsFailInJSON(t *testing.T) {
 	t.Parallel()
 	for name, args := range map[string][]string{
-		"before signing in":    {"whoami", "--json"},
-		"with an unknown flag": {"whoami", "--unknown", "--json"},
+		"before signing in":                    {"whoami", "--json"},
+		"with an unknown flag":                 {"whoami", "--unknown", "--json"},
+		"with an unknown flag and --json=true": {"whoami", "--unknown", "--json=true"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -78,6 +82,25 @@ func TestCommandsFailInJSON(t *testing.T) {
 			}
 			if parseJSON(t, r.stderr)["error"] == "" {
 				t.Errorf("printed %q, want the error in JSON", r.stderr)
+			}
+		})
+	}
+}
+
+func TestCommandsFailInTextUnlessAskedForJSON(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"with --json=false":             {"whoami", "--unknown", "--json=false"},
+		"with a name that reads --json": {"token", "revoke", "--", "--json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", args...)
+			if r.exitCode == 0 {
+				t.Error("exited with 0")
+			}
+			if !strings.HasPrefix(r.stderr, "Error: ") {
+				t.Errorf("printed %q, want the error in text", r.stderr)
 			}
 		})
 	}
