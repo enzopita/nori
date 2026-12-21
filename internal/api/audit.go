@@ -25,8 +25,7 @@ type AuditLog struct {
 	Entries []AuditEntry `json:"entries" doc:"Entries, oldest first"`
 }
 
-// registerAuditLog offers the audit log only to read: no one can edit or
-// delete its entries.
+// registerAuditLog offers the audit log only to be read.
 func registerAuditLog(api huma.API, control *access.Control) {
 	type listResponse struct{ Body AuditLog }
 	huma.Register(api, huma.Operation{
