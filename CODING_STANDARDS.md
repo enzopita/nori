@@ -1,6 +1,6 @@
 # Coding standards
 
-Each rule says what to do, then why. A review cites a rule by its number. `mise run lint` already enforces formatting, imports and spelling, so these rules cover only what it cannot check.
+Each rule says what to do, then why. A review cites a rule by its number. `mise run lint` already enforces formatting, imports, spelling and the mistakes that `.golangci.yml` lists, so these rules cover only what it cannot check.
 
 ## Errors
 

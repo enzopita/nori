@@ -51,7 +51,7 @@ func NewHandler(control *access.Control) (http.Handler, error) {
 	}
 	mux.HandleFunc("GET "+openAPIPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/openapi+json")
-		_, _ = w.Write(document)
+		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 	})
 	return authenticate(control, mux), nil
 }
@@ -154,5 +154,5 @@ func each[T, U any](items []T, convert func(T) U) []U {
 func writeError(w http.ResponseWriter, err huma.StatusError) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(err.GetStatus())
-	_ = json.NewEncoder(w).Encode(err)
+	_ = json.NewEncoder(w).Encode(err) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 }

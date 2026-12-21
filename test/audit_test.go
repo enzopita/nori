@@ -29,7 +29,9 @@ func (c *computer) auditLog(args ...string) []entry {
 	if r.exitCode != 0 {
 		c.t.Fatalf("audit list exited with %d: %s", r.exitCode, r.stderr)
 	}
-	var log struct{ Entries []entry }
+	var log struct {
+		Entries []entry `json:"entries"`
+	}
 	if err := json.Unmarshal([]byte(r.stdout), &log); err != nil {
 		c.t.Fatalf("audit list printed %q: %v", r.stdout, err)
 	}
