@@ -62,7 +62,7 @@ func (c *Client) WhoAmI(ctx context.Context) (access.Identity, error) {
 // CreateToken creates an access token for the user of this client.
 func (c *Client) CreateToken(ctx context.Context, name string, permission access.Permission) (api.CreatedAccessToken, error) {
 	var created api.CreatedAccessToken
-	err := c.call(ctx, http.MethodPost, api.AccessTokensPath, api.NewAccessToken{Name: name, Permission: permission}, &created)
+	err := c.call(ctx, http.MethodPost, api.AccessTokensPath, api.NewAccessToken{Name: api.AccessTokenName(name), Permission: permission}, &created)
 	return created, err
 }
 
