@@ -21,7 +21,10 @@ func (s *Store) Authority(ctx context.Context) (certificate, key []byte, err err
 		return nil, nil, err
 	}
 	key, err = s.sealer.open(authorityKeyLabel, sealed)
-	return certificate, key, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return certificate, key, nil
 }
 
 // SaveAuthority stores the certificate authority. There is only one, and it is

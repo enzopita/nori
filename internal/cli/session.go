@@ -24,24 +24,27 @@ type session struct {
 
 func sessionPath() (string, error) {
 	config, err := os.UserConfigDir()
-	return filepath.Join(config, "nori", "session.json"), err
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(config, "nori", "session.json"), nil
 }
 
 func loadSession() (session, error) {
-	var s session
 	path, err := sessionPath()
 	if err != nil {
-		return s, err
+		return session{}, err
 	}
 	content, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return s, errNotSignedIn
+		return session{}, errNotSignedIn
 	}
 	if err != nil {
-		return s, err
+		return session{}, err
 	}
+	var s session
 	if err := json.Unmarshal(content, &s); err != nil {
-		return s, fmt.Errorf("read %s: %w", path, err)
+		return session{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	return s, nil
 }

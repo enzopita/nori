@@ -40,7 +40,10 @@ func openSealer(dir, database string) (sealer, error) {
 		return sealer{}, err
 	}
 	aead, err := cipher.NewGCMWithRandomNonce(block)
-	return sealer{aead}, err
+	if err != nil {
+		return sealer{}, err
+	}
+	return sealer{aead}, nil
 }
 
 func createKey(path string) ([]byte, error) {
