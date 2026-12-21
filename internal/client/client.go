@@ -35,8 +35,11 @@ func New(address, token string) (*Client, error) {
 	return &Client{address: address, token: token, http: http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
-			DialContext:     (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			TLSClientConfig: trust.ClientConfig(server),
+			DialTLSContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+				ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				return trust.Dial(ctx, address, server)
+			},
 		},
 	}}, nil
 }

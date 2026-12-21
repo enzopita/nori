@@ -74,7 +74,11 @@ func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
 
 	// A tool that is not nori trusts the certificate authority of the server.
 	authority := x509.NewCertPool()
-	for _, certificate := range publicCertificates(t, s.address) {
+	for _, raw := range publicCertificates(t, s.address) {
+		certificate, err := x509.ParseCertificate(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if certificate.IsCA {
 			authority.AddCert(certificate)
 		}

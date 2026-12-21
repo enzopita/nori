@@ -1,12 +1,15 @@
 package trust
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"regexp"
 )
 
@@ -38,9 +41,26 @@ func ParseCredential(credential string) (server Fingerprint, err error) {
 	return server, err
 }
 
-// ClientConfig returns a TLS configuration that only completes a connection
-// with the server that has this fingerprint, whatever its address is.
-func ClientConfig(server Fingerprint) *tls.Config {
+// Dial connects to the server at address, as host:port. It fails with
+// ErrUntrustedServer, before sending anything, unless the server proves to be
+// the one with this fingerprint, whatever its address is.
+func Dial(ctx context.Context, address string, server Fingerprint) (net.Conn, error) {
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	secure := tls.Client(conn, clientConfig(server))
+	if err := secure.HandshakeContext(ctx); err != nil {
+		_, isNetwork := errors.AsType[net.Error](err)
+		if !isNetwork && ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrUntrustedServer) {
+			err = fmt.Errorf("%w: %w", ErrUntrustedServer, err)
+		}
+		return nil, errors.Join(err, conn.Close())
+	}
+	return secure, nil
+}
+
+func clientConfig(server Fingerprint) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		// The usual verification accepts any public authority and depends on the

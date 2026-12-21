@@ -20,9 +20,9 @@ type impostor struct {
 	received output
 }
 
-// startImpostor listens on address with a certificate of its own. It can also
-// present certificates that belong to someone else, since those are public.
-func startImpostor(t *testing.T, address string, stolen ...*x509.Certificate) *impostor {
+// forgedCertificate returns a certificate that looks like the one of a server.
+// It can come with certificates that belong to someone else.
+func forgedCertificate(t *testing.T, stolen ...[]byte) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -41,11 +41,11 @@ func startImpostor(t *testing.T, address string, stolen ...*x509.Certificate) *i
 	if err != nil {
 		t.Fatal(err)
 	}
-	certificate := tls.Certificate{Certificate: [][]byte{own}, PrivateKey: key}
-	for _, c := range stolen {
-		certificate.Certificate = append(certificate.Certificate, c.Raw)
-	}
+	return tls.Certificate{Certificate: append([][]byte{own}, stolen...), PrivateKey: key}
+}
 
+func startImpostor(t *testing.T, address string, certificate tls.Certificate) *impostor {
+	t.Helper()
 	listener, err := tls.Listen("tcp", address, &tls.Config{Certificates: []tls.Certificate{certificate}})
 	if err != nil {
 		t.Fatal(err)
@@ -70,14 +70,18 @@ func startImpostor(t *testing.T, address string, stolen ...*x509.Certificate) *i
 }
 
 // publicCertificates returns what any visitor can learn about a server.
-func publicCertificates(t *testing.T, address string) []*x509.Certificate {
+func publicCertificates(t *testing.T, address string) [][]byte {
 	t.Helper()
 	conn, err := tls.Dial("tcp", address, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	return conn.ConnectionState().PeerCertificates
+	var certificates [][]byte
+	for _, certificate := range conn.ConnectionState().PeerCertificates {
+		certificates = append(certificates, certificate.Raw)
+	}
+	return certificates
 }
 
 func (i *impostor) checkReceivedNothing(t *testing.T) {

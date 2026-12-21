@@ -3,7 +3,7 @@ package test
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
+	"crypto/tls"
 	"io"
 	"io/fs"
 	"net"
@@ -111,15 +111,16 @@ func TestLoginRefusesAnotherServer(t *testing.T) {
 func TestLoginSendsNothingToAnImpostor(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()
-	stolen := publicCertificates(t, s.address)
+	public := publicCertificates(t, s.address)
 
-	for name, certificates := range map[string][]*x509.Certificate{
-		"with its own certificate":                         nil,
-		"that also presents the certificates of my server": stolen,
+	for name, certificate := range map[string]tls.Certificate{
+		"with its own certificate":                         forgedCertificate(t),
+		"that also presents the certificates of my server": forgedCertificate(t, public...),
+		"that presents only the certificates of my server": {Certificate: public, PrivateKey: forgedCertificate(t).PrivateKey},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			i := startImpostor(t, "127.0.0.1:0", certificates...)
+			i := startImpostor(t, "127.0.0.1:0", certificate)
 			r := newComputer(t).nori(s.token(), "login", i.listener.Addr().String())
 			if r.exitCode != exitUntrusted {
 				t.Errorf("login exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
@@ -134,10 +135,10 @@ func TestSignedInCommandSendsNothingToAnImpostor(t *testing.T) {
 	c := newComputer(t)
 	s := c.startServer()
 	c.signIn(s)
-	stolen := publicCertificates(t, s.address)
+	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
 	s.stop()
 
-	i := startImpostor(t, s.address, stolen...)
+	i := startImpostor(t, s.address, certificate)
 	if r := c.nori("", "whoami"); r.exitCode != exitUntrusted {
 		t.Errorf("whoami exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
 	}
