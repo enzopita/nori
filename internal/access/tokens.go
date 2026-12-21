@@ -34,7 +34,8 @@ func (c *Control) Tokens(ctx context.Context, by Identity) ([]Token, error) {
 // CreateToken creates an access token that acts for the user who creates it.
 // The token is not kept anywhere, so the caller receives the only copy. It
 // returns ErrUnauthenticated, and records the attempt in the audit log, if the
-// access token that asks was revoked since it was authenticated.
+// access token that asks has the permission, and was revoked since it was
+// authenticated.
 func (c *Control) CreateToken(ctx context.Context, by Identity, name string, permission Permission) (Token, string, error) {
 	if err := c.requireAdmin(ctx, by, actionCreateToken, name); err != nil {
 		return Token{}, "", err
@@ -54,7 +55,8 @@ func (c *Control) CreateToken(ctx context.Context, by Identity, name string, per
 
 // RevokeToken revokes an access token, which stops working at once. It returns
 // ErrUnauthenticated, and records the attempt in the audit log, if the access
-// token that asks was revoked since it was authenticated.
+// token that asks has the permission, and was revoked since it was
+// authenticated.
 func (c *Control) RevokeToken(ctx context.Context, by Identity, name string) error {
 	if err := c.requireAdmin(ctx, by, actionRevokeToken, name); err != nil {
 		return err
