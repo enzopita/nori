@@ -34,9 +34,9 @@ func (e DeniedError) Error() string {
 
 // Identity is who is behind an access token, and what the token allows.
 type Identity struct {
-	User        string     `json:"user" doc:"Name of the user the access token acts for"`
-	Permission  Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
-	AccessToken string     `json:"-"` // name of the access token
+	User            string     `json:"user" doc:"Name of the user the access token acts for"`
+	Permission      Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
+	AccessTokenName string     `json:"-"`
 }
 
 // Names of what the first start creates.
@@ -64,7 +64,7 @@ func Authenticate(ctx context.Context, s *store.Store, token string) (Identity, 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return Identity{}, err
 	}
-	identity := Identity{User: found.User, Permission: Permission(found.Permission), AccessToken: found.Name}
+	identity := Identity{User: found.User, Permission: Permission(found.Permission), AccessTokenName: found.Name}
 	if err != nil || found.Revoked {
 		return Identity{}, identity.deny(ctx, s, actionAuthenticate, "", ErrUnauthenticated)
 	}
@@ -92,7 +92,7 @@ func (i Identity) deny(ctx context.Context, s *store.Store, action, target strin
 
 // entry is what the audit log says about an action of this identity.
 func (i Identity) entry(action, target, result string) store.AuditEntry {
-	return store.AuditEntry{User: i.User, AccessToken: i.AccessToken, Action: action, Target: target, Result: result}
+	return store.AuditEntry{User: i.User, AccessTokenName: i.AccessTokenName, Action: action, Target: target, Result: result}
 }
 
 // hash is what the server keeps of a token. A token is long and random, so it

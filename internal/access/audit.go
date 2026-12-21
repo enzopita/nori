@@ -26,12 +26,12 @@ const (
 
 // AuditEntry says who did what, and when. No one can edit or delete it.
 type AuditEntry struct {
-	Time        time.Time `json:"time" doc:"When it happened"`
-	User        string    `json:"user,omitempty" doc:"Name of the user, unless nobody could be identified"`
-	AccessToken string    `json:"access_token_name,omitempty" doc:"Name of the access token that was used, if any"`
-	Action      string    `json:"action" doc:"What was done, or attempted"`
-	Target      string    `json:"target,omitempty" doc:"What the action was about, if anything"`
-	Result      string    `json:"result" enum:"success,denied" doc:"Whether it was done, or denied"`
+	Time            time.Time `json:"time" doc:"When it happened"`
+	User            string    `json:"user,omitempty" doc:"Name of the user, unless nobody could be identified"`
+	AccessTokenName string    `json:"access_token_name,omitempty" doc:"Name of the access token that was used, if any"`
+	Action          string    `json:"action" doc:"What was done, or attempted"`
+	Target          string    `json:"target,omitempty" doc:"What the action was about, if anything"`
+	Result          string    `json:"result" enum:"success,denied" doc:"Whether it was done, or denied"`
 }
 
 // RecordPublicAddress records in the audit log that the server listens on an
