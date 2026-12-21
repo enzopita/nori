@@ -31,7 +31,7 @@ type AuditEntry = store.AuditEntry
 // address that the internet may reach. Nori allows it, but recommends against
 // it (ADR 0005).
 func (c *Control) RecordPublicAddress(ctx context.Context, address string) error {
-	return c.store.AddAuditEntry(ctx, Identity{}.entry(actionListenOnPublicAddress, address, resultSuccess))
+	return c.store.AddAuditEntry(ctx, nobody.entry(actionListenOnPublicAddress, address, resultSuccess))
 }
 
 // AuditLog returns the newest entries of the audit log, oldest first.
