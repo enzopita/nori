@@ -47,7 +47,7 @@ func newServerCommand() *cobra.Command {
 						"A private network between your machines, such as Tailscale or WireGuard, is safer.", started.Address)
 					// A tool reads the warning in the answer, and expects nothing else.
 					if !asJSON {
-						fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning)
+						fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning) //nolint:errcheck // the audit log keeps it too
 					}
 				}
 				if started.AccessToken != "" {
