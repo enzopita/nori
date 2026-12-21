@@ -47,16 +47,24 @@ func readInput(command *cobra.Command) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	stderr := command.ErrOrStderr()
 	prompt := term.NewTerminal(struct {
 		io.Reader
 		io.Writer
-	}{file, command.ErrOrStderr()}, "")
+	}{file, stderr}, "")
 	input, err := waitFor(ctx, func() ([]byte, error) {
-		line, err := prompt.ReadPassword("Access token: ")
-		return []byte(line), err
+		// The terminal would not say that it could not ask.
+		if _, err := io.WriteString(stderr, "Access token: "); err != nil {
+			return nil, err
+		}
+		line, err := prompt.ReadPassword("")
+		if err != nil {
+			return nil, err
+		}
+		return []byte(line), nil
 	})
 	if err := errors.Join(err, term.Restore(terminal, before)); err != nil {
-		fmt.Fprintln(command.ErrOrStderr()) // the error goes below what was asked
+		fmt.Fprintln(stderr) // the error goes below what was asked
 		if errors.Is(err, io.EOF) {
 			return nil, errNoToken // Ctrl+C or Ctrl+D
 		}
