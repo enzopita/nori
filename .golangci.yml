@@ -104,18 +104,18 @@ linters:
       checks: [all]
   exclusions:
     warn-unused: true
-    presets:
-      - std-error-handling
     rules:
-      # Cobra gives each command its context, which contextcheck cannot follow.
-      - path: internal/cli/
-        linters: [contextcheck]
-      # Huma takes (nil, nil) from a handler as an answer without content.
-      - path: internal/api/
-        linters: [nilnil]
-      # Tests run commands and read files that they chose themselves.
+      # A deferred Close comes after the error that matters, and has nobody to tell.
+      - linters: [errcheck]
+        source: ^\s*defer .+\.Close\(\)$
+      # Tests run commands and open connections that they chose themselves, and
+      # close the answers of a server in a cleanup that bodyclose cannot follow.
       - path: _test\.go
         linters: [bodyclose, gosec, noctx]
+      # Tests clean up as well as they can, and print to what cannot fail.
+      - path: _test\.go
+        linters: [errcheck]
+        text: \.Close|os\.RemoveAll|fmt\.Fprint
 
 # Show every issue: the defaults hide some of them.
 issues:

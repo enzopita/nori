@@ -129,6 +129,6 @@ func registerAccessTokens(api huma.API, control *access.Control) {
 		if err := control.RevokeToken(ctx, identityFrom(ctx), string(request.Name)); err != nil {
 			return nil, apiError(err)
 		}
-		return nil, nil
+		return nil, nil //nolint:nilnil // Huma answers that there is no content
 	})
 }

@@ -58,7 +58,7 @@ Exit codes:
 		SilenceUsage:  true,
 	}
 	root.PersistentFlags().Bool("json", false, "answer in JSON")
-	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand())
+	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand()) //nolint:contextcheck // Cobra gives each command its context when it runs
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)
@@ -78,7 +78,7 @@ Exit codes:
 	if asksForJSON(command, readFlags, args) {
 		_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()}) //nolint:errcheck // nothing else can take the error
 	} else {
-		fmt.Fprintln(stderr, "Error:", err)
+		fmt.Fprintln(stderr, "Error:", err) //nolint:errcheck // nothing else can take the error
 	}
 	return exitCode(err)
 }
@@ -138,8 +138,8 @@ func table(rows [][]string) string {
 	var out strings.Builder
 	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
 	for _, row := range rows {
-		fmt.Fprintln(w, strings.Join(row, "\t"))
+		fmt.Fprintln(w, strings.Join(row, "\t")) //nolint:errcheck // writing to a strings.Builder cannot fail
 	}
-	_ = w.Flush() // writing to a strings.Builder cannot fail
+	_ = w.Flush() //nolint:errcheck // as above
 	return out.String()
 }
