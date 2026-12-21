@@ -91,8 +91,8 @@ func fetch[T any](ctx context.Context, c *Client, method, path string, body any)
 	return answer, nil
 }
 
-// call sends body, unless it is nil, and reads the answer into answer, unless
-// it is nil.
+// call sends body, if there is one, and reads the answer into answer, if there
+// is one.
 func (c *Client) call(ctx context.Context, method, path string, body, answer any) error {
 	var content bytes.Buffer
 	if body != nil {
