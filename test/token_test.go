@@ -241,15 +241,16 @@ func TestRequestThatWaitsWhileItsAccessTokenIsRevokedIsRefused(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Expect", "100-continue")
 	tool := newTool(t, s)
-	status := make(chan string, 1)
+	type answer struct{ status, challenge string }
+	answered := make(chan answer, 1)
 	go func() {
 		response, err := tool.http.Do(request)
 		if err != nil {
-			status <- err.Error()
+			answered <- answer{status: err.Error()}
 			return
 		}
 		defer response.Body.Close()
-		status <- response.Status
+		answered <- answer{response.Status, response.Header.Get("WWW-Authenticate")}
 	}()
 	select {
 	case <-waiting:
@@ -267,8 +268,12 @@ func TestRequestThatWaitsWhileItsAccessTokenIsRevokedIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, want := <-status, "401 Unauthorized"; got != want {
-		t.Errorf("the server answered %s, want %s", got, want)
+	got := <-answered
+	if want := "401 Unauthorized"; got.status != want {
+		t.Errorf("the server answered %s, want %s", got.status, want)
+	}
+	if !strings.HasPrefix(got.challenge, "Bearer") {
+		t.Errorf("the server asked for %q, want it to ask for an access token as it does of anyone unknown", got.challenge)
 	}
 	if list := admin.nori("", "token", "list").stdout; strings.Contains(list, "another") {
 		t.Errorf("the revoked access token created another:\n%s", list)
