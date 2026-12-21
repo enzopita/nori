@@ -12,7 +12,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` (open blockers only; 0 means startable). `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
+- **Close**: if closing needs an explanation, post it first with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
@@ -34,6 +34,10 @@ Keep the Project current as part of the work:
 
 - **After creating an issue**: `gh project item-add 1 --owner enzopita --url <issue-url>`, then set `Status`.
 - **After claiming, opening a PR, or closing**: update `Status`.
+- **Once a ticket or PR is verified** (every acceptance criterion has evidence and CI is green on the pushed commit), do this without asking:
+  - Tick its checkboxes, and correct its body where the work made it wrong. A criterion without evidence stays unticked and the ticket stays open; tell the user which one.
+  - Comment only what a reader cannot get from the body, the commits or CI, such as where the work is when nothing links to it.
+  - Close the ticket, and set to `Ready` the tickets it was the last to block.
 - **Set a field**: `gh project item-edit 1 --owner enzopita --url <issue-url> --field "Status" --value "In progress"`, one field per call.
 - **Set the sprint**: `gh project item-edit --id <item-id> --project-id <project-id> --field-id <sprint-field-id> --iteration-id <iteration-id>`. Get item ids from `gh project item-list 1 --owner enzopita --format json`, and the rest from `gh api graphql -f query='{user(login:"enzopita"){projectV2(number:1){id field(name:"Sprint"){... on ProjectV2IterationField{id configuration{iterations{id title startDate duration}}}}}}}'`.
 
