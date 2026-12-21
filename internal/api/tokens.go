@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"regexp"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -16,15 +18,34 @@ import (
 // terminal, because they end up in the audit log.
 type AccessTokenName string
 
+const (
+	nameMaxLength   = 64
+	namePattern     = "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+	nameDescription = "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit"
+)
+
+var nameRegexp = regexp.MustCompile(namePattern)
+
 // Schema describes the names that the API accepts.
 func (AccessTokenName) Schema(huma.Registry) *huma.Schema {
-	maxLength := 64
+	maxLength := nameMaxLength
 	return &huma.Schema{
 		Type:               huma.TypeString,
 		MaxLength:          &maxLength,
-		Pattern:            "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-		PatternDescription: "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit",
+		Pattern:            namePattern,
+		PatternDescription: nameDescription,
 	}
+}
+
+// Check returns why the API would refuse the name, if it would. A client
+// checks a name before putting it in a path, where "." and ".." would change
+// the path instead of reaching the API.
+func (n AccessTokenName) Check() error {
+	if len(n) > nameMaxLength || !nameRegexp.MatchString(string(n)) {
+		return fmt.Errorf("%q cannot be the name of an access token: a name needs to be %s, with at most %d characters",
+			string(n), nameDescription, nameMaxLength)
+	}
+	return nil
 }
 
 // NewAccessToken is what a caller chooses when creating an access token.

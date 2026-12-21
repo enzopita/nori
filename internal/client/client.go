@@ -75,6 +75,9 @@ func (c *Client) Tokens(ctx context.Context) (api.AccessTokens, error) {
 
 // RevokeToken revokes an access token.
 func (c *Client) RevokeToken(ctx context.Context, name string) error {
+	if err := api.AccessTokenName(name).Check(); err != nil {
+		return err
+	}
 	return c.call(ctx, http.MethodDelete, api.AccessTokensPath+"/"+url.PathEscape(name), nil, nil)
 }
 
