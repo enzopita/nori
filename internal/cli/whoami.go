@@ -4,8 +4,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-
-	"github.com/enzopita/nori/internal/client"
 )
 
 func newWhoAmICommand() *cobra.Command {
@@ -14,11 +12,7 @@ func newWhoAmICommand() *cobra.Command {
 		Short: "Show who you are signed in as, and with which permission",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			s, err := loadSession()
-			if err != nil {
-				return err
-			}
-			c, err := client.New(s.Address, s.AccessToken)
+			c, err := signedInClient()
 			if err != nil {
 				return err
 			}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
@@ -13,11 +15,29 @@ import (
 // Permission is what an access token allows.
 type Permission string
 
-// PermissionAdmin allows everything.
-const PermissionAdmin Permission = "admin"
+// Each permission allows what the ones before it allow, and more.
+const (
+	PermissionRead    Permission = "read"
+	PermissionOperate Permission = "operate"
+	PermissionAdmin   Permission = "admin"
+)
+
+// allows reports whether a permission is at least the needed one.
+func (p Permission) allows(needed Permission) bool {
+	order := []Permission{PermissionRead, PermissionOperate, PermissionAdmin}
+	return slices.Contains(order, needed) && slices.Index(order, p) >= slices.Index(order, needed)
+}
 
 // ErrUnauthenticated means that the access token is missing or unknown.
 var ErrUnauthenticated = errors.New("unauthenticated")
+
+// DeniedError means that an access token does not have the permission that an
+// action needs.
+type DeniedError struct{ Has, Needs Permission }
+
+func (e DeniedError) Error() string {
+	return fmt.Sprintf("this needs %s permission, and the access token has %s permission", e.Needs, e.Has)
+}
 
 // Identity is who is behind an access token, and what the token allows.
 type Identity struct {
@@ -25,8 +45,11 @@ type Identity struct {
 	Permission Permission `json:"permission" enum:"read,operate,admin" doc:"What the access token allows"`
 }
 
-// firstUser is the name of the user created on the first start.
-const firstUser = "admin"
+// Names of what the first start creates.
+const (
+	firstUser  = "admin"
+	firstToken = "first"
+)
 
 // CreateFirstToken creates the first user and its access token, unless a user
 // already exists. It reports whether it did. The token is not kept anywhere, so
@@ -34,16 +57,25 @@ const firstUser = "admin"
 // start tries again.
 func CreateFirstToken(ctx context.Context, s *store.Store, server trust.Fingerprint, show func(token string) error) (created bool, err error) {
 	token := trust.NewCredential(server)
-	return s.CreateFirstUser(ctx, firstUser, string(PermissionAdmin), hash(token), func() error { return show(token) })
+	first := store.AccessToken{Name: firstToken, User: firstUser, Permission: string(PermissionAdmin)}
+	return s.CreateFirstUser(ctx, first, hash(token), func() error { return show(token) })
 }
 
 // Authenticate returns who is behind an access token, or ErrUnauthenticated.
 func Authenticate(ctx context.Context, s *store.Store, token string) (Identity, error) {
-	user, permission, err := s.FindAccessToken(ctx, hash(token))
+	found, err := s.FindAccessToken(ctx, hash(token))
 	if errors.Is(err, store.ErrNotFound) {
 		return Identity{}, ErrUnauthenticated
 	}
-	return Identity{User: user, Permission: Permission(permission)}, err
+	return Identity{User: found.User, Permission: Permission(found.Permission)}, err
+}
+
+// authorize returns a DeniedError unless the permission is enough.
+func (i Identity) authorize(needed Permission) error {
+	if !i.Permission.allows(needed) {
+		return DeniedError{Has: i.Permission, Needs: needed}
+	}
+	return nil
 }
 
 // hash is what the server keeps of a token. A token is long and random, so it

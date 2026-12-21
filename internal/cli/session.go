@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/enzopita/nori/internal/client"
 )
 
 var errNotSignedIn = errors.New("you are not signed in: use nori login <address>")
@@ -40,6 +42,15 @@ func loadSession() (session, error) {
 		return s, fmt.Errorf("read %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// signedInClient returns a client for the server the person signed in to.
+func signedInClient() (*client.Client, error) {
+	s, err := loadSession()
+	if err != nil {
+		return nil, err
+	}
+	return client.New(s.Address, s.AccessToken)
 }
 
 func (s session) save() error {

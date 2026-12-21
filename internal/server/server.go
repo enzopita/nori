@@ -53,7 +53,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
-	handler, err := api.NewHandler(s)
+	handler, err := api.NewHandler(s, authority.Fingerprint())
 	if err != nil {
 		return err
 	}

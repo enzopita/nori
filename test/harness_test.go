@@ -143,7 +143,12 @@ func (s *server) token() string {
 // signIn signs in to a server with the access token of its first start.
 func (c *computer) signIn(s *server) {
 	c.t.Helper()
-	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
+	c.signInWith(s.token(), s)
+}
+
+func (c *computer) signInWith(token string, s *server) {
+	c.t.Helper()
+	if r := c.nori(token, "login", s.address); r.exitCode != 0 {
 		c.t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
