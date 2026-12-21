@@ -124,6 +124,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 			return err
 		}
+		if version < 0 {
+			return fmt.Errorf("the data is damaged: its version is %d", version)
+		}
 		if version > len(migrations) {
 			return errors.New("the data was written by a newer version of Nori")
 		}
