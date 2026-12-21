@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -24,8 +23,12 @@ func (s *Store) CreateFirstUser(ctx context.Context, token AccessToken, hash []b
 		if err != nil {
 			return err
 		}
-		if rows, err := result.RowsAffected(); err != nil || rows == 0 {
+		rows, err := result.RowsAffected()
+		if err != nil {
 			return err
+		}
+		if rows == 0 {
+			return nil // a user already exists
 		}
 		if err := createAccessToken(ctx, tx, token, hash); err != nil {
 			return err
@@ -89,8 +92,12 @@ func createAccessToken(ctx context.Context, tx *sql.Tx, token AccessToken, hash 
 	if err != nil {
 		return err
 	}
-	if rows, err := result.RowsAffected(); err != nil || rows == 0 {
-		return cmp.Or(err, ErrNameTaken)
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrNameTaken
 	}
 	return nil
 }
