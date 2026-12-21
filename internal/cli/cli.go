@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/enzopita/nori/internal/agent"
 	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -31,7 +32,7 @@ func exitCode(err error) int {
 	switch {
 	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken),
 		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
-		errors.Is(err, client.ErrJoinTokenRefused):
+		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined):
 		return exitUnauthenticated
 	case errors.Is(err, trust.ErrUntrustedServer):
 		return exitUntrusted

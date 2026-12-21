@@ -36,21 +36,42 @@ func (c *computer) startServerInNetwork(addresses []string, args ...string) *ser
 	return startServerWith(c.t, cmd)
 }
 
+// socket is a line of the tables in which the kernel lists sockets.
+type socket struct{ address, state, inode string }
+
+// States of a socket, as the kernel writes them.
+const (
+	listens     = "0A" // accepts TCP connections
+	unconnected = "07" // receives UDP from anyone
+)
+
+// sockets returns what the tables with these names list in the network of the
+// process.
+func (p *process) sockets(tables ...string) []socket {
+	p.t.Helper()
+	var sockets []socket
+	for _, table := range tables {
+		content, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", p.cmd.Process.Pid, table))
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		for line := range strings.Lines(string(content)) {
+			if fields := strings.Fields(line); fields[0] != "sl" { // the line with the names of the columns
+				sockets = append(sockets, socket{address: parseKernelAddress(p.t, fields[1]), state: fields[3], inode: fields[9]})
+			}
+		}
+	}
+	return sockets
+}
+
 // listening returns every address on which something accepts connections in the
 // network of the server.
 func (s *server) listening() []string {
 	s.t.Helper()
 	var addresses []string
-	for _, table := range []string{"tcp", "tcp6"} {
-		content, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", s.cmd.Process.Pid, table))
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		for line := range strings.Lines(string(content)) {
-			const listen = "0A"
-			if fields := strings.Fields(line); fields[3] == listen {
-				addresses = append(addresses, parseKernelAddress(s.t, fields[1]))
-			}
+	for _, socket := range s.sockets("tcp", "tcp6") {
+		if socket.state == listens {
+			addresses = append(addresses, socket.address)
 		}
 	}
 	return addresses

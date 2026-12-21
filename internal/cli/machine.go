@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -49,9 +50,9 @@ func unreachableWarning(address, listensOn string) string {
 	case isLoopback(listensOn):
 		return fmt.Sprintf("the server listens only on %s, so other machines cannot reach it. "+
 			"To change that, start it with an address in a private network, such as "+
-			"nori server --listen 100.64.0.1:%s, and sign in to that address.", listensOn, defaultPort)
-	case isLoopback(address):
-		return fmt.Sprintf("other machines cannot reach the server at %s, which means this computer only. "+
+			"nori server --listen 100.64.0.1:%s, sign in to that address, and add the machine again.", listensOn, defaultPort)
+	case meansThisComputer(address):
+		return fmt.Sprintf("other machines cannot reach the server at %s, which each of them takes for itself. "+
 			"Sign in to an address of the server in your network, and add the machine again.", address)
 	default:
 		return ""
@@ -65,11 +66,19 @@ func isLoopback(address string) bool {
 	if err != nil {
 		return false
 	}
-	if host == "localhost" {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
 	ip, err := netip.ParseAddr(host)
 	return err == nil && ip.Unmap().IsLoopback()
+}
+
+// meansThisComputer reports whether an address, as host:port, reaches whichever
+// computer uses it. That includes the unspecified address: a server listens
+// there on every address, but whoever connects to it reaches itself.
+func meansThisComputer(address string) bool {
+	ip, err := netip.ParseAddrPort(address)
+	return isLoopback(address) || err == nil && ip.Addr().Unmap().IsUnspecified()
 }
 
 func newMachineListCommand() *cobra.Command {

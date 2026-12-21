@@ -5,15 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
-	"net/http"
-	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 // createToken creates an access token as the person signed in on the computer,
@@ -229,47 +225,11 @@ func TestRequestThatWaitsWhileItsAccessTokenIsRevokedIsRefused(t *testing.T) {
 	leaked := admin.createToken("leaked", "admin")
 	start := len(admin.auditLog())
 
-	// A tool that asks before it sends learns that the server has authenticated
-	// the request and waits for the rest of it.
-	content, rest := io.Pipe()
-	waiting := make(chan struct{})
-	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got100Continue: func() { close(waiting) }})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+s.address+"/api/v1/access-tokens", content)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+leaked)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Expect", "100-continue")
-	tool := newTool(t, s)
-	type answer struct{ status, challenge string }
-	answered := make(chan answer, 1)
-	go func() {
-		response, err := tool.http.Do(request)
-		if err != nil {
-			answered <- answer{status: err.Error()}
-			return
+	got := newTool(t, s).postWhile("/api/v1/access-tokens", "Bearer "+leaked, `{"name":"another","permission":"admin"}`, func() {
+		if r := admin.nori("", "token", "revoke", "leaked"); r.exitCode != 0 {
+			t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
 		}
-		defer response.Body.Close()
-		answered <- answer{response.Status, response.Header.Get("WWW-Authenticate")}
-	}()
-	select {
-	case <-waiting:
-	case <-time.After(patience):
-		t.Fatal("the server never waited for the rest of the request")
-	}
-
-	if r := admin.nori("", "token", "revoke", "leaked"); r.exitCode != 0 {
-		t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
-	}
-	if _, err := io.WriteString(rest, `{"name":"another","permission":"admin"}`); err != nil {
-		t.Fatal(err)
-	}
-	if err := rest.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	got := <-answered
+	})
 	if want := "401 Unauthorized"; got.status != want {
 		t.Errorf("the server answered %s, want %s", got.status, want)
 	}

@@ -219,7 +219,7 @@ func (s *server) token() string {
 	return token
 }
 
-// otherToken returns an access token that the server of token never created.
+// otherToken returns a token that the server of token never created.
 func otherToken(token string) string {
 	last := "A"
 	if strings.HasSuffix(token, last) {

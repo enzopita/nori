@@ -3,6 +3,7 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/link"
+	"github.com/enzopita/nori/internal/private"
 	"github.com/enzopita/nori/internal/trust"
 )
 
@@ -34,56 +36,56 @@ type Connected struct {
 	Server string // address of the server
 }
 
-// errNotJoined means that the machine has no server yet.
-var errNotJoined = errors.New("this machine has not joined a server: use the command that nori machine add prints")
-
 // Run joins the server if config says so, and stays connected to it until ctx
 // is done. It calls connected once, when the server accepts the agent, and gives
 // up if connected fails. It opens no port.
 func Run(ctx context.Context, config Config, connected func(Connected) error) error {
 	path := filepath.Join(config.Data, membershipName)
 	m, err := loadMembership(path)
-	if err != nil {
-		return err
-	}
+	joins := config.Join != nil
 	switch {
-	case config.Join == nil && !m.joined():
-		return errNotJoined
-	case config.Join != nil && m.joined():
+	case joins && err == nil:
 		return fmt.Errorf("this machine already joined the server at %s, as %s: run nori agent, without a join token", m.Server, m.Name)
+	case err != nil && (!joins || !errors.Is(err, ErrNotJoined)):
+		return err
 	}
 	description, err := describe(ctx)
 	if err != nil {
 		return err
 	}
-	if config.Join != nil {
+	if joins {
 		if m, err = join(ctx, *config.Join, description, path); err != nil {
 			return err
 		}
 	}
+	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
+	if err != nil {
+		return fmt.Errorf("%s is damaged: %w", path, err)
+	}
 
-	conn, err := dial(ctx, m)
+	conn, err := dial(ctx, m, certificate)
 	if err != nil {
 		return fmt.Errorf("cannot connect to the server at %s: %w", m.Server, err)
 	}
 	err = link.Serve(ctx, conn, description, func() error {
 		return connected(Connected{Name: m.Name, Server: m.Server})
 	})
-	if err != nil {
-		return fmt.Errorf("disconnected from the server at %s: %w", m.Server, err)
+	if errors.Is(err, link.ErrDisconnected) {
+		return fmt.Errorf("the server at %s: %w", m.Server, err)
 	}
-	return nil
+	return err
 }
 
-func dial(ctx context.Context, m membership) (net.Conn, error) {
+func dial(ctx context.Context, m membership, certificate tls.Certificate) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return trust.DialAsAgent(ctx, m.Server, m.Fingerprint, m.key())
+	return trust.DialAsAgent(ctx, m.Server, m.Fingerprint, certificate)
 }
 
-// join joins a server, and keeps the membership in a file. The private key goes
-// there first: a machine that could not keep it would use up the join token
-// for nothing.
+// join joins a server, and keeps the membership in a file. It creates the file
+// first: a machine that could not keep its membership would use up the join
+// token for nothing. The file takes its place only once the machine joined, so
+// that a second agent that is refused does not undo what the first one did.
 func join(ctx context.Context, j Join, description api.MachineDescription, path string) (membership, error) {
 	name := api.MachineName(j.Name)
 	if err := name.Check(); err != nil {
@@ -101,8 +103,8 @@ func join(ctx context.Context, j Join, description api.MachineDescription, path 
 	if err != nil {
 		return membership{}, err
 	}
-	m := membership{Server: j.Server, Fingerprint: fingerprint, Name: j.Name, Key: key.Private}
-	if err := m.save(path); err != nil {
+	file, err := private.Create(path)
+	if err != nil {
 		return membership{}, err
 	}
 	joined, err := c.Join(ctx, api.JoiningMachine{
@@ -111,10 +113,10 @@ func join(ctx context.Context, j Join, description api.MachineDescription, path 
 		CertificateRequest: request,
 	})
 	if err != nil {
-		return membership{}, err
+		return membership{}, errors.Join(err, file.Discard())
 	}
-	m.Certificate = joined.Certificate
-	if err := m.save(path); err != nil {
+	m := membership{Server: j.Server, Fingerprint: fingerprint, Name: j.Name, Key: key.Private, Certificate: joined.Certificate}
+	if err := m.save(file); err != nil {
 		return membership{}, fmt.Errorf("the machine joined, but its certificate could not be kept: %w", err)
 	}
 	return m, nil

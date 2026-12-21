@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 )
@@ -54,10 +53,10 @@ func NewAgentKey() (key AgentKey, request []byte, err error) {
 func (a *Authority) AgentCertificate(request []byte) (certificate []byte, _ Fingerprint, err error) {
 	parsed, err := x509.ParseCertificateRequest(request)
 	if err != nil {
-		return nil, Fingerprint{}, fmt.Errorf("%w: %w", ErrNotCertificateRequest, err)
+		return nil, Fingerprint{}, ErrNotCertificateRequest
 	}
 	if err := parsed.CheckSignature(); err != nil {
-		return nil, Fingerprint{}, fmt.Errorf("%w: %w", ErrNotCertificateRequest, err)
+		return nil, Fingerprint{}, ErrNotCertificateRequest
 	}
 	// Only the public key of the request counts: the rest is for the server to
 	// decide.
@@ -109,15 +108,20 @@ func AgentOf(conn *tls.Conn) (Fingerprint, error) {
 	return fingerprintOf(certificates[0]), nil
 }
 
-// DialAsAgent connects an agent to its server, as Dial does. The server refuses
-// a key that it does not accept only after this returns.
-func DialAsAgent(ctx context.Context, address string, server Fingerprint, key AgentKey) (net.Conn, error) {
-	private, err := x509.ParseECPrivateKey(key.Private)
+// TLS returns the key in the form that a connection takes.
+func (k AgentKey) TLS() (tls.Certificate, error) {
+	private, err := x509.ParseECPrivateKey(k.Private)
 	if err != nil {
-		return nil, err
+		return tls.Certificate{}, err
 	}
+	return tls.Certificate{Certificate: [][]byte{k.Certificate}, PrivateKey: private}, nil
+}
+
+// DialAsAgent connects an agent to its server, as Dial does. The server refuses
+// a certificate that it does not accept only after this returns.
+func DialAsAgent(ctx context.Context, address string, server Fingerprint, agent tls.Certificate) (net.Conn, error) {
 	config := clientConfig(server)
 	config.NextProtos = []string{AgentProtocol}
-	config.Certificates = []tls.Certificate{{Certificate: [][]byte{key.Certificate}, PrivateKey: private}}
+	config.Certificates = []tls.Certificate{agent}
 	return dial(ctx, address, config)
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -103,7 +104,7 @@ func (r routes) registerMachines() {
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusForbidden},
 	}, func(ctx context.Context, _ *struct{}) (*createResponse, error) {
-		token, expiresAt, err := r.control.AddMachine(ctx, identityFrom(ctx))
+		token, expiresAt, err := r.control.CreateJoinToken(ctx, identityFrom(ctx))
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -119,6 +120,7 @@ func (r routes) registerMachines() {
 		DefaultStatus: http.StatusCreated,
 		Security:      []map[string][]string{{"joinToken": {}}},
 		Errors:        []int{http.StatusConflict},
+		Middlewares:   huma.Middlewares{r.recordUnclearJoin},
 	}, func(ctx context.Context, request *struct{ Body JoiningMachine }) (*joinResponse, error) {
 		machine := access.Machine{
 			Name:          string(request.Body.Name),
@@ -131,4 +133,18 @@ func (r routes) registerMachines() {
 		}
 		return &joinResponse{Body: JoinedMachine{Certificate: certificate}}, nil
 	})
+}
+
+// recordUnclearJoin records in the audit log a machine that was refused for what
+// its request says. Most of those requests never reach the handler. The other
+// refusals are recorded where they are decided.
+func (r routes) recordUnclearJoin(ctx huma.Context, next func(huma.Context)) {
+	next(ctx)
+	switch ctx.Status() {
+	case http.StatusCreated, http.StatusUnauthorized, http.StatusConflict, http.StatusInternalServerError:
+		return
+	}
+	if err := r.control.RefuseJoin(ctx.Context(), joiningFrom(ctx.Context())); err != nil {
+		slog.Error("could not record a refused join", "error", err)
+	}
 }

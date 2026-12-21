@@ -50,7 +50,7 @@ The agent opens no port: it connects to the server and stays connected until you
 
 The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.
 
-Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token like the rest of the API.
+Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token.
 
 ## Build and test
 

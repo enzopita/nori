@@ -38,13 +38,12 @@ func TestFirstStartPrintsAnAccessTokenOnce(t *testing.T) {
 	}
 }
 
-func TestServerDataIsReadableOnlyByItsOwnUser(t *testing.T) {
-	t.Parallel()
-	c := newComputer(t)
-	c.startServer()
-
-	files := 0
-	err := filepath.WalkDir(filepath.Join(c.home, ".local", "share", "nori"), func(path string, entry fs.DirEntry, err error) error {
+// modes returns the mode of everything in a directory, and of the directory
+// itself, by path.
+func modes(t *testing.T, dir string) map[string]fs.FileMode {
+	t.Helper()
+	found := map[string]fs.FileMode{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -52,19 +51,37 @@ func TestServerDataIsReadableOnlyByItsOwnUser(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !entry.IsDir() {
-			files++
-		}
-		if info.Mode().Perm()&0o077 != 0 {
-			t.Errorf("%s has mode %v, so other users can reach it", path, info.Mode())
-		}
+		found[path] = info.Mode()
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files == 0 {
-		t.Error("the server created no data")
+	return found
+}
+
+func TestDataIsReadableOnlyByItsOwnUser(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web")
+
+	for name, dir := range map[string]string{
+		"of the server": filepath.Join(admin.home, ".local", "share", "nori"),
+		"of the agent":  filepath.Join(m.home, ".local", "share", "nori-agent"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			found := modes(t, dir)
+			if len(found) < 2 {
+				t.Errorf("%s has no data", dir)
+			}
+			for path, mode := range found {
+				if mode.Perm()&0o077 != 0 {
+					t.Errorf("%s has mode %v, so other users can reach it", path, mode)
+				}
+			}
+		})
 	}
 }
 

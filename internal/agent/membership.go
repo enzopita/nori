@@ -20,22 +20,17 @@ type membership struct {
 	Fingerprint trust.Fingerprint `json:"fingerprint"`
 	Name        string            `json:"name"` // name of the machine
 	Key         []byte            `json:"key"`
-	Certificate []byte            `json:"certificate,omitempty"`
+	Certificate []byte            `json:"certificate"`
 }
 
-// joined reports whether the server accepted the machine.
-func (m membership) joined() bool { return len(m.Certificate) > 0 }
+// ErrNotJoined means that a machine has no server yet.
+var ErrNotJoined = errors.New("this machine has not joined a server: use the command that nori machine add prints")
 
-func (m membership) key() trust.AgentKey {
-	return trust.AgentKey{Private: m.Key, Certificate: m.Certificate}
-}
-
-// loadMembership returns what a file keeps, or an empty membership if there is
-// no file.
+// loadMembership returns what a file keeps, or ErrNotJoined if there is no file.
 func loadMembership(path string) (membership, error) {
 	content, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return membership{}, nil
+		return membership{}, ErrNotJoined
 	}
 	if err != nil {
 		return membership{}, err
@@ -47,10 +42,10 @@ func loadMembership(path string) (membership, error) {
 	return m, nil
 }
 
-func (m membership) save(path string) error {
+func (m membership) save(file *private.File) error {
 	content, err := json.Marshal(m)
 	if err != nil {
-		return err
+		return errors.Join(err, file.Discard())
 	}
-	return private.WriteFile(path, content)
+	return file.Replace(content)
 }

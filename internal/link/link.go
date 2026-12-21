@@ -30,11 +30,11 @@ const (
 	maxAnswer = 1 << 20
 )
 
-// errHungUp means that the other side ended the connection.
-var errHungUp = errors.New("the other side hung up")
+// ErrDisconnected means that a connection ended before anyone asked for it.
+var ErrDisconnected = errors.New("the connection ended")
 
 // Serve answers the calls of the server over a connection that the agent opened,
-// until ctx is done or the connection ends, which is an error. It calls accepted
+// until ctx is done or the connection ends, which is ErrDisconnected. It calls accepted
 // once, on the first call, because a server calls only an agent that it accepts.
 // It gives up if accepted fails.
 func Serve(ctx context.Context, conn net.Conn, machine api.MachineDescription, accepted func() error) error {
@@ -172,9 +172,9 @@ func (w *watchedConn) reason() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.err == nil || errors.Is(w.err, io.EOF) {
-		return errHungUp
+		return ErrDisconnected
 	}
-	return w.err
+	return fmt.Errorf("%w: %w", ErrDisconnected, w.err)
 }
 
 // listener hands over one connection that exists already, because http.Server

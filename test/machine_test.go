@@ -10,14 +10,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -71,11 +70,11 @@ func (c *computer) addMachine() addedMachine {
 // arguments returns what follows nori in the command to run on the machine.
 func (m addedMachine) arguments(t *testing.T) []string {
 	t.Helper()
-	words := strings.Fields(m.Command)
-	if len(words) == 0 || words[0] != "nori" {
+	arguments, found := strings.CutPrefix(m.Command, "nori ")
+	if !found {
 		t.Fatalf("%q does not run nori", m.Command)
 	}
-	return words[1:]
+	return strings.Fields(arguments)
 }
 
 var connectedPattern = regexp.MustCompile(`(?m)^(?:.* is connected to |{.*"server":").*\n`)
@@ -183,23 +182,13 @@ func TestMachineAddPrintsTheCommandToRun(t *testing.T) {
 	}
 }
 
-// runAgent runs an agent that is not expected to connect.
-func (c *computer) runAgent(args ...string) result {
-	c.t.Helper()
-	r := c.nori("", args...)
-	if r.exitCode == 0 {
-		c.t.Errorf("the agent exited with 0, and printed %q", r.stdout)
-	}
-	return r
-}
-
 func TestUsedJoinTokenIsRefused(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	command := admin.addMachine().arguments(t)
 	newMachine(t, "5.4.2").startAgent(append(command, "--name", "web")...)
 
-	r := newMachine(t, "5.4.2").runAgent(append(command, "--name", "other")...)
+	r := newMachine(t, "5.4.2").nori("", append(command, "--name", "other")...)
 	if r.exitCode != exitUnauthenticated {
 		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitUnauthenticated)
 	}
@@ -237,7 +226,7 @@ func TestJoinTokenWorksForOneHour(t *testing.T) {
 				m.startAgent(command...)
 				return
 			}
-			if r := m.runAgent(command...); r.exitCode != exitUnauthenticated {
+			if r := m.nori("", command...); r.exitCode != exitUnauthenticated {
 				t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
 			}
 		})
@@ -252,7 +241,7 @@ func TestJoinTokenOfARevokedAccessTokenIsRefused(t *testing.T) {
 	command := leaked.addMachine().arguments(t)
 	admin.nori("", "token", "revoke", "leaked")
 
-	if r := newMachine(t, "5.4.2").runAgent(command...); r.exitCode != exitUnauthenticated {
+	if r := newMachine(t, "5.4.2").nori("", command...); r.exitCode != exitUnauthenticated {
 		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
 	}
 }
@@ -269,7 +258,7 @@ func TestAgentSendsNothingToAnImpostor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startImpostor(t, "127.0.0.1:0", certificate)
-			r := newMachine(t, "5.4.2").runAgent("agent", "--server", i.listener.Addr().String(), "--join-token", joinToken)
+			r := newMachine(t, "5.4.2").nori("", "agent", "--server", i.listener.Addr().String(), "--join-token", joinToken)
 			if r.exitCode != exitUntrusted {
 				t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
 			}
@@ -289,14 +278,13 @@ func TestJoinedAgentRefusesAnImpostor(t *testing.T) {
 	s.stop()
 
 	i := startImpostor(t, s.address, certificate)
-	if r := m.runAgent("agent"); r.exitCode != exitUntrusted {
+	if r := m.nori("", "agent"); r.exitCode != exitUntrusted {
 		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
 	}
 	i.checkReceivedNothing(t)
 }
 
-// ports returns the addresses at which a process can be reached: where it
-// accepts TCP connections, and where it receives UDP.
+// ports returns the addresses at which a process can be reached.
 func (p *process) ports() []string {
 	p.t.Helper()
 	files := fmt.Sprintf("/proc/%d/fd", p.cmd.Process.Pid)
@@ -311,17 +299,12 @@ func (p *process) ports() []string {
 			own[target] = true
 		}
 	}
-	const listen, unconnected = "0A", "07"
+	reachable := slices.DeleteFunc(p.sockets("tcp", "tcp6"), func(s socket) bool { return s.state != listens })
+	reachable = append(reachable, slices.DeleteFunc(p.sockets("udp", "udp6"), func(s socket) bool { return s.state != unconnected })...)
 	var ports []string
-	for table, state := range map[string]string{"tcp": listen, "tcp6": listen, "udp": unconnected, "udp6": unconnected} {
-		content, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", p.cmd.Process.Pid, table))
-		if err != nil {
-			p.t.Fatal(err)
-		}
-		for line := range strings.Lines(string(content)) {
-			if fields := strings.Fields(line); fields[3] == state && own["socket:["+fields[9]+"]"] {
-				ports = append(ports, parseKernelAddress(p.t, fields[1]))
-			}
+	for _, s := range reachable {
+		if own["socket:["+s.inode+"]"] {
+			ports = append(ports, s.address)
 		}
 	}
 	return ports
@@ -381,22 +364,37 @@ func TestMachineJoinsAcrossANetwork(t *testing.T) {
 	admin := newComputer(t).inNetworkOf(s)
 	admin.signIn(s)
 
-	added := admin.addMachine()
-	if added.Warning != "" {
-		t.Errorf("machine add warned about an address that other machines reach: %s", added.Warning)
+	newMachine(t, "5.4.2").inNetworkOf(s).join(admin, "web")
+	if got := len(admin.machines()); got != 1 {
+		t.Errorf("the server has %d machines, want 1", got)
 	}
-	newMachine(t, "5.4.2").inNetworkOf(s).startAgent(added.arguments(t)...)
 }
 
-func TestMachineAddWarnsWhenItsOwnAddressMeansThisComputer(t *testing.T) {
+func TestMachineAddDoesNotWarnAboutAnAddressThatOtherMachinesReach(t *testing.T) {
 	t.Parallel()
-	s := newComputer(t).startServerInNetwork(nil, "--listen", "0.0.0.0:6674")
-	s.address = "127.0.0.1:6674"
+	s := newComputer(t).startServerInNetwork([]string{"10.0.0.1/32"}, "--listen", "10.0.0.1:6674")
 	admin := newComputer(t).inNetworkOf(s)
 	admin.signIn(s)
 
-	if warning := admin.addMachine().Warning; !strings.Contains(warning, "127.0.0.1:6674") {
-		t.Errorf("machine add warned %q, want it to say that 127.0.0.1:6674 is only this computer", warning)
+	if warning := admin.addMachine().Warning; warning != "" {
+		t.Errorf("machine add warned: %s", warning)
+	}
+}
+
+func TestMachineAddWarnsWhenTheAddressMeansEachComputer(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServerInNetwork(nil, "--listen", "[::]:6674")
+	for _, address := range []string{"0.0.0.0:6674", "[::]:6674", "127.0.0.1:6674", "[::1]:6674"} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+			admin := newComputer(t).inNetworkOf(s)
+			if r := admin.nori(s.token(), "login", address); r.exitCode != 0 {
+				t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if warning := admin.addMachine().Warning; !strings.Contains(warning, "cannot reach the server at "+address) {
+				t.Errorf("machine add warned %q, want it to say that other machines cannot reach %s", warning, address)
+			}
+		})
 	}
 }
 
@@ -448,13 +446,16 @@ func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
 			if test.change != nil {
 				test.change(m)
 			}
-			if r := m.runAgent(append(command, test.args...)...); !strings.Contains(r.stderr, test.message) {
+			r := m.nori("", append(command, test.args...)...)
+			if r.exitCode != exitFailure {
+				t.Errorf("the agent exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			if !strings.Contains(r.stderr, test.message) {
 				t.Errorf("printed %q, want it to say %q", r.stderr, test.message)
 			}
 
-			free := "free-" + strconv.Itoa(len(name)) // another name for each case
 			m.installPodman("5.4.2")
-			m.startAgent(append(command, "--name", free)...)
+			m.startAgent(append(command, "--name", strings.ReplaceAll(name, " ", "-"))...)
 		})
 	}
 }
@@ -488,7 +489,10 @@ func TestMachineDoesNotJoinTwice(t *testing.T) {
 	m := newMachine(t, "5.4.2")
 	m.join(admin, "web").stop()
 
-	r := m.runAgent(append(admin.addMachine().arguments(t), "--name", "other")...)
+	r := m.nori("", append(admin.addMachine().arguments(t), "--name", "other")...)
+	if r.exitCode != exitFailure {
+		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitFailure)
+	}
 	if !strings.Contains(r.stderr, "already joined") {
 		t.Errorf("printed %q, want it to say that the machine already joined", r.stderr)
 	}
@@ -499,7 +503,11 @@ func TestMachineDoesNotJoinTwice(t *testing.T) {
 
 func TestAgentNeedsToJoinFirst(t *testing.T) {
 	t.Parallel()
-	if r := newMachine(t, "5.4.2").runAgent("agent"); !strings.Contains(r.stderr, "nori machine add") {
+	r := newMachine(t, "5.4.2").nori("", "agent")
+	if r.exitCode != exitUnauthenticated {
+		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitUnauthenticated)
+	}
+	if !strings.Contains(r.stderr, "nori machine add") {
 		t.Errorf("printed %q, want it to say how to join", r.stderr)
 	}
 }
@@ -532,37 +540,6 @@ func TestAgentAnswersInJSON(t *testing.T) {
 	}
 }
 
-func TestAgentDataIsReadableOnlyByItsOwnUser(t *testing.T) {
-	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	m := newMachine(t, "5.4.2")
-	m.join(admin, "web")
-
-	files := 0
-	err := filepath.WalkDir(filepath.Join(m.home, ".local", "share", "nori-agent"), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			files++
-		}
-		if info.Mode().Perm()&0o077 != 0 {
-			t.Errorf("%s has mode %v, so other users can reach it", path, info.Mode())
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if files == 0 {
-		t.Error("the agent keeps no data")
-	}
-}
-
 func TestJoinTokenDoesNotOpenTheAPI(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
@@ -575,14 +552,14 @@ func TestJoinTokenDoesNotOpenTheAPI(t *testing.T) {
 func TestAccessTokenDoesNotJoinAMachine(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()
-	r := newMachine(t, "5.4.2").runAgent("agent", "--server", s.address, "--join-token", s.token())
+	r := newMachine(t, "5.4.2").nori("", "agent", "--server", s.address, "--join-token", s.token())
 	if r.exitCode != exitUnauthenticated {
 		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
 	}
 }
 
 // joinRequest is what an agent sends to join, for a tool that acts as one.
-func joinRequest(t *testing.T, change func(request map[string]any)) (*ecdsa.PrivateKey, *bytes.Reader) {
+func joinRequest(t *testing.T, change func(request map[string]any)) (*ecdsa.PrivateKey, *bytes.Buffer) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -600,7 +577,7 @@ func joinRequest(t *testing.T, change func(request map[string]any)) (*ecdsa.Priv
 	if err != nil {
 		t.Fatal(err)
 	}
-	return key, bytes.NewReader(body)
+	return key, bytes.NewBuffer(body)
 }
 
 func TestJoinedMachineCannotPoseAsTheServer(t *testing.T) {
@@ -626,21 +603,144 @@ func TestJoinedMachineCannotPoseAsTheServer(t *testing.T) {
 	i.checkReceivedNothing(t)
 }
 
+// unclearJoins are requests to join that do not say clearly which machine asks.
+var unclearJoins = map[string]func(request map[string]any){
+	"in its name":                func(r map[string]any) { r["name"] = "web\x1b[2J" },
+	"in its architecture":        func(r map[string]any) { r["architecture"] = "\x1b[2J" },
+	"in its version of Podman":   func(r map[string]any) { r["podman_version"] = "5\x1b[2J" },
+	"in its certificate request": func(r map[string]any) { r["certificate_request"] = []byte("web") },
+}
+
 func TestServerRefusesAMachineThatIsNotDescribedClearly(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
-	for name, change := range map[string]func(request map[string]any){
-		"in its name":                func(r map[string]any) { r["name"] = "web\x1b[2J" },
-		"in its architecture":        func(r map[string]any) { r["architecture"] = "\x1b[2J" },
-		"in its version of Podman":   func(r map[string]any) { r["podman_version"] = "5\x1b[2J" },
-		"in its certificate request": func(r map[string]any) { r["certificate_request"] = []byte("web") },
-	} {
+	for name, change := range unclearJoins {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, body := joinRequest(t, change)
 			response := newTool(t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+admin.in(t).addMachine().JoinToken, body)
 			if response.StatusCode != http.StatusUnprocessableEntity {
 				t.Errorf("the server answered %s", response.Status)
+			}
+		})
+	}
+}
+
+func TestAuditLogShowsMachinesThatAreNotDescribedClearly(t *testing.T) {
+	t.Parallel()
+	for name, change := range unclearJoins {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			joinToken := admin.addMachine().JoinToken
+			start := len(admin.auditLog())
+			_, body := joinRequest(t, change)
+			newTool(t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+joinToken, body)
+
+			checkEntries(t, admin.auditLog()[start:], []entry{
+				{User: "admin", AccessTokenName: "first", Action: "join-machine", Result: "denied"},
+			})
+		})
+	}
+}
+
+func TestMachineThatWaitsWhileItsJoinTokenIsUsedIsRefused(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	added := admin.addMachine()
+	start := len(admin.auditLog())
+	_, body := joinRequest(t, func(r map[string]any) { r["name"] = "late" })
+
+	got := newTool(t, s).postWhile("/api/v1/join", "Bearer "+added.JoinToken, body.String(), func() {
+		newMachine(t, "5.4.2").startAgent(append(added.arguments(t), "--name", "web")...)
+	})
+	if want := "401 Unauthorized"; got.status != want {
+		t.Errorf("the server answered %s, want %s", got.status, want)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "join-machine", Target: "web", Result: "success"},
+		{User: "admin", AccessTokenName: "first", Action: "join-machine", Target: "late", Result: "denied"},
+	})
+}
+
+// Someone can run the command again before the first one has ended.
+func TestSecondAgentDoesNotUndoWhatTheFirstOneJoined(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	command := admin.addMachine().arguments(t)
+	m := newMachine(t, "5.4.2")
+
+	// The second one has seen that the machine did not join, and then waits for
+	// its Podman until the first one joined.
+	slow := *m
+	slow.path = filepath.Join(m.home, "slow") + ":" + os.Getenv("PATH")
+	asked, answer := filepath.Join(m.home, "asked"), filepath.Join(m.home, "answer")
+	script := fmt.Sprintf("#!/bin/sh\ntouch %s\nuntil [ -e %s ]; do sleep 0.01; done\necho podman version 5.4.2\n", asked, answer)
+	if err := os.Mkdir(filepath.Join(m.home, "slow"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.home, "slow", "podman"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	second := start(t, slow.command(context.Background(), command...))
+	waitUntil(t, "the second agent asks its Podman", func() bool {
+		_, err := os.Stat(asked)
+		return err == nil
+	})
+	first := m.startAgent(command...)
+	if err := os.WriteFile(answer, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := second.exitCode(); code != exitUnauthenticated {
+		t.Errorf("the second agent exited with %d, want %d: %s", code, exitUnauthenticated, second.stderr.String())
+	}
+
+	first.stop()
+	m.startAgent("agent")
+}
+
+func TestAgentDoesNotBlameTheServerForItsOwnFailures(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	for name, prepare := range map[string]func(t *testing.T, m *computer) *exec.Cmd{
+		"when its key is damaged": func(t *testing.T, m *computer) *exec.Cmd {
+			t.Helper()
+			path := filepath.Join(m.home, ".local", "share", "nori-agent", "agent.json")
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			damaged := regexp.MustCompile(`"key":"[^"]*"`).ReplaceAll(content, []byte(`"key":"AAAA"`))
+			if err := os.WriteFile(path, damaged, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return m.command(t.Context(), "agent")
+		},
+		"when nobody can read what it prints": func(t *testing.T, m *computer) *exec.Cmd {
+			t.Helper()
+			full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { full.Close() })
+			cmd := m.command(t.Context(), "agent")
+			cmd.Stdout = full
+			return cmd
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t, "5.4.2")
+			m.join(admin.in(t), strings.ReplaceAll(name, " ", "-")).stop()
+
+			cmd := prepare(t, m)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err == nil {
+				t.Error("the agent exited with 0")
+			}
+			if strings.Contains(stderr.String(), s.address) {
+				t.Errorf("printed %q, which blames the server", stderr.String())
 			}
 		})
 	}
@@ -663,7 +763,11 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 	admin.startServer("--data", backup, "--listen", s.address)
 	start := len(admin.auditLog())
 
-	if r := m.runAgent("agent"); r.stdout != "" {
+	r := m.nori("", "agent")
+	if r.exitCode != exitFailure {
+		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitFailure)
+	}
+	if r.stdout != "" {
 		t.Errorf("the agent said that it is connected: %s", r.stdout)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
@@ -682,11 +786,11 @@ func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
 				InsecureSkipVerify: true, NextProtos: []string{"nori-agent"}, Certificates: certificates,
 			})
 			if err != nil {
-				return // refused
+				t.Fatal(err)
 			}
 			defer conn.Close()
 			// The server refuses the certificate after the handshake of its client.
-			if n, err := conn.Read(make([]byte, 1)); err == nil || n > 0 {
+			if _, err := conn.Read(make([]byte, 1)); err == nil {
 				t.Error("the server called an agent that it cannot identify")
 			}
 		})

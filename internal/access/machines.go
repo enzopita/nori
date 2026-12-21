@@ -28,12 +28,12 @@ func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 	return c.store.Machines(ctx)
 }
 
-// AddMachine creates a join token, with which one machine can join until it
+// CreateJoinToken creates a join token, with which one machine can join until it
 // expires. The join token is not kept anywhere, so the caller receives the only
 // copy. It returns ErrUnauthenticated, and records the attempt in the audit
 // log, if the access token that asks has the permission, and was revoked since
 // it was authenticated.
-func (c *Control) AddMachine(ctx context.Context, by Identity) (joinToken string, expiresAt time.Time, err error) {
+func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (joinToken string, expiresAt time.Time, err error) {
 	if err := c.requireAdmin(ctx, by, actionAddMachine, ""); err != nil {
 		return "", time.Time{}, err
 	}
@@ -75,15 +75,13 @@ func (c *Control) AuthenticateJoinToken(ctx context.Context, joinToken string) (
 }
 
 // Join adds the machine that is joining, and returns the certificate that it
-// requested. The join token cannot be used again, unless this fails. Whenever it
-// refuses the machine, it records the attempt in the audit log. It returns
+// requested. The join token cannot be used again, unless this fails. It returns
 // ErrMachineNameTaken if another machine has the name, and ErrUnauthenticated if
-// the join token stopped being usable since it was authenticated.
+// the join token stopped being usable since it was authenticated, and records
+// both in the audit log. It returns ErrNotCertificateRequest if the request is
+// not valid, which is for RefuseJoin to record.
 func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, certificateRequest []byte) (certificate []byte, err error) {
 	certificate, fingerprint, err := c.authority.AgentCertificate(certificateRequest)
-	if errors.Is(err, ErrNotCertificateRequest) {
-		return nil, c.deny(ctx, joining.by, actionJoinMachine, machine.Name, err)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +94,12 @@ func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, ce
 		return nil, err
 	}
 	return certificate, nil
+}
+
+// RefuseJoin records in the audit log that a machine was refused because it did
+// not say clearly what it is. What it said is not safe to record.
+func (c *Control) RefuseJoin(ctx context.Context, joining Joining) error {
+	return c.recordDenied(ctx, joining.by, actionJoinMachine, "")
 }
 
 // AuthenticateMachine checks that a machine has the certificate with this

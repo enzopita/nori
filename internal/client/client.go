@@ -50,7 +50,7 @@ func New(address, token string) (*Client, error) {
 	}
 	return &Client{address: address, token: token, http: http.Client{
 		Timeout: 30 * time.Second,
-		// A redirect would send the access token wherever the answer says,
+		// A redirect would send the token wherever the answer says,
 		// which no fingerprint protects. The answer is taken as it is instead.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{

@@ -75,5 +75,9 @@ func (s session) save() error {
 	if err != nil {
 		return err
 	}
-	return private.WriteFile(path, content)
+	file, err := private.Create(path)
+	if err != nil {
+		return err
+	}
+	return file.Replace(content)
 }

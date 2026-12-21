@@ -113,12 +113,16 @@ func (c *Control) requireAdmin(ctx context.Context, by Identity, action, target 
 // deny records in the audit log that an action was denied. It returns why, or
 // why it could not record it.
 func (c *Control) deny(ctx context.Context, by Identity, action, target string, why error) error {
-	// The caller can hang up as soon as it is denied, which must not erase the
-	// attempt.
-	if err := c.store.AddAuditEntry(context.WithoutCancel(ctx), by.entry(action, target, resultDenied)); err != nil {
+	if err := c.recordDenied(ctx, by, action, target); err != nil {
 		return err
 	}
 	return why
+}
+
+func (c *Control) recordDenied(ctx context.Context, by Identity, action, target string) error {
+	// The caller can hang up as soon as it is denied, which must not erase the
+	// attempt.
+	return c.store.AddAuditEntry(context.WithoutCancel(ctx), by.entry(action, target, resultDenied))
 }
 
 // entry is what the audit log says about an action of this identity.
