@@ -22,6 +22,8 @@ const (
 	WhoAmIPath = "/api/v1/whoami"
 	// AccessTokensPath is where access tokens are managed.
 	AccessTokensPath = "/api/v1/access-tokens" //nolint:gosec // G101: a path, not a credential
+	// AuditLogPath is where the audit log is read.
+	AuditLogPath = "/api/v1/audit-log"
 
 	openAPIPath = "/api/openapi.json"
 )
@@ -43,6 +45,7 @@ func NewHandler(s *store.Store, server trust.Fingerprint) (http.Handler, error) 
 	api := humago.New(mux, config)
 	registerWhoAmI(api)
 	registerAccessTokens(api, s, server)
+	registerAuditLog(api, s)
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err

@@ -86,11 +86,16 @@ func TestCommandsAnswerInJSON(t *testing.T) {
 	}
 }
 
-func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
-	t.Parallel()
-	s := newComputer(t).startServer()
+// tool is a program other than nori that calls the API of a server. It trusts
+// the certificate authority of the server.
+type tool struct {
+	t      *testing.T
+	server *server
+	http   http.Client
+}
 
-	// A tool that is not nori trusts the certificate authority of the server.
+func newTool(t *testing.T, s *server) *tool {
+	t.Helper()
 	authority := x509.NewCertPool()
 	for _, raw := range publicCertificates(t, s.address) {
 		certificate, err := x509.ParseCertificate(raw)
@@ -101,39 +106,55 @@ func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
 			authority.AddCert(certificate)
 		}
 	}
-	tool := http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: authority}}}
-	get := func(authorization string) *http.Response {
-		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+s.address+"/api/openapi.json", http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", authorization)
-		response, err := tool.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { response.Body.Close() })
-		return response
+	return &tool{t: t, server: s, http: http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: authority}}}}
+}
+
+func (tool *tool) call(method, path, authorization string) *http.Response {
+	tool.t.Helper()
+	request, err := http.NewRequestWithContext(tool.t.Context(), method, "https://"+tool.server.address+path, http.NoBody)
+	if err != nil {
+		tool.t.Fatal(err)
 	}
+	request.Header.Set("Authorization", authorization)
+	response, err := tool.http.Do(request)
+	if err != nil {
+		tool.t.Fatal(err)
+	}
+	tool.t.Cleanup(func() { response.Body.Close() })
+	return response
+}
+
+// openAPIDocument is what the server says about its API.
+type openAPIDocument struct {
+	OpenAPI string
+	Paths   map[string]map[string]any
+}
+
+func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
+	tool.t.Helper()
+	response := tool.call(http.MethodGet, "/api/openapi.json", authorization)
+	if response.StatusCode != http.StatusOK {
+		tool.t.Fatalf("the server answered %s", response.Status)
+	}
+	var document openAPIDocument
+	if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
+		tool.t.Fatal(err)
+	}
+	return document
+}
+
+func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	tool := newTool(t, s)
 
 	for _, authorization := range []string{"", s.token(), "Basic " + s.token()} {
-		if response := get(authorization); response.StatusCode != http.StatusUnauthorized {
+		if response := tool.call(http.MethodGet, "/api/openapi.json", authorization); response.StatusCode != http.StatusUnauthorized {
 			t.Errorf("with the authorization %q the server answered %s", authorization, response.Status)
 		}
 	}
 
-	response := get("bearer " + s.token()) // the name of the scheme is case-insensitive
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the server answered %s", response.Status)
-	}
-	var document struct {
-		OpenAPI string
-		Paths   map[string]map[string]any
-	}
-	if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
-		t.Fatal(err)
-	}
+	document := tool.openAPIDocument("bearer " + s.token()) // the name of the scheme is case-insensitive
 	if !strings.HasPrefix(document.OpenAPI, "3.") || document.Paths["/api/v1/whoami"]["get"] == nil {
 		t.Errorf("the document does not describe the API: %+v", document)
 	}

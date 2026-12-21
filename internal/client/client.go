@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -75,6 +76,14 @@ func (c *Client) Tokens(ctx context.Context) (api.AccessTokens, error) {
 // RevokeToken revokes an access token.
 func (c *Client) RevokeToken(ctx context.Context, name string) error {
 	return c.call(ctx, http.MethodDelete, api.AccessTokensPath+"/"+url.PathEscape(name), nil, nil)
+}
+
+// AuditLog returns the newest entries of the audit log, oldest first.
+func (c *Client) AuditLog(ctx context.Context, limit int) (api.AuditLog, error) {
+	var log api.AuditLog
+	path := api.AuditLogPath + "?" + url.Values{"limit": {strconv.Itoa(limit)}}.Encode()
+	err := c.call(ctx, http.MethodGet, path, nil, &log)
+	return log, err
 }
 
 // call sends body, unless it is nil, and reads the answer into answer, unless

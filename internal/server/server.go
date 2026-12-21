@@ -59,10 +59,16 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	}
 
 	address := listener.Addr().(*net.TCPAddr).AddrPort()
+	public := isPublic(address.Addr())
+	if public {
+		if err := access.RecordPublicAddress(ctx, s, address.String()); err != nil {
+			return err
+		}
+	}
 	announce := func(token string) error {
 		return started(Started{
 			Address:     address.String(),
-			Public:      isPublic(address.Addr()),
+			Public:      public,
 			Fingerprint: authority.Fingerprint(),
 			AccessToken: token,
 		})

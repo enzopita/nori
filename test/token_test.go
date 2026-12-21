@@ -55,6 +55,7 @@ func TestPermissionThatIsNotEnoughIsRefused(t *testing.T) {
 			{"token", "create", "mine", "--permission", "read"},
 			{"token", "list"},
 			{"token", "revoke", "first"},
+			{"audit", "list"},
 		} {
 			r := c.nori("", args...)
 			if r.exitCode != exitDenied {
