@@ -58,7 +58,8 @@ func readInput(command *cobra.Command) ([]byte, error) {
 			return nil, err
 		}
 		line, err := prompt.ReadPassword("")
-		if err != nil {
+		// A line that was pasted comes with an error that only says so.
+		if err != nil && !errors.Is(err, term.ErrPasteIndicator) {
 			return nil, err
 		}
 		return []byte(line), nil

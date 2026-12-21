@@ -151,6 +151,19 @@ func TestLoginAsksForTheAccessTokenWithoutShowingIt(t *testing.T) {
 	}
 }
 
+func TestLoginTakesAnAccessTokenThatIsPasted(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	term := newComputer(t).openTerminal("login", s.address)
+	term.waitFor("Access token: ")
+	// A terminal marks what is pasted, when the program before asked it to.
+	term.typeKeys("\x1b[200~" + s.token() + "\r\x1b[201~")
+	if code := term.exitCode(); code != 0 {
+		t.Errorf("login exited with %d:\n%s", code, term.screen.String())
+	}
+}
+
 func TestLoginThatEndsEarlyGivesTheTerminalBack(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*terminal){
