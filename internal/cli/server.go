@@ -40,8 +40,11 @@ func newServerCommand() *cobra.Command {
 						"Sign in on this machine with: nori login %s\n\n", started.AccessToken, started.Address)
 				}
 				fmt.Fprintf(&out, "Fingerprint %s\nListening on %s\n", started.Fingerprint, started.Address)
-				_, err := fmt.Fprint(command.OutOrStdout(), out.String())
-				return err
+				return answer(command, struct {
+					Address     string `json:"address"`
+					Fingerprint string `json:"fingerprint"`
+					AccessToken string `json:"access_token,omitempty"`
+				}{started.Address, started.Fingerprint.String(), started.AccessToken}, out.String())
 			})
 		},
 	}

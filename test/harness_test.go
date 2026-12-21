@@ -23,7 +23,7 @@ const patience = 15 * time.Second
 var (
 	noriBinary   string
 	tokenPattern = regexp.MustCompile(`nori_\S+`)
-	readyPattern = regexp.MustCompile(`(?m)^Listening on (\S+)\n`)
+	readyPattern = regexp.MustCompile(`(?m)^(?:Listening on |{.*"address":")([^"\s]+).*\n`)
 )
 
 func TestMain(m *testing.M) {

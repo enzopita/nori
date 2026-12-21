@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -43,9 +44,11 @@ standard input. The address is a host name or an IP address, with an optional po
 			if err := (session{Address: address, AccessToken: token}).save(); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Signed in to %s as %s, with %s permission.\n",
-				address, identity.User, identity.Permission)
-			return err
+			return answer(command, struct {
+				Address string `json:"address"`
+				access.Identity
+			}{address, identity}, fmt.Sprintf("Signed in to %s as %s, with %s permission.\n",
+				address, identity.User, identity.Permission))
 		},
 	}
 }

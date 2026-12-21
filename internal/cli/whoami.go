@@ -26,8 +26,8 @@ func newWhoAmICommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "User:       %s\nPermission: %s\n", identity.User, identity.Permission)
-			return err
+			return answer(command, identity,
+				fmt.Sprintf("User:       %s\nPermission: %s\n", identity.User, identity.Permission))
 		},
 	}
 }

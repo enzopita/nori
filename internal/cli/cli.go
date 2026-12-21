@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
+	var asJSON bool
+	root.PersistentFlags().BoolVar(&asJSON, "json", false, "answer in JSON")
 	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
@@ -48,8 +51,24 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	root.SetErr(stderr)
 
 	if err := root.ExecuteContext(ctx); err != nil {
-		fmt.Fprintln(stderr, "Error:", err)
+		if asJSON {
+			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()})
+		} else {
+			fmt.Fprintln(stderr, "Error:", err)
+		}
 		return exitCode(err)
 	}
 	return exitOK
+}
+
+// answer prints the result of a command: value for a tool that asked for JSON,
+// or text for a person.
+func answer(command *cobra.Command, value any, text string) error {
+	if asJSON, err := command.Flags().GetBool("json"); err != nil {
+		return err
+	} else if asJSON {
+		return json.NewEncoder(command.OutOrStdout()).Encode(value)
+	}
+	_, err := fmt.Fprint(command.OutOrStdout(), text)
+	return err
 }
