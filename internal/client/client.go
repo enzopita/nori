@@ -130,7 +130,9 @@ func (c *Client) refusal(response *http.Response) error {
 	}
 	var problem huma.ErrorModel
 	if err := json.NewDecoder(response.Body).Decode(&problem); err != nil || problem.Detail == "" {
-		return c.failure(fmt.Errorf("it answered %s", response.Status))
+		// Not "cannot use the server", which is for a server that cannot be
+		// reached or trusted: this one answered.
+		return fmt.Errorf("the server at %s answered %s", c.address, response.Status)
 	}
 	message := problem.Detail
 	for _, detail := range problem.Errors {
