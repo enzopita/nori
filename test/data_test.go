@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -149,8 +150,8 @@ func TestServerKeepsTheAccessTokenOfTheFirstVersion(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&list); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"name": "first", "user": "admin", "permission": "admin"}
-	if len(list.AccessTokens) != 1 || !maps.Equal(list.AccessTokens[0], want) {
-		t.Errorf("the server has the access tokens %v, want only %v", list.AccessTokens, want)
+	want := []map[string]string{{"name": "first", "user": "admin", "permission": "admin"}}
+	if !slices.EqualFunc(list.AccessTokens, want, maps.Equal[map[string]string]) {
+		t.Errorf("the server has the access tokens %v, want %v", list.AccessTokens, want)
 	}
 }
