@@ -2,7 +2,7 @@
 
 Nori manages and deploys containerized applications across one or more machines, without root.
 
-**Nori is not usable yet.** It cannot manage apps or machines. All it can do today is start a server and let you sign in to it from the command line.
+**Nori is not usable yet.** It cannot manage apps or machines. All it can do today is start a server, let you sign in to it from the command line, and control who can do what.
 
 ## Try it
 
@@ -17,6 +17,20 @@ In another terminal, sign in with that token and check who you are:
 ```sh
 nori login 127.0.0.1
 nori whoami
+```
+
+Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
+
+```sh
+nori token create assistant --permission read
+nori token list
+nori token revoke assistant
+```
+
+The audit log shows who did what, with which access token and when, including what was denied. Nobody can edit or delete its entries:
+
+```sh
+nori audit list
 ```
 
 The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.
