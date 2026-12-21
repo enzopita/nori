@@ -24,8 +24,13 @@ func openSealer(dir, database string) (sealer, error) {
 	path := filepath.Join(dir, keyName)
 	key, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		if _, err := os.Stat(database); err == nil {
+		// Only data that does not exist yet can take a new key.
+		_, err = os.Stat(database)
+		if err == nil {
 			return sealer{}, fmt.Errorf("%s exists but its key %s is missing: restore the key to use this data", database, path)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return sealer{}, err
 		}
 		key, err = createKey(path)
 	}
