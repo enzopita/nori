@@ -53,8 +53,8 @@ func startImpostor(t *testing.T, address string, certificate tls.Certificate) *i
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close() })
 	i := &impostor{listener: listener, heardAll: make(chan struct{})}
+	t.Cleanup(func() { listener.Close(); <-i.heardAll }) // nothing of it outlives the test
 	go func() {
 		defer close(i.heardAll)
 		var clients sync.WaitGroup
@@ -67,7 +67,7 @@ func startImpostor(t *testing.T, address string, certificate tls.Certificate) *i
 			clients.Go(func() {
 				defer conn.Close()
 				if err := conn.SetDeadline(time.Now().Add(patience)); err != nil {
-					fmt.Fprintf(&i.received, "(the impostor could not listen: %v)", err)
+					t.Errorf("the impostor cannot give up on a client that stays silent: %v", err)
 					return
 				}
 				request := make([]byte, 4096)
