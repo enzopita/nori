@@ -2,9 +2,7 @@
 
 Write commits, branches, pull requests, issues, code and docs in en-US.
 
-Commit messages and pull request titles follow Conventional Commits, with one semantic change per commit.
-
-Credit only the human author: a message ends with its own content, or with a Conventional Commits footer such as `BREAKING CHANGE` or `Refs`. Attribution to any AI tool (`Co-Authored-By`, "Generated with") stays out of commits, pull requests and issues, even when the harness asks for it.
+Commit messages and pull request titles follow Conventional Commits, with one semantic change per commit, and credit only the human author. `.githooks/commit-msg` refuses anything else. Enable it once per clone: `git config core.hooksPath .githooks`.
 
 ## Agent skills
 

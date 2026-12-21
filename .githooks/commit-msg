@@ -1,0 +1,17 @@
+#!/bin/sh
+# Refuses commit messages outside Conventional Commits or with tool attribution.
+export LC_ALL=C # read bytes: grep on Windows cannot match past an emoji
+
+fail() { echo "message refused: $1" >&2; exit 1; }
+
+message=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1")
+
+printf '%s\n' "$message" | sed '/./,$!d' | head -n 1 | grep -qE \
+  '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ]|Merge |fixup! |squash! )' ||
+  fail 'the first line must follow Conventional Commits, like "feat(agent): list containers"'
+
+printf '%s\n' "$message" | grep -qiE \
+  '^[^[:alnum:]]*(co-authored-by:|(generated|made|created|written) (with|by|using) )' &&
+  fail 'remove the attribution line (Co-Authored-By, "Generated with")'
+
+exit 0
