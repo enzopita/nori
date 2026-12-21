@@ -46,7 +46,7 @@ func ClientConfig(server Fingerprint) *tls.Config {
 		MinVersion: tls.VersionTLS13,
 		// The usual verification accepts any public authority and depends on the
 		// address. VerifyConnection replaces it and accepts one authority only.
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, //nolint:gosec // G402: see above
 		VerifyConnection: func(state tls.ConnectionState) error {
 			return verify(server, state.PeerCertificates)
 		},

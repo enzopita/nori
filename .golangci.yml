@@ -1,0 +1,32 @@
+version: "2"
+
+linters:
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - revive
+    - unconvert
+    - unparam
+  settings:
+    gosec:
+      excludes:
+        - G304 # opening the files that the user chose is what Nori does
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests run commands and read files that they chose themselves.
+      - path: _test\.go
+        linters: [bodyclose, errcheck, gosec, noctx]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/enzopita/nori

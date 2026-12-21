@@ -47,7 +47,7 @@ func (s session) save() error {
 	if err != nil {
 		return err
 	}
-	content, err := json.Marshal(s)
+	content, err := json.Marshal(s) //nolint:gosec // G117: the token is kept on purpose
 	if err != nil {
 		return err
 	}

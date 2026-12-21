@@ -57,7 +57,7 @@ func createKey(path string) ([]byte, error) {
 // seal encrypts a secret. The label names what the secret is, so that one
 // sealed value cannot be passed off as another.
 func (s sealer) seal(label string, secret []byte) []byte {
-	return s.aead.Seal(nil, nil, secret, []byte(label))
+	return s.aead.Seal(nil, nil, secret, []byte(label)) //nolint:gosec // G407: this AEAD creates its own nonce
 }
 
 func (s sealer) open(label string, sealed []byte) ([]byte, error) {
