@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"sync"
 	"testing"
 	"time"
 )
@@ -18,6 +19,7 @@ import (
 type impostor struct {
 	listener net.Listener
 	received output
+	heardAll chan struct{} // closed once it stopped, and heard every client out
 }
 
 // forgedCertificate returns a certificate that looks like the one of a server.
@@ -51,19 +53,23 @@ func startImpostor(t *testing.T, address string, certificate tls.Certificate) *i
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	i := &impostor{listener: listener}
+	i := &impostor{listener: listener, heardAll: make(chan struct{})}
 	go func() {
+		defer close(i.heardAll)
+		var clients sync.WaitGroup
+		defer clients.Wait()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
+			clients.Go(func() {
 				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(patience))
 				request := make([]byte, 4096)
 				n, _ := conn.Read(request)
 				i.received.Write(request[:n])
-			}()
+			})
 		}
 	}()
 	return i
@@ -84,8 +90,13 @@ func publicCertificates(t *testing.T, address string) [][]byte {
 	return certificates
 }
 
+// checkReceivedNothing stops the impostor, and checks what its clients sent
+// until then. A client that has ended had its connection accepted, because it
+// could not learn who the impostor is before that.
 func (i *impostor) checkReceivedNothing(t *testing.T) {
 	t.Helper()
+	i.listener.Close()
+	<-i.heardAll
 	if received := i.received.String(); received != "" {
 		t.Errorf("the impostor received %q", received)
 	}
