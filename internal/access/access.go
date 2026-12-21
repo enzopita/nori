@@ -39,6 +39,10 @@ type Identity struct {
 	AccessTokenName string
 }
 
+// nobody acts without an access token: the server itself, or a caller whose
+// access token is missing or unknown.
+var nobody Identity
+
 // Control decides who may do what on one server, and records it in the audit
 // log.
 type Control struct {
@@ -64,7 +68,7 @@ const (
 func (c *Control) CreateFirstToken(ctx context.Context, show func(token string) error) (created bool, err error) {
 	token := trust.NewCredential(c.server)
 	first := store.AccessToken{Name: firstToken, User: firstUser, Permission: string(PermissionAdmin)}
-	entry := Identity{}.entry(actionCreateToken, firstToken, resultSuccess)
+	entry := nobody.entry(actionCreateToken, firstToken, resultSuccess)
 	return c.store.CreateFirstUser(ctx, first, hash(token), entry, func() error { return show(token) })
 }
 
@@ -73,11 +77,14 @@ func (c *Control) CreateFirstToken(ctx context.Context, show func(token string) 
 // ErrUnauthenticated.
 func (c *Control) Authenticate(ctx context.Context, token string) (Identity, error) {
 	found, err := c.store.FindAccessToken(ctx, hash(token))
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return Identity{}, c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
+	case err != nil:
 		return Identity{}, err
 	}
 	identity := Identity{User: found.User, Permission: Permission(found.Permission), AccessTokenName: found.Name}
-	if err != nil || found.Revoked {
+	if found.Revoked {
 		return Identity{}, c.deny(ctx, identity, actionAuthenticate, "", ErrUnauthenticated)
 	}
 	return identity, nil
