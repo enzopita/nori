@@ -19,16 +19,32 @@ import (
 // WhoAmIPath is where a caller learns who the server thinks it is.
 const WhoAmIPath = "/api/v1/whoami"
 
+const openAPIPath = "/api/openapi.json"
+
 // NewHandler returns the whole API. It answers nothing, not even which paths
 // exist, to a caller without a valid access token.
-func NewHandler(s *store.Store) http.Handler {
+func NewHandler(s *store.Store) (http.Handler, error) {
 	config := huma.DefaultConfig("Nori", "1")
+	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	config.CreateHooks = nil // they only link responses to SchemasPath
+	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
+		"accessToken": {Type: "http", Scheme: "bearer"},
+	}
+	config.Security = []map[string][]string{{"accessToken": {}}}
 
 	mux := http.NewServeMux()
-	register(humago.New(mux, config))
-	return authenticate(s, mux)
+	api := humago.New(mux, config)
+	register(api)
+	document, err := json.Marshal(api.OpenAPI())
+	if err != nil {
+		return nil, err
+	}
+	mux.HandleFunc("GET "+openAPIPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/openapi+json")
+		_, _ = w.Write(document)
+	})
+	return authenticate(s, mux), nil
 }
 
 func register(api huma.API) {

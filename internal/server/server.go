@@ -54,6 +54,11 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
+	handler, err := api.NewHandler(s)
+	if err != nil {
+		return err
+	}
+	// Creating the token is the last step that can fail, because it is shown once.
 	token, err := access.CreateFirstToken(ctx, s, authority.Fingerprint())
 	if err != nil {
 		return err
@@ -69,7 +74,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	}
 
 	return serve(ctx, listener, &http.Server{
-		Handler:           api.NewHandler(s),
+		Handler:           handler,
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

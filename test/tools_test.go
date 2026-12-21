@@ -1,8 +1,11 @@
 package test
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,5 +65,54 @@ func TestCommandsAnswerInJSON(t *testing.T) {
 	want = map[string]string{"user": "admin", "permission": "admin"}
 	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
 		t.Errorf("whoami answered %v, want %v", got, want)
+	}
+}
+
+func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	// A tool that is not nori trusts the certificate authority of the server.
+	authority := x509.NewCertPool()
+	for _, certificate := range publicCertificates(t, s.address) {
+		if certificate.IsCA {
+			authority.AddCert(certificate)
+		}
+	}
+	tool := http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: authority}}}
+	get := func(token string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+s.address+"/api/openapi.json", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := tool.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { response.Body.Close() })
+		return response
+	}
+
+	if response := get(""); response.StatusCode != http.StatusUnauthorized {
+		t.Errorf("without an access token the server answered %s", response.Status)
+	}
+
+	response := get(s.token())
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the server answered %s", response.Status)
+	}
+	var document struct {
+		OpenAPI string
+		Paths   map[string]map[string]any
+	}
+	if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(document.OpenAPI, "3.") || document.Paths["/api/v1/whoami"]["get"] == nil {
+		t.Errorf("the document does not describe the API: %+v", document)
 	}
 }
