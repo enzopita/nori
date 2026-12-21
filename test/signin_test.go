@@ -64,9 +64,7 @@ func TestSignInFromAnotherComputer(t *testing.T) {
 	s := newComputer(t).startServer()
 
 	laptop := newComputer(t)
-	if r := laptop.nori(s.token()+"\n", "login", s.address); r.exitCode != 0 {
-		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
-	}
+	laptop.signIn(s)
 
 	r := laptop.nori("", "whoami")
 	if want := "User:       admin\nPermission: admin\n"; r.exitCode != 0 || r.stdout != want {
@@ -78,9 +76,7 @@ func TestSignInSurvivesARestartOfTheServer(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
 	s := c.startServer()
-	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
-		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
-	}
+	c.signIn(s)
 	s.stop()
 	c.startServer("--listen", s.address)
 
@@ -135,9 +131,7 @@ func TestSignedInCommandSendsNothingToAnImpostor(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
 	s := c.startServer()
-	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
-		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
-	}
+	c.signIn(s)
 	stolen := publicCertificates(t, s.address)
 	s.stop()
 
@@ -185,9 +179,7 @@ func TestFailedLoginKeepsTheCurrentSession(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
 	s := c.startServer()
-	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
-		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
-	}
+	c.signIn(s)
 
 	c.nori("hunter2", "login", s.address)
 
@@ -201,9 +193,7 @@ func TestAccessTokenIsNotReadableInTheServerData(t *testing.T) {
 	data := t.TempDir()
 	c := newComputer(t)
 	s := c.startServer("--data", data)
-	if r := c.nori(s.token(), "login", s.address); r.exitCode != 0 {
-		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
-	}
+	c.signIn(s)
 	secret := s.token()[strings.LastIndex(s.token(), "_")+1:]
 
 	check := func() {
@@ -240,4 +230,31 @@ func TestFailedFirstStartDoesNotLoseTheAccessToken(t *testing.T) {
 		t.Fatal("the server started on an address in use")
 	}
 	c.startServer().token()
+}
+
+func TestSessionIsReadableOnlyByItsOwnUser(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	c := newComputer(t)
+	c.signIn(s)
+
+	found := false
+	err := filepath.WalkDir(c.home, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(content), s.token()) {
+			return err
+		}
+		found = true
+		info, err := entry.Info()
+		if err == nil && info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s holds the access token and has mode %v", path, info.Mode())
+		}
+		return err
+	})
+	if err != nil || !found {
+		t.Errorf("found the session: %v, %v", found, err)
+	}
 }
