@@ -45,6 +45,19 @@ func TestServerAnswersInJSON(t *testing.T) {
 	}
 }
 
+func TestServerWarnsInJSON(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	public := c.startServerInNetwork(nil, "--listen", "0.0.0.0:6674", "--json")
+	if parseJSON(t, public.stdout.String())["warning"] == "" {
+		t.Errorf("no warning in %s", public.stdout.String())
+	}
+	private := newComputer(t).startServer("--json")
+	if warning, warned := parseJSON(t, private.stdout.String())["warning"]; warned {
+		t.Errorf("unexpected warning: %s", warning)
+	}
+}
+
 func TestCommandsAnswerInJSON(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
@@ -53,6 +66,11 @@ func TestCommandsAnswerInJSON(t *testing.T) {
 	r := c.nori("", "whoami", "--json")
 	if r.exitCode != exitUnauthenticated || r.stdout != "" || parseJSON(t, r.stderr)["error"] == "" {
 		t.Errorf("whoami before signing in: %+v", r)
+	}
+
+	r = c.nori("", "whoami", "--unknown", "--json")
+	if r.exitCode == 0 || r.stdout != "" || parseJSON(t, r.stderr)["error"] == "" {
+		t.Errorf("whoami with an unknown flag: %+v", r)
 	}
 
 	r = c.nori(s.token(), "login", s.address, "--json")

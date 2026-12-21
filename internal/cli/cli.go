@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -59,7 +60,8 @@ Exit codes:
 	root.SetErr(stderr)
 
 	if err := root.ExecuteContext(ctx); err != nil {
-		if asJSON {
+		// A mistake in the arguments can come before --json is read.
+		if asJSON || slices.Contains(args, "--json") {
 			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()})
 		} else {
 			fmt.Fprintln(stderr, "Error:", err)

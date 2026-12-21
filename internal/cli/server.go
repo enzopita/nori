@@ -30,11 +30,13 @@ func newServerCommand() *cobra.Command {
 				}
 			}
 			return server.Run(command.Context(), config, func(started server.Started) error {
-				if started.Public {
-					fmt.Fprintf(command.ErrOrStderr(), "Warning: the internet may be able to reach %s. "+
-						"A private network between your machines, such as Tailscale or WireGuard, is safer.\n", started.Address)
-				}
 				var out strings.Builder
+				var warning string
+				if started.Public {
+					warning = fmt.Sprintf("the internet may be able to reach %s. "+
+						"A private network between your machines, such as Tailscale or WireGuard, is safer.", started.Address)
+					fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning)
+				}
 				if started.AccessToken != "" {
 					fmt.Fprintf(&out, "Your access token, shown only this once:\n\n  %s\n\n"+
 						"Sign in on this machine with: nori login %s\n\n", started.AccessToken, started.Address)
@@ -44,7 +46,8 @@ func newServerCommand() *cobra.Command {
 					Address     string `json:"address"`
 					Fingerprint string `json:"fingerprint"`
 					AccessToken string `json:"access_token,omitempty"`
-				}{started.Address, started.Fingerprint.String(), started.AccessToken}, out.String())
+					Warning     string `json:"warning,omitempty"`
+				}{started.Address, started.Fingerprint.String(), started.AccessToken, warning}, out.String())
 			})
 		},
 	}
