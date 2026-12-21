@@ -246,6 +246,32 @@ func TestMissingOrWrongAccessTokenIsRefused(t *testing.T) {
 	}
 }
 
+func TestRefusedAccessTokenIsNotBlamedOnTheConnection(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	r := newComputer(t).nori(otherToken(s.token()), "login", s.address)
+	if strings.Contains(r.stderr, "cannot use the server") {
+		t.Errorf("printed %q, although the server answered", r.stderr)
+	}
+}
+
+func TestServerThatCannotBeReachedIsBlamed(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	s := c.startServer("--listen", ownAddress())
+	c.signIn(s)
+	s.stop()
+
+	r := c.nori("", "whoami")
+	if r.exitCode != 1 {
+		t.Errorf("whoami exited with %d, want 1", r.exitCode)
+	}
+	if want := "cannot use the server at " + s.address; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to mention %q", r.stderr, want)
+	}
+}
+
 func TestFailedLoginKeepsTheCurrentSession(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
