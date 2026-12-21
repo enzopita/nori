@@ -67,15 +67,40 @@ func (term *terminal) waitFor(text string) {
 	}
 }
 
-// showsWhatIsTyped reports whether the terminal shows the keys as they are
-// typed, and waits for a whole line, as it does until a command changes it.
-func (term *terminal) showsWhatIsTyped() bool {
+// modes returns how the terminal treats what is typed.
+func (term *terminal) modes() uint32 {
 	term.t.Helper()
 	settings, err := unix.IoctlGetTermios(int(term.control.Fd()), unix.TCGETS)
 	if err != nil {
 		term.t.Fatal(err)
 	}
-	return settings.Lflag&unix.ECHO != 0 && settings.Lflag&unix.ICANON != 0
+	return settings.Lflag
+}
+
+// showsWhatIsTyped reports whether the terminal shows the keys as they are
+// typed, as it does until a command changes it.
+func (term *terminal) showsWhatIsTyped() bool {
+	term.t.Helper()
+	return term.modes()&unix.ECHO != 0
+}
+
+// waitsForALine reports whether the terminal keeps the keys until the line
+// ends, as it does until a command changes it.
+func (term *terminal) waitsForALine() bool {
+	term.t.Helper()
+	return term.modes()&unix.ICANON != 0
+}
+
+// checkGivenBack checks that the terminal is as it was before the command
+// asked for something that it must not show.
+func (term *terminal) checkGivenBack() {
+	term.t.Helper()
+	if !term.showsWhatIsTyped() {
+		term.t.Error("the terminal still hides what is typed")
+	}
+	if !term.waitsForALine() {
+		term.t.Error("the terminal still gives each key to the command as it is typed")
+	}
 }
 
 func (term *terminal) typeKeys(keys string) {
@@ -137,9 +162,7 @@ func TestLoginThatEndsEarlyGivesTheTerminalBack(t *testing.T) {
 			if code := term.exitCode(); code == 0 {
 				t.Error("login exited with 0")
 			}
-			if !term.showsWhatIsTyped() {
-				t.Error("the terminal was left as it is while it asks for the access token")
-			}
+			term.checkGivenBack()
 		})
 	}
 }
