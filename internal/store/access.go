@@ -42,9 +42,9 @@ func (s *Store) CreateFirstUser(ctx context.Context, token AccessToken, hash []b
 // ErrNameTaken means that another access token has the same name.
 var ErrNameTaken = errors.New("name taken")
 
-// CreateAccessToken creates an access token for a user that exists, and adds
-// entry to the audit log. It returns ErrNameTaken if another access token has
-// the same name.
+// CreateAccessToken creates an access token for a user, and adds entry to the
+// audit log. It returns ErrNotFound if there is no such user, and ErrNameTaken
+// if another access token has the same name.
 func (s *Store) CreateAccessToken(ctx context.Context, token AccessToken, hash []byte, entry AuditEntry) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		if err := createAccessToken(ctx, tx, token, hash); err != nil {
@@ -55,9 +55,16 @@ func (s *Store) CreateAccessToken(ctx context.Context, token AccessToken, hash [
 }
 
 func createAccessToken(ctx context.Context, tx *sql.Tx, token AccessToken, hash []byte) error {
-	result, err := tx.ExecContext(ctx, `INSERT INTO access_tokens (user_id, name, permission, hash)
-		SELECT id, ?, ?, ? FROM users WHERE name = ?
-		ON CONFLICT (name) WHERE revoked_at IS NULL DO NOTHING`, token.Name, token.Permission, hash, token.User)
+	var user int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE name = ?`, token.User).Scan(&user)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO access_tokens (user_id, name, permission, hash) VALUES (?, ?, ?, ?)
+		ON CONFLICT (name) WHERE revoked_at IS NULL DO NOTHING`, user, token.Name, token.Permission, hash)
 	if err != nil {
 		return err
 	}
