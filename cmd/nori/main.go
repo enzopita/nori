@@ -11,7 +11,12 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+// run is apart from main because os.Exit skips what main defers.
+func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	return cli.Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 }
