@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
 )
 
@@ -30,7 +31,7 @@ func addAuditEntry(ctx context.Context, tx *sql.Tx, entry AuditEntry) error {
 // AuditLog returns the newest entries of the audit log, oldest first.
 func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT time, user_name, access_token_name, action, target, result
-		FROM (SELECT * FROM audit_log ORDER BY id DESC LIMIT ?) ORDER BY id`, limit)
+		FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -48,5 +49,6 @@ func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	slices.Reverse(entries) // the newest came first
 	return entries, nil
 }
