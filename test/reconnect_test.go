@@ -60,6 +60,42 @@ func TestMachineThatComesBackSaysWhichPodmanItHasNow(t *testing.T) {
 	waitUntil(t, "the list shows the new version", func() bool { return admin.machines()[0].PodmanVersion == "5.7.0" })
 }
 
+// podmanInterval is how long the list can take to show another version of Podman
+// on a machine that stays connected.
+const podmanInterval = 30*time.Second + patience
+
+func TestListShowsThePodmanThatWasUpdatedUnderTheAgent(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	m := newMachine(t, "5.4.2")
+	agent := m.join(admin, "web")
+
+	m.installPodman("5.7.0")
+	waitAtMost(t, podmanInterval, "the list shows the new version", func() bool { return admin.machines()[0].PodmanVersion == "5.7.0" })
+	if log := agent.stderr.String(); strings.Contains(log, "not connected") {
+		t.Errorf("the agent lost its connection, which shows the version as well: %s", log)
+	}
+}
+
+func TestMachineStaysOnlineWhileItsPodmanIsUpdated(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web")
+
+	m.installPodman("unknown") // as while it is being updated
+	waitAtMost(t, podmanInterval, "the log says that the machine did not answer", func() bool {
+		return strings.Contains(s.stderr.String(), "could not ask a machine what it has now")
+	})
+	now := admin.machines()[0]
+	if !now.Online {
+		t.Error("the machine is offline")
+	}
+	if now.PodmanVersion != "5.4.2" {
+		t.Errorf("the machine has Podman %q, want the last one that worked", now.PodmanVersion)
+	}
+}
+
 func TestMachineComesBackWhenItsPodmanWorksAgain(t *testing.T) {
 	t.Parallel()
 	admin, data := newComputer(t), t.TempDir()

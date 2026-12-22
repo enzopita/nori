@@ -473,14 +473,13 @@ func TestMachinesComeBack(t *testing.T) {
 			i.waitForMachine(t, m, true)
 		}
 	})
-	t.Run("with the Podman that they have now", func(t *testing.T) {
+	t.Run("and show the Podman that was updated while they stay connected", func(t *testing.T) {
 		// The machine already has the newest Podman of its system, so a stand-in
 		// says that there is a newer one.
 		const updated = "/usr/local/bin/podman"
 		other.must(t, `printf '#!/bin/sh\n[ "$1" != --version ] && exec /usr/bin/podman "$@"\necho podman version 99.0.0\n' | `+
 			"sudo tee "+updated+" && sudo chmod 755 "+updated)
 		defer other.must(t, "sudo rm "+updated)
-		home.must(t, userSystemctl+"restart nori-server")
 		waitUntil(t, "the list shows the new version", func() bool {
 			return slices.ContainsFunc(i.machines(t), func(listed listedMachine) bool {
 				return listed.Name == other.system && listed.PodmanVersion == "99.0.0"
