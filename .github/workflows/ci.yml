@@ -10,11 +10,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A change that touches only documents runs none of the checks below.
+  # Code that already passed is not checked again.
   changes:
     runs-on: ubuntu-latest
     permissions:
-      actions: read # to find the last run that passed
+      actions: read # to find the runs that passed
       contents: read
     outputs:
       code: ${{ steps.compare.outputs.code }}
@@ -23,24 +23,23 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-      - name: Look for changes besides documents
+      - name: Look for a commit that passed with the same code
         id: compare
         env:
           GH_TOKEN: ${{ github.token }}
-        # A branch is compared with dev, and dev with its last commit that passed:
-        # a document pushed after code that fails must not hide the failure. If
-        # the comparison itself fails, everything runs.
+        # Everything but documents is code. What a branch passed with is not checked
+        # again in dev, nor when only documents change. Code that failed never
+        # matches, and if the comparison itself fails, everything runs.
         # Take brand out of the list once a build uses it.
         run: |
-          if [ "$GITHUB_REF" = refs/heads/dev ]; then
-            base=$(gh run list --workflow ci.yml --branch dev --status success --limit 1 --json headSha --jq '.[0].headSha') || base=
-          else
-            base=$(git merge-base origin/dev HEAD) || base=
-          fi
           code=true
-          if files=$(git diff --name-only --no-renames "$base" HEAD -- . ':!*.md' ':!docs' ':!brand' ':!LICENSE'); then
-            [ -n "$files" ] || code=false
-          fi
+          for passed in $(gh run list --workflow ci.yml --status success --limit 50 --json headSha --jq '.[].headSha'); do
+            if files=$(git diff --name-only --no-renames "$passed" HEAD -- . ':!*.md' ':!docs' ':!brand' ':!LICENSE') && [ -z "$files" ]; then
+              echo "The code is the same as in $passed, which passed"
+              code=false
+              break
+            fi
+          done
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   lint:
