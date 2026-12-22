@@ -151,6 +151,21 @@ func TestLoginAsksForTheAccessTokenWithoutShowingIt(t *testing.T) {
 	}
 }
 
+func TestLoginRefusesWhatIsNotAnAddressBeforeItAsksForTheAccessToken(t *testing.T) {
+	t.Parallel()
+	term := newComputer(t).openTerminal("login", "my server")
+	if code := term.exitCode(); code != exitFailure {
+		t.Errorf("login exited with %d, want %d", code, exitFailure)
+	}
+	screen := term.screen.String()
+	if strings.Contains(screen, "Access token: ") {
+		t.Errorf("login asked for the access token:\n%s", screen)
+	}
+	if !strings.Contains(screen, "not the address of a server") {
+		t.Errorf("the terminal does not blame the address:\n%s", screen)
+	}
+}
+
 func TestLoginTakesAnAccessTokenThatIsPasted(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()
