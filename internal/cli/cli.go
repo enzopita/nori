@@ -80,7 +80,23 @@ Exit codes:
 		return err
 	})
 
+	// A command that only groups others shows its help and succeeds, but a tool
+	// that asked for JSON cannot read the help. Cobra itself shows the help of
+	// nori and of nori completion, so only the function that shows it can refuse.
+	var groupErr error
+	showHelp := root.HelpFunc()
+	root.SetHelpFunc(func(command *cobra.Command, args []string) {
+		if calledAsGroup(command) && answersInJSON(command) {
+			groupErr = groupError(command)
+			return
+		}
+		showHelp(command, args)
+	})
+
 	command, err := root.ExecuteContextC(ctx)
+	if err == nil {
+		err = groupErr
+	}
 	if err == nil {
 		return exitOK
 	}
@@ -121,6 +137,26 @@ func asksForJSON(command *cobra.Command, readFlags bool, args []string) bool {
 func answersInJSON(command *cobra.Command) bool {
 	asks, err := command.Flags().GetBool("json")
 	return err == nil && asks // it cannot fail, because every command has the flag
+}
+
+// calledAsGroup reports whether a command that is about to show its help does so
+// because it only groups others. Otherwise, someone asked for the help, with --help
+// or with nori help, which shows the help of a command that was not called.
+func calledAsGroup(command *cobra.Command) bool {
+	asksForHelp, err := command.Flags().GetBool("help")
+	return command.HasSubCommands() && command.CalledAs() != "" && err == nil && !asksForHelp
+}
+
+// groupError names the commands that a command groups, for a tool that did not
+// call any of them.
+func groupError(group *cobra.Command) error {
+	var commands []string
+	for _, command := range group.Commands() {
+		if command.IsAvailableCommand() {
+			commands = append(commands, command.CommandPath())
+		}
+	}
+	return fmt.Errorf("%s only groups other commands. Use one of these: %s", group.CommandPath(), strings.Join(commands, ", "))
 }
 
 // answer prints the result of a command: value for a tool that asked for JSON,

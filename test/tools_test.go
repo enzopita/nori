@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,7 @@ func TestCommandsFailInJSON(t *testing.T) {
 		"with an unknown flag":                 {"whoami", "--unknown", "--json"},
 		"with an unknown flag and --json=true": {"whoami", "--unknown", "--json=true"},
 		"with an unknown command":              {"unknown", "--json"},
+		"with an unknown command of a group":   {"token", "unknown", "--json"},
 		"with --json=false as a permission":    {"token", "create", "laptop", "--json", "--permission", "--json=false"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -93,6 +95,82 @@ func TestCommandsFailInJSON(t *testing.T) {
 			}
 			if parseJSON(t, r.stderr)["error"] == "" {
 				t.Errorf("printed %q, want the error in JSON", r.stderr)
+			}
+		})
+	}
+}
+
+func TestCommandThatOnlyGroupsOthersNamesThemInJSON(t *testing.T) {
+	t.Parallel()
+	ofToken := []string{"nori token create", "nori token list", "nori token revoke"}
+	for name, test := range map[string]struct {
+		args     []string
+		commands []string // some of those that a tool can choose from
+	}{
+		"nori":                     {[]string{"--json"}, []string{"nori login", "nori token", "nori whoami"}},
+		"token":                    {[]string{"token", "--json"}, ofToken},
+		"token after --json":       {[]string{"--json", "token"}, ofToken},
+		"token between two --json": {[]string{"--json=false", "token", "--json"}, ofToken},
+		"audit":                    {[]string{"audit", "--json"}, []string{"nori audit list"}},
+		"machine":                  {[]string{"machine", "--json"}, []string{"nori machine add", "nori machine list", "nori machine remove"}},
+		"container":                {[]string{"container", "--json"}, []string{"nori container list"}},
+		"completion":               {[]string{"completion", "--json"}, []string{"nori completion bash", "nori completion zsh"}},
+		"completion of an unknown": {[]string{"completion", "unknown", "--json"}, []string{"nori completion bash", "nori completion zsh"}},
+		"token with --help=false":  {[]string{"token", "--help=false", "--json"}, ofToken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", test.args...)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			if r.stdout != "" {
+				t.Errorf("printed %q to standard output", r.stdout)
+			}
+			message := parseJSON(t, r.stderr)["error"]
+			for _, command := range test.commands {
+				if !strings.Contains(message, command) {
+					t.Errorf("the error does not name %q: %s", command, message)
+				}
+			}
+		})
+	}
+}
+
+func TestCommandShowsItsHelp(t *testing.T) {
+	t.Parallel()
+	const (
+		ofNori       = "Usage:\n  nori [command]\n\nAvailable Commands:\n"
+		ofToken      = "Usage:\n  nori token [flags]\n  nori token [command]\n\nAvailable Commands:\n"
+		ofCompletion = "Usage:\n  nori completion [command]\n\nAvailable Commands:\n"
+		ofHelp       = "Usage:\n  nori help [command] [flags]\n"
+	)
+	for name, test := range map[string]struct {
+		args []string
+		help string
+	}{
+		"nori":                           {nil, ofNori},
+		"nori with --json=false":         {[]string{"--json=false"}, ofNori},
+		"nori with --help and --json":    {[]string{"--help", "--json"}, ofNori},
+		"nori help with --json":          {[]string{"help", "--json"}, ofNori},
+		"token":                          {[]string{"token"}, ofToken},
+		"token with --json=false":        {[]string{"token", "--json=false"}, ofToken},
+		"token with --help and --json":   {[]string{"token", "--help", "--json"}, ofToken},
+		"nori help of token with --json": {[]string{"help", "token", "--json"}, ofToken},
+		"nori help of help with --json":  {[]string{"help", "help", "--json"}, ofHelp},
+		"completion":                     {[]string{"completion"}, ofCompletion},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", test.args...)
+			if r.exitCode != 0 {
+				t.Errorf("exited with %d", r.exitCode)
+			}
+			if !strings.Contains(r.stdout, test.help) {
+				t.Errorf("printed %q, want it to have %q", r.stdout, test.help)
+			}
+			if r.stderr != "" {
+				t.Errorf("printed %q besides the help", r.stderr)
 			}
 		})
 	}
@@ -235,8 +313,13 @@ func (tool *tool) postWhile(path, authorization, body string, meanwhile func()) 
 
 // openAPIDocument is what the server says about its API.
 type openAPIDocument struct {
-	OpenAPI string                    `json:"openapi"`
-	Paths   map[string]map[string]any `json:"paths"`
+	OpenAPI string                          `json:"openapi"`
+	Paths   map[string]map[string]operation `json:"paths"` // by path and by method
+}
+
+// operation is what an OpenAPI document says about one method of a path.
+type operation struct {
+	Responses map[string]any `json:"responses"` // by status
 }
 
 func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
@@ -260,8 +343,28 @@ func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
 	if !strings.HasPrefix(document.OpenAPI, "3.") {
 		t.Errorf("the document follows OpenAPI %q, want 3", document.OpenAPI)
 	}
-	if document.Paths["/api/v1/whoami"]["get"] == nil {
+	if _, described := document.Paths["/api/v1/whoami"]["get"]; !described {
 		t.Errorf("the document does not describe whoami: %+v", document.Paths)
+	}
+}
+
+func TestEveryOperationDeclaresThatItRefusesACallerWithoutAToken(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	document := newTool(t, s).openAPIDocument("Bearer " + s.token())
+	if len(document.Paths) == 0 {
+		t.Error("the document describes no operation")
+	}
+	for path, operations := range document.Paths {
+		for method, operation := range operations {
+			t.Run(method+" "+path, func(t *testing.T) {
+				t.Parallel()
+				if operation.Responses["401"] == nil {
+					t.Errorf("it declares only %v", slices.Sorted(maps.Keys(operation.Responses)))
+				}
+			})
+		}
 	}
 }
 

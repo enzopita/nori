@@ -88,7 +88,7 @@ type JoinedMachine struct {
 
 func (r routes) registerMachines() {
 	type listResponse struct{ Body Machines }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "list-machines",
 		Method:      http.MethodGet,
 		Path:        MachinesPath,
@@ -101,7 +101,7 @@ func (r routes) registerMachines() {
 		return &listResponse{Body: Machines{Machines: each(machines, machineOf)}}, nil
 	})
 
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "remove-machine",
 		Method:      http.MethodDelete,
 		Path:        MachinesPath + "/{name}",
@@ -118,7 +118,7 @@ func (r routes) registerMachines() {
 	})
 
 	type createResponse struct{ Body CreatedJoinToken }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID:   "create-join-token",
 		Method:        http.MethodPost,
 		Path:          JoinTokensPath,
@@ -134,7 +134,7 @@ func (r routes) registerMachines() {
 	})
 
 	type joinResponse struct{ Body JoinedMachine }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID:   "join",
 		Method:        http.MethodPost,
 		Path:          JoinPath,
