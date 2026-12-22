@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -577,6 +578,78 @@ func TestMachinesComeBack(t *testing.T) {
 		if now := other.inspect(t, "web"); now != web {
 			t.Errorf("the container was\n%s\nand is now\n%s", web, now)
 		}
+	})
+}
+
+// callersOf returns the address and port of everyone who is connected to the
+// server on the machine.
+func (m *machine) callersOf(t *testing.T) []string {
+	t.Helper()
+	return strings.Fields(m.must(t, "ss --no-header --tcp --numeric state established '( sport = :6674 )' | awk '{print $4}'"))
+}
+
+// call opens a connection from the machine to the server on another one, sends
+// exactly this text over it, and reads nothing. It returns the address and port
+// that the server sees.
+func (m *machine) call(t *testing.T, home *machine, text string) string {
+	t.Helper()
+	before := home.callersOf(t)
+	conn, err := m.connection.Dial("tcp", home.serverAddress()) // from the machine, and not from this computer
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if _, err := io.WriteString(tls.Client(conn, &tls.Config{InsecureSkipVerify: true}), text); err != nil {
+		t.Fatal(err)
+	}
+	for _, caller := range home.callersOf(t) {
+		if !slices.Contains(before, caller) {
+			return caller
+		}
+	}
+	t.Fatal("the server does not have the connection")
+	return ""
+}
+
+func TestServerGivesUpOnlyOnCallersThatStall(t *testing.T) {
+	home, other := pair[0], pair[1]
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
+	other.startContainer(t, "web")
+	i := install(t, home, pair...)
+	i.join(t, home)
+	i.join(t, other)
+	agents := home.callersOf(t)
+	if len(agents) != len(pair) {
+		t.Fatalf("the server has the connections %v, want one for each agent", agents)
+	}
+
+	authorization := "Authorization: Bearer " + i.token + "\r\n"
+	const create = "POST /api/v1/access-tokens HTTP/1.1\r\nHost: nori\r\nContent-Length: 100\r\n"
+	began := time.Now()
+	for _, caller := range []struct{ name, text string }{
+		{"that stops halfway without an access token", create + "\r\n{"},
+		{"that stops halfway with an access token", create + authorization + "\r\n{"},
+		// These are far more answers than what the two machines keep for the caller.
+		{"that does not read the answers", strings.Repeat("GET /api/openapi.json HTTP/1.1\r\nHost: nori\r\n"+authorization+"\r\n", 1000)},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			address, began := other.call(t, home, caller.text), time.Now()
+			waitAtMost(t, time.Minute, "the server gives up on it", func() bool { return !slices.Contains(home.callersOf(t), address) })
+			t.Logf("closed after %v", time.Since(began).Round(time.Second))
+		})
+	}
+	t.Run("and not on an agent", func(t *testing.T) {
+		if now := home.callersOf(t); !slices.Equal(slices.Sorted(slices.Values(now)), slices.Sorted(slices.Values(agents))) {
+			t.Errorf("the server has the connections %v, want the ones of the agents from before: %v", now, agents)
+		}
+		list := answerOf[containerList](t, home, "container list")
+		if want := other.podmanContainers(t); !slices.Equal(list.Containers, want) {
+			t.Errorf("container list has:\n%v\nwant:\n%v", list.Containers, want)
+		}
+		if len(list.MissingMachines) != 0 {
+			t.Errorf("the list is missing the containers of %v", list.MissingMachines)
+		}
+		t.Logf("the same connections as %v before: %v", time.Since(began).Round(time.Second), agents)
 	})
 }
 

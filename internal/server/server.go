@@ -17,6 +17,23 @@ import (
 	"github.com/enzopita/nori/internal/trust"
 )
 
+// How long the server waits for a caller, with or without an access token. The
+// connection of an agent has neither limit once it is open: link says when it
+// ends.
+const (
+	// requestTimeout is how long a request can take to arrive as a whole. In HTTP/2,
+	// it counts from when the header arrived.
+	requestTimeout = 10 * time.Second
+	// answerTimeout is how long a caller can take to have the whole answer, from
+	// when the header of its request arrived. A client of nori waits as long.
+	answerTimeout = 30 * time.Second
+	// idleTimeout is how long a connection stays open without a request. In HTTP/2,
+	// a request that takes too long ends without its connection, which others can
+	// share, and a header that stops halfway is not a request yet. So this is what
+	// ends their connection.
+	idleTimeout = 2 * time.Minute
+)
+
 // Config is what a person chooses when starting the server.
 type Config struct {
 	Listen string   // address to listen on, as host:port
@@ -109,9 +126,13 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
 			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { m.serve(ctx, conn) },
 		},
-		ConnState:         func(conn net.Conn, state http.ConnState) { m.ended(ctx, conn, state) },
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
+		ConnState:    func(conn net.Conn, state http.ConnState) { m.ended(ctx, conn, state) },
+		ReadTimeout:  requestTimeout,
+		WriteTimeout: answerTimeout,
+		// In HTTP/2, the connection of a caller that reads nothing at all could not
+		// end otherwise.
+		HTTP2:       &http.HTTP2Config{WriteByteTimeout: answerTimeout},
+		IdleTimeout: idleTimeout,
 	})
 }
 

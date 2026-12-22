@@ -133,6 +133,8 @@ nori server install --host nori.example.com
 
 To add another one later, give all of them again, each with its own `--host`, because they replace the ones before. The rest stays as you chose it.
 
+The server gives up on a tool that stalls. A request has 10 seconds to arrive as a whole, and the tool has 30 seconds, from when the header of the request arrived, to receive the whole answer. With HTTP/1.1, the connection ends then. With HTTP/2, the request ends, and the connection does after 2 minutes without another one.
+
 ## Keep it running
 
 The server is the service `nori-server`, and the agent of each machine is `nori-agent`. They belong to the systemd of the user `nori`. They start with the machine, with nobody logged in, and again if they fail. Your containers do not depend on them, and go on while they stop, start or change.

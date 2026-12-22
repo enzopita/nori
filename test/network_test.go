@@ -80,7 +80,10 @@ func (c *computer) startServerInNetwork(addresses []string, args ...string) *ser
 }
 
 // socket is a line of the tables in which the kernel lists sockets.
-type socket struct{ address, state, inode string }
+type socket struct{ address, peer, state, inode string }
+
+// file is what a socket is among the files of the process that has it.
+func (s socket) file() string { return "socket:[" + s.inode + "]" }
 
 // States of a socket, as the kernel writes them.
 const (
@@ -101,7 +104,9 @@ func (p *process) sockets(tables ...string) []socket {
 		}
 		for line := range strings.Lines(string(content)) {
 			if fields := strings.Fields(line); fields[0] != "sl" { // the line with the names of the columns
-				sockets = append(sockets, socket{address: parseKernelAddress(p.t, fields[1]), state: fields[3], inode: fields[9]})
+				sockets = append(sockets, socket{
+					address: parseKernelAddress(p.t, fields[1]), peer: parseKernelAddress(p.t, fields[2]), state: fields[3], inode: fields[9],
+				})
 			}
 		}
 	}

@@ -53,7 +53,7 @@ func New(address, token string) (*Client, error) {
 		return nil, err
 	}
 	return &Client{address: address, token: token, http: http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: 30 * time.Second, // as long as the server gives to an answer
 		// A redirect would send the token wherever the answer says,
 		// which no fingerprint protects. The answer is taken as it is instead.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

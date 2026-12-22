@@ -301,28 +301,35 @@ func TestAgentSendsNothingToAnImpostor(t *testing.T) {
 	}
 }
 
+// files returns what each file that the process has open leads to. A socket is
+// one of them.
+func (p *process) files() map[string]bool {
+	p.t.Helper()
+	dir := fmt.Sprintf("/proc/%d/fd", p.cmd.Process.Pid)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	files := map[string]bool{}
+	for _, entry := range entries {
+		// A file can be closed since it was listed.
+		if target, err := os.Readlink(filepath.Join(dir, entry.Name())); err == nil {
+			files[target] = true
+		}
+	}
+	return files
+}
+
 // ownSockets returns the sockets of the process, among those that the tables
 // with these names list in a state.
 func (p *process) ownSockets(state string, tables ...string) []socket {
 	p.t.Helper()
-	files := fmt.Sprintf("/proc/%d/fd", p.cmd.Process.Pid)
-	entries, err := os.ReadDir(files)
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	own := map[string]bool{}
-	for _, entry := range entries {
-		// A file can be closed since it was listed.
-		if target, err := os.Readlink(filepath.Join(files, entry.Name())); err == nil {
-			own[target] = true
-		}
-	}
+	own := p.files()
 	return slices.DeleteFunc(p.sockets(tables...), func(s socket) bool {
-		file := "socket:[" + s.inode + "]"
-		if s.state != state || !own[file] {
+		if s.state != state || !own[s.file()] {
 			return true
 		}
-		own[file] = false // the kernel can list a socket again while others come and go
+		own[s.file()] = false // the kernel can list a socket again while others come and go
 		return false
 	})
 }
