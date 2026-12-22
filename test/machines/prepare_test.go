@@ -65,6 +65,7 @@ func TestAFreshMachineIsReadyAfterTheScript(t *testing.T) {
 			}
 			m.wantSameState(t, before)
 		})
+		m.settle(t)
 		t.Run("the script does not ask to change a system whose Podman is too old", func(t *testing.T) {
 			before := m.state(t)
 			// These answer what the ones of a system with Podman 4.9.3 do, in the
@@ -125,6 +126,19 @@ EOF`)
 			m.restart(t)
 			waitUntil(t, "the machine is ready", func() bool { return m.nori(t, "doctor").exitCode == 0 })
 		})
+	})
+}
+
+// settle waits until the clock of a new machine is right, and until the jobs that
+// the jump of the clock starts have ended. They change the machine: on Debian,
+// the one of apt-listchanges removes its own timer.
+func (m *machine) settle(t *testing.T) {
+	t.Helper()
+	waitUntil(t, "the clock is right", func() bool {
+		return strings.Contains(m.must(t, "timedatectl show --property=NTPSynchronized"), "yes")
+	})
+	waitUntil(t, "no job runs", func() bool {
+		return m.must(t, "systemctl list-units --type=service --state=activating --plain --no-legend") == ""
 	})
 }
 
