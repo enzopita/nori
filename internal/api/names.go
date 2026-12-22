@@ -17,8 +17,13 @@ type textRule struct {
 	maxLength   int
 }
 
-// chosenMaxLength is enough for a text that a person chooses.
-const chosenMaxLength = 64
+const (
+	// chosenMaxLength is enough for a text that a person chooses.
+	chosenMaxLength = 64
+	// podmanMaxLength is far more than the name or the image of a container takes.
+	// Podman itself does not limit the name.
+	podmanMaxLength = 1024
+)
 
 func (r textRule) schema() *huma.Schema {
 	maxLength := r.maxLength
@@ -52,5 +57,14 @@ var (
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
 		"made of letters, digits, dots, hyphens, + and ~, and to start with a digit",
 		chosenMaxLength,
+	}
+	containerNameRule  = textRule{"the name of a container", namePattern, nameDescription, podmanMaxLength}
+	containerImageRule = textRule{
+		"the image of a container",
+		regexp.MustCompile("^[[:graph:]]*$"), "made of ASCII characters that can be printed, without spaces", podmanMaxLength,
+	}
+	containerStateRule = textRule{
+		"the state of a container",
+		regexp.MustCompile("^[a-z]+$"), "made of lowercase letters", chosenMaxLength,
 	}
 )

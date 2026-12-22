@@ -16,6 +16,8 @@ const joinTokenLifetime = time.Hour
 type Machine = store.Machine
 
 var (
+	// ErrMachineNotFound means that no machine has the name that was given.
+	ErrMachineNotFound = errors.New("no machine has this name")
 	// ErrMachineNameTaken means that another machine has the same name.
 	ErrMachineNameTaken = errors.New("another machine already has this name")
 	// ErrNotCertificateRequest means that a machine did not ask for its
@@ -85,7 +87,8 @@ func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, ce
 	if err != nil {
 		return nil, err
 	}
-	switch err := c.store.AddMachine(ctx, joining.joinToken, machine, fingerprint[:], joining.by.entry(actionJoinMachine, machine.Name, resultSuccess)); {
+	machine.Fingerprint = fingerprint[:]
+	switch err := c.store.AddMachine(ctx, joining.joinToken, machine, joining.by.entry(actionJoinMachine, machine.Name, resultSuccess)); {
 	case errors.Is(err, store.ErrUnusable):
 		return nil, c.deny(ctx, joining.by, actionJoinMachine, machine.Name, ErrUnauthenticated)
 	case errors.Is(err, store.ErrNameTaken):

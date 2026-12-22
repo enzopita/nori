@@ -12,14 +12,14 @@ import (
 
 // serveMachine keeps the connection of an agent open until the agent hangs up,
 // or ctx is done.
-func serveMachine(ctx context.Context, control *access.Control, conn *tls.Conn) {
-	err := keepMachine(ctx, control, conn)
+func serveMachine(ctx context.Context, control *access.Control, agents *connectedAgents, conn *tls.Conn) {
+	err := keepMachine(ctx, control, agents, conn)
 	if err != nil && ctx.Err() == nil {
 		slog.Error("an agent was disconnected", "address", conn.RemoteAddr(), "error", err)
 	}
 }
 
-func keepMachine(ctx context.Context, control *access.Control, conn *tls.Conn) error {
+func keepMachine(ctx context.Context, control *access.Control, agents *connectedAgents, conn *tls.Conn) error {
 	fingerprint, err := trust.AgentOf(conn)
 	if err != nil {
 		return err
@@ -34,6 +34,9 @@ func keepMachine(ctx context.Context, control *access.Control, conn *tls.Conn) e
 		return err
 	}
 	defer agent.Close()
+	// The first call tells the agent that it is connected. Whoever reads that can
+	// already ask for its containers.
+	defer agents.add(fingerprint, agent)()
 	machine, err := agent.Describe(ctx)
 	if err != nil {
 		return err

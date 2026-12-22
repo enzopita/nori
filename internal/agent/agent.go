@@ -67,7 +67,7 @@ func Run(ctx context.Context, config Config, connected func(Connected) error) er
 	if err != nil {
 		return fmt.Errorf("cannot connect to the server at %s: %w", m.Server, err)
 	}
-	err = link.Serve(ctx, conn, description, func() error {
+	err = link.Serve(ctx, conn, link.Machine{Description: description, Containers: containers}, func() error {
 		return connected(Connected{Name: m.Name, Server: m.Server})
 	})
 	if errors.Is(err, link.ErrDisconnected) {
