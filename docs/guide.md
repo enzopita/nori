@@ -151,6 +151,8 @@ Stop, start or look at them as a user who can use sudo, and name only the ones t
 sudo systemctl --user --machine nori@.host status nori-server nori-agent
 ```
 
+If the first start of the server is cut short, start it again. Once there is data, the server refuses to start without the right key, `nori.key`, and changes nothing.
+
 To update Nori, replace the program and start the services again:
 
 ```sh

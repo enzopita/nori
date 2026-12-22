@@ -653,6 +653,17 @@ func TestServerGivesUpOnlyOnCallersThatStall(t *testing.T) {
 	})
 }
 
+func TestServerIsInstalledAfterAFirstStartThatWasCutShort(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		// This is what is left of a start that ended while it wrote the key.
+		m.must(t, "sudo -iu nori mkdir -p -m 700 "+serverData+" && printf short | sudo -iu nori tee "+serverData+"/nori.key")
+		install(t, m, m)
+		m.must(t, userSystemctl+"restart nori-server")
+		waitUntil(t, "the server answers after it starts again", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
+	})
+}
+
 // auditEntry is what the audit log says about an action.
 type auditEntry struct {
 	User        string `json:"user"`
