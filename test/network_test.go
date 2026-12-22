@@ -12,18 +12,24 @@ import (
 	"testing"
 )
 
+// needNamespaces skips a test where an ordinary user cannot give a program a
+// network and files of its own: some distributions do not allow it, and some
+// lack the tools to do it.
+func needNamespaces(t *testing.T) {
+	t.Helper()
+	if err := exec.Command("unshare", "--map-root-user", "--net", "--mount", "ip", "link", "set", "lo", "up").Run(); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("this computer cannot create namespaces: %v", err)
+		}
+		t.Skipf("this computer cannot create namespaces: %v", err)
+	}
+}
+
 // startServerInNetwork starts a server on a computer that has these addresses
-// besides 127.0.0.1 and ::1, and no other network. It needs no root, but some
-// distributions do not let ordinary users create networks, and some lack the
-// tools to do it.
+// besides 127.0.0.1 and ::1, and no other network.
 func (c *computer) startServerInNetwork(addresses []string, args ...string) *server {
 	c.t.Helper()
-	if err := exec.Command("unshare", "--map-root-user", "--net", "ip", "link", "set", "lo", "up").Run(); err != nil {
-		if os.Getenv("CI") != "" {
-			c.t.Fatalf("this computer cannot create networks: %v", err)
-		}
-		c.t.Skipf("this computer cannot create networks: %v", err)
-	}
+	needNamespaces(c.t)
 	script := "ip link set lo up\n"
 	for _, address := range addresses {
 		script += fmt.Sprintf("ip address add %s dev lo\n", address)

@@ -26,6 +26,7 @@ const (
 	exitUnauthenticated = 3
 	exitUntrusted       = 4
 	exitDenied          = 5
+	exitNotReady        = 6
 )
 
 func exitCode(err error) int {
@@ -38,6 +39,8 @@ func exitCode(err error) int {
 		return exitUntrusted
 	case errors.Is(err, client.ErrDenied):
 		return exitDenied
+	case errors.Is(err, errNotReady):
+		return exitNotReady
 	default:
 		return exitFailure
 	}
@@ -55,14 +58,15 @@ Exit codes:
   1  failure
   3  the access token, or the join token, is missing or was refused
   4  the server is not the one that created the token
-  5  the permission of the access token is not enough`,
+  5  the permission of the access token is not enough
+  6  nori doctor found that this machine is not ready`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
 	root.PersistentFlags().Bool("json", false, "answer in JSON")
 	//nolint:contextcheck // Cobra gives each command its context when it runs
 	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand(),
-		newMachineCommand(), newAgentCommand())
+		newMachineCommand(), newAgentCommand(), newDoctorCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)

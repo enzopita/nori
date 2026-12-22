@@ -1,0 +1,54 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/doctor"
+)
+
+var errNotReady = errors.New("this machine is not ready to run Nori")
+
+func newDoctorCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check whether this machine is ready to run Nori",
+		Long: `Check whether this machine is ready to run Nori as the current user.
+
+It changes nothing. Each problem comes with the command that solves it, for
+someone who can use sudo.`,
+		Args: cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			found, err := doctor.Examine(command.Context())
+			if err != nil {
+				return err
+			}
+			if err := answer(command, struct {
+				Problems []api.Problem `json:"problems"`
+			}{found.Problems}, examinationText(found)); err != nil {
+				return err
+			}
+			if len(found.Problems) > 0 {
+				return errNotReady
+			}
+			return nil
+		},
+	}
+}
+
+// examinationText describes what the doctor found, for a person.
+func examinationText(found doctor.Examination) string {
+	if len(found.Problems) == 0 {
+		return fmt.Sprintf("This machine is ready to run Nori as %s\n", found.User)
+	}
+	var text strings.Builder
+	for _, problem := range found.Problems {
+		fmt.Fprintf(&text, "%s: %s\n\n  %s\n\n", problem.Check, problem.Reason, problem.Fix)
+	}
+	text.WriteString("Run these commands in this order, as a user who can use sudo.\n")
+	return text.String()
+}
