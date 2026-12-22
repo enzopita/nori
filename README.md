@@ -46,6 +46,8 @@ nori agent --server 100.64.0.1:6674 --join-token nori_...
 nori machine list
 ```
 
+The list shows which machines are online, and when the others were last seen. A machine that loses the network shows as offline within 20 seconds.
+
 The agent opens no port: it connects to the server and stays connected until you stop it, or until the connection ends. After that, start it again with `nori agent`, without flags.
 
 The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.

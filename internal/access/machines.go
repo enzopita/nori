@@ -13,7 +13,10 @@ import (
 const joinTokenLifetime = time.Hour
 
 // Machine is what the server knows of a machine.
-type Machine = store.Machine
+type Machine struct {
+	store.Machine
+	Online bool // whether its agent is connected
+}
 
 var (
 	// ErrMachineNameTaken means that another machine has the same name.
@@ -25,7 +28,24 @@ var (
 
 // Machines describes every machine, for anyone with an access token.
 func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
-	return c.store.Machines(ctx)
+	// A connection is forgotten only once the store has when its machine was last
+	// seen. Asking the store last never shows an older time for a machine that
+	// went offline in between.
+	online := c.connections.online()
+	stored, err := c.store.Machines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	machines := make([]Machine, 0, len(stored))
+	for _, m := range stored {
+		machine := Machine{Machine: m}
+		if lastSeen, found := online[string(m.Fingerprint)]; found {
+			machine.Online = true
+			machine.LastSeen = lastSeen.UTC().Truncate(time.Second)
+		}
+		machines = append(machines, machine)
+	}
+	return machines, nil
 }
 
 // CreateJoinToken creates a join token, with which one machine can join until it
@@ -85,7 +105,8 @@ func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, ce
 	if err != nil {
 		return nil, err
 	}
-	switch err := c.store.AddMachine(ctx, joining.joinToken, machine, fingerprint[:], joining.by.entry(actionJoinMachine, machine.Name, resultSuccess)); {
+	machine.Fingerprint = fingerprint[:]
+	switch err := c.store.AddMachine(ctx, joining.joinToken, machine.Machine, joining.by.entry(actionJoinMachine, machine.Name, resultSuccess)); {
 	case errors.Is(err, store.ErrUnusable):
 		return nil, c.deny(ctx, joining.by, actionJoinMachine, machine.Name, ErrUnauthenticated)
 	case errors.Is(err, store.ErrNameTaken):
@@ -100,24 +121,4 @@ func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, ce
 // not say clearly what it is. What it said is not safe to record.
 func (c *Control) RefuseJoin(ctx context.Context, joining Joining) error {
 	return c.recordDenied(ctx, joining.by, actionJoinMachine, "")
-}
-
-// AuthenticateMachine checks that a machine has the certificate with this
-// fingerprint. If none has it, it records the attempt in the audit log and
-// returns ErrUnauthenticated.
-func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fingerprint) error {
-	known, err := c.store.HasMachine(ctx, fingerprint[:])
-	if err != nil {
-		return err
-	}
-	if !known {
-		return c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
-	}
-	return nil
-}
-
-// UpdateMachine keeps what a machine says of itself, which can change whenever
-// it connects.
-func (c *Control) UpdateMachine(ctx context.Context, fingerprint trust.Fingerprint, architecture, podmanVersion string) error {
-	return c.store.UpdateMachine(ctx, fingerprint[:], architecture, podmanVersion)
 }

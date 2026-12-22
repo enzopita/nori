@@ -84,16 +84,20 @@ func meansThisComputer(address string) bool {
 func newMachineListCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List the machines",
+		Short: "List the machines, and when the ones that are offline were last seen",
 		Args:  cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Machines(command.Context())
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "ARCHITECTURE", "PODMAN"}}
+			rows := [][]string{{"NAME", "STATUS", "LAST SEEN", "ARCHITECTURE", "PODMAN"}}
 			for _, machine := range list.Machines {
-				rows = append(rows, []string{string(machine.Name), machine.Architecture, string(machine.PodmanVersion)})
+				status, lastSeen := "offline", machine.LastSeen.UTC().Format(time.RFC3339)
+				if machine.Online {
+					status, lastSeen = "online", "now"
+				}
+				rows = append(rows, []string{string(machine.Name), status, lastSeen, machine.Architecture, string(machine.PodmanVersion)})
 			}
 			return answer(command, list, table(rows))
 		}),

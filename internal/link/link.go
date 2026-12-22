@@ -28,10 +28,18 @@ const (
 	// maxAnswer is far more than an answer takes, and far less than what would
 	// fill the memory of the server.
 	maxAnswer = 1 << 20
+	// silence is how long one side lets the other be silent before it asks for a
+	// sign of life, and patience is how long it then waits for it. A network that
+	// fails announces nothing, so this is how both notice.
+	silence  = 10 * time.Second
+	patience = 10 * time.Second
 )
 
 // ErrDisconnected means that a connection ended before anyone asked for it.
 var ErrDisconnected = errors.New("the connection ended")
+
+// errSilent is why a connection ended if the network failed.
+var errSilent = errors.New("the other side stopped answering")
 
 // Serve answers the calls of the server over a connection that the agent opened,
 // until ctx is done or the connection ends, which is ErrDisconnected. It calls accepted
@@ -53,7 +61,7 @@ func Serve(ctx context.Context, conn net.Conn, machine api.MachineDescription, a
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(machine) //nolint:errcheck // it fails when the connection ended, which ends Serve
 	})
-	s := &http.Server{Handler: mux, Protocols: http2Only(), ReadHeaderTimeout: callTimeout}
+	s := &http.Server{Handler: mux, Protocols: http2Only(), HTTP2: signsOfLife(), ReadHeaderTimeout: callTimeout}
 	defer s.Close()
 	go s.Serve(&listener{conn: watched, closed: make(chan struct{})}) //nolint:errcheck // it ends with the connection, which says why
 
@@ -79,6 +87,7 @@ func Open(ctx context.Context, conn net.Conn) (*Agent, error) {
 	watched := watch(conn)
 	transport := &http.Transport{
 		Protocols:   http2Only(),
+		HTTP2:       signsOfLife(),
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return watched, nil },
 	}
 	client, err := transport.NewClientConn(ctx, "http", "agent:80")
@@ -91,13 +100,11 @@ func Open(ctx context.Context, conn net.Conn) (*Agent, error) {
 // Close disconnects the agent.
 func (a *Agent) Close() error { return a.http.Close() }
 
-// Wait returns when the connection ends, or when ctx is done.
-func (a *Agent) Wait(ctx context.Context) {
-	select {
-	case <-a.conn.closed:
-	case <-ctx.Done():
-	}
-}
+// Disconnected is closed when the connection ends.
+func (a *Agent) Disconnected() <-chan struct{} { return a.conn.closed }
+
+// LastSeen returns when the agent last sent something.
+func (a *Agent) LastSeen() time.Time { return a.conn.lastRead() }
 
 // Describe asks the agent about its machine. The answer is safe to show, even if
 // someone else controls the machine.
@@ -134,19 +141,25 @@ func http2Only() *http.Protocols {
 	return protocols
 }
 
-// watchedConn is a connection that tells when it ends, and why. HTTP keeps both
-// to itself.
+// signsOfLife ends a connection whose other side does not answer anymore.
+func signsOfLife() *http.HTTP2Config {
+	return &http.HTTP2Config{SendPingTimeout: silence, PingTimeout: patience}
+}
+
+// watchedConn is a connection that tells when it ends, why, and when the other
+// side last sent something. HTTP keeps all of it to itself.
 type watchedConn struct {
 	net.Conn
 	closed chan struct{}
 	close  func() error
 
-	mu  sync.Mutex
-	err error // why reading failed first
+	mu   sync.Mutex
+	err  error     // why reading failed first
+	read time.Time // when something was last read, or when the connection began
 }
 
 func watch(conn net.Conn) *watchedConn {
-	w := &watchedConn{Conn: conn, closed: make(chan struct{})}
+	w := &watchedConn{Conn: conn, closed: make(chan struct{}), read: time.Now()}
 	w.close = sync.OnceValue(func() error {
 		defer close(w.closed)
 		return conn.Close()
@@ -156,22 +169,39 @@ func watch(conn net.Conn) *watchedConn {
 
 func (w *watchedConn) Read(p []byte) (int, error) {
 	n, err := w.Conn.Read(p)
-	if err != nil {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if w.err == nil {
-			w.err = err
-		}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// An agent that ends sends the end of the connection.
+	if n > 0 || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		w.read = time.Now()
+	}
+	if err != nil && w.err == nil {
+		w.err = err
 	}
 	return n, err
 }
 
-func (w *watchedConn) Close() error { return w.close() }
+func (w *watchedConn) lastRead() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.read
+}
+
+// Close ends the connection from this side. HTTP does it when reading failed, or
+// when it got no sign of life.
+func (w *watchedConn) Close() error {
+	w.mu.Lock()
+	if w.err == nil {
+		w.err = errSilent
+	}
+	w.mu.Unlock()
+	return w.close()
+}
 
 func (w *watchedConn) reason() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.err == nil || errors.Is(w.err, io.EOF) {
+	if errors.Is(w.err, io.EOF) {
 		return ErrDisconnected
 	}
 	return fmt.Errorf("%w: %w", ErrDisconnected, w.err)

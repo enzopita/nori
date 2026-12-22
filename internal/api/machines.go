@@ -44,13 +44,17 @@ func (d MachineDescription) Check() error {
 
 // Machine describes a machine.
 type Machine struct {
-	Name MachineName `json:"name" doc:"Name that tells the machine apart from the others"`
+	Name     MachineName `json:"name" doc:"Name that tells the machine apart from the others"`
+	Online   bool        `json:"online" doc:"Whether the agent of the machine is connected to the server"`
+	LastSeen time.Time   `json:"last_seen" doc:"When the server last heard from the machine"`
 	MachineDescription
 }
 
 func machineOf(machine access.Machine) Machine {
 	return Machine{
 		Name:          MachineName(machine.Name),
+		Online:        machine.Online,
+		LastSeen:      machine.LastSeen,
 		Architecture:  machine.Architecture,
 		PodmanVersion: PodmanVersion(machine.PodmanVersion),
 	}
@@ -71,7 +75,8 @@ type CreatedJoinToken struct {
 
 // JoiningMachine is a machine that asks to join.
 type JoiningMachine struct {
-	Machine
+	Name MachineName `json:"name" doc:"Name for the machine, which no other machine has"`
+	MachineDescription
 	CertificateRequest []byte `json:"certificate_request" doc:"Request for the certificate of the agent, as PKCS #10 in DER"`
 }
 
