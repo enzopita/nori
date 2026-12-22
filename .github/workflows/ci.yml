@@ -35,6 +35,17 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: mise run test:race
 
+  memory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - name: Check the memory budget, and show the values in the summary
+        run: |
+          mise run test:memory
+          grep '^| server ' "$GITHUB_STEP_SUMMARY" # fails if the check did not measure
+          grep '^| agent ' "$GITHUB_STEP_SUMMARY"
+
   build:
     strategy:
       matrix:
