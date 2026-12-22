@@ -293,7 +293,9 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		},
 		"Podman is too old": {
 			change: func(s *system) { s.programs["podman"] = "podman version 4.9.3" },
-			check:  "podman", reason: "4.9.3", fix: installPodman,
+			check:  "podman",
+			reason: "Podman 4.9.3 is too old: Nori needs 5.4 or later. If updating it does not bring one, this system needs a newer release",
+			fix:    installPodman,
 		},
 		"Podman cannot use the user IDs": {
 			change: func(s *system) { delete(s.programs, "newuidmap") },

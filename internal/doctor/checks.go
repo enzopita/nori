@@ -37,7 +37,8 @@ func (m machine) checkPodman(ctx context.Context) *api.Problem {
 		return problem(fmt.Sprintf("Podman says that its version is %q, which is not a version", version), install)
 	}
 	if major < podmanMajor || major == podmanMajor && minor < podmanMinor {
-		return problem(fmt.Sprintf("Podman %s is too old: Nori needs %d.%d or later", version, podmanMajor, podmanMinor),
+		return problem(fmt.Sprintf("Podman %s is too old: Nori needs %d.%d or later. "+
+			"If updating it does not bring one, this system needs a newer release", version, podmanMajor, podmanMinor),
 			cmp.Or(m.system.updatePodman, install))
 	}
 	for _, helper := range []string{"newuidmap", "newgidmap"} {
