@@ -44,6 +44,10 @@ _Avoid_: Stack, environment, workspace, namespace
 One image running as one container on one chosen **Machine**. A website with an API, a worker and a database is one **Project** with several **Apps**.
 _Avoid_: Service, application, container, resource
 
+**Job**:
+An **App** that runs until it ends, such as the migration of a database, instead of all the time.
+_Avoid_: Task, one-off, cron
+
 **Revision**:
 The whole configuration of an **App** at one moment, which has a number and never changes. Each change to the **App** that works makes a new one.
 _Avoid_: Version (that is the one of an image), release, deployment
@@ -55,6 +59,10 @@ _Avoid_: Bind mount, config map
 **Secret**:
 A value that belongs to a **Project** and that its **Apps** use by name, such as a password. Once it is stored, Nori never shows it again.
 _Avoid_: Environment variable, credential
+
+**Registry Credential**:
+What a **Project** uses to download images from a private registry. No **App** can read it.
+_Avoid_: Secret (**Apps** can use those), registry login
 
 **Volume**:
 Data that outlives the containers that use it. It belongs to a **Project**, is on one **Machine**, and stays when an **App** is removed.
