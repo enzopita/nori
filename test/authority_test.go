@@ -30,7 +30,7 @@ func (c *computer) authority() string {
 	return path
 }
 
-// curl asks a server who is behind an access token, as the README says to do it
+// curl asks a server who is behind an access token, as the guide says to do it
 // with another tool.
 func (c *computer) curl(authority, token, address string, args ...string) result {
 	c.t.Helper()

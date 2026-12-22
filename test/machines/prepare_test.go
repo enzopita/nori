@@ -172,7 +172,7 @@ func TestNoriIsFoundWithTheSudoOfRedHat(t *testing.T) {
 	onEach(t, func(t *testing.T, m *machine) {
 		m.prepare(t)
 		m.must(t, `echo 'Defaults secure_path="`+redHatPath+`"' | sudo tee /etc/sudoers.d/red-hat`)
-		r := m.nori(t, "doctor") // as the script and the README say
+		r := m.nori(t, "doctor") // as the script and the guide say
 		m.must(t, "sudo rm /etc/sudoers.d/red-hat")
 		if r.exitCode != 0 {
 			t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)

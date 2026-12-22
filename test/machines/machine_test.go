@@ -34,18 +34,18 @@ var machines []*machine
 // pair are the two machines of what happens between machines.
 var pair []*machine
 
-// installNori is the command that the README gives to install nori, for the file
+// installNori is the command that the guide gives to install nori, for the file
 // that the tests copy to the machines.
 var installNori string
 
 func readInstallCommand() (string, error) {
-	readme, err := os.ReadFile("../../README.md")
+	guide, err := os.ReadFile("../../docs/guide.md")
 	if err != nil {
 		return "", err
 	}
-	command := regexp.MustCompile(`(?m)^sudo install nori-linux-amd64 (.+)$`).FindSubmatch(readme)
+	command := regexp.MustCompile(`(?m)^sudo install nori-linux-amd64 (.+)$`).FindSubmatch(guide)
 	if command == nil {
-		return "", errors.New("the README does not say how to install nori")
+		return "", errors.New("the guide does not say how to install nori")
 	}
 	return "sudo install nori " + string(command[1]), nil
 }
