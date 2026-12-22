@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/enzopita/nori/internal/private"
 	"github.com/enzopita/nori/internal/trust"
@@ -13,15 +14,20 @@ import (
 
 const membershipName = "agent.json"
 
+func (c Config) membershipPath() string { return filepath.Join(c.Data, membershipName) }
+
 // membership is what a machine keeps of the server that it joined. It holds the
 // private key of the machine, so only the current user can read its file.
 type membership struct {
+	path        string            // of the file
 	Server      string            `json:"server"` // address, as host:port
 	Fingerprint trust.Fingerprint `json:"fingerprint"`
 	Name        string            `json:"name"` // name of the machine
 	Key         []byte            `json:"key"`
 	Certificate []byte            `json:"certificate"`
 }
+
+func (m membership) machine() Machine { return Machine{Name: m.Name, Server: m.Server} }
 
 // ErrNotJoined means that a machine has no server yet.
 var ErrNotJoined = errors.New("this machine has not joined a server: use the command that nori machine add prints")
@@ -35,7 +41,7 @@ func loadMembership(path string) (membership, error) {
 	if err != nil {
 		return membership{}, err
 	}
-	var m membership
+	m := membership{path: path}
 	if err := json.Unmarshal(content, &m); err != nil {
 		return membership{}, fmt.Errorf("read %s: %w", path, err)
 	}

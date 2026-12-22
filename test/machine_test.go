@@ -9,7 +9,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newMachine returns a computer with a stand-in for Podman, which answers what
@@ -37,14 +40,24 @@ func (c *computer) installPodman(version string) {
 		c.t.Fatal(err)
 	}
 	script := `#!/bin/sh
-[ "$*" = --version ] && echo "podman version ` + version + `" && exit
-echo "Error: the stand-in for podman does not know: $*" >&2
-exit 125
+echo "$*" >>"$HOME/asked-of-podman"
+case "$*" in
+--version) echo "podman version ` + version + `" ;;
+"ps --all --format json")
+	[ -e "$HOME/containers.sh" ] && . "$HOME/containers.sh"
+	cat "$HOME/containers.json" 2>/dev/null || echo "[]" ;;
+*) echo "Error: the stand-in for podman does not know: $*" >&2; exit 125 ;;
+esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o700); err != nil {
+	// An agent can be running the one from before, which this never changes halfway.
+	path := filepath.Join(bin, "podman")
+	if err := os.WriteFile(path+".new", []byte(script), 0o700); err != nil {
 		c.t.Fatal(err)
 	}
-	c.path = bin + ":" + os.Getenv("PATH")
+	if err := os.Rename(path+".new", path); err != nil {
+		c.t.Fatal(err)
+	}
+	c.path = bin + ":" + standIns + ":" + os.Getenv("PATH")
 }
 
 // addedMachine is what "nori machine add" answers to a tool.
@@ -67,14 +80,22 @@ func (c *computer) addMachine() addedMachine {
 	return added
 }
 
-// arguments returns what follows nori in the command to run on the machine.
+// flags returns the ones that the command to run on the machine gives to its
+// agent.
+func (m addedMachine) flags(t *testing.T) []string {
+	t.Helper()
+	flags, found := strings.CutPrefix(m.Command, "nori agent install ")
+	if !found {
+		t.Fatalf("%q does not install the agent", m.Command)
+	}
+	return strings.Fields(flags)
+}
+
+// arguments returns what makes nori join the machine as the command does, with
+// an agent that the test runs itself instead of a service.
 func (m addedMachine) arguments(t *testing.T) []string {
 	t.Helper()
-	arguments, found := strings.CutPrefix(m.Command, "nori ")
-	if !found {
-		t.Fatalf("%q does not run nori", m.Command)
-	}
-	return strings.Fields(arguments)
+	return append([]string{"agent"}, m.flags(t)...)
 }
 
 var connectedPattern = regexp.MustCompile(`(?m)^(?:.* is connected to |{.*"server":").*\n`)
@@ -87,8 +108,8 @@ func (c *computer) startAgent(args ...string) *process {
 	return p
 }
 
-// join adds a machine as the person signed in on admin, and runs on this
-// computer the command that joins it.
+// join adds a machine as the person signed in on admin, and runs an agent on
+// this computer that joins it.
 func (c *computer) join(admin *computer, name string) *process {
 	c.t.Helper()
 	return c.startAgent(append(admin.addMachine().arguments(c.t), "--name", name)...)
@@ -96,9 +117,11 @@ func (c *computer) join(admin *computer, name string) *process {
 
 // machine is what "nori machine list" says about one machine.
 type machine struct {
-	Name          string `json:"name"`
-	Architecture  string `json:"architecture"`
-	PodmanVersion string `json:"podman_version"`
+	Name          string    `json:"name"`
+	Online        bool      `json:"online"`
+	LastSeen      time.Time `json:"last_seen"`
+	Architecture  string    `json:"architecture"`
+	PodmanVersion string    `json:"podman_version"`
 }
 
 func (c *computer) machines() []machine {
@@ -126,9 +149,18 @@ func TestMachineIsListedAfterItRunsTheCommand(t *testing.T) {
 
 	newMachine(t, "5.4.2").startAgent(admin.addMachine().arguments(t)...)
 
-	want := []machine{{Name: host, Architecture: runtime.GOARCH, PodmanVersion: "5.4.2"}}
-	if got := admin.machines(); !slices.Equal(got, want) {
-		t.Errorf("the server has the machines %+v, want %+v", got, want)
+	list := admin.machines()
+	if len(list) != 1 {
+		t.Fatalf("the server has the machines %+v, want 1", list)
+	}
+	if list[0].Name != host {
+		t.Errorf("the machine is named %q, want %q", list[0].Name, host)
+	}
+	if list[0].Architecture != runtime.GOARCH {
+		t.Errorf("the machine has the architecture %q, want %s", list[0].Architecture, runtime.GOARCH)
+	}
+	if list[0].PodmanVersion != "5.4.2" {
+		t.Errorf("the machine has Podman %q, want 5.4.2", list[0].PodmanVersion)
 	}
 }
 
@@ -136,15 +168,17 @@ func TestMachinesAreListedByName(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	newMachine(t, "5.4.2").join(admin, "web")
-	newMachine(t, "5.7.0-rc1").join(admin, "db-1")
+	newMachine(t, "5.7.0-rc1").join(admin, "db-1").stop()
+	admin.waitForMachine("web", true)
+	admin.waitForMachine("db-1", false)
 
 	r := admin.nori("", "machine", "list")
-	want := "" +
-		"NAME  ARCHITECTURE  PODMAN\n" +
-		"db-1  " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.7.0-rc1\n" +
-		"web   " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.4.2\n"
-	if r.stdout != want {
-		t.Errorf("machine list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
+	want := regexp.MustCompile("^" +
+		"NAME  STATUS   LAST SEEN             ARCHITECTURE  PODMAN\n" +
+		`db-1  offline  \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ  ` + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.7.0-rc1\n" +
+		"web   online   now                   " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.4.2\n$")
+	if !want.MatchString(r.stdout) {
+		t.Errorf("machine list printed:\n%s\nwant it to match:\n%s%s", r.stdout, want, r.stderr)
 	}
 }
 
@@ -173,7 +207,7 @@ func TestMachineAddPrintsTheCommandToRun(t *testing.T) {
 	s, admin := startServerAndSignIn(t)
 
 	r := admin.nori("", "machine", "add")
-	command := regexp.MustCompile(`(?m)^  nori agent --server (\S+) --join-token nori_\S+$`).FindStringSubmatch(r.stdout)
+	command := regexp.MustCompile(`(?m)^  nori agent install --server (\S+) --join-token nori_\S+$`).FindStringSubmatch(r.stdout)
 	if command == nil {
 		t.Fatalf("machine add printed no command to run:\n%s%s", r.stdout, r.stderr)
 	}
@@ -267,23 +301,6 @@ func TestAgentSendsNothingToAnImpostor(t *testing.T) {
 	}
 }
 
-func TestJoinedAgentRefusesAnImpostor(t *testing.T) {
-	t.Parallel()
-	admin := newComputer(t)
-	s := admin.startServer("--listen", ownAddress())
-	admin.signIn(s)
-	m := newMachine(t, "5.4.2")
-	m.join(admin, "web").stop()
-	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
-	s.stop()
-
-	i := startImpostor(t, s.address, certificate)
-	if r := m.nori("", "agent"); r.exitCode != exitUntrusted {
-		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
-	}
-	i.checkReceivedNothing(t)
-}
-
 // ownSockets returns the sockets of the process, among those that the tables
 // with these names list in a state.
 func (p *process) ownSockets(state string, tables ...string) []socket {
@@ -301,7 +318,12 @@ func (p *process) ownSockets(state string, tables ...string) []socket {
 		}
 	}
 	return slices.DeleteFunc(p.sockets(tables...), func(s socket) bool {
-		return s.state != state || !own["socket:["+s.inode+"]"]
+		file := "socket:[" + s.inode + "]"
+		if s.state != state || !own[file] {
+			return true
+		}
+		own[file] = false // the kernel can list a socket again while others come and go
+		return false
 	})
 }
 
@@ -347,7 +369,7 @@ func TestMachineAddWarnsWhenOtherMachinesCannotReachTheServer(t *testing.T) {
 	if !strings.HasPrefix(r.stderr, "Warning: ") {
 		t.Errorf("printed %q, want a warning", r.stderr)
 	}
-	for _, part := range []string{"listens only on " + s.address, "other machines cannot reach it", "nori server --listen "} {
+	for _, part := range []string{"listens only on " + s.address, "other machines cannot reach it", "nori server install --listen "} {
 		if !strings.Contains(r.stderr, part) {
 			t.Errorf("printed %q, want it to say %q", r.stderr, part)
 		}
@@ -369,7 +391,7 @@ func TestMachineAddWarnsInJSON(t *testing.T) {
 
 // inNetworkOf puts the computer in the network of a server.
 func (c *computer) inNetworkOf(s *server) *computer {
-	c.network = s
+	c.network = s.network
 	return c
 }
 
@@ -527,20 +549,6 @@ func TestAgentNeedsToJoinFirst(t *testing.T) {
 	}
 }
 
-func TestAgentEndsWhenItsServerStops(t *testing.T) {
-	t.Parallel()
-	s, admin := startServerAndSignIn(t)
-	agent := newMachine(t, "5.4.2").join(admin, "web")
-
-	s.stop()
-	if code := agent.exitCode(); code != exitFailure {
-		t.Errorf("the agent exited with %d, want %d", code, exitFailure)
-	}
-	if !strings.Contains(agent.stderr.String(), s.address) {
-		t.Errorf("the agent printed %q, want it to name the server", agent.stderr.String())
-	}
-}
-
 func TestAgentAnswersInJSON(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
@@ -595,23 +603,31 @@ func joinRequest(t *testing.T, change func(request map[string]any)) (*ecdsa.Priv
 	return key, bytes.NewBuffer(body)
 }
 
-func TestJoinedMachineCannotPoseAsTheServer(t *testing.T) {
-	t.Parallel()
-	s, admin := startServerAndSignIn(t)
-	key, body := joinRequest(t, func(map[string]any) {})
-	response := newTool(t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+admin.addMachine().JoinToken, body)
+// joinByHand joins a machine as the person signed in on the computer, without an
+// agent, and returns the certificate of the machine with its key.
+func (c *computer) joinByHand(s *server, name string) tls.Certificate {
+	c.t.Helper()
+	key, body := joinRequest(c.t, func(r map[string]any) { r["name"] = name })
+	response := newTool(c.t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+c.addMachine().JoinToken, body)
 	var joined struct {
 		Certificate []byte `json:"certificate"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&joined); err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
 	if len(joined.Certificate) == 0 {
-		t.Fatalf("the server answered %s without a certificate", response.Status)
+		c.t.Fatalf("the server answered %s without a certificate", response.Status)
 	}
+	return tls.Certificate{Certificate: [][]byte{joined.Certificate}, PrivateKey: key}
+}
 
-	chain := append([][]byte{joined.Certificate}, publicCertificates(t, s.address)...)
-	i := startImpostor(t, "127.0.0.1:0", tls.Certificate{Certificate: chain, PrivateKey: key})
+func TestJoinedMachineCannotPoseAsTheServer(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	certificate := admin.joinByHand(s, "web")
+	certificate.Certificate = append(certificate.Certificate, publicCertificates(t, s.address)...)
+
+	i := startImpostor(t, "127.0.0.1:0", certificate)
 	if r := newComputer(t).nori(s.token(), "login", i.listener.Addr().String()); r.exitCode != exitUntrusted {
 		t.Errorf("login exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
 	}
@@ -779,35 +795,89 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 	start := len(admin.auditLog())
 
 	r := m.nori("", "agent")
-	if r.exitCode != exitFailure {
-		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitFailure)
-	}
+	checkRefusedMachine(t, r.exitCode, r.stderr)
 	if r.stdout != "" {
 		t.Errorf("the agent said that it is connected: %s", r.stdout)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
 }
 
+// connectAsAgent connects to a server as an agent with this certificate does, or
+// as one without any if it is empty. It returns once the server hangs up.
+func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) {
+	t.Helper()
+	conn, err := tls.Dial("tcp", s.address, &tls.Config{
+		InsecureSkipVerify: true, NextProtos: []string{"nori-agent"},
+		// Go would not send a certificate that the server did not issue.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// The server refuses a certificate after the handshake of its client.
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Error("the server called an agent that it cannot identify")
+	}
+}
+
 func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
 	t.Parallel()
-	s := newComputer(t).startServer()
-	for name, certificates := range map[string][]tls.Certificate{
-		"and has none":           nil,
-		"and has one of its own": {forgedCertificate(t)},
+	forged := forgedCertificate(t)
+	for name, certificate := range map[string]func(ofMachine tls.Certificate) tls.Certificate{
+		"and has none":           func(tls.Certificate) tls.Certificate { return tls.Certificate{} },
+		"and has one of its own": func(tls.Certificate) tls.Certificate { return forged },
+		"and has the one of a machine without its key": func(ofMachine tls.Certificate) tls.Certificate {
+			return tls.Certificate{Certificate: ofMachine.Certificate, PrivateKey: forged.PrivateKey}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			conn, err := tls.Dial("tcp", s.address, &tls.Config{
-				InsecureSkipVerify: true, NextProtos: []string{"nori-agent"}, Certificates: certificates,
-			})
+			s, admin := startServerAndSignIn(t)
+			ofMachine := admin.joinByHand(s, "web")
+			start := len(admin.auditLog())
+
+			connectAsAgent(t, s, certificate(ofMachine))
+			waitUntil(t, "the audit log has the attempt", func() bool { return len(admin.auditLog()) > start })
+			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
+		})
+	}
+}
+
+func TestAuditLogDoesNotBlameAnAgentThatTheServerDidNotRefuse(t *testing.T) {
+	t.Parallel()
+	for name, giveUp := range map[string]func(net.Conn){
+		"because it refuses the server": func(net.Conn) {},
+		"because it hangs up":           func(conn net.Conn) { conn.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			start := len(admin.auditLog())
+			conn, err := net.Dial("tcp", s.address)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			// The server refuses the certificate after the handshake of its client.
-			if _, err := conn.Read(make([]byte, 1)); err == nil {
-				t.Error("the server called an agent that it cannot identify")
+			err = tls.Client(conn, &tls.Config{
+				InsecureSkipVerify: true, NextProtos: []string{"nori-agent"},
+				VerifyConnection: func(tls.ConnectionState) error {
+					giveUp(conn)
+					return errors.New("this is another server")
+				},
+			}).Handshake()
+			if err == nil {
+				t.Fatal("the agent accepted the server")
 			}
+			waitUntil(t, "the server notices", func() bool {
+				return strings.Contains(s.stderr.String(), "handshake error from "+conn.LocalAddr().String())
+			})
+
+			// The one that is refused after it shows that the server recorded nothing
+			// before.
+			connectAsAgent(t, s, tls.Certificate{})
+			waitUntil(t, "the audit log has the other attempt", func() bool { return len(admin.auditLog()) > start })
+			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
 		})
 	}
 }

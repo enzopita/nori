@@ -6,8 +6,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
-	"path/filepath"
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
@@ -30,53 +30,172 @@ type Join struct {
 	Name   string // name for the machine
 }
 
-// Connected describes an agent that is connected to its server.
-type Connected struct {
-	Name   string // name of the machine
+// Machine is a machine that joined a server.
+type Machine struct {
+	Name   string
 	Server string // address of the server
 }
 
 // Run joins the server if config says so, and stays connected to it until ctx
-// is done. It calls connected once, when the server accepts the agent, and gives
-// up if connected fails. It opens no port.
-func Run(ctx context.Context, config Config, connected func(Connected) error) error {
-	path := filepath.Join(config.Data, membershipName)
-	m, err := loadMembership(path)
-	joins := config.Join != nil
-	switch {
-	case joins && err == nil:
-		return fmt.Errorf("this machine already joined the server at %s, as %s: run nori agent, without a join token", m.Server, m.Name)
-	case err != nil && (!joins || !errors.Is(err, ErrNotJoined)):
-		return err
-	}
-	description, err := describe(ctx)
+// is done: it connects again whenever the connection ends. It calls connected
+// each time that the server accepts the agent, and gives up if connected fails.
+// It opens no port.
+func Run(ctx context.Context, config Config, connected func(Machine) error) error {
+	m, err := prepare(ctx, config)
 	if err != nil {
 		return err
+	}
+	return stayConnected(ctx, m.Server, func() error { return m.connect(ctx, connected) })
+}
+
+// CheckOrJoin finds out whether Run can work later: it joins the server if config
+// says so, and otherwise asks the server whether it still accepts the machine. A
+// server that cannot be reached is no reason to fail, because Run waits for it.
+func CheckOrJoin(ctx context.Context, config Config) (Machine, error) {
+	m, err := prepare(ctx, config)
+	if err != nil {
+		return Machine{}, err
+	}
+	if config.Join == nil {
+		if err := m.tryToConnect(ctx); err != nil && !isTemporary(err) {
+			return Machine{}, err
+		}
+	}
+	return m.machine(), nil
+}
+
+// prepare returns the membership that Run needs: a new one if config says to
+// join, and otherwise the one that the machine has.
+func prepare(ctx context.Context, config Config) (membership, error) {
+	path := config.membershipPath()
+	joins := config.Join != nil
+	m, err := loadMembership(path)
+	if err != nil && (!joins || !errors.Is(err, ErrNotJoined)) {
+		return membership{}, err
+	}
+	joined := err == nil
+	// Connecting describes the machine again. Doing it here as well tells a person
+	// at once that the machine has no Podman.
+	description, err := describe(ctx)
+	if err != nil {
+		return membership{}, err
+	}
+	if joined && joins {
+		if err := m.requireRemoved(ctx); err != nil {
+			return membership{}, err
+		}
 	}
 	if joins {
 		if m, err = join(ctx, *config.Join, description, path); err != nil {
-			return err
+			return membership{}, err
 		}
 	}
+	return m, nil
+}
+
+// connect connects to the server until ctx is done, the connection ends or
+// connected fails. A machine whose Podman does not work does not connect.
+func (m membership) connect(ctx context.Context, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
-		return fmt.Errorf("%s is damaged: %w", path, err)
+		return fmt.Errorf("%s is damaged: %w", m.path, err)
 	}
-
-	conn, err := dial(ctx, m, certificate)
+	if _, err := describe(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errNotConnected, err)
+	}
+	conn, err := m.dial(ctx, certificate)
 	if err != nil {
-		return fmt.Errorf("cannot connect to the server at %s: %w", m.Server, err)
+		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
-	err = link.Serve(ctx, conn, description, func() error {
-		return connected(Connected{Name: m.Name, Server: m.Server})
+	err = link.Serve(ctx, conn, link.Machine{Describe: describe, Containers: containers}, func() error {
+		return connected(m.machine())
 	})
-	if errors.Is(err, link.ErrDisconnected) {
-		return fmt.Errorf("the server at %s: %w", m.Server, err)
+	if errors.Is(err, ErrRefused) {
+		return fmt.Errorf("%w: it was removed, or %s does not know it. "+
+			"Join it again with the command that nori machine add prints", err, m.Server)
 	}
 	return err
 }
 
-func dial(ctx context.Context, m membership, certificate tls.Certificate) (net.Conn, error) {
+// tryToConnect returns why the server does not accept the machine, or nothing if
+// it does.
+func (m membership) tryToConnect(ctx context.Context) error {
+	errAccepted := errors.New("accepted") // ends the connection
+	err := m.connect(ctx, func(Machine) error { return errAccepted })
+	if errors.Is(err, errAccepted) {
+		return nil
+	}
+	return err
+}
+
+// requireRemoved returns why a machine cannot join again, unless the server that
+// it joined refuses it. Only that server knows whether it was removed.
+func (m membership) requireRemoved(ctx context.Context) error {
+	err := m.tryToConnect(ctx)
+	switch {
+	case err == nil:
+		return fmt.Errorf("this machine already joined the server at %s, as %s, so it needs no --server and no --join-token", m.Server, m.Name)
+	case errors.Is(err, ErrRefused):
+		return nil
+	case isTemporary(err):
+		return fmt.Errorf("this machine joined the server at %s, which cannot say whether it was removed: %w. "+
+			"If you do not use that server anymore, delete %s", m.Server, err, m.path)
+	default:
+		return err
+	}
+}
+
+// isTemporary reports whether connecting again later can work.
+func isTemporary(err error) bool {
+	return errors.Is(err, errNotConnected) || errors.Is(err, link.ErrDisconnected)
+}
+
+// ErrRefused means that the server does not accept this machine anymore.
+var ErrRefused = link.ErrRefused
+
+// errNotConnected means that the agent could not connect to its server.
+var errNotConnected = errors.New("cannot connect")
+
+// How long the agent waits before it tries to connect again. The wait doubles
+// with every attempt, up to the longest one.
+const (
+	shortestWait = 500 * time.Millisecond
+	longestWait  = 30 * time.Second
+)
+
+// stayConnected calls connect, which returns when the connection ends, until ctx
+// is done or connect fails for a reason that another attempt does not change.
+//
+// Another server at the address is not such a reason. The agent sends nothing to
+// it, and whoever controls the network for a moment could otherwise keep the
+// machine offline until someone starts the agent again.
+func stayConnected(ctx context.Context, server string, connect func() error) error {
+	wait := shortestWait
+	for {
+		began := time.Now()
+		err := connect()
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr // the agent was asked to stop, which ends the connection
+		}
+		if !isTemporary(err) {
+			return err
+		}
+		// A server that accepts the agent and then fails, again and again, does
+		// not start the waits over.
+		if time.Since(began) > longestWait {
+			wait = shortestWait
+		}
+		slog.Warn("not connected to the server", "server", server, "error", err, "next_attempt_in", wait)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, longestWait)
+	}
+}
+
+func (m membership) dial(ctx context.Context, certificate tls.Certificate) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return trust.DialAsAgent(ctx, m.Server, m.Fingerprint, certificate)
@@ -115,7 +234,14 @@ func join(ctx context.Context, j Join, description api.MachineDescription, path 
 	if err != nil {
 		return membership{}, errors.Join(err, file.Discard())
 	}
-	m := membership{Server: j.Server, Fingerprint: fingerprint, Name: j.Name, Key: key.Private, Certificate: joined.Certificate}
+	m := membership{
+		path:        path,
+		Server:      j.Server,
+		Fingerprint: fingerprint,
+		Name:        j.Name,
+		Key:         key.Private,
+		Certificate: joined.Certificate,
+	}
 	if err := m.save(file); err != nil {
 		return membership{}, fmt.Errorf("the machine joined, but its certificate could not be kept: %w", err)
 	}

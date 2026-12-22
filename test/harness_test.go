@@ -7,11 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,12 +25,16 @@ const patience = 10 * time.Second
 
 var (
 	noriBinary   string
+	standIns     string // programs that every computer of a test finds before the real ones
 	raceReports  string // a nori built to detect data races writes them to files that start with this
 	tokenPattern = regexp.MustCompile(`nori_\S+`)
 	readyPattern = regexp.MustCompile(`(?m)^(?:Listening on |{.*"address":")([^"\s]+).*\n`)
 )
 
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == systemctlName {
+		os.Exit(standInForSystemctl(os.Args[1:]))
+	}
 	os.Exit(run(m))
 }
 
@@ -41,15 +46,18 @@ func run(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 
-	noriBinary, raceReports = filepath.Join(dir, "nori"), filepath.Join(dir, "race")
-	flags, cgo := []string{"build"}, "CGO_ENABLED=0"
-	if os.Getenv("NORI_TEST_RACE") != "" {
-		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
+	if standIns, err = createStandIns(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
-	build := exec.Command("go", append(flags, "-o", noriBinary, "../cmd/nori")...)
-	build.Env = append(os.Environ(), cgo)
-	if out, err := build.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "build nori: %v\n%s", err, out)
+	noriBinary, raceReports = filepath.Join(dir, "nori"), filepath.Join(dir, "race")
+	if testsRelease() {
+		if noriBinary, err = filepath.Abs("../dist/nori-linux-" + runtime.GOARCH); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	} else if err := buildNori(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 
@@ -71,17 +79,53 @@ func run(m *testing.M) int {
 	return code
 }
 
+// createStandIns creates the directory of the stand-ins.
+func createStandIns(dir string) (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	standIns := filepath.Join(dir, "stand-ins")
+	if err := os.Mkdir(standIns, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Symlink(self, filepath.Join(standIns, systemctlName)); err != nil {
+		return "", err
+	}
+	return standIns, nil
+}
+
+// testsRelease reports whether the tests drive the binary that mise run build
+// made for this computer, which is the one that is released.
+func testsRelease() bool { return os.Getenv("NORI_TEST_RELEASE") != "" }
+
+// buildNori builds the binary that the tests drive otherwise.
+func buildNori() error {
+	flags, cgo := []string{"build"}, "CGO_ENABLED=0"
+	if os.Getenv("NORI_TEST_RACE") != "" {
+		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
+	}
+	build := exec.Command("go", append(flags, "-o", noriBinary, "../cmd/nori")...)
+	build.Env = append(os.Environ(), cgo)
+	if out, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("build nori: %w\n%s", err, out)
+	}
+	return nil
+}
+
 // computer is where a person runs nori: a home directory of its own.
 type computer struct {
 	t       *testing.T
 	home    string
-	path    string  // where it finds programs
-	network *server // the server whose network it is in, unless it is in the one of the tests
+	path    string   // where it finds programs
+	network *network // the one that it is in, or nil for the one of the tests
 }
 
 func newComputer(t *testing.T) *computer {
 	t.Helper()
-	return &computer{t: t, home: t.TempDir(), path: os.Getenv("PATH")}
+	c := &computer{t: t, home: t.TempDir(), path: standIns + ":" + os.Getenv("PATH")}
+	t.Cleanup(c.stopServices)
+	return c
 }
 
 // in is the same computer, for a subtest to use, so that a failure stops the
@@ -96,10 +140,8 @@ func (c *computer) in(t *testing.T) *computer {
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 	command := append([]string{noriBinary}, args...)
 	if c.network != nil {
-		command = append([]string{
-			"nsenter", "--target", strconv.Itoa(c.network.cmd.Process.Pid),
-			"--user", "--net", "--preserve-credentials",
-		}, command...)
+		// Only root can enter the network, and nori does not run as root.
+		command = c.network.inside(append(asOrdinaryUser(), command...)...)
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	// GORACE is for a nori built to detect data races: it reports them there.
@@ -118,14 +160,23 @@ func (c *computer) nori(stdin string, args ...string) result {
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
 	cmd := c.command(ctx, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &stdout, &stderr
+	cmd.Stdin = strings.NewReader(stdin)
+	return runToEnd(ctx, c.t, cmd)
+}
 
+// runToEnd runs a command that was created with ctx, and fails the test if it
+// does not end before ctx does.
+func runToEnd(ctx context.Context, t *testing.T, cmd *exec.Cmd) result {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		c.t.Fatalf("nori %s: %v\n%s", strings.Join(args, " "), errors.Join(err, ctx.Err()), stderr.String())
+	if ctx.Err() != nil {
+		t.Fatalf("%s did not end: %v\n%s", cmd, ctx.Err(), stderr.String())
+	}
+	if exit := new(exec.ExitError); err != nil && !errors.As(err, &exit) {
+		t.Fatalf("%s: %v", cmd, err)
 	}
 	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
@@ -142,13 +193,21 @@ type process struct {
 type server struct {
 	*process
 	address string
+	network *network // as the one of its computer
 }
 
 // startServer starts a server on a free port of 127.0.0.1 and waits until it listens.
 func (c *computer) startServer(args ...string) *server {
 	c.t.Helper()
-	return startServerWith(c.t, c.command(context.Background(),
-		append([]string{"server", "--listen", "127.0.0.1:0"}, args...)...))
+	return c.startServerWith(append([]string{"server", "--listen", "127.0.0.1:0"}, args...)...)
+}
+
+// startServerWith starts a server with exactly these arguments, and waits until
+// it listens.
+func (c *computer) startServerWith(args ...string) *server {
+	c.t.Helper()
+	p := start(c.t, c.command(context.Background(), args...))
+	return &server{process: p, address: p.waitFor(readyPattern)[1], network: c.network}
 }
 
 var ownAddresses atomic.Uint32
@@ -181,13 +240,6 @@ func start(t *testing.T, cmd *exec.Cmd) *process {
 	}()
 	t.Cleanup(func() { kill(cmd); <-p.exited })
 	return p
-}
-
-// startServerWith starts a server with a command, and waits until it listens.
-func startServerWith(t *testing.T, cmd *exec.Cmd) *server {
-	t.Helper()
-	p := start(t, cmd)
-	return &server{process: p, address: p.waitFor(readyPattern)[1]}
 }
 
 // waitFor waits until the process prints what matches a pattern, and returns
@@ -241,12 +293,17 @@ func (c *computer) signInWith(token string, s *server) {
 	}
 }
 
+func (p *process) signal(s syscall.Signal) {
+	p.t.Helper()
+	if err := p.cmd.Process.Signal(s); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
 // stop ends the process the way a service manager does.
 func (p *process) stop() {
 	p.t.Helper()
-	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		p.t.Fatal(err)
-	}
+	p.signal(syscall.SIGTERM)
 	if code := p.exitCode(); code != 0 {
 		p.t.Fatalf("nori stopped with exit code %d\n%s", code, p.stderr.String())
 	}
@@ -266,7 +323,13 @@ func (p *process) exitCode() int {
 // waitUntil waits for a condition that a command can observe.
 func waitUntil(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(patience); !condition(); time.Sleep(10 * time.Millisecond) {
+	waitAtMost(t, patience, what, condition)
+}
+
+// waitAtMost waits, as waitUntil does, for a condition that can take longer.
+func waitAtMost(t *testing.T, limit time.Duration, what string, condition func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); !condition(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("gave up waiting until %s", what)
 		}
@@ -289,4 +352,17 @@ func (o *output) String() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.buf.String()
+}
+
+// freeAddress returns an address with a port that nothing uses, for a server
+// that someone else starts. Nothing else uses the address either, so the port
+// stays free.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", ownAddress())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	return listener.Addr().String()
 }

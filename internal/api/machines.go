@@ -19,7 +19,8 @@ type MachineName string
 // Schema describes the names that the API accepts.
 func (MachineName) Schema(huma.Registry) *huma.Schema { return machineNameRule.schema() }
 
-// Check returns why the API would refuse the name, if it would.
+// Check returns why the API would refuse the name, if it would. A client checks a
+// name before putting it in a path, as with the name of an access token.
 func (n MachineName) Check() error { return machineNameRule.check(string(n)) }
 
 // PodmanVersion is a version of Podman, as Podman says it.
@@ -31,7 +32,7 @@ func (PodmanVersion) Schema(huma.Registry) *huma.Schema { return podmanVersionRu
 // MachineDescription is what a machine says of itself.
 type MachineDescription struct {
 	Architecture  string        `json:"architecture" enum:"amd64,arm64" doc:"Architecture of the machine"`
-	PodmanVersion PodmanVersion `json:"podman_version" doc:"Version of Podman on the machine"`
+	PodmanVersion PodmanVersion `json:"podman_version" doc:"Version of Podman on the machine. An update of Podman can take half a minute to show here"`
 }
 
 // Check returns why the API would refuse the description, if it would.
@@ -44,13 +45,17 @@ func (d MachineDescription) Check() error {
 
 // Machine describes a machine.
 type Machine struct {
-	Name MachineName `json:"name" doc:"Name that tells the machine apart from the others"`
+	Name     MachineName `json:"name" doc:"Name that tells the machine apart from the others"`
+	Online   bool        `json:"online" doc:"Whether the agent of the machine is connected to the server"`
+	LastSeen time.Time   `json:"last_seen" doc:"When the server last heard from the machine"`
 	MachineDescription
 }
 
 func machineOf(machine access.Machine) Machine {
 	return Machine{
 		Name:          MachineName(machine.Name),
+		Online:        machine.Online,
+		LastSeen:      machine.LastSeen,
 		Architecture:  machine.Architecture,
 		PodmanVersion: PodmanVersion(machine.PodmanVersion),
 	}
@@ -71,7 +76,8 @@ type CreatedJoinToken struct {
 
 // JoiningMachine is a machine that asks to join.
 type JoiningMachine struct {
-	Machine
+	Name MachineName `json:"name" doc:"Name for the machine, which no other machine has"`
+	MachineDescription
 	CertificateRequest []byte `json:"certificate_request" doc:"Request for the certificate of the agent, as PKCS #10 in DER"`
 }
 
@@ -93,6 +99,22 @@ func (r routes) registerMachines() {
 			return nil, apiError(err)
 		}
 		return &listResponse{Body: Machines{Machines: each(machines, machineOf)}}, nil
+	})
+
+	huma.Register(r.api, huma.Operation{
+		OperationID: "remove-machine",
+		Method:      http.MethodDelete,
+		Path:        MachinesPath + "/{name}",
+		Summary:     "Remove a machine, whose agent is disconnected and cannot connect again",
+		Errors:      []int{http.StatusForbidden, http.StatusNotFound},
+	}, func(ctx context.Context, request *struct {
+		Name MachineName `path:"name" doc:"Name of the machine"`
+	},
+	) (*struct{}, error) {
+		if err := r.control.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
+			return nil, apiError(err)
+		}
+		return nil, nil //nolint:nilnil // Huma answers that there is no content
 	})
 
 	type createResponse struct{ Body CreatedJoinToken }

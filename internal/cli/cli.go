@@ -26,18 +26,22 @@ const (
 	exitUnauthenticated = 3
 	exitUntrusted       = 4
 	exitDenied          = 5
+	exitNotReady        = 6
 )
 
 func exitCode(err error) int {
 	switch {
-	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken),
+	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken), errors.Is(err, errTokenInJournal),
 		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
-		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined):
+		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined),
+		errors.Is(err, agent.ErrRefused):
 		return exitUnauthenticated
 	case errors.Is(err, trust.ErrUntrustedServer):
 		return exitUntrusted
 	case errors.Is(err, client.ErrDenied):
 		return exitDenied
+	case errors.Is(err, errNotReady):
+		return exitNotReady
 	default:
 		return exitFailure
 	}
@@ -53,16 +57,17 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 Exit codes:
   0  success
   1  failure
-  3  the access token, or the join token, is missing or was refused
+  3  the access token, the join token or the machine was refused, or is missing
   4  the server is not the one that created the token
-  5  the permission of the access token is not enough`,
+  5  the permission of the access token is not enough
+  6  nori doctor found that this machine is not ready`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
 	root.PersistentFlags().Bool("json", false, "answer in JSON")
 	//nolint:contextcheck // Cobra gives each command its context when it runs
 	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand(),
-		newMachineCommand(), newAgentCommand())
+		newMachineCommand(), newContainerCommand(), newAgentCommand(), newDoctorCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)
@@ -93,8 +98,7 @@ Exit codes:
 // --json can be the value of another flag.
 func asksForJSON(command *cobra.Command, readFlags bool, args []string) bool {
 	if readFlags && command.Flags().Parsed() {
-		asks, err := command.Flags().GetBool("json")
-		return err == nil && asks
+		return answersInJSON(command)
 	}
 	asks := false
 	for _, arg := range args {
@@ -112,13 +116,28 @@ func asksForJSON(command *cobra.Command, readFlags bool, args []string) bool {
 	return asks
 }
 
+// answersInJSON reports whether a command that has read its flags answers a tool,
+// and not a person.
+func answersInJSON(command *cobra.Command) bool {
+	asks, err := command.Flags().GetBool("json")
+	return err == nil && asks // it cannot fail, because every command has the flag
+}
+
 // answer prints the result of a command: value for a tool that asked for JSON,
 // or text for a person.
 func answer(command *cobra.Command, value any, text string) error {
-	if asJSON, err := command.Flags().GetBool("json"); err != nil {
-		return err
-	} else if asJSON {
+	if answersInJSON(command) {
 		return json.NewEncoder(command.OutOrStdout()).Encode(value)
+	}
+	_, err := fmt.Fprint(command.OutOrStdout(), text)
+	return err
+}
+
+// tell adds something for a person to what a command answered. A tool that asked
+// for JSON expects only one answer.
+func tell(command *cobra.Command, text string) error {
+	if answersInJSON(command) {
+		return nil
 	}
 	_, err := fmt.Fprint(command.OutOrStdout(), text)
 	return err
@@ -126,15 +145,10 @@ func answer(command *cobra.Command, value any, text string) error {
 
 // warn shows a warning, if there is one, to a person. A tool that asked for JSON
 // reads it in the answer, and expects nothing else.
-func warn(command *cobra.Command, warning string) error {
-	asJSON, err := command.Flags().GetBool("json")
-	if err != nil {
-		return err
-	}
-	if warning != "" && !asJSON {
+func warn(command *cobra.Command, warning string) {
+	if warning != "" && !answersInJSON(command) {
 		fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning) //nolint:errcheck // nothing else can take the warning
 	}
-	return nil
 }
 
 // newGroupCommand returns a command that only groups others.

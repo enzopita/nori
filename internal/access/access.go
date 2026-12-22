@@ -54,11 +54,13 @@ var nobody Identity
 type Control struct {
 	store     *store.Store
 	authority *trust.Authority
+	agents    Agents
 }
 
-// New returns the access control of the server with this authority.
-func New(s *store.Store, authority *trust.Authority) *Control {
-	return &Control{store: s, authority: authority}
+// New returns the access control of the server with this authority and these
+// agents.
+func New(s *store.Store, authority *trust.Authority, agents Agents) *Control {
+	return &Control{store: s, authority: authority, agents: agents}
 }
 
 // Names of what the first start creates.

@@ -14,12 +14,20 @@ type textRule struct {
 	what        string
 	pattern     *regexp.Regexp
 	description string
+	maxLength   int
 }
 
-const textMaxLength = 64
+const (
+	// shortMaxLength is enough for a name that a person chooses, and for what
+	// Podman says in a word, such as its version.
+	shortMaxLength = 64
+	// podmanMaxLength is far more than the name or the image of a container takes.
+	// Podman itself does not limit the name.
+	podmanMaxLength = 1024
+)
 
 func (r textRule) schema() *huma.Schema {
-	maxLength := textMaxLength
+	maxLength := r.maxLength
 	return &huma.Schema{
 		Type:               huma.TypeString,
 		MaxLength:          &maxLength,
@@ -30,9 +38,9 @@ func (r textRule) schema() *huma.Schema {
 
 // check returns why the API would refuse the text, if it would.
 func (r textRule) check(text string) error {
-	if len(text) > textMaxLength || !r.pattern.MatchString(text) {
+	if len(text) > r.maxLength || !r.pattern.MatchString(text) {
 		return fmt.Errorf("%q cannot be %s: it needs to be %s, with at most %d characters",
-			text, r.what, r.description, textMaxLength)
+			text, r.what, r.description, r.maxLength)
 	}
 	return nil
 }
@@ -43,11 +51,21 @@ var namePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 const nameDescription = "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit"
 
 var (
-	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription}
-	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription}
+	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription, shortMaxLength}
+	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
 	podmanVersionRule   = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
 		"made of letters, digits, dots, hyphens, + and ~, and to start with a digit",
+		shortMaxLength,
+	}
+	containerNameRule  = textRule{"the name of a container", namePattern, nameDescription, podmanMaxLength}
+	containerImageRule = textRule{
+		"the image of a container",
+		regexp.MustCompile("^[[:graph:]]*$"), "made of ASCII characters that can be printed, without spaces", podmanMaxLength,
+	}
+	containerStateRule = textRule{
+		"the state of a container",
+		regexp.MustCompile("^[a-z]+$"), "made of lowercase letters", shortMaxLength,
 	}
 )

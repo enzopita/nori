@@ -9,51 +9,122 @@ import (
 
 	"github.com/enzopita/nori/internal/agent"
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/service"
 )
 
 func newAgentCommand() *cobra.Command {
-	var config agent.Config
-	var join agent.Join
+	var chosen agentFlags
 	command := &cobra.Command{
 		Use:   "agent",
 		Short: "Run the agent of this machine",
-		Long: `Run the agent of this machine, which connects to the server and opens no port.
+		Long: `Run the agent of this machine until it is stopped. It connects to the server
+and opens no port.
 
-The first time, the machine joins the server with the command that
-nori machine add prints. After that, nori agent needs no flags.`,
+The first time, the machine joins the server with the flags that nori machine add
+prints. After that, nori agent needs no flags.
+
+To keep it running, and to start it with the machine, use nori agent install.`,
 		Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			if config.Data == "" {
-				var err error
-				if config.Data, err = defaultData("nori-agent"); err != nil {
-					return err
-				}
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
+			config, err := chosen.config(command)
+			if err != nil {
+				return err
 			}
-			if command.Flags().Changed("join-token") {
-				var err error
-				if join.Name, err = machineName(join.Name); err != nil {
-					return err
-				}
-				join.Server = withPort(join.Server)
-				config.Join = &join
-			} else if command.Flags().Changed("name") {
-				return errors.New("--name is only for a machine that joins, with --join-token")
-			}
-			return agent.Run(command.Context(), config, func(connected agent.Connected) error {
-				return answer(command, struct {
-					Name   string `json:"name"`
-					Server string `json:"server"`
-				}{connected.Name, connected.Server},
-					fmt.Sprintf("The machine %s is connected to %s\n", connected.Name, connected.Server))
+			return agent.Run(command.Context(), config, func(machine agent.Machine) error {
+				return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server},
+					fmt.Sprintf("The machine %s is connected to %s\n", machine.Name, machine.Server))
 			})
-		},
+		}),
 	}
-	command.Flags().StringVar(&join.Server, "server", "", "address of the server to join")
-	command.Flags().StringVar(&join.Token, "join-token", "", "join token that nori machine add printed")
-	command.Flags().StringVar(&join.Name, "name", "", "name for the machine that joins (default its host name)")
-	command.Flags().StringVar(&config.Data, "data", "", "directory of the agent's data (default ~/.local/share/nori-agent)")
-	command.MarkFlagsRequiredTogether("server", "join-token")
+	chosen.addTo(command)
+	command.AddCommand(newAgentInstallCommand(), newUninstallCommand("agent", agentService))
 	return command
+}
+
+// joinedMachine is what the agent tells a tool.
+type joinedMachine struct {
+	Name    string `json:"name"`
+	Server  string `json:"server"`
+	Warning string `json:"warning,omitempty"`
+}
+
+var agentService = service.Service{
+	Name:        "nori-agent",
+	Description: "Nori agent",
+	GivesUpWith: exitUnauthenticated, // the server refused the machine
+}
+
+func newAgentInstallCommand() *cobra.Command {
+	var chosen agentFlags
+	command := &cobra.Command{
+		Use:   "install",
+		Short: "Run the agent as a service, which starts with this machine",
+		Long: `Run the agent of this machine as a service of the current user, without root. It
+starts with the machine, and again if it fails.
+
+The first time, the machine joins the server with the command that nori machine
+add prints. After that, nori agent install needs no flags.`,
+		Args: cobra.NoArgs,
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
+			if err := keepInstalledFlags(command, agentService); err != nil {
+				return err
+			}
+			config, err := chosen.config(command)
+			if err != nil {
+				return err
+			}
+			warning, err := lingeringWarning()
+			if err != nil {
+				return err
+			}
+			// The service gets no join token, which works only once.
+			var machine agent.Machine
+			err = agentService.Install(command.Context(), []string{"agent", "--data", config.Data}, func() (err error) {
+				machine, err = agent.CheckOrJoin(command.Context(), config)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			warn(command, warning)
+			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: warning},
+				fmt.Sprintf("The machine %s joined the server at %s\n%s", machine.Name, machine.Server, runsAsService("agent", agentService)))
+		}),
+	}
+	chosen.addTo(command)
+	return command
+}
+
+// agentFlags are what a person can choose about an agent.
+type agentFlags struct {
+	data string
+	join agent.Join
+}
+
+func (f *agentFlags) addTo(command *cobra.Command) {
+	command.Flags().StringVar(&f.join.Server, "server", "", "address of the server to join")
+	command.Flags().StringVar(&f.join.Token, "join-token", "", "join token that nori machine add printed")
+	command.Flags().StringVar(&f.join.Name, "name", "", "name for the machine that joins (default its host name)")
+	command.Flags().StringVar(&f.data, "data", "", "directory of the agent's data (default ~/.local/share/nori-agent)")
+	command.MarkFlagsRequiredTogether("server", "join-token")
+}
+
+// config checks what the person chose, and chooses the rest.
+func (f *agentFlags) config(command *cobra.Command) (agent.Config, error) {
+	if err := completeData(&f.data, "nori-agent"); err != nil {
+		return agent.Config{}, err
+	}
+	if !command.Flags().Changed("join-token") {
+		if command.Flags().Changed("name") {
+			return agent.Config{}, errors.New("--name is only for a machine that joins, with --join-token")
+		}
+		return agent.Config{Data: f.data}, nil
+	}
+	name, err := machineName(f.join.Name)
+	if err != nil {
+		return agent.Config{}, err
+	}
+	return agent.Config{Data: f.data, Join: &agent.Join{Server: withPort(f.join.Server), Token: f.join.Token, Name: name}}, nil
 }
 
 // machineName returns the name that a person chose, or the one of the host.

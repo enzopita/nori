@@ -1,14 +1,17 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/server"
+	"github.com/enzopita/nori/internal/service"
 )
 
 const (
@@ -21,35 +24,107 @@ func newServerCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "server",
 		Short: "Run the server",
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			// An empty address would mean every address of the computer, which a
-			// script could ask for by accident with an unset variable.
-			if config.Listen == "" {
-				return errors.New("--listen needs an address, such as " + defaultListen)
-			}
-			if config.Data == "" {
-				var err error
-				if config.Data, err = defaultData("nori"); err != nil {
-					return err
-				}
+		Long: `Run the server until it is stopped.
+
+To keep it running, and to start it with the machine, use nori server install.`,
+		Args: cobra.NoArgs,
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
+			if err := completeServerConfig(&config); err != nil {
+				return err
 			}
 			return server.Run(command.Context(), config, func(started server.Started) error {
-				return announce(command, started)
+				if err := announce(command, started, publicWarning(started)); err != nil {
+					return err
+				}
+				return service.SayReady()
 			})
-		},
+		}),
 	}
-	command.Flags().StringVar(&config.Listen, "listen", defaultListen, "address to listen on")
-	command.Flags().StringVar(&config.Data, "data", "", "directory of the server's data (default ~/.local/share/nori)")
+	addServerFlags(command, &config)
+	command.AddCommand(newServerInstallCommand(), newUninstallCommand("server", serverService))
 	return command
 }
 
-// announce prints what a person or a tool needs to use the server that started.
-func announce(command *cobra.Command, started server.Started) error {
-	warning := publicWarning(started)
-	if err := warn(command, warning); err != nil {
+var serverService = service.Service{
+	Name:        "nori-server",
+	Description: "Nori server",
+	SaysReady:   true,
+	GivesUpWith: exitUnauthenticated, // nobody could receive the first access token
+}
+
+func newServerInstallCommand() *cobra.Command {
+	var config server.Config
+	command := &cobra.Command{
+		Use:   "install",
+		Short: "Run the server as a service, which starts with this machine",
+		Long: `Run the server as a service of the current user, without root. It starts with the
+machine, and again if it fails.
+
+The first time, it shows an access token, only once. Installing it again keeps
+what was chosen before, except for the flags that you give.`,
+		Args: cobra.NoArgs,
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
+			if err := keepInstalledFlags(command, serverService); err != nil {
+				return err
+			}
+			if err := completeServerConfig(&config); err != nil {
+				return err
+			}
+			arguments := []string{"server", "--listen", config.Listen, "--data", config.Data}
+			if err := serverService.Install(command.Context(), arguments, func() error {
+				return startOnce(command, config)
+			}); err != nil {
+				return err
+			}
+			return tell(command, runsAsService("server", serverService))
+		}),
+	}
+	addServerFlags(command, &config)
+	return command
+}
+
+// startOnce starts the server until it is ready, and stops it. That shows the
+// first access token to the person, and not to the log of the service, and it
+// finds out whether the server can work.
+func startOnce(command *cobra.Command, config server.Config) error {
+	lingering, err := lingeringWarning()
+	if err != nil {
 		return err
 	}
+	ctx, stop := context.WithCancel(command.Context())
+	defer stop()
+	return server.Run(ctx, config, func(started server.Started) error {
+		defer stop()
+		return announce(command, started, strings.TrimSpace(publicWarning(started)+" "+lingering))
+	})
+}
+
+func addServerFlags(command *cobra.Command, config *server.Config) {
+	command.Flags().StringVar(&config.Listen, "listen", defaultListen, "address to listen on")
+	command.Flags().StringVar(&config.Data, "data", "", "directory of the server's data (default ~/.local/share/nori)")
+}
+
+// completeServerConfig checks what the person chose, and chooses the rest.
+func completeServerConfig(config *server.Config) error {
+	// An empty address would mean every address of the computer, which a script
+	// could ask for by accident with an unset variable.
+	if config.Listen == "" {
+		return errors.New("--listen needs an address, such as " + defaultListen)
+	}
+	return completeData(&config.Data, "nori")
+}
+
+// errTokenInJournal means that nobody but the journal would receive the first
+// access token, which must not be kept anywhere.
+var errTokenInJournal = errors.New("this is the first start, which shows an access token, and the journal would keep it. " +
+	"Use nori server install, which shows it only to you")
+
+// announce prints what a person or a tool needs to use the server that started.
+func announce(command *cobra.Command, started server.Started, warning string) error {
+	if started.AccessToken != "" && service.InJournal(command.OutOrStdout()) {
+		return errTokenInJournal
+	}
+	warn(command, warning)
 	return answer(command, struct {
 		Address     string `json:"address"`
 		Fingerprint string `json:"fingerprint"`
@@ -76,6 +151,24 @@ func startedText(started server.Started) string {
 	}
 	return fmt.Sprintf("Your access token, shown only this once:\n\n  %s\n\n"+
 		"Sign in on this computer with: nori login %s\n\n", started.AccessToken, started.Address) + text
+}
+
+// completeData makes the directory of the data of a program absolute, so that it
+// means the same to a service. If the person chose none, it is the one where the
+// current user keeps the data of the program.
+func completeData(data *string, program string) error {
+	if *data == "" {
+		var err error
+		if *data, err = defaultData(program); err != nil {
+			return err
+		}
+	}
+	absolute, err := filepath.Abs(*data)
+	if err != nil {
+		return err
+	}
+	*data = absolute
+	return nil
 }
 
 // defaultData returns where the current user keeps the data of a program.

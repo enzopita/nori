@@ -1,36 +1,21 @@
 # Virtual machines
 
-How to validate behavior between machines on two disposable virtual machines, one Debian 13 and one Ubuntu 26.04, each with 1 vCPU and 1 GB. Multipass creates them on the Windows host, with Hyper-V. WSL has no KVM.
+`mise run test:machines` validates behavior between machines: it creates one virtual machine of each system that Nori is tested on, each with 1 vCPU and 1 GB, runs the tests of `test/machines` on all of them at the same time, and deletes them. It takes about seven minutes.
 
-Create machines named `nori-test-*`, and change or delete only those: any other, such as `primary`, belongs to the user.
+Run it where Multipass is installed. On Windows, that is Windows itself and not WSL, which has no route to the machines.
 
 ## Steps
 
-1. **Build** with `mise run build:amd64`, which writes `dist/nori-linux-amd64`.
-2. **Create** both machines at the same time, from a directory that Windows can see (`cd /mnt/c`):
+1. **Add a test** in `test/machines` for every behavior that the change adds or alters between machines, and for the failures it handles: a server or an agent that stops, a machine that restarts, a network that drops. Done when each one has a test.
+2. **Run it**. While you work on one test, choose it with `mise run test:machines -run TestName`. Done when the whole command passes, without `-run`.
+3. **Check** that `multipass list` shows none of the machines that the run says it created. Only a run that was killed leaves them, and it printed the command that deletes them. Any other machine belongs to someone else.
 
-   ```sh
-   M="/mnt/c/Program Files/Multipass/bin/multipass.exe"
-   "$M" launch debian --name nori-test-debian --cpus 1 --memory 1G --disk 8G --cloud-init - < cloud-init.yaml
-   "$M" launch 26.04 --name nori-test-ubuntu --cpus 1 --memory 1G --disk 8G --cloud-init - < cloud-init.yaml
-   ```
+## Writing a test
 
-   `cloud-init.yaml` installs the real Podman:
-
-   ```yaml
-   #cloud-config
-   package_update: true
-   packages: [podman]
-   ```
-
-3. **Install** `nori` on both, and compare its `sha256sum` with the one of the build.
-4. **Run** the change the way a person would, with the server on one machine and an agent on both. Done when every behavior that the change adds or alters between machines was seen, along with the failures it handles: a server or an agent that stops, a machine that restarts, a network that drops.
-5. **Delete** both, even after a failure: `"$M" delete --purge nori-test-debian nori-test-ubuntu`. Done when `"$M" list` shows only the machines that were there before.
-
-## Multipass from WSL
-
-- **Send files, not standard input.** `transfer -` cuts a binary short, and `exec ... bash -s` never sees the end of its input. Copy the file or the script to a directory of Windows, `transfer` it by its Windows path (`wslpath -w`), and run it with `exec <machine> -- bash script.sh </dev/null`.
-- **Reach a machine only through `multipass exec`.** WSL has no route to the network of the machines, so SSH times out. The machines do reach each other.
-- **Write errors to a file and print it.** `exec` can lose what a command writes to standard error.
-- **Start what must keep running** with `setsid nohup <command> >out 2>&1 </dev/null &`.
-- **Read the address again after a restart**, with `hostname -I`: it can change.
+- **The tests share the machines**, and find them as the test before left them. Start with `m.prepare(t)`, which makes a machine ready for Nori, and leave no container or service behind.
+- **`onEach` runs a test on every machine at the same time.** For one that needs two together, such as a server and its agents, use `pair`, which has Debian and Ubuntu, and do with `step` what each of the two can do at the same time as the other.
+- **`install` installs a server as a service, and `join` adds a machine to it.** When the test ends, the machines have no service, container or data of Nori. Two users take part: `nori` runs Nori, and the person who gives commands to it is another one, so that nobody needs to be logged in as `nori`.
+- **`m.private` is the address of a machine in a network between all of them.** It never changes, and like the one of a VPN, it appears some seconds after the machine starts, when the services run already. To cut the network without a trace, use `ip route add blackhole`.
+- **`m.nori` runs `nori` as the user `nori`**, and `m.run` runs a shell command as a user who can use sudo. Each waits for the command to end, so start what must keep running with systemd. `userSystemctl` starts a command for the services of `nori`.
+- **`m.restart` starts a machine again.** The address that `m.address` gives can change, so use `m.private` for what must find the machine later. The clock of a machine that has just started can be hours behind, for up to a minute.
+- **Reach a machine only through these helpers**, which use SSH. `multipass exec` loses what a command writes to standard error, and sometimes never ends.

@@ -9,22 +9,82 @@
 
 Nori manages and deploys containerized applications across one or more machines, without root.
 
-**Nori is not usable yet.** It cannot manage apps. All it can do today is start a server, let you sign in to it from the command line, control who can do what, and join machines to it.
+**Nori cannot manage apps yet.** What it can do today is show you what you already have. A server and its agents run as services on your machines, without root, and start with them. From the command line, you see every machine and its containers, control who can do what, and read who did it. Nori changes none of your containers.
 
-## Try it
+## Set it up
 
-[Build](#build-and-test) `nori` for your computer: `dist/nori-linux-amd64` or `dist/nori-linux-arm64`. Then start the server. The first start prints an access token, only once:
+You need one or more Linux machines with systemd, whose system offers Podman 5.4 or later. Nori is tested on Debian 13, Ubuntu 26.04 and Fedora 45. The script and the commands below also know openSUSE, Arch Linux, and the systems that derive from any of these, such as AlmaLinux and Linux Mint.
+
+To reach each other, the machines need a network. A private one, such as Tailscale or WireGuard, is safer than the internet, and the address below is of such a network.
+
+### 1. Prepare each machine
+
+[Build](#build-and-test) `nori` for the machine: `dist/nori-linux-amd64` or `dist/nori-linux-arm64`. Copy it there with [`prepare-machine.sh`](scripts/prepare-machine.sh), and run the script once, with root. It shows what it will change, and asks before it changes anything:
 
 ```sh
-nori server
+sudo install nori-linux-amd64 /usr/bin/nori
+sudo sh prepare-machine.sh
 ```
 
-In another terminal, sign in with that token and check who you are:
+It installs Podman and creates the user `nori`, which runs everything from then on, without root. Check the machine at any time, as that user:
 
 ```sh
-nori login 127.0.0.1
+sudo -iu nori nori doctor
+```
+
+`nori doctor` changes nothing. When something is missing, it says why Nori needs it and which command of your system solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
+
+The script changes nothing on a system that it does not know, or that only offers a Podman that is too old. To prepare another system yourself, create the user `nori`, and solve what `nori doctor` finds.
+
+If `nori` already has containers, volumes or images, the script does not touch its range of user IDs, because their files belong to it. It stops and says what you can do.
+
+### 2. Install the server on one of them
+
+Become the user `nori` with `sudo -iu nori`, and install the server with the address of this machine in your network:
+
+```sh
+nori server install --listen 100.64.0.1:6674
+```
+
+It prints your access token, only once. Without `--listen`, the server listens only on `127.0.0.1`, and other machines cannot reach it. Choose an address that stays the same, because each machine that you add remembers it.
+
+### 3. Sign in
+
+Sign in with that token on the same machine, or on any other computer in the network that has `nori`, and check who you are:
+
+```sh
+nori login 100.64.0.1
 nori whoami
 ```
+
+### 4. Add each machine
+
+This includes the one where the server runs, if you want to see its containers:
+
+```sh
+nori machine add
+```
+
+It prints a command. On the new machine, become the user `nori` with `sudo -iu nori`, and run it there:
+
+```sh
+nori agent install --server 100.64.0.1:6674 --join-token nori_...
+```
+
+The join token works once, within one hour. The machine joins with its host name, or with the one that you add to the command with `--name`. The agent opens no port: it connects to the server and stays connected.
+
+### 5. See your containers
+
+```sh
+nori machine list
+nori container list
+```
+
+## Use it
+
+The list of machines shows which ones are online, and when the others were last seen. A machine that loses the network shows as offline within 20 seconds, and comes back on its own.
+
+The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. Nori did not create any of them, so it marks them all as unmanaged, and never changes them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 
@@ -40,24 +100,45 @@ The audit log shows who did what, with which access token and when, including wh
 nori audit list
 ```
 
-Add a machine, which needs Podman and `nori`:
+Remove a machine, and it loses access at once. Its containers stay as they are. To join it again, add it again:
 
 ```sh
-nori machine add
+nori machine remove web
 ```
-
-It prints a command to run on the new machine. The join token in it works once, within one hour. The machine joins with its host name, or with the one that you add to the command with `--name`:
-
-```sh
-nori agent --server 100.64.0.1:6674 --join-token nori_...
-nori machine list
-```
-
-The agent opens no port: it connects to the server and stays connected until you stop it, or until the connection ends. After that, start it again with `nori agent`, without flags.
-
-The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.
 
 Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token.
+
+## Keep it running
+
+The server is the service `nori-server`, and the agent of each machine is `nori-agent`. They belong to the systemd of the user `nori`. They start with the machine, with nobody logged in, and again if they fail. Your containers do not depend on them, and go on while they stop, start or change.
+
+Read their logs, which never have a token or a key:
+
+```sh
+sudo -iu nori journalctl --user --unit nori-server
+```
+
+Stop, start or look at them as a user who can use sudo, and name only the ones that the machine has:
+
+```sh
+sudo systemctl --user --machine nori@.host status nori-server nori-agent
+```
+
+To update Nori, replace the program and start the services again:
+
+```sh
+sudo install nori-linux-amd64 /usr/bin/nori
+sudo systemctl --user --machine nori@.host restart nori-server nori-agent
+```
+
+To uninstall them, run these as the user `nori`. Each one keeps the data and says where it is, and installing again uses it:
+
+```sh
+nori agent uninstall
+nori server uninstall
+```
+
+To run them only until you press Ctrl+C, use `nori server` and `nori agent`, with the same flags.
 
 ## Build and test
 
@@ -68,12 +149,18 @@ mise install
 mise run build   # static binaries for Linux, in dist/
 mise run test
 mise run test:race   # the same tests, on a nori that stops at a data race
+mise run test:memory   # whether an idle server and agent stay within the memory budget
+mise run test:machines   # on new virtual machines
 mise run lint
 ```
 
 `mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push, unless the same code already passed.
 
-The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
+The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. They install no service on your computer, because a stand-in takes the place of systemd. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
+
+`test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of a run of CI shows both values, except when the run skips the checks because the same code already passed.
+
+`mise run test:machines` runs on any system with [Multipass](https://multipass.run), Windows included. It creates a virtual machine with Debian 13, one with Ubuntu 26.04 and one with Fedora 45, each with 1 vCPU and 1 GB, uses Nori on them with real services, restarts and Podman, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
 
 ## Learn more
 

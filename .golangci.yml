@@ -110,12 +110,19 @@ linters:
         source: ^\s*defer .+\.Close\(\)$
       # Tests run commands and open connections that they chose themselves, and
       # close the answers of a server in a cleanup that bodyclose cannot follow.
-      - path: _test\.go
+      - path: _test\.go|^test/
         linters: [bodyclose, gosec, noctx]
       # Tests clean up as well as they can, and print to what cannot fail.
-      - path: _test\.go
+      - path: _test\.go|^test/
         linters: [errcheck]
         text: \.Close|os\.RemoveAll|fmt\.Fprint
+      # The tests on virtual machines take turns, because they share the machines.
+      - path: ^test/machines/
+        linters: [paralleltest, tparallel]
+      # A function given to onEach or step is the test itself, and not a helper.
+      - path: ^test/machines/
+        linters: [thelper]
+        source: (onEach|step)\(t, .*func
 
 # Show every issue: the defaults hide some of them.
 issues:

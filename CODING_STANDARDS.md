@@ -21,7 +21,7 @@ Each rule says what to do, then why. A review cites a rule by its number. `mise 
 5. **When three or more functions take the same dependencies, give them a type that holds them.**
    Parameters that never change hide the ones that do.
 
-6. **Define the JSON format only in the `api` package: tags such as `json`, `doc` and `enum` go on its types.**
+6. **Define the JSON format of the API only in the `api` package: tags such as `json`, `doc` and `enum` go on its types. The format of what only a command prints, or of a file, goes in the package that writes it.**
    A wire format in the domain forces twin structs, and conversions between them that do nothing.
 
 7. **Give every sentinel value a name, such as `nobody`.**
