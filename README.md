@@ -1,24 +1,37 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/nori-signature-dark.svg">
-    <img src="brand/logo/nori-signature-light.svg" width="302" alt="Nori. Stability in motion.">
+    <source media="(prefers-color-scheme: dark)" srcset="brand/banner/nori-banner-dark.svg">
+    <img src="brand/banner/nori-banner-light.svg" width="100%" alt="Nori. Stability in motion.">
   </picture>
 </p>
 
-# Nori
+<p align="center"><strong>English</strong> · <a href="README.pt-BR.md">Português (Brasil)</a></p>
 
-Nori manages and deploys containerized applications across one or more machines, without root.
+Nori is being built as one place to run and look after your apps across one or more Linux machines. When apps are spread around, you end up connecting to each machine just to find what is running. Existing platforms can demand root access everywhere, use a large share of a small machine's memory, and leave little record of who changed what.
 
-**Nori cannot manage apps yet.** What it can do today is show you what you already have. A server and its agents run as services on your machines, without root, and start with them. From the command line, you see every machine and its containers, control who can do what, and read who did it. Nori changes none of your containers.
+Nori does not create, deploy, or manage apps yet, and there is no web interface. Today it gives you a command line view of your machines, their containers, access, and activity.
+
+## What works today
+
+See every machine, whether it is online, and when an offline machine was last seen. Nori shows the containers that run under its own user on all of them, including stopped ones. The ones that root or other users run do not show up. You can give each person or tool its own access with only the permissions it needs, then revoke that access at any time. The audit log shows who did what and when, including actions Nori refused. It cannot be edited or deleted through Nori.
+
+## Why Nori feels different
+
+Adding a machine takes one command. The machine opens no port, and it reconnects on its own after the network fails. When something is not ready, Nori explains what is wrong, why it matters, and which command fixes it.
+
+Preparing a machine uses root once. The setup script shows every change and asks before applying it. Afterward Nori runs as an ordinary user, so a flaw in it does not hand over the whole machine. The containers it shows stay as they are, and keep running if Nori stops or gets updated.
+
+Nori is designed to leave the memory for your apps, and its tests fail when it uses more than planned. You decide where each app runs. Nori does not form a cluster or move apps between machines on its own.
+
+## What's next
+
+The next work is creating and controlling apps, first from the command line and then through a web interface. After that come publishing apps on your own domain with automatic HTTPS and updates that keep them online, deploying straight from a Git repository, backups, and letting AI assistants work with Nori within the access you grant.
 
 ## Learn more
 
-- [Guide](docs/guide.md): set up Nori, use it, and keep it running
-- [Contributing](CONTRIBUTING.md): build and test Nori
-- [Glossary](GLOSSARY.md): what each term means
-- [Decisions](docs/adr): why Nori works the way it does
-- [Brand](brand): the logo, the colors and how to use them
-
-## License
-
-[AGPL-3.0](LICENSE)
+- [Guide](docs/guide.md) to set Nori up, use it, and keep it running.
+- [Contributing](CONTRIBUTING.md) to build and test.
+- [Glossary](GLOSSARY.md)
+- [Architecture decisions](docs/adr) explaining why Nori works the way it does.
+- [Brand](brand)
+- [License](LICENSE): AGPL-3.0.
