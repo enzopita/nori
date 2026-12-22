@@ -17,7 +17,7 @@ import (
 
 // describe returns what the server shows of this machine.
 func describe(ctx context.Context) (api.MachineDescription, error) {
-	version, err := podmanVersion(ctx)
+	version, err := PodmanVersion(ctx)
 	if err != nil {
 		return api.MachineDescription{}, err
 	}
@@ -77,7 +77,8 @@ func podman(ctx context.Context, args ...string) ([]byte, error) {
 	return output, nil
 }
 
-func podmanVersion(ctx context.Context) (string, error) {
+// PodmanVersion asks Podman for its version.
+func PodmanVersion(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	output, err := podman(ctx, "--version")

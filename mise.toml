@@ -32,6 +32,10 @@ run = [
   "go test -count=1 -v -run '^TestIdleNoriStaysWithinTheMemoryBudget$' ./test",
 ]
 
+[tasks."test:machines"]
+description = "Prepare and check new virtual machines, and delete them. Needs Multipass"
+run = "go run ./test/machines"
+
 [tasks.build]
 description = "Build static binaries for Linux, from any system"
 depends = ["build:*"]

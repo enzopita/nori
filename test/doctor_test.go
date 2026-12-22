@@ -1,0 +1,309 @@
+package test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// system is what nori doctor sees of a machine, as the user nori, whose ID is
+// 4242. A test cannot change the machine it runs on, so it gives nori these
+// files and programs instead of the ones of the machine.
+type system struct {
+	files     map[string]string // content by path
+	firstPort string            // the first port that does not need root
+	programs  map[string]string // what each one prints
+}
+
+const controllers = "/sys/fs/cgroup/user.slice/user-4242.slice/user@4242.service/cgroup.controllers"
+
+// readySystem is a machine that has everything Nori needs, and only just.
+func readySystem() system {
+	return system{
+		files: map[string]string{
+			"/etc/passwd":                  "root:x:0:0::/root:/bin/sh\nnori:x:4242:4242::/home/nori:/bin/sh\n",
+			"/etc/subuid":                  "nori:100000:16777216\n",
+			"/etc/subgid":                  "nori:100000:16777216\n",
+			"/var/lib/systemd/linger/nori": "",
+			"/run/user/4242/bus":           "",
+			controllers:                    "cpu memory pids\n",
+		},
+		firstPort: "80",
+		programs: map[string]string{
+			"podman":      "podman version 5.4.0",
+			"newuidmap":   "",
+			"newgidmap":   "",
+			"timedatectl": "CanNTP=yes\nNTP=yes\nNTPSynchronized=yes",
+		},
+	}
+}
+
+// doctor runs nori doctor on a computer that looks like this system.
+func (c *computer) doctor(s system, args ...string) result {
+	c.t.Helper()
+	needNamespaces(c.t)
+	root, bin := filepath.Join(c.home, "root"), filepath.Join(c.home, "bin")
+	// Everything else that the machine has in these directories disappears.
+	for _, dir := range []string{"/etc", "/run/user", "/var/lib/systemd", "/sys/fs/cgroup"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	for path, content := range s.files {
+		c.write(filepath.Join(root, path), content, 0o600)
+	}
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	for name, output := range s.programs {
+		c.write(filepath.Join(bin, name), "#!/bin/sh\nprintf '%s\\n' '"+output+"'\n", 0o700)
+	}
+
+	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
+	defer cancel()
+	nori := c.command(ctx, append([]string{"doctor"}, args...)...)
+	cmd := exec.CommandContext(ctx, "unshare", append([]string{
+		"--map-root-user", "--net", "--mount", "sh", "-ec", `
+root=$1 bin=$2 first_port=$3
+shift 3
+echo "$first_port" >/proc/sys/net/ipv4/ip_unprivileged_port_start
+for dir in /etc /run/user /var/lib/systemd /sys/fs/cgroup; do mount --bind "$root$dir" "$dir"; done
+exec unshare --user --map-user=4242 --map-group=4242 env PATH="$bin" "$@"`,
+		"sh", root, bin, s.firstPort,
+	}, nori.Args...)...)
+	cmd.Env = nori.Env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
+		c.t.Fatalf("nori doctor: %v\n%s", errors.Join(err, ctx.Err()), stderr.String())
+	}
+	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
+}
+
+// write creates a file, and the directories that lead to it.
+func (c *computer) write(path, content string, mode os.FileMode) {
+	c.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestDoctorFindsNoProblemOnAMachineThatIsReady(t *testing.T) {
+	t.Parallel()
+	r := newComputer(t).doctor(readySystem())
+	if r.exitCode != 0 {
+		t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
+	}
+	if want := "This machine is ready to run Nori as nori\n"; r.stdout != want {
+		t.Errorf("printed %q, want %q", r.stdout, want)
+	}
+}
+
+// problem is what nori doctor says about something that is missing.
+type problem struct {
+	Check  string `json:"check"`
+	Reason string `json:"reason"`
+	Fix    string `json:"fix"`
+}
+
+func parseProblems(t *testing.T, output string) []problem {
+	t.Helper()
+	var found struct {
+		Problems []problem `json:"problems"`
+	}
+	if err := json.Unmarshal([]byte(output), &found); err != nil {
+		t.Fatalf("nori doctor printed %q: %v", output, err)
+	}
+	return found.Problems
+}
+
+func TestDoctorAcceptsAClockThatTheMachineDoesNotSynchronizeItself(t *testing.T) {
+	t.Parallel()
+	s := readySystem()
+	s.programs["timedatectl"] = "CanNTP=no\nNTP=no\nNTPSynchronized=yes" // the host of a container does it
+	if r := newComputer(t).doctor(s); r.exitCode != 0 {
+		t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
+	}
+}
+
+func TestDoctorListsProblemsInTheOrderToSolveThem(t *testing.T) {
+	t.Parallel()
+	s := readySystem()
+	delete(s.programs, "podman")
+	s.programs["timedatectl"] = "CanNTP=yes\nNTP=no\nNTPSynchronized=no" // installing Podman needs a clock that is right
+	s.firstPort = "1024"
+	r := newComputer(t).doctor(s)
+
+	clock := strings.Index(r.stdout, "\n  sudo timedatectl set-ntp true\n")
+	podman := strings.Index(r.stdout, "\n  sudo apt-get update && ")
+	port := strings.Index(r.stdout, "\n  echo net.ipv4.")
+	if clock < 0 || podman < clock || port < podman {
+		t.Errorf("want the commands for the clock, Podman and the port, in this order:\n%s", r.stdout)
+	}
+	if !strings.HasPrefix(r.stderr, "Error: ") {
+		t.Errorf("printed %q, want an error", r.stderr)
+	}
+}
+
+func TestDoctorRefusesToRunAsRoot(t *testing.T) {
+	t.Parallel()
+	needNamespaces(t)
+	nori := newComputer(t).command(t.Context(), "doctor")
+	cmd := exec.Command("unshare", append([]string{"--map-root-user"}, nori.Args...)...)
+	cmd.Env = nori.Env
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Error("exited with 0")
+	}
+	if !strings.Contains(string(output), "sudo -iu nori nori doctor") {
+		t.Errorf("printed %q, want the command that runs it as nori", output)
+	}
+}
+
+func TestDoctorCountsEveryRangeOfTheUser(t *testing.T) {
+	t.Parallel()
+	for name, ranges := range map[string]string{
+		"with a range added to the default one": "nori:100000:65536\nnori:200000:16711680\n",
+		"with the ID of the user as the name":   "4242:100000:16777216\n",
+		"with comments and empty lines":         "# ranges\n\nnori:100000:16777216\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			s.files["/etc/subuid"], s.files["/etc/subgid"] = ranges, ranges
+			if r := newComputer(t).doctor(s); r.exitCode != 0 {
+				t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
+func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
+	t.Parallel()
+	const (
+		installPodman = "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session"
+		migrate       = " && sudo -iu nori podman system migrate"
+	)
+	for name, test := range map[string]struct {
+		change      func(*system)
+		check       string
+		reason, fix string // reason is only a part of it
+	}{
+		"Podman is not installed": {
+			change: func(s *system) { delete(s.programs, "podman") },
+			check:  "podman", reason: "not installed", fix: installPodman,
+		},
+		"Podman is too old": {
+			change: func(s *system) { s.programs["podman"] = "podman version 4.9.3" },
+			check:  "podman", reason: "4.9.3", fix: installPodman,
+		},
+		"Podman cannot use the user IDs": {
+			change: func(s *system) { delete(s.programs, "newuidmap") },
+			check:  "podman", reason: "newuidmap", fix: installPodman,
+		},
+		"the user has the range of IDs that systems give by default": {
+			change: func(s *system) {
+				s.files["/etc/subuid"] = "ubuntu:100000:65536\nnori:165536:65536\n"
+				s.files["/etc/subgid"] = "ubuntu:100000:65536\nnori:165536:65536\n"
+			},
+			check: "user-ids", reason: "nori has 65536 user IDs and 65536 group IDs, and Nori needs 16777216 of each",
+			fix: "sudo usermod --add-subuids 231072-17008287 --add-subgids 231072-17008287 nori" + migrate,
+		},
+		"the user has no range of IDs": {
+			change: func(s *system) { s.files["/etc/subuid"], s.files["/etc/subgid"] = "", "" },
+			check:  "user-ids", reason: "nori has 0 user IDs",
+			fix: "sudo usermod --add-subuids 100000-16877215 --add-subgids 100000-16877215 nori" + migrate,
+		},
+		"a file of ranges does not exist": { // usermod would refuse to create it
+			change: func(s *system) { delete(s.files, "/etc/subgid") },
+			check:  "user-ids", reason: "/etc/subgid",
+			fix: "sudo touch /etc/subuid /etc/subgid && sudo chmod a+r /etc/subuid /etc/subgid",
+		},
+		"only the range of group IDs is short": {
+			change: func(s *system) { s.files["/etc/subgid"] = "nori:100000:16777215\n" },
+			check:  "user-ids", reason: "16777215 group IDs",
+			fix: "sudo usermod --add-subgids 16877216-33654431 nori" + migrate,
+		},
+		"the first range of IDs that is free is between two others": {
+			change: func(s *system) {
+				s.files["/etc/subuid"] = "lxd:4000000000:200000000\nother:100000:1\n"
+				s.files["/etc/subgid"] = "lxd:4000000000:200000000\nother:150000:65536\n"
+			},
+			check: "user-ids", reason: "nori has 0 user IDs",
+			fix: "sudo usermod --add-subuids 215536-16992751 --add-subgids 215536-16992751 nori" + migrate,
+		},
+		"ports below 1024 need root": {
+			change: func(s *system) { s.firstPort = "1024" },
+			check:  "first-port", reason: "1024",
+			fix: "echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-nori.conf && sudo sysctl --load /etc/sysctl.d/90-nori.conf",
+		},
+		"services need a login": {
+			change: func(s *system) { delete(s.files, "/var/lib/systemd/linger/nori") },
+			check:  "lingering", reason: "log", fix: "sudo loginctl enable-linger nori",
+		},
+		"systemd does not run for the user": {
+			change: func(s *system) { delete(s.files, controllers) },
+			check:  "resource-limits", reason: "systemd is not running for nori", fix: "sudo systemctl start user@4242.service",
+		},
+		"the user cannot limit memory": {
+			change: func(s *system) { s.files[controllers] = "cpu pids\n" },
+			check:  "resource-limits", reason: "memory",
+			fix: "sudo mkdir -p /etc/systemd/system/user@.service.d" +
+				` && printf '[Service]\nDelegate=cpu memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/90-nori.conf` +
+				" && sudo systemctl daemon-reload && sudo systemctl restart user@4242.service",
+		},
+		"Podman cannot ask systemd for limits": {
+			change: func(s *system) { delete(s.files, "/run/user/4242/bus") },
+			check:  "resource-limits", reason: "ignores",
+			fix: "sudo apt-get install --yes dbus-user-session" +
+				" && sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user daemon-reload" +
+				" && sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user start dbus.socket",
+		},
+		"no program keeps the clock right": {
+			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=no\nNTP=no\nNTPSynchronized=no" },
+			check:  "clock", reason: "no program", fix: "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd",
+		},
+		"nothing sets the clock": {
+			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=yes\nNTP=no\nNTPSynchronized=no" },
+			check:  "clock", reason: "turned off", fix: "sudo timedatectl set-ntp true",
+		},
+		"the clock is not right yet": {
+			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=yes\nNTP=yes\nNTPSynchronized=no" },
+			check:  "clock", reason: "UDP port 123", fix: "sudo timedatectl set-ntp false && sudo timedatectl set-ntp true",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			test.change(&s)
+			r := newComputer(t).doctor(s, "--json")
+			if r.exitCode != 6 {
+				t.Errorf("exited with %d, want 6: %s", r.exitCode, r.stderr)
+			}
+			problems := parseProblems(t, r.stdout)
+			if len(problems) != 1 {
+				t.Fatalf("found %d problems, want 1: %+v", len(problems), problems)
+			}
+			if problems[0].Check != test.check {
+				t.Errorf("the problem is in %s, want %s", problems[0].Check, test.check)
+			}
+			if !strings.Contains(problems[0].Reason, test.reason) {
+				t.Errorf("the reason is %q, want it to mention %q", problems[0].Reason, test.reason)
+			}
+			if problems[0].Fix != test.fix {
+				t.Errorf("the fix is\n%s\nwant\n%s", problems[0].Fix, test.fix)
+			}
+		})
+	}
+}

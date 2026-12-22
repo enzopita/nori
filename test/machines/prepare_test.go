@@ -1,0 +1,246 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// problems returns the problems that nori doctor finds, for a user.
+func (m *machine) problems(t *testing.T, user string) []problem {
+	t.Helper()
+	r := m.run(t, "sudo -iu "+user+" nori doctor --json")
+	var found struct {
+		Problems []problem `json:"problems"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &found); err != nil {
+		t.Fatalf("nori doctor printed %q: %v\n%s", r.stdout, err, r.stderr)
+	}
+	return found.Problems
+}
+
+type problem struct {
+	Check  string `json:"check"`
+	Reason string `json:"reason"`
+	Fix    string `json:"fix"`
+}
+
+func checks(problems []problem) []string {
+	var names []string
+	for _, p := range problems {
+		names = append(names, p.Check)
+	}
+	return names
+}
+
+// This is the first test, because it needs machines that nobody prepared.
+func TestAFreshMachineIsReadyAfterTheScript(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.run(t, "sudo -iu ubuntu true") // creates the files of a first login
+		t.Run("nori doctor finds what is missing", func(t *testing.T) {
+			found := checks(m.problems(t, "ubuntu"))
+			for _, want := range []string{"podman", "user-ids", "first-port", "lingering"} {
+				if !slices.Contains(found, want) {
+					t.Errorf("found problems in %v, want %s as well", found, want)
+				}
+			}
+		})
+		t.Run("the script changes nothing on another system", func(t *testing.T) {
+			before := m.state(t)
+			r := m.run(t, `printf 'ID=ubuntu\nVERSION_ID="24.04"\n' >/tmp/other && sudo unshare --mount sh -c `+
+				`'mount --bind /tmp/other /etc/os-release && sh prepare-machine.sh --yes'`)
+			if r.exitCode == 0 {
+				t.Error("exited with 0")
+			}
+			if !strings.Contains(r.stderr, "this system is ubuntu 24.04") {
+				t.Errorf("printed %q, want it to name the system", r.stderr)
+			}
+			m.wantSameState(t, before)
+		})
+		t.Run("the script changes nothing before an answer", func(t *testing.T) {
+			before := m.state(t)
+			r := m.runWith(t, "sudo sh prepare-machine.sh", nil, strings.NewReader("n\n"))
+			if r.exitCode == 0 {
+				t.Error("exited with 0")
+			}
+			for _, change := range []string{"Install podman", "Create the user nori", "IDs 165536-16942751", "ports from 80", "nobody is logged in"} {
+				if !strings.Contains(r.stdout, change) {
+					t.Errorf("did not say %q:\n%s", change, r.stdout)
+				}
+			}
+			m.wantSameState(t, before)
+		})
+		t.Run("nori doctor finds no problem after the script", func(t *testing.T) {
+			if r := m.runWith(t, "sudo sh prepare-machine.sh", nil, strings.NewReader("y\n")); r.exitCode != 0 {
+				t.Fatalf("the script exited with %d\n%s", r.exitCode, r.stdout)
+			}
+			if r := m.nori(t, "doctor"); r.exitCode != 0 {
+				t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
+			}
+		})
+		t.Run("the script changes nothing the second time", func(t *testing.T) {
+			before := m.state(t)
+			if r := m.prepare(t); !strings.Contains(r.stdout, "Nothing was changed") {
+				t.Errorf("printed %q, want it to say that nothing was changed", r.stdout)
+			}
+			m.wantSameState(t, before)
+		})
+		t.Run("nori doctor changes nothing", func(t *testing.T) {
+			before := m.state(t)
+			m.nori(t, "doctor")
+			m.wantSameState(t, before)
+		})
+		t.Run("nori doctor finds no problem after the machine starts again", func(t *testing.T) {
+			m.restart(t)
+			waitUntil(t, "the machine is ready", func() bool { return m.nori(t, "doctor").exitCode == 0 })
+		})
+	})
+}
+
+// createImage makes a small image for the user nori, called probe, which can
+// only run cat. It needs no registry.
+func (m *machine) createImage(t *testing.T) {
+	t.Helper()
+	m.must(t, `tar --create --dereference --absolute-names /usr/bin/cat $(ldd /usr/bin/cat | grep -o '/[^ ]*') |
+sudo -iu nori podman import --quiet - probe`)
+}
+
+func TestAPreparedMachineRunsWhatNoriNeeds(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		// The last of the IDs that nori has, a port below 1024, and limits.
+		got := m.must(t, "sudo -iu nori podman run --rm --user 16777216:16777216 --publish 80:80"+
+			" --memory 64m --cpus 0.5 --pids-limit 20 probe"+
+			" cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max /sys/fs/cgroup/pids.max")
+		if want := "67108864\n50000 100000\n20\n"; got != want {
+			t.Errorf("the limits of the container are %q, want %q", got, want)
+		}
+	})
+}
+
+// shortenIDs leaves nori with as many IDs as systems give by default, as if
+// someone had created it before the script.
+const shortenIDs = `sudo sed -i -E 's/^(nori:[0-9]+):.*/\1:65536/' /etc/subuid /etc/subgid && sudo -iu nori podman system migrate`
+
+func TestTheScriptStopsWhenNewIDsCouldBreakWhatNoriHas(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.must(t, "sudo -iu nori podman rmi --all --force")
+		m.must(t, shortenIDs)
+		for has, create := range map[string]string{
+			"volume":    "sudo -iu nori podman volume create kept",
+			"container": "sudo -iu nori mkdir -p files && sudo -iu nori podman create --name kept --rootfs files cat", // without an image
+			"image":     "tar --create --files-from /dev/null | sudo -iu nori podman import --quiet - kept",
+		} {
+			t.Run("nori has only one "+has, func(t *testing.T) {
+				m.must(t, create)
+				before := m.state(t)
+				r := m.run(t, "sudo sh prepare-machine.sh --yes")
+				if r.exitCode == 0 {
+					t.Error("exited with 0")
+				}
+				if !strings.Contains(r.stderr, "Nothing was changed: nori has containers, volumes or images") {
+					t.Errorf("printed %q, want it to say why it stopped", r.stderr)
+				}
+				m.wantSameState(t, before)
+				m.must(t, "sudo -iu nori podman "+has+" rm kept")
+			})
+		}
+	})
+}
+
+func TestTheScriptStopsWhenPodmanCannotTellWhatNoriHas(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.must(t, "sudo -iu nori podman rmi --all --force")
+		m.must(t, shortenIDs)
+		m.must(t, "echo invalid | sudo -iu nori sh -c 'mkdir -p .config/containers && cat >.config/containers/storage.conf'")
+		before := m.state(t)
+		r := m.run(t, "sudo sh prepare-machine.sh --yes")
+		if r.exitCode == 0 {
+			t.Error("exited with 0")
+		}
+		if !strings.Contains(r.stderr, "or Podman cannot tell") {
+			t.Errorf("printed %q, want it to say why it stopped", r.stderr)
+		}
+		m.wantSameState(t, before)
+		m.must(t, "sudo -iu nori rm .config/containers/storage.conf")
+	})
+}
+
+// asNori starts a command that talks to the systemd of the user nori.
+const asNori = "sudo -u nori XDG_RUNTIME_DIR=/run/user/$(id -u nori) "
+
+func TestTheFixesAndTheScriptRepairAMachine(t *testing.T) {
+	const (
+		settings = "/etc/systemd/system/user@.service.d"
+		onlyPids = `printf '[Service]\nDelegate=\nDelegate=pids\n' | sudo tee ` + settings + "/00-less.conf"
+	)
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		for _, test := range []struct{ name, spoil, check string }{
+			{"the clock is wrong", "sudo timedatectl set-ntp false && sudo date --set '1 hour ago'", "clock"},
+			{"Podman is not installed", "sudo apt-get remove --yes podman", "podman"},
+			{"nori has too few IDs", shortenIDs, "user-ids"},
+			{"ports below 1024 need root", "sudo rm /etc/sysctl.d/90-nori.conf && sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1024", "first-port"},
+			{"services need a login", "sudo loginctl disable-linger nori", "lingering"},
+			{"systemd does not run for nori", "sudo systemctl stop user@$(id -u nori)", "resource-limits"},
+			{
+				"nori can only limit processes", "sudo mkdir -p " + settings + " && sudo rm -f " + settings + "/* && " + onlyPids +
+					" && sudo systemctl daemon-reload && sudo systemctl restart user@$(id -u nori)", "resource-limits",
+			},
+			{
+				"Podman cannot ask for limits", asNori + "systemctl --user stop dbus.socket" +
+					" && sudo rm -f /run/user/$(id -u nori)/bus", "resource-limits",
+			},
+		} {
+			for by, repair := range map[string]func(*testing.T, []problem){
+				"the fixes of nori doctor": func(t *testing.T, problems []problem) {
+					t.Helper()
+					for _, p := range problems {
+						m.must(t, p.Fix)
+					}
+				},
+				"the script": func(t *testing.T, _ []problem) {
+					t.Helper()
+					m.prepare(t)
+				},
+			} {
+				t.Run(test.name+", solved by "+by, func(t *testing.T) {
+					// systemd refuses to start a service so many times in a row.
+					m.must(t, "sudo systemctl reset-failed user@$(id -u nori)")
+					m.must(t, test.spoil)
+					problems := m.problems(t, "nori")
+					if found := checks(problems); !slices.Contains(found, test.check) {
+						t.Fatalf("nori doctor found problems in %v, want %s", found, test.check)
+					}
+					repair(t, problems)
+					waitUntil(t, "nori doctor finds no problem", func() bool { return m.nori(t, "doctor").exitCode == 0 })
+				})
+			}
+		}
+		m.must(t, "sudo rm -r "+settings+" && sudo systemctl daemon-reload")
+	})
+}
+
+func TestTheFixForTheIDsKeepsContainers(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.must(t, shortenIDs)
+		m.createImage(t)
+		// The files of the volume belong to one of the IDs that nori has.
+		m.must(t, "sudo -iu nori podman volume create kept")
+		m.must(t, "sudo -iu nori podman unshare sh -c 'cd ~/.local/share/containers/storage/volumes/kept/_data && echo hello >file && chown 65536:65536 file && chmod 600 file'")
+		m.must(t, "sudo -iu nori podman create --name kept --user 65536:65536 --volume kept:/kept probe cat /kept/file")
+
+		for _, p := range m.problems(t, "nori") {
+			m.must(t, p.Fix)
+		}
+		if got := m.must(t, "sudo -iu nori podman start --attach kept"); got != "hello\n" {
+			t.Errorf("the container printed %q, want what it had in its volume", got)
+		}
+		m.must(t, "sudo -iu nori podman rm kept && sudo -iu nori podman volume rm kept")
+	})
+}

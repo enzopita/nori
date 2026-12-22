@@ -40,7 +40,7 @@ The audit log shows who did what, with which access token and when, including wh
 nori audit list
 ```
 
-Add a machine, which needs Podman and `nori`:
+Add a machine that is [prepared](#prepare-a-machine):
 
 ```sh
 nori machine add
@@ -76,6 +76,25 @@ The server listens only on `127.0.0.1`. To reach it from another computer, give 
 
 Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token.
 
+## Prepare a machine
+
+A machine needs Debian 13 or Ubuntu 26.04, with systemd. Copy [`prepare-machine.sh`](scripts/prepare-machine.sh) and `nori` to it, and run the script once, with root. It shows what it will change, and asks before it changes anything:
+
+```sh
+sudo install nori-linux-amd64 /usr/local/bin/nori
+sudo sh prepare-machine.sh
+```
+
+It installs Podman and creates the user `nori`, which runs everything from then on, without root. Check the machine at any time, as that user:
+
+```sh
+sudo -iu nori nori doctor
+```
+
+`nori doctor` changes nothing. When something is missing, it says why Nori needs it and which command solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
+
+If `nori` already has containers, volumes or images, the script does not touch its range of user IDs, because their files belong to it. It stops and says what you can do.
+
 ## Build and test
 
 Install [mise](https://mise.jdx.dev), which brings the right versions of the other tools. Then:
@@ -86,6 +105,7 @@ mise run build   # static binaries for Linux, in dist/
 mise run test
 mise run test:race   # the same tests, on a nori that stops at a data race
 mise run test:memory   # whether an idle server and agent stay within the memory budget
+mise run test:machines   # on new virtual machines
 mise run lint
 ```
 
@@ -94,6 +114,8 @@ mise run lint
 The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
 
 `test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of each run of CI shows both values.
+
+`mise run test:machines` runs on any system with [Multipass](https://multipass.run), Windows included. It creates a Debian 13 and an Ubuntu 26.04 virtual machine, tests there what needs a whole machine, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
 
 ## Learn more
 
