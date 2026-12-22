@@ -6,6 +6,8 @@ Commit messages and pull request titles follow Conventional Commits, with one se
 
 `mise install` turns on the hooks in `.githooks`. They also refuse a commit that fails `mise run lint`, and a push that fails the lint or `mise run test`. When a hook refuses, fix what it reports.
 
+When the user asks for a merge, finish it by switching to `dev` and pulling.
+
 ## Coding standards
 
 Go code and its tests follow `CODING_STANDARDS.md`; read it before writing or reviewing either.
