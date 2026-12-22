@@ -134,6 +134,31 @@ func TestAuditLogShowsRefusedAttempts(t *testing.T) {
 	})
 }
 
+func TestAuditLogShowsRefusalsToChangeAccessTokens(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		command []string
+		want    entry
+	}{
+		"for the last one with admin permission": {
+			[]string{"token", "revoke", "first"}, entry{Action: "revoke-access-token", Target: "first"},
+		},
+		"for a name that is taken": {
+			[]string{"token", "create", "first"}, entry{Action: "create-access-token", Target: "first"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin := startServerAndSignIn(t)
+			start := len(admin.auditLog())
+			admin.nori("", test.command...)
+
+			test.want.User, test.want.AccessTokenName, test.want.Result = "admin", "first", "denied"
+			checkEntries(t, admin.auditLog()[start:], []entry{test.want})
+		})
+	}
+}
+
 func TestAuditLogShowsThatTheServerListenedOnAPublicAddress(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
