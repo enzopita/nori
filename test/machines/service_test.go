@@ -110,9 +110,10 @@ func (i *installation) join(t *testing.T, m *machine) string {
 
 // listedMachine is what "nori machine list" says about a machine.
 type listedMachine struct {
-	Name     string    `json:"name"`
-	Online   bool      `json:"online"`
-	LastSeen time.Time `json:"last_seen"`
+	Name          string    `json:"name"`
+	PodmanVersion string    `json:"podman_version"`
+	Online        bool      `json:"online"`
+	LastSeen      time.Time `json:"last_seen"`
 }
 
 func (i *installation) machines(t *testing.T) []listedMachine {
@@ -465,6 +466,20 @@ func TestMachinesComeBack(t *testing.T) {
 		for _, m := range pair {
 			i.waitForMachine(t, m, true)
 		}
+	})
+	t.Run("with the Podman that they have now", func(t *testing.T) {
+		// The machine already has the newest Podman of its system, so a stand-in
+		// says that there is a newer one.
+		const updated = "/usr/local/bin/podman"
+		other.must(t, `printf '#!/bin/sh\n[ "$1" != --version ] && exec /usr/bin/podman "$@"\necho podman version 99.0.0\n' | `+
+			"sudo tee "+updated+" && sudo chmod 755 "+updated)
+		defer other.must(t, "sudo rm "+updated)
+		home.must(t, userSystemctl+"restart nori-server")
+		waitUntil(t, "the list shows the new version", func() bool {
+			return slices.ContainsFunc(i.machines(t), func(listed listedMachine) bool {
+				return listed.Name == other.system && listed.PodmanVersion == "99.0.0"
+			})
+		})
 	})
 	t.Run("after both restart, with nobody logged in", func(t *testing.T) {
 		step(t, "restart", func(t *testing.T, m *machine) { m.restart(t) })
