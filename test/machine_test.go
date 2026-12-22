@@ -311,7 +311,12 @@ func (p *process) ownSockets(state string, tables ...string) []socket {
 		}
 	}
 	return slices.DeleteFunc(p.sockets(tables...), func(s socket) bool {
-		return s.state != state || !own["socket:["+s.inode+"]"]
+		file := "socket:[" + s.inode + "]"
+		if s.state != state || !own[file] {
+			return true
+		}
+		own[file] = false // the kernel can list a socket again while others come and go
+		return false
 	})
 }
 
