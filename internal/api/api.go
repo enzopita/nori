@@ -71,7 +71,16 @@ func NewHandler(control *access.Control, agents Agents, authority *trust.Authori
 		w.Header().Set("Content-Type", "application/openapi+json")
 		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 	})
-	return authenticate(control, mux), nil
+	return authenticate(control, keepDeadlines(mux)), nil
+}
+
+// keepDeadlines hides from a handler how to change the deadlines of a request.
+// Huma would replace the one that the server gives to every request with one of
+// its own, only for the bodies that it reads.
+func keepDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(struct{ http.ResponseWriter }{w}, r)
+	})
 }
 
 // routes registers the operations of the API.

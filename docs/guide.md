@@ -99,7 +99,9 @@ Remove a machine, and it loses access at once. Its containers stay as they are. 
 nori machine remove web
 ```
 
-Every command answers in JSON with `--json`.
+Your session has your access token, in `~/.config/nori/session.json`. If other users can read it, each command that uses it warns you, and says how to change that.
+
+Every command answers in JSON with `--json`. There, only `nori login` and `nori whoami` have the warning about your session.
 
 ### From another tool
 
@@ -133,6 +135,8 @@ nori server install --host nori.example.com
 
 To add another one later, give all of them again, each with its own `--host`, because they replace the ones before. The rest stays as you chose it.
 
+The server gives up on a tool that stalls. A request has 10 seconds to arrive as a whole, and the tool has 30 seconds, from when the header of the request arrived, to receive the whole answer. With HTTP/1.1, the connection ends then. With HTTP/2, the request ends, and the connection does after 2 minutes without another one.
+
 ## Keep it running
 
 The server is the service `nori-server`, and the agent of each machine is `nori-agent`. They belong to the systemd of the user `nori`. They start with the machine, with nobody logged in, and again if they fail. Your containers do not depend on them, and go on while they stop, start or change.
@@ -148,6 +152,10 @@ Stop, start or look at them as a user who can use sudo, and name only the ones t
 ```sh
 sudo systemctl --user --machine nori@.host status nori-server nori-agent
 ```
+
+Only the user `nori` can read the data of the server, its key, and the data of each agent. If other users can, as after you restore a copy, Nori goes on, but writes a warning to the log, once each time that the server starts, or that the agent starts and connects. The warning has the command that changes it: run the ones with `sudo` as a user who can use it, and the others as `nori`. In WSL, a folder of Windows shows every file as open to everyone and ignores that command, so keep the data in a folder of Linux.
+
+If the first start of the server is cut short, start it again. Once there is data, the server refuses to start without the right key, `nori.key`, and changes nothing.
 
 To update Nori, replace the program and start the services again:
 

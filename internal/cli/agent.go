@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -30,8 +31,11 @@ To keep it running, and to start it with the machine, use nori agent install.`,
 			if err != nil {
 				return err
 			}
+			var warned sync.Once // the agent connects again and again
 			return agent.Run(command.Context(), config, func(machine agent.Machine) error {
-				return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server},
+				warning := agentDataWarning(machine)
+				warned.Do(func() { warn(command, warning) })
+				return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: warning},
 					fmt.Sprintf("The machine %s is connected to %s\n", machine.Name, machine.Server))
 			})
 		}),
@@ -46,6 +50,11 @@ type joinedMachine struct {
 	Name    string `json:"name"`
 	Server  string `json:"server"`
 	Warning string `json:"warning,omitempty"`
+}
+
+// agentDataWarning is empty unless other users can read the data of the agent.
+func agentDataWarning(machine agent.Machine) string {
+	return exposedWarning("the data of the agent", machine.Exposed)
 }
 
 var agentService = service.Service{
@@ -73,7 +82,7 @@ add prints. After that, nori agent install needs no flags.`,
 			if err != nil {
 				return err
 			}
-			warning, err := lingeringWarning()
+			lingering, err := lingeringWarning()
 			if err != nil {
 				return err
 			}
@@ -86,8 +95,9 @@ add prints. After that, nori agent install needs no flags.`,
 			if err != nil {
 				return err
 			}
-			warn(command, warning)
-			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: warning},
+			exposed := agentDataWarning(machine)
+			warn(command, exposed, lingering)
+			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: joinWarnings(exposed, lingering)},
 				fmt.Sprintf("The machine %s joined the server at %s\n%s", machine.Name, machine.Server, runsAsService("agent", agentService)))
 		}),
 	}
