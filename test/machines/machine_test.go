@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -33,11 +34,32 @@ var machines []*machine
 // pair are the two machines of what happens between machines.
 var pair []*machine
 
+// installNori is the command that the README gives to install nori, for the file
+// that the tests copy to the machines.
+var installNori string
+
+func readInstallCommand() (string, error) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		return "", err
+	}
+	command := regexp.MustCompile(`(?m)^sudo install nori-linux-amd64 (.+)$`).FindSubmatch(readme)
+	if command == nil {
+		return "", errors.New("the README does not say how to install nori")
+	}
+	return "sudo install nori " + string(command[1]), nil
+}
+
 func TestMain(m *testing.M) {
 	id := os.Getenv(runVariable)
 	if id == "" {
 		fmt.Println("skipped: mise run test:machines creates the virtual machines that these tests need")
 		return
+	}
+	var err error
+	if installNori, err = readInstallCommand(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	for i, system := range slices.Sorted(maps.Keys(images)) {
 		m := &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1)}
@@ -119,7 +141,7 @@ func (m *machine) prepareToTest() error {
 		return err
 	}
 	for source, command := range map[string]string{
-		filepath.Join(os.Getenv(directoryVariable), noriFile): "cat >nori && sudo install nori /usr/local/bin/nori",
+		filepath.Join(os.Getenv(directoryVariable), noriFile): "cat >nori && " + installNori,
 		"../../scripts/prepare-machine.sh":                    "cat >prepare-machine.sh",
 	} {
 		content, err := os.ReadFile(source)

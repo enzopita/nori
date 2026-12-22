@@ -140,6 +140,22 @@ func TestAPreparedMachineRunsWhatNoriNeeds(t *testing.T) {
 	})
 }
 
+// The sudo of AlmaLinux, and of the other systems of Red Hat, looks for programs
+// only in these directories, and /usr/local/bin is not one of them.
+const redHatPath = "/sbin:/bin:/usr/sbin:/usr/bin"
+
+func TestNoriIsFoundWithTheSudoOfRedHat(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.must(t, `echo 'Defaults secure_path="`+redHatPath+`"' | sudo tee /etc/sudoers.d/red-hat`)
+		r := m.nori(t, "doctor") // as the script and the README say
+		m.must(t, "sudo rm /etc/sudoers.d/red-hat")
+		if r.exitCode != 0 {
+			t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
+		}
+	})
+}
+
 // shortenIDs leaves nori with as many IDs as systems give by default, as if
 // someone had created it before the script.
 const shortenIDs = `sudo sed -i -E 's/^(nori:[0-9]+):.*/\1:65536/' /etc/subuid /etc/subgid && sudo -iu nori podman system migrate`

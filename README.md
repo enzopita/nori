@@ -22,7 +22,7 @@ To reach each other, the machines need a network. A private one, such as Tailsca
 [Build](#build-and-test) `nori` for the machine: `dist/nori-linux-amd64` or `dist/nori-linux-arm64`. Copy it there with [`prepare-machine.sh`](scripts/prepare-machine.sh), and run the script once, with root. It shows what it will change, and asks before it changes anything:
 
 ```sh
-sudo install nori-linux-amd64 /usr/local/bin/nori
+sudo install nori-linux-amd64 /usr/bin/nori
 sudo sh prepare-machine.sh
 ```
 
@@ -127,7 +127,7 @@ sudo systemctl --user --machine nori@.host status nori-server nori-agent
 To update Nori, replace the program and start the services again:
 
 ```sh
-sudo install nori-linux-amd64 /usr/local/bin/nori
+sudo install nori-linux-amd64 /usr/bin/nori
 sudo systemctl --user --machine nori@.host restart nori-server nori-agent
 ```
 

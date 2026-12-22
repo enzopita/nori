@@ -258,7 +258,7 @@ func TestContainersDoNotNoticeNori(t *testing.T) {
 		for _, action := range []struct{ name, command string }{
 			{"when the services stop", userSystemctl + "stop nori-agent nori-server"},
 			{"when the services start", userSystemctl + "start nori-server nori-agent"},
-			{"when nori is updated", "sudo install nori /usr/local/bin/nori && " + userSystemctl + "restart nori-server nori-agent"},
+			{"when nori is updated", installNori + " && " + userSystemctl + "restart nori-server nori-agent"},
 			{"when the services are uninstalled", "sudo -iu nori nori agent uninstall && sudo -iu nori nori server uninstall"},
 		} {
 			t.Run(action.name, func(t *testing.T) {
