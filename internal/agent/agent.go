@@ -41,59 +41,66 @@ type Machine struct {
 // each time that the server accepts the agent, and gives up if connected fails.
 // It opens no port.
 func Run(ctx context.Context, config Config, connected func(Machine) error) error {
-	m, description, err := enter(ctx, config)
+	m, err := enter(ctx, config)
 	if err != nil {
 		return err
 	}
-	return stayConnected(ctx, m.Server, func() error { return connect(ctx, m, description, config.membershipPath(), connected) })
+	return stayConnected(ctx, m.Server, func() error { return connect(ctx, m, config.membershipPath(), connected) })
 }
 
 // Enter finds out whether Run can work later: it joins the server if config says
 // so, and otherwise asks the server whether it still accepts the machine. A
 // server that cannot be reached is no reason to fail, because Run waits for it.
 func Enter(ctx context.Context, config Config) (Machine, error) {
-	m, description, err := enter(ctx, config)
+	m, err := enter(ctx, config)
 	if err != nil {
 		return Machine{}, err
 	}
 	if config.Join == nil {
-		if err := tryToConnect(ctx, m, description, config.membershipPath()); err != nil && !isTemporary(err) {
+		if err := tryToConnect(ctx, m, config.membershipPath()); err != nil && !isTemporary(err) {
 			return Machine{}, err
 		}
 	}
 	return m.machine(), nil
 }
 
-func enter(ctx context.Context, config Config) (membership, api.MachineDescription, error) {
+func enter(ctx context.Context, config Config) (membership, error) {
 	path := config.membershipPath()
 	m, err := loadMembership(path)
 	joined, joins := err == nil, config.Join != nil
 	if err != nil && (!joins || !errors.Is(err, ErrNotJoined)) {
-		return membership{}, api.MachineDescription{}, err
+		return membership{}, err
 	}
+	// Connecting describes the machine again. Doing it here as well tells a person
+	// at once that the machine has no Podman.
 	description, err := describe(ctx)
 	if err != nil {
-		return membership{}, api.MachineDescription{}, err
+		return membership{}, err
 	}
 	if joined && joins {
-		if err := requireRemoved(ctx, m, description, path); err != nil {
-			return membership{}, api.MachineDescription{}, err
+		if err := requireRemoved(ctx, m, path); err != nil {
+			return membership{}, err
 		}
 	}
 	if joins {
 		if m, err = join(ctx, *config.Join, description, path); err != nil {
-			return membership{}, api.MachineDescription{}, err
+			return membership{}, err
 		}
 	}
-	return m, description, nil
+	return m, nil
 }
 
 // connect connects to the server of a membership, which path keeps, until ctx is
-// done, the connection ends or connected fails.
-func connect(ctx context.Context, m membership, description api.MachineDescription, path string, connected func(Machine) error) error {
+// done, the connection ends or connected fails. It describes the machine as it is
+// now: an agent runs for months, and Podman is updated meanwhile.
+func connect(ctx context.Context, m membership, path string, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
 		return fmt.Errorf("%s is damaged: %w", path, err)
+	}
+	description, err := describe(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
 	conn, err := dial(ctx, m, certificate)
 	if err != nil {
@@ -111,9 +118,9 @@ func connect(ctx context.Context, m membership, description api.MachineDescripti
 
 // tryToConnect returns why the server of a membership does not accept the
 // machine, or nothing if it does.
-func tryToConnect(ctx context.Context, m membership, description api.MachineDescription, path string) error {
+func tryToConnect(ctx context.Context, m membership, path string) error {
 	errAccepted := errors.New("accepted") // ends the connection
-	err := connect(ctx, m, description, path, func(Machine) error { return errAccepted })
+	err := connect(ctx, m, path, func(Machine) error { return errAccepted })
 	if errors.Is(err, errAccepted) {
 		return nil
 	}
@@ -122,8 +129,8 @@ func tryToConnect(ctx context.Context, m membership, description api.MachineDesc
 
 // requireRemoved returns why a machine cannot join again, unless the server that
 // it joined refuses it. Only that server knows whether it was removed.
-func requireRemoved(ctx context.Context, m membership, description api.MachineDescription, path string) error {
-	err := tryToConnect(ctx, m, description, path)
+func requireRemoved(ctx context.Context, m membership, path string) error {
+	err := tryToConnect(ctx, m, path)
 	switch {
 	case err == nil:
 		return fmt.Errorf("this machine already joined the server at %s, as %s, so it needs no --server and no --join-token", m.Server, m.Name)

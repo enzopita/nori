@@ -46,6 +46,36 @@ func TestMachineComesBackWhenItsServerDoes(t *testing.T) {
 	admin.waitForMachine("web", true)
 }
 
+func TestMachineThatComesBackSaysWhichPodmanItHasNow(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web")
+
+	s.stop()
+	m.installPodman("5.7.0") // while the agent goes on running
+	admin.startServer("--data", data, "--listen", s.address)
+	waitUntil(t, "the list shows the new version", func() bool { return admin.machines()[0].PodmanVersion == "5.7.0" })
+}
+
+func TestMachineComesBackWhenItsPodmanWorksAgain(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	m := newMachine(t, "5.4.2")
+	agent := m.join(admin, "web")
+
+	s.stop()
+	m.installPodman("unknown") // as while it is being updated
+	admin.startServer("--data", data, "--listen", s.address)
+	agent.waitForMessage("a version of Podman")
+	m.installPodman("5.7.0")
+	admin.waitForMachine("web", true)
+}
+
 func TestAgentThatStartsBeforeItsServerConnectsLater(t *testing.T) {
 	t.Parallel()
 	admin, data := newComputer(t), t.TempDir()
