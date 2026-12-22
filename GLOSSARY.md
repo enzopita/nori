@@ -37,12 +37,28 @@ _Avoid_: Proxy, ingress, load balancer, edge
 ### Applications
 
 **Project**:
-A group of **Apps** that belong together. It is the boundary for private networking, for isolation and for **Permissions**.
+A group of **Apps** that belong together, on one or more **Machines**. It is the boundary for private networking, for isolation and for **Permissions**.
 _Avoid_: Stack, environment, workspace, namespace
 
 **App**:
 One image running as one container on one chosen **Machine**. A website with an API, a worker and a database is one **Project** with several **Apps**.
 _Avoid_: Service, application, container, resource
+
+**Revision**:
+The whole configuration of an **App** at one moment, which has a number and never changes. Each change to the **App** that works makes a new one.
+_Avoid_: Version (that is the one of an image), release, deployment
+
+**Config File**:
+A text file that belongs to an **App**, which can read it but not change it.
+_Avoid_: Bind mount, config map
+
+**Secret**:
+A value that belongs to a **Project** and that its **Apps** use by name, such as a password. Once it is stored, Nori never shows it again.
+_Avoid_: Environment variable, credential
+
+**Volume**:
+Data that outlives the containers that use it. It belongs to a **Project**, is on one **Machine**, and stays when an **App** is removed.
+_Avoid_: Disk, storage, mount
 
 **Unmanaged Container**:
 A container on a **Machine** that belongs to the `nori` user but was not created by Nori. It is visible but never changed by Nori. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
