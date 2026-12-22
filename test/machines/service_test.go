@@ -69,7 +69,7 @@ func (m *machine) clean() error {
 sudo -iu nori nori agent uninstall
 sudo -iu nori nori server uninstall
 sudo -iu nori podman rm --all --force --time 0
-sudo rm -rf `+serverData+" "+agentData+` .config/nori
+sudo rm -rf `+serverData+" "+agentData+` .config/nori nori-ca.pem
 `+userSystemctl+`list-units --all --plain --no-legend 'nori*'`, nil, nil)
 	if err != nil {
 		return err
@@ -246,6 +246,56 @@ func TestInstalledServices(t *testing.T) {
 			}
 		})
 		t.Run("write no secret to the journal", m.checkLog)
+	})
+}
+
+// curl asks the server at an address who is behind an access token, with the curl
+// of the system and the certificate authority in the file nori-ca.pem.
+func (m *machine) curl(t *testing.T, address, token string, options ...string) result {
+	t.Helper()
+	command := "curl --silent --show-error --cacert nori-ca.pem --header @- https://" + address + "/api/v1/whoami " + strings.Join(options, " ")
+	return m.runWith(t, command, strings.NewReader("Authorization: Bearer "+token), nil)
+}
+
+func TestCurlVerifiesTheServerFromEveryMachine(t *testing.T) {
+	home := pair[0]
+	home.prepare(t)
+	i := install(t, home, machines...)
+
+	t.Run("and shows who has the access token", func(t *testing.T) {
+		onEach(t, func(t *testing.T, m *machine) {
+			m.must(t, "nori ca > nori-ca.pem")
+			r := m.curl(t, home.serverAddress(), i.token)
+			if r.exitCode != 0 {
+				t.Errorf("curl exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if !strings.Contains(r.stdout, `"user":"admin"`) {
+				t.Errorf("curl printed %q, want it to show who has the access token", r.stdout)
+			}
+		})
+	})
+	t.Run("also by a name", func(t *testing.T) {
+		if r := home.nori(t, "server install --host nori.example.com"); r.exitCode != 0 {
+			t.Fatalf("server install exited with %d: %s", r.exitCode, r.stderr)
+		}
+		onEach(t, func(t *testing.T, m *machine) {
+			r := m.curl(t, "nori.example.com:6674", i.token, "--resolve", "nori.example.com:6674:"+home.private)
+			if r.exitCode != 0 {
+				t.Errorf("curl exited with %d: %s", r.exitCode, r.stderr)
+			}
+		})
+	})
+	t.Run("and refuses another one at the same address", func(t *testing.T) {
+		home.must(t, "sudo -iu nori nori server uninstall && sudo rm -rf "+serverData)
+		if r := home.nori(t, "server install --listen", home.serverAddress()); r.exitCode != 0 {
+			t.Fatalf("server install exited with %d: %s", r.exitCode, r.stderr)
+		}
+		onEach(t, func(t *testing.T, m *machine) {
+			const refuses = 60 // how curl exits when it does not trust a server
+			if r := m.curl(t, home.serverAddress(), i.token); r.exitCode != refuses {
+				t.Errorf("curl exited with %d, want %d: %s", r.exitCode, refuses, r.stderr)
+			}
+		})
 	})
 }
 
