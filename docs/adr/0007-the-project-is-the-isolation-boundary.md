@@ -7,7 +7,7 @@ Network isolation is mandatory. The other protections are on by default:
 - A process cannot gain more privileges than its container started with (`no-new-privileges`).
 - A container has only the capabilities that Podman gives by default.
 
-Only an `admin` of the whole installation can relax these two, because an escape puts every project of the machine at risk. They do it for one app at a time, and the audit log records it. Apps that nobody trusts belong on a separate machine.
+Only an `admin` of the whole installation can relax these two, because an escape puts every project of the machine at risk. They do it for one app at a time, and again for each new configuration of that app, so that nobody else can put another image under a protection that was relaxed for the first one. The audit log records it. Apps that nobody trusts belong on a separate machine.
 
 ## Considered Options
 
