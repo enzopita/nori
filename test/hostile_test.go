@@ -103,3 +103,35 @@ func TestHostileMachineDoesNotHideTheContainersOfOthers(t *testing.T) {
 		})
 	}
 }
+
+func TestHostileMachineDoesNotFillTheLog(t *testing.T) {
+	t.Parallel()
+	const container = `[{"name":"site","image":"nginx","state":"running","created_at":"2026-01-01T00:00:00Z"}]`
+	long := strings.Repeat("n", 1_000_000)
+	for name, test := range map[string]struct{ description, containers, reason string }{
+		"with the name of a container": {
+			honestDescription, strings.Replace(container, "site", long, 1), "cannot be the name of a container",
+		},
+		"with the time of a container": {
+			honestDescription, strings.Replace(container, "2026-01-01T00:00:00Z", long, 1), "parsing time",
+		},
+		"with its architecture": {
+			strings.Replace(honestDescription, "amd64", long, 1), container, "is not an architecture",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			admin.joinHostileMachine(s, "db", map[string]string{"/v1/machine": test.description, "/v1/containers": test.containers})
+			waitUntil(t, "the log says why the machine was refused", func() bool {
+				admin.containers()
+				return strings.Contains(s.stderr.String(), test.reason)
+			})
+
+			line, _, _ := strings.Cut(s.stderr.String(), "\n")
+			if len(line) > 2000 {
+				t.Errorf("a line of the log has %d characters, and starts with %s", len(line), line[:200])
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -104,9 +105,21 @@ func (a *connectedAgents) Containers(ctx context.Context, machine access.Machine
 	containers, err := agent.Containers(ctx)
 	if err != nil {
 		if ctx.Err() == nil { // otherwise, whoever asked hung up
-			slog.Error("could not list the containers of a machine", "machine", machine.Name, "error", err)
+			slog.Error("could not list the containers of a machine", "machine", machine.Name, "error", brief(err))
 		}
 		return nil, false
 	}
 	return containers, true
+}
+
+// brief is what the log says of an error that an agent can have a part in. Someone
+// else may control its machine, and must not be able to fill the log. The end of
+// the message stays, because it says what is wrong with what the agent said.
+func brief(err error) string {
+	const most = 500 // characters of the beginning, and of the end
+	message := err.Error()
+	if len(message) <= 2*most {
+		return message
+	}
+	return fmt.Sprintf("%s [%d more characters] %s", message[:most], len(message)-2*most, message[len(message)-most:])
 }

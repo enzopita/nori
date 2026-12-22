@@ -21,7 +21,7 @@ const lastSeenInterval = time.Minute
 func serveMachine(ctx context.Context, control *access.Control, agents *connectedAgents, conn *tls.Conn) {
 	err := keepMachine(ctx, control, agents, conn)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, errRemoved) {
-		slog.Error("an agent was disconnected", "address", conn.RemoteAddr(), "error", err)
+		slog.Error("an agent was disconnected", "address", conn.RemoteAddr(), "error", brief(err))
 	}
 }
 
