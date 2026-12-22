@@ -89,7 +89,10 @@ func createStandIns(dir string) (string, error) {
 	if err := os.Mkdir(standIns, 0o700); err != nil {
 		return "", err
 	}
-	return standIns, os.Symlink(self, filepath.Join(standIns, systemctlName))
+	if err := os.Symlink(self, filepath.Join(standIns, systemctlName)); err != nil {
+		return "", err
+	}
+	return standIns, nil
 }
 
 // testsRelease reports whether the tests drive the binary that mise run build

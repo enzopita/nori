@@ -148,8 +148,12 @@ func (m *machine) prepareToTest() error {
 		if err != nil {
 			return err
 		}
-		if r, err := m.execute(ctx, command, bytes.NewReader(content), nil); err != nil || r.exitCode != 0 {
-			return fmt.Errorf("cannot copy %s: %w\n%s", source, err, r.stderr)
+		r, err := m.execute(ctx, command, bytes.NewReader(content), nil)
+		if err != nil {
+			return fmt.Errorf("cannot copy %s: %w", source, err)
+		}
+		if r.exitCode != 0 {
+			return fmt.Errorf("cannot copy %s: %s exited with %d: %s", source, command, r.exitCode, r.stderr)
 		}
 	}
 	return m.joinPrivateNetwork(ctx)
@@ -174,8 +178,11 @@ WantedBy=multi-user.target
 	const file = "/etc/systemd/system/private-network.service"
 	r, err := m.execute(ctx, "sudo tee "+file+" >/dev/null && sudo systemctl enable --quiet --now private-network",
 		strings.NewReader(unit), nil)
-	if err != nil || r.exitCode != 0 {
-		return fmt.Errorf("cannot join the private network: %w\n%s", err, r.stderr)
+	if err != nil {
+		return fmt.Errorf("cannot join the private network: %w", err)
+	}
+	if r.exitCode != 0 {
+		return fmt.Errorf("cannot join the private network: exited with %d: %s", r.exitCode, r.stderr)
 	}
 	return nil
 }
