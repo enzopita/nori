@@ -83,14 +83,17 @@ var migrations = []string{
 		fingerprint    BLOB NOT NULL UNIQUE
 	) STRICT;`,
 	// Machines get the time when they were last seen. For the ones that are there
-	// already, that is when they joined, which the audit log says.
+	// already, that is when they joined, which the audit log says. A machine that
+	// was removed is kept, so that the audit log can name it when its agent still
+	// connects. Its name can go to a new machine.
 	`CREATE TABLE seen_machines (
 		id             INTEGER PRIMARY KEY,
-		name           TEXT NOT NULL UNIQUE,
+		name           TEXT NOT NULL,
 		architecture   TEXT NOT NULL,
 		podman_version TEXT NOT NULL,
 		fingerprint    BLOB NOT NULL UNIQUE,
-		last_seen_at   INTEGER NOT NULL
+		last_seen_at   INTEGER NOT NULL,
+		removed_at     INTEGER
 	) STRICT;
 	INSERT INTO seen_machines (id, name, architecture, podman_version, fingerprint, last_seen_at)
 		SELECT id, name, architecture, podman_version, fingerprint,
@@ -98,7 +101,8 @@ var migrations = []string{
 				WHERE action = 'join-machine' AND target = machines.name AND result = 'success')
 		FROM machines;
 	DROP TABLE machines;
-	ALTER TABLE seen_machines RENAME TO machines;`,
+	ALTER TABLE seen_machines RENAME TO machines;
+	CREATE UNIQUE INDEX machine_names ON machines (name) WHERE removed_at IS NULL;`,
 }
 
 // Store is an open database.

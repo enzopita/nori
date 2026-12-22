@@ -24,7 +24,7 @@ const (
 	AccessTokensPath = "/api/v1/access-tokens" //nolint:gosec // G101: a path, not a credential
 	// AuditLogPath is where the audit log is read.
 	AuditLogPath = "/api/v1/audit-log"
-	// MachinesPath is where machines are listed.
+	// MachinesPath is where machines are listed and removed.
 	MachinesPath = "/api/v1/machines"
 	// JoinTokensPath is where join tokens are created.
 	JoinTokensPath = "/api/v1/join-tokens" //nolint:gosec // G101: a path, not a credential
@@ -153,7 +153,7 @@ func apiError(err error) error {
 		return huma.ErrorWithHeaders(huma.Error401Unauthorized(unauthenticatedMessage), http.Header{challengeHeader: {challenge}})
 	case denied:
 		return huma.Error403Forbidden(err.Error())
-	case errors.Is(err, access.ErrTokenNotFound):
+	case errors.Is(err, access.ErrTokenNotFound), errors.Is(err, access.ErrMachineNotFound):
 		return huma.Error404NotFound(err.Error())
 	case errors.Is(err, access.ErrTokenNameTaken), errors.Is(err, access.ErrLastAdminToken),
 		errors.Is(err, access.ErrMachineNameTaken):

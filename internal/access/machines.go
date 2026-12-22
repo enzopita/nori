@@ -19,6 +19,8 @@ type Machine struct {
 }
 
 var (
+	// ErrMachineNotFound means that no machine has the name that was given.
+	ErrMachineNotFound = errors.New("no machine has this name")
 	// ErrMachineNameTaken means that another machine has the same name.
 	ErrMachineNameTaken = errors.New("another machine already has this name")
 	// ErrNotCertificateRequest means that a machine did not ask for its
@@ -46,6 +48,28 @@ func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 		machines = append(machines, machine)
 	}
 	return machines, nil
+}
+
+// RemoveMachine removes a machine, which loses its access at once: every agent
+// with its certificate is disconnected, and cannot connect again. It returns
+// ErrUnauthenticated, and records the attempt in the audit log, if the access
+// token that asks has the permission, and was revoked since it was
+// authenticated.
+func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string) error {
+	if err := c.requireAdmin(ctx, by, actionRemoveMachine, name); err != nil {
+		return err
+	}
+	fingerprint, err := c.store.RemoveMachine(ctx, by.accessToken, name, by.entry(actionRemoveMachine, name, resultSuccess))
+	switch {
+	case errors.Is(err, store.ErrRevoked):
+		return c.deny(ctx, by, actionRemoveMachine, name, ErrUnauthenticated)
+	case errors.Is(err, store.ErrNotFound):
+		return ErrMachineNotFound
+	case err != nil:
+		return err
+	}
+	c.connections.end(fingerprint)
+	return nil
 }
 
 // CreateJoinToken creates a join token, with which one machine can join until it

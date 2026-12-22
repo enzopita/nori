@@ -13,7 +13,7 @@ import (
 )
 
 func newMachineCommand() *cobra.Command {
-	return newGroupCommand("machine", "Manage machines", newMachineAddCommand(), newMachineListCommand())
+	return newGroupCommand("machine", "Manage machines", newMachineAddCommand(), newMachineListCommand(), newMachineRemoveCommand())
 }
 
 func newMachineAddCommand() *cobra.Command {
@@ -100,6 +100,26 @@ func newMachineListCommand() *cobra.Command {
 				rows = append(rows, []string{string(machine.Name), status, lastSeen, machine.Architecture, string(machine.PodmanVersion)})
 			}
 			return answer(command, list, table(rows))
+		}),
+	}
+}
+
+func newMachineRemoveCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "remove <name>",
+		Short: "Remove a machine, which loses access at once",
+		Long: `Remove a machine, which loses access at once.
+
+Its agent is disconnected and cannot connect again. Its containers stay as they
+are. To join the machine again, use nori machine add.`,
+		Args: cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			if err := c.RemoveMachine(command.Context(), args[0]); err != nil {
+				return err
+			}
+			return answer(command, struct {
+				Name string `json:"name"`
+			}{args[0]}, fmt.Sprintf("Removed the machine %s.\n", args[0]))
 		}),
 	}
 }

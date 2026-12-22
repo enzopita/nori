@@ -19,7 +19,8 @@ type MachineName string
 // Schema describes the names that the API accepts.
 func (MachineName) Schema(huma.Registry) *huma.Schema { return machineNameRule.schema() }
 
-// Check returns why the API would refuse the name, if it would.
+// Check returns why the API would refuse the name, if it would. A client checks a
+// name before putting it in a path, as with the name of an access token.
 func (n MachineName) Check() error { return machineNameRule.check(string(n)) }
 
 // PodmanVersion is a version of Podman, as Podman says it.
@@ -98,6 +99,22 @@ func (r routes) registerMachines() {
 			return nil, apiError(err)
 		}
 		return &listResponse{Body: Machines{Machines: each(machines, machineOf)}}, nil
+	})
+
+	huma.Register(r.api, huma.Operation{
+		OperationID: "remove-machine",
+		Method:      http.MethodDelete,
+		Path:        MachinesPath + "/{name}",
+		Summary:     "Remove a machine, whose agent is disconnected and cannot connect again",
+		Errors:      []int{http.StatusForbidden, http.StatusNotFound},
+	}, func(ctx context.Context, request *struct {
+		Name MachineName `path:"name" doc:"Name of the machine"`
+	},
+	) (*struct{}, error) {
+		if err := r.control.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
+			return nil, apiError(err)
+		}
+		return nil, nil //nolint:nilnil // Huma answers that there is no content
 	})
 
 	type createResponse struct{ Body CreatedJoinToken }

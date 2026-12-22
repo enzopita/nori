@@ -128,6 +128,14 @@ func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
 	return fetch[api.Machines](ctx, c, http.MethodGet, api.MachinesPath, nil)
 }
 
+// RemoveMachine removes a machine.
+func (c *Client) RemoveMachine(ctx context.Context, name string) error {
+	if err := api.MachineName(name).Check(); err != nil {
+		return err
+	}
+	return c.call(ctx, http.MethodDelete, api.MachinesPath+"/"+url.PathEscape(name), nil, nil)
+}
+
 // CreateJoinToken creates a join token, with which one machine can join.
 func (c *Client) CreateJoinToken(ctx context.Context) (api.CreatedJoinToken, error) {
 	return fetch[api.CreatedJoinToken](ctx, c, http.MethodPost, api.JoinTokensPath, nil)
