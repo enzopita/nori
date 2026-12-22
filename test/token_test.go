@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -92,10 +93,10 @@ func TestAccessTokensAreListedByName(t *testing.T) {
 
 	r := admin.nori("", "token", "list")
 	want := "" +
-		"NAME           USER   PERMISSION\n" +
-		"assistant      admin  read\n" +
-		"deploy-script  admin  operate\n" +
-		"first          admin  admin\n"
+		"NAME           ID  USER   PERMISSION\n" +
+		"assistant      3   admin  read\n" +
+		"deploy-script  2   admin  operate\n" +
+		"first          1   admin  admin\n"
 	if r.stdout != want {
 		t.Errorf("token list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
 	}
@@ -109,7 +110,7 @@ func TestAccessTokensAreListedWithoutTheTokensThemselves(t *testing.T) {
 
 	r := admin.nori("", "token", "list", "--json")
 	var list struct {
-		AccessTokens []map[string]string `json:"access_tokens"`
+		AccessTokens []map[string]any `json:"access_tokens"`
 	}
 	if err := json.Unmarshal([]byte(r.stdout), &list); err != nil {
 		t.Fatalf("token list --json printed %q: %v", r.stdout, err)
@@ -127,7 +128,10 @@ func TestTokenCreateAnswersInJSON(t *testing.T) {
 	_, admin := startServerAndSignIn(t)
 
 	created := parseJSON(t, admin.nori("", "token", "create", "laptop", "--permission", "operate", "--json").stdout)
-	want := map[string]string{"name": "laptop", "user": "admin", "permission": "operate", "access_token": created["access_token"]}
+	want := map[string]string{
+		"id": strconv.Itoa(admin.accessTokenID("laptop")), "name": "laptop", "user": "admin", "permission": "operate",
+		"access_token": created["access_token"],
+	}
 	if !maps.Equal(created, want) {
 		t.Errorf("token create answered %v, want %v", created, want)
 	}

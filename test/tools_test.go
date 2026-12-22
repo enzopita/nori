@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -14,14 +15,19 @@ import (
 	"time"
 )
 
-// parseJSON reads the only JSON object in the output of a command.
+// parseJSON reads the only JSON object in the output of a command, with every
+// value as text.
 func parseJSON(t *testing.T, output string) map[string]string {
 	t.Helper()
-	var object map[string]string
+	var object map[string]any
 	if err := json.Unmarshal([]byte(output), &object); err != nil {
 		t.Fatalf("%q is not a JSON object: %v", output, err)
 	}
-	return object
+	values := map[string]string{}
+	for name, value := range object {
+		values[name] = fmt.Sprint(value)
+	}
+	return values
 }
 
 func TestServerAnswersInJSON(t *testing.T) {

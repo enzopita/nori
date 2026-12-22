@@ -8,7 +8,8 @@ import (
 
 // AccessToken is what the store keeps of an access token, besides its hash.
 type AccessToken struct {
-	Name       string
+	ID         int64  // set by the store, and never the one of another access token
+	Name       string // which another access token can have once this one is revoked
 	User       string // name of the user it acts for
 	Permission string
 	Revoked    bool
@@ -26,7 +27,7 @@ func (s *Store) CreateFirstUser(ctx context.Context, token AccessToken, hash []b
 		if !first {
 			return nil // a user already exists
 		}
-		if err := createAccessToken(ctx, tx, token, hash); err != nil {
+		if _, err := createAccessToken(ctx, tx, token, hash); err != nil {
 			return err
 		}
 		if err := addAuditEntry(ctx, tx, entry); err != nil {
@@ -60,44 +61,48 @@ func requireActive(ctx context.Context, tx *sql.Tx, id int64) error {
 }
 
 // CreateAccessToken creates an access token for a user, on behalf of the access
-// token with the id by, and adds entry to the audit log. It returns ErrRevoked
-// if by was revoked, ErrNotFound if there is no such user, and ErrNameTaken if
-// another access token has the same name.
-func (s *Store) CreateAccessToken(ctx context.Context, by int64, token AccessToken, hash []byte, entry AuditEntry) error {
-	return s.inTransaction(ctx, func(tx *sql.Tx) error {
+// token with the id by, and adds entry to the audit log. It returns the ID of the
+// new one. It returns ErrRevoked if by was revoked, ErrNotFound if there is no
+// such user, and ErrNameTaken if another access token has the same name.
+func (s *Store) CreateAccessToken(ctx context.Context, by int64, token AccessToken, hash []byte, entry AuditEntry) (id int64, err error) {
+	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
 		if err := requireActive(ctx, tx, by); err != nil {
 			return err
 		}
-		if err := createAccessToken(ctx, tx, token, hash); err != nil {
+		if id, err = createAccessToken(ctx, tx, token, hash); err != nil {
 			return err
 		}
 		return addAuditEntry(ctx, tx, entry)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
-func createAccessToken(ctx context.Context, tx *sql.Tx, token AccessToken, hash []byte) error {
+func createAccessToken(ctx context.Context, tx *sql.Tx, token AccessToken, hash []byte) (id int64, err error) {
 	var user int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE name = ?`, token.User).Scan(&user)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE name = ?`, token.User).Scan(&user)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	created, err := changesRow(ctx, tx, `INSERT INTO access_tokens (user_id, name, permission, hash) VALUES (?, ?, ?, ?)
-		ON CONFLICT (name) WHERE revoked_at IS NULL DO NOTHING`, user, token.Name, token.Permission, hash)
+	err = tx.QueryRowContext(ctx, `INSERT INTO access_tokens (user_id, name, permission, hash) VALUES (?, ?, ?, ?)
+		ON CONFLICT (name) WHERE revoked_at IS NULL DO NOTHING RETURNING id`, user, token.Name, token.Permission, hash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNameTaken
+	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if !created {
-		return ErrNameTaken
-	}
-	return nil
+	return id, nil
 }
 
 // AccessTokens returns every access token that is not revoked, by name.
 func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT access_tokens.name, users.name, access_tokens.permission
+	rows, err := s.db.QueryContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
 		WHERE access_tokens.revoked_at IS NULL
 		ORDER BY access_tokens.name`)
@@ -108,7 +113,7 @@ func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
 	var tokens []AccessToken
 	for rows.Next() {
 		var token AccessToken
-		if err := rows.Scan(&token.Name, &token.User, &token.Permission); err != nil {
+		if err := rows.Scan(&token.ID, &token.Name, &token.User, &token.Permission); err != nil {
 			return nil, err
 		}
 		tokens = append(tokens, token)
@@ -155,18 +160,18 @@ func (s *Store) RevokeAccessToken(ctx context.Context, by int64, name string, en
 }
 
 // FindAccessToken returns the access token with a hash, even if it is revoked,
-// or ErrNotFound. The id tells the access token apart for as long as the data
-// exists, while its name can go to another once it is revoked.
-func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (id int64, token AccessToken, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission,
+// or ErrNotFound.
+func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (AccessToken, error) {
+	var token AccessToken
+	err := s.db.QueryRowContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission,
 			access_tokens.revoked_at IS NOT NULL
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
-		WHERE access_tokens.hash = ?`, hash).Scan(&id, &token.Name, &token.User, &token.Permission, &token.Revoked)
+		WHERE access_tokens.hash = ?`, hash).Scan(&token.ID, &token.Name, &token.User, &token.Permission, &token.Revoked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, AccessToken{}, ErrNotFound
+		return AccessToken{}, ErrNotFound
 	case err != nil:
-		return 0, AccessToken{}, err
+		return AccessToken{}, err
 	}
-	return id, token, nil
+	return token, nil
 }

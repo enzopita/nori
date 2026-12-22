@@ -8,14 +8,15 @@ import (
 
 // Actions, as the audit log names them.
 const (
-	actionAuthenticate  = "authenticate"
-	actionCreateToken   = "create-access-token"
-	actionRevokeToken   = "revoke-access-token"
-	actionListTokens    = "list-access-tokens"
-	actionListAuditLog  = "list-audit-log"
-	actionAddMachine    = "add-machine"
-	actionJoinMachine   = "join-machine"
-	actionRemoveMachine = "remove-machine"
+	actionAuthenticate   = "authenticate"
+	actionCreateToken    = "create-access-token"
+	actionRevokeToken    = "revoke-access-token"
+	actionListTokens     = "list-access-tokens"
+	actionListAuditLog   = "list-audit-log"
+	actionAddMachine     = "add-machine"
+	actionJoinMachine    = "join-machine"
+	actionConnectMachine = "connect-machine"
+	actionRemoveMachine  = "remove-machine"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )
@@ -30,6 +31,9 @@ const (
 // it.
 type AuditEntry = store.AuditEntry
 
+// AuditPage is a part of the audit log.
+type AuditPage = store.AuditPage
+
 // RecordPublicAddress records in the audit log that the server listens on an
 // address that the internet may reach. Nori allows it, but recommends against
 // it (ADR 0005).
@@ -37,10 +41,11 @@ func (c *Control) RecordPublicAddress(ctx context.Context, address string) error
 	return c.store.AddAuditEntry(ctx, nobody.entry(actionListenOnPublicAddress, address, resultSuccess))
 }
 
-// AuditLog returns the newest entries of the audit log, oldest first.
-func (c *Control) AuditLog(ctx context.Context, by Identity, limit int) ([]AuditEntry, error) {
+// AuditLog returns the newest entries of the audit log, or the ones right before
+// a page if older is what it has in Older.
+func (c *Control) AuditLog(ctx context.Context, by Identity, older int64, limit int) (AuditPage, error) {
 	if err := c.requireAdmin(ctx, by, actionListAuditLog, ""); err != nil {
-		return nil, err
+		return AuditPage{}, err
 	}
-	return c.store.AuditLog(ctx, limit)
+	return c.store.AuditLog(ctx, older, limit)
 }

@@ -34,13 +34,14 @@ func (n AccessTokenName) Check() error { return accessTokenNameRule.check(string
 
 // AccessToken describes an access token, without the token itself.
 type AccessToken struct {
+	ID         int64           `json:"id" doc:"Number that no other access token ever has, not even one that gets the name of this one once it is revoked"`
 	Name       AccessTokenName `json:"name" doc:"Name that tells the access token apart from the others"`
 	User       string          `json:"user" doc:"Name of the user the access token acts for"`
 	Permission Permission      `json:"permission" doc:"What the access token allows"`
 }
 
 func accessTokenOf(token access.Token) AccessToken {
-	return AccessToken{Name: AccessTokenName(token.Name), User: token.User, Permission: Permission(token.Permission)}
+	return AccessToken{ID: token.ID, Name: AccessTokenName(token.Name), User: token.User, Permission: Permission(token.Permission)}
 }
 
 // NewAccessToken is what a caller chooses when creating an access token.

@@ -862,7 +862,7 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 	if r.stdout != "" {
 		t.Errorf("the agent said that it is connected: %s", r.stdout)
 	}
-	checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
+	checkEntries(t, admin.auditLog()[start:], []entry{{Action: "connect-machine", Result: "denied"}})
 }
 
 // connectAsAgent connects to a server as an agent with this certificate does, or
@@ -902,7 +902,7 @@ func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
 
 			connectAsAgent(t, s, certificate(ofMachine))
 			waitUntil(t, "the audit log has the attempt", func() bool { return len(admin.auditLog()) > start })
-			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
+			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "connect-machine", Result: "denied"}})
 		})
 	}
 }
@@ -940,7 +940,7 @@ func TestAuditLogDoesNotBlameAnAgentThatTheServerDidNotRefuse(t *testing.T) {
 			// before.
 			connectAsAgent(t, s, tls.Certificate{})
 			waitUntil(t, "the audit log has the other attempt", func() bool { return len(admin.auditLog()) > start })
-			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
+			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "connect-machine", Result: "denied"}})
 		})
 	}
 }

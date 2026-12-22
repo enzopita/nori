@@ -23,7 +23,8 @@ type Machine struct {
 type JoinToken struct {
 	User            string // name of the user who created it
 	AccessTokenName string // name of the access token that created it
-	Usable          bool   // whether a machine can still join with it
+	AccessTokenID   int64
+	Usable          bool // whether a machine can still join with it
 }
 
 // joinTokenUsable is the condition for a machine to join with a join token. One
@@ -52,11 +53,11 @@ func (s *Store) CreateJoinToken(ctx context.Context, by int64, hash []byte, expi
 // anymore, or ErrNotFound.
 func (s *Store) FindJoinToken(ctx context.Context, hash []byte) (JoinToken, error) {
 	var token JoinToken
-	err := s.db.QueryRowContext(ctx, `SELECT users.name, access_tokens.name, `+joinTokenUsable+`
+	err := s.db.QueryRowContext(ctx, `SELECT users.name, access_tokens.name, access_tokens.id, `+joinTokenUsable+`
 		FROM join_tokens
 			JOIN access_tokens ON access_tokens.id = join_tokens.access_token_id
 			JOIN users ON users.id = access_tokens.user_id
-		WHERE join_tokens.hash = ?`, hash).Scan(&token.User, &token.AccessTokenName, &token.Usable)
+		WHERE join_tokens.hash = ?`, hash).Scan(&token.User, &token.AccessTokenName, &token.AccessTokenID, &token.Usable)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return JoinToken{}, ErrNotFound
