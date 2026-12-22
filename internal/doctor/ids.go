@@ -69,10 +69,13 @@ func readRanges(path string) ([]idRange, error) {
 		if len(fields) != 3 {
 			continue
 		}
-		first, firstErr := strconv.ParseUint(fields[1], 10, 32)
-		count, countErr := strconv.ParseUint(fields[2], 10, 32)
-		if firstErr != nil || countErr != nil {
-			continue // the system ignores it as well
+		first, err := strconv.ParseUint(fields[1], 10, 32)
+		if err != nil {
+			continue // the system ignores the line as well
+		}
+		count, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil {
+			continue
 		}
 		ranges = append(ranges, idRange{owner: fields[0], first: first, count: count})
 	}
