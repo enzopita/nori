@@ -11,10 +11,11 @@ mise run test
 mise run test:race   # the same tests, on a nori that stops at a data race
 mise run test:memory   # whether an idle server and agent stay within the memory budget
 mise run test:machines   # on new virtual machines
+mise run vulnerabilities   # known ones that Nori reaches, in Go and in the modules
 mise run lint
 ```
 
-`mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push, unless the same code already passed.
+`mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push, unless the same code already passed. It also looks for vulnerabilities every day, because a new one can appear in code that did not change.
 
 The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. They install no service on your computer, because a stand-in takes the place of systemd. Some need `curl`, or `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where those are missing or not allowed.
 
