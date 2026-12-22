@@ -21,7 +21,7 @@ const databaseName = "nori.db"
 
 // firstVersion is the version of the data that the first migration makes. Nori
 // does not read the ones before it, which no release had.
-const firstVersion = 6
+const firstVersion = 7
 
 // migrations bring a database from any version since the first one to the current
 // one. A released migration never changes: add a new one instead.
@@ -29,8 +29,9 @@ var migrations = []string{
 	// A revoked access token, a join token that was used or that expired, and a
 	// machine that was removed are kept, so that the audit log can name them when
 	// someone still uses them. The name of the access token or of the machine can
-	// go to a new one. Entries of the audit log keep names rather than references,
-	// so that they stay as they were written.
+	// go to a new one, but the ID of an access token never does. Entries of the
+	// audit log keep names rather than references, so that they stay as they were
+	// written.
 	`CREATE TABLE certificate_authority (
 		id                INTEGER PRIMARY KEY CHECK (id = 1),
 		mldsa_certificate BLOB NOT NULL,
@@ -70,12 +71,14 @@ var migrations = []string{
 	CREATE UNIQUE INDEX machine_names ON machines (name) WHERE removed_at IS NULL;
 	CREATE TABLE audit_log (
 		id                INTEGER PRIMARY KEY,
-		time              INTEGER NOT NULL DEFAULT (unixepoch()),
+		time              INTEGER NOT NULL,
 		user_name         TEXT NOT NULL,
 		access_token_name TEXT NOT NULL,
+		access_token_id   INTEGER NOT NULL, -- 0 without an access token
 		action            TEXT NOT NULL,
 		target            TEXT NOT NULL,
-		result            TEXT NOT NULL
+		result            TEXT NOT NULL,
+		repeats           INTEGER NOT NULL
 	) STRICT;`,
 }
 

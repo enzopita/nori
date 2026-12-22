@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,10 +136,25 @@ func (c *Client) CertificateAuthority(ctx context.Context) (api.CertificateAutho
 	return fetch[api.CertificateAuthority](ctx, c, http.MethodGet, api.CertificateAuthorityPath, nil)
 }
 
-// AuditLog returns the newest entries of the audit log, oldest first.
+// AuditLog returns the newest entries of the audit log. It asks the server for as
+// many parts as it needs.
 func (c *Client) AuditLog(ctx context.Context, limit int) (api.AuditLog, error) {
-	path := api.AuditLogPath + "?" + url.Values{"limit": {strconv.Itoa(limit)}}.Encode()
-	return fetch[api.AuditLog](ctx, c, http.MethodGet, path, nil)
+	var parts [][]api.AuditEntry // newest first
+	query := url.Values{}
+	for {
+		query.Set("limit", strconv.Itoa(min(limit, api.AuditLogMaxEntries)))
+		part, err := fetch[api.AuditLog](ctx, c, http.MethodGet, api.AuditLogPath+"?"+query.Encode(), nil)
+		if err != nil {
+			return api.AuditLog{}, err
+		}
+		parts = append(parts, part.Entries)
+		limit -= len(part.Entries)
+		if limit <= 0 || part.Older == 0 {
+			slices.Reverse(parts)
+			return api.AuditLog{Entries: slices.Concat(parts...), Older: part.Older}, nil
+		}
+		query.Set("before", strconv.FormatInt(part.Older, 10))
+	}
 }
 
 // Machines lists the machines.

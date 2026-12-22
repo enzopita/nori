@@ -2,10 +2,12 @@ package test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +18,11 @@ type entry struct {
 	Time            time.Time `json:"time"`
 	User            string    `json:"user"`
 	AccessTokenName string    `json:"access_token_name"`
+	AccessTokenID   int       `json:"access_token_id"`
 	Action          string    `json:"action"`
 	Target          string    `json:"target"`
 	Result          string    `json:"result"`
+	Repeats         int       `json:"repeats"`
 }
 
 // auditLog returns the audit log as the person signed in on the computer sees
@@ -38,12 +42,13 @@ func (c *computer) auditLog(args ...string) []entry {
 	return log.Entries
 }
 
-// checkEntries compares entries, but not when they happened.
+// checkEntries compares entries, but not when they happened, nor the ID of the
+// access token.
 func checkEntries(t *testing.T, got, want []entry) {
 	t.Helper()
 	got = slices.Clone(got)
 	for i := range got {
-		got[i].Time = time.Time{}
+		got[i].Time, got[i].AccessTokenID = time.Time{}, 0
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the audit log has:\n%+v\nwant:\n%+v", got, want)
@@ -89,10 +94,10 @@ func TestAuditListPrintsOneEntryPerLine(t *testing.T) {
 	r := admin.nori("", "audit", "list")
 	lines := strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n")
 	want := []string{
-		`^TIME +USER +ACCESS TOKEN +ACTION +TARGET +RESULT$`,
-		`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +create-access-token +first +success$`,
-		`^\S+ +admin +first +create-access-token +assistant +success$`,
-		`^\S+ +admin +first +revoke-access-token +assistant +success$`,
+		`^TIME +USER +ACCESS TOKEN +TOKEN ID +ACTION +TARGET +RESULT$`,
+		`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +- +create-access-token +first +success$`,
+		`^\S+ +admin +first +1 +create-access-token +assistant +success$`,
+		`^\S+ +admin +first +1 +revoke-access-token +assistant +success$`,
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("audit list printed %d lines, want %d:\n%s%s", len(lines), len(want), r.stdout, r.stderr)
@@ -132,6 +137,206 @@ func TestAuditLogShowsRefusedAttempts(t *testing.T) {
 		{User: "admin", AccessTokenName: "first", Action: "revoke-access-token", Target: "leaked", Result: "success"},
 		{User: "admin", AccessTokenName: "leaked", Action: "authenticate", Result: "denied"},
 	})
+}
+
+func TestAuditLogShowsRefusalsToChangeAccessTokens(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		command []string
+		want    entry
+	}{
+		"for the last one with admin permission": {
+			[]string{"token", "revoke", "first"}, entry{Action: "revoke-access-token", Target: "first"},
+		},
+		"for a name that is taken": {
+			[]string{"token", "create", "first"}, entry{Action: "create-access-token", Target: "first"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin := startServerAndSignIn(t)
+			start := len(admin.auditLog())
+			admin.nori("", test.command...)
+
+			test.want.User, test.want.AccessTokenName, test.want.Result = "admin", "first", "denied"
+			checkEntries(t, admin.auditLog()[start:], []entry{test.want})
+		})
+	}
+}
+
+func TestStrangersDoNotFillTheAuditLog(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	start := len(admin.auditLog())
+	const attempts = 3000
+	stranger := newTool(t, s)
+	for range attempts {
+		stranger.call(http.MethodGet, "/api/v1/whoami", "").Body.Close()
+	}
+
+	first := entry{Action: "authenticate", Result: "denied"}
+	checkEntries(t, admin.auditLog()[start:], []entry{first})
+	s.stop()
+	admin.startServer("--data", data, "--listen", s.address)
+	counted := first
+	counted.Repeats = attempts - 1
+	checkEntries(t, admin.auditLog()[start:], []entry{first, counted})
+
+	last := regexp.MustCompile(`\n\S+ +- +- +- +authenticate +- +denied 2999 more times within an hour\n$`)
+	if r := admin.nori("", "audit", "list"); !last.MatchString(r.stdout) {
+		t.Errorf("audit list printed\n%s\nwant it to end with %s", r.stdout, last)
+	}
+}
+
+func TestAuditLogTellsAccessTokensWithTheSameNameApart(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	start := len(admin.auditLog())
+	use := func() (id int) {
+		assistant := newComputer(t)
+		assistant.signInWith(admin.createToken("assistant", "read"), s)
+		assistant.nori("", "audit", "list") // it is denied, which leaves an entry
+		return admin.accessTokenID("assistant")
+	}
+	before := use()
+	admin.nori("", "token", "revoke", "assistant")
+	after := use()
+
+	if before == after {
+		t.Errorf("both access tokens have the ID %d", before)
+	}
+	var got []int
+	for _, e := range admin.auditLog()[start:] {
+		if e.AccessTokenName == "assistant" {
+			got = append(got, e.AccessTokenID)
+		}
+	}
+	if want := []int{before, after}; !slices.Equal(got, want) {
+		t.Errorf("the audit log has the IDs %v, want %v", got, want)
+	}
+}
+
+// accessTokenID returns the ID that the list of access tokens has for a name.
+func (c *computer) accessTokenID(name string) int {
+	c.t.Helper()
+	r := c.nori("", "token", "list", "--json")
+	var list struct {
+		AccessTokens []struct {
+			ID   int    `json:"id"`
+			Name string `json:"name"`
+		} `json:"access_tokens"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &list); err != nil {
+		c.t.Fatalf("token list printed %q: %v", r.stdout, err)
+	}
+	for _, token := range list.AccessTokens {
+		if token.Name == name {
+			return token.ID
+		}
+	}
+	c.t.Fatalf("token list does not have %s: %s", name, r.stdout)
+	return 0
+}
+
+// startServerWithEntries starts a server whose audit log ends with this many
+// entries, of which each has its number as its target, from 1 on. It returns the
+// computer of whoever can read them.
+func startServerWithEntries(t *testing.T, entries int) *computer {
+	t.Helper()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	s.stop()
+	changeData(t, data, `WITH RECURSIVE numbers (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
+		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, action, target, result, repeats)
+			SELECT unixepoch(), '', '', 0, 'authenticate', n, 'denied', 0 FROM numbers`, entries)
+	admin.startServer("--data", data, "--listen", s.address)
+	return admin
+}
+
+// checkNumbered checks that entries have the numbers from first to last.
+func checkNumbered(t *testing.T, entries []entry, first, last int) {
+	t.Helper()
+	if want := last - first + 1; len(entries) != want {
+		t.Fatalf("got %d entries, want %d", len(entries), want)
+	}
+	for i, e := range entries {
+		if want := strconv.Itoa(first + i); e.Target != want {
+			t.Fatalf("entry %d is %s, want %s", i, e.Target, want)
+		}
+	}
+}
+
+func TestAuditListReadsAsManyEntriesAsItIsAskedFor(t *testing.T) {
+	t.Parallel()
+	admin := startServerWithEntries(t, 5100)
+	for _, limit := range []int{999, 1000, 1001, 5000} {
+		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			t.Parallel()
+			checkNumbered(t, admin.in(t).auditLog("--limit", strconv.Itoa(limit)), 5100-limit+1, 5100)
+		})
+	}
+}
+
+func TestAuditListEndsWithTheFirstEntry(t *testing.T) {
+	t.Parallel()
+	admin := startServerWithEntries(t, 2000)
+
+	log := admin.auditLog("--limit", "1000000")
+	if first := log[0]; first.Target != "first" {
+		t.Errorf("the oldest entry is %+v, want the one of the first access token", first)
+	}
+	checkNumbered(t, log[1:], 1, 2000)
+}
+
+// auditPage is what the API answers to whoever reads the audit log.
+type auditPage struct {
+	Entries []entry `json:"entries"`
+	Older   int     `json:"older"`
+}
+
+func (tool *tool) auditPage(query string) auditPage {
+	tool.t.Helper()
+	response := tool.call(http.MethodGet, "/api/v1/audit-log?"+query, "Bearer "+tool.server.token())
+	if response.StatusCode != http.StatusOK {
+		tool.t.Fatalf("the server answered %s to %s", response.Status, query)
+	}
+	var page auditPage
+	if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+		tool.t.Fatal(err)
+	}
+	return page
+}
+
+func TestAPIGivesTheWholeAuditLogInPages(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	tool := newTool(t, s)
+	for range 5 { // with the one of the first access token, both pages are full
+		tool.call(http.MethodDelete, "/api/v1/access-tokens/first", "Bearer "+s.token())
+	}
+	want := tool.auditPage("limit=1000").Entries
+
+	newest := tool.auditPage("limit=3")
+	oldest := tool.auditPage(fmt.Sprintf("limit=3&before=%d", newest.Older))
+	if got := slices.Concat(oldest.Entries, newest.Entries); !slices.Equal(got, want) {
+		t.Errorf("the pages have:\n%+v\nwant:\n%+v", got, want)
+	}
+	if oldest.Older != 0 {
+		t.Errorf("the page with the first entry says that there are older ones, before %d", oldest.Older)
+	}
+}
+
+func TestAPIRefusesAPageOfTheAuditLogThatIsTooLong(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	response := newTool(t, s).call(http.MethodGet, "/api/v1/audit-log?limit=1001", "Bearer "+s.token())
+	if response.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("the server answered %s", response.Status)
+	}
 }
 
 func TestAuditLogShowsThatTheServerListenedOnAPublicAddress(t *testing.T) {

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -55,9 +56,9 @@ func newTokenListCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "USER", "PERMISSION"}}
+			rows := [][]string{{"NAME", "ID", "USER", "PERMISSION"}}
 			for _, token := range list.AccessTokens {
-				rows = append(rows, []string{string(token.Name), token.User, string(token.Permission)})
+				rows = append(rows, []string{string(token.Name), strconv.FormatInt(token.ID, 10), token.User, string(token.Permission)})
 			}
 			return answer(command, list, table(rows))
 		}),

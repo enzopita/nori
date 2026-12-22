@@ -143,7 +143,7 @@ func TestAuditLogShowsWhoRemovedAMachine(t *testing.T) {
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "assistant", Action: "remove-machine", Target: "web", Result: "denied"},
 		{User: "admin", AccessTokenName: "first", Action: "remove-machine", Target: "web", Result: "success"},
-		{Action: "authenticate", Target: "web", Result: "denied"},
+		{Action: "connect-machine", Target: "web", Result: "denied"},
 	})
 }
 

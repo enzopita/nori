@@ -67,7 +67,7 @@ func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string) e
 	if err := c.requireAdmin(ctx, by, actionRemoveMachine, name); err != nil {
 		return err
 	}
-	fingerprint, err := c.store.RemoveMachine(ctx, by.accessToken, name, by.entry(actionRemoveMachine, name, resultSuccess))
+	fingerprint, err := c.store.RemoveMachine(ctx, by.accessTokenID, name, by.entry(actionRemoveMachine, name, resultSuccess))
 	switch {
 	case errors.Is(err, store.ErrRevoked):
 		return c.deny(ctx, by, actionRemoveMachine, name, ErrUnauthenticated)
@@ -91,7 +91,7 @@ func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (joinToken s
 	}
 	joinToken = trust.NewCredential(c.authority.Fingerprint())
 	expiresAt = time.Now().Add(joinTokenLifetime).UTC().Truncate(time.Second)
-	switch err := c.store.CreateJoinToken(ctx, by.accessToken, hash(joinToken), expiresAt, by.entry(actionAddMachine, "", resultSuccess)); {
+	switch err := c.store.CreateJoinToken(ctx, by.accessTokenID, hash(joinToken), expiresAt, by.entry(actionAddMachine, "", resultSuccess)); {
 	case errors.Is(err, store.ErrRevoked):
 		return "", time.Time{}, c.deny(ctx, by, actionAddMachine, "", ErrUnauthenticated)
 	case err != nil:
@@ -115,13 +115,13 @@ func (c *Control) AuthenticateJoinToken(ctx context.Context, joinToken string) (
 	found, err := c.store.FindJoinToken(ctx, joining.joinToken)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return Joining{}, c.deny(ctx, nobody, actionJoinMachine, "", ErrUnauthenticated)
+		return Joining{}, c.refuse(ctx, nobody, actionJoinMachine)
 	case err != nil:
 		return Joining{}, err
 	}
-	joining.by = Identity{User: found.User, AccessTokenName: found.AccessTokenName}
+	joining.by = Identity{User: found.User, AccessTokenName: found.AccessTokenName, accessTokenID: found.AccessTokenID}
 	if !found.Usable {
-		return Joining{}, c.deny(ctx, joining.by, actionJoinMachine, "", ErrUnauthenticated)
+		return Joining{}, c.refuse(ctx, joining.by, actionJoinMachine)
 	}
 	return joining, nil
 }
@@ -162,11 +162,15 @@ func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fin
 	machine, err := c.store.FindMachine(ctx, fingerprint)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return "", c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
+		return "", c.refuse(ctx, nobody, actionConnectMachine)
 	case err != nil:
 		return "", err
 	case machine.Removed:
-		return "", c.deny(ctx, nobody, actionAuthenticate, machine.Name, ErrUnauthenticated)
+		refused := refusal{nobody.entry(actionConnectMachine, machine.Name, resultDenied), fingerprint}
+		if err := c.refusals.record(ctx, refused); err != nil {
+			return "", err
+		}
+		return "", ErrUnauthenticated
 	}
 	return machine.Name, nil
 }
@@ -174,7 +178,7 @@ func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fin
 // RefuseMachine records in the audit log that an agent was refused because it did
 // not prove which machine it is on.
 func (c *Control) RefuseMachine(ctx context.Context) error {
-	return c.recordDenied(ctx, nobody, actionAuthenticate, "")
+	return c.refusals.record(ctx, refusal{entry: nobody.entry(actionConnectMachine, "", resultDenied)})
 }
 
 // UpdateMachine keeps what a machine says of itself, which can change at any
