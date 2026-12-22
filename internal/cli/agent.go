@@ -25,7 +25,7 @@ prints. After that, nori agent needs no flags.
 
 To keep it running, and to start it with the machine, use nori agent install.`,
 		Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
 			config, err := chosen.config(command)
 			if err != nil {
 				return err
@@ -34,7 +34,7 @@ To keep it running, and to start it with the machine, use nori agent install.`,
 				return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server},
 					fmt.Sprintf("The machine %s is connected to %s\n", machine.Name, machine.Server))
 			})
-		},
+		}),
 	}
 	chosen.addTo(command)
 	command.AddCommand(newAgentInstallCommand(), newUninstallCommand("agent", agentService))
@@ -65,7 +65,7 @@ starts with the machine, and again if it fails.
 The first time, the machine joins the server with the command that nori machine
 add prints. After that, nori agent install needs no flags.`,
 		Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
 			if err := keepInstalledFlags(command, agentService); err != nil {
 				return err
 			}
@@ -80,18 +80,16 @@ add prints. After that, nori agent install needs no flags.`,
 			// The service gets no join token, which works only once.
 			var machine agent.Machine
 			err = agentService.Install(command.Context(), []string{"agent", "--data", config.Data}, func() (err error) {
-				machine, err = agent.Enter(command.Context(), config)
+				machine, err = agent.CheckOrJoin(command.Context(), config)
 				return err
 			})
 			if err != nil {
 				return err
 			}
-			if err := warn(command, warning); err != nil {
-				return err
-			}
+			warn(command, warning)
 			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: warning},
 				fmt.Sprintf("The machine %s joined the server at %s\n%s", machine.Name, machine.Server, runsAsService("agent", agentService)))
-		},
+		}),
 	}
 	chosen.addTo(command)
 	return command

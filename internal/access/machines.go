@@ -30,12 +30,10 @@ var (
 
 // Agents are the agents that are connected to the server.
 type Agents interface {
-	// LastSeen returns when each machine that is connected was last seen, by the
-	// fingerprint of its certificate.
-	LastSeen() map[string]time.Time
-	// Disconnect ends every connection of the machine whose certificate has a
-	// fingerprint, which was removed.
-	Disconnect(fingerprint []byte)
+	// LastSeen returns when each machine that is connected was last seen.
+	LastSeen() map[trust.Fingerprint]time.Time
+	// Disconnect ends every connection of a machine that was removed.
+	Disconnect(machine trust.Fingerprint)
 }
 
 // Machines describes every machine, for anyone with an access token.
@@ -51,7 +49,7 @@ func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 	machines := make([]Machine, 0, len(stored))
 	for _, m := range stored {
 		machine := Machine{Machine: m}
-		if lastSeen, found := online[string(m.Fingerprint)]; found {
+		if lastSeen, found := online[m.Fingerprint]; found {
 			machine.Online = true
 			machine.LastSeen = lastSeen.UTC().Truncate(time.Second)
 		}
@@ -139,7 +137,7 @@ func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, ce
 	if err != nil {
 		return nil, err
 	}
-	machine.Fingerprint = fingerprint[:]
+	machine.Fingerprint = fingerprint
 	switch err := c.store.AddMachine(ctx, joining.joinToken, machine.Machine, joining.by.entry(actionJoinMachine, machine.Name, resultSuccess)); {
 	case errors.Is(err, store.ErrUnusable):
 		return nil, c.deny(ctx, joining.by, actionJoinMachine, machine.Name, ErrUnauthenticated)
@@ -161,7 +159,7 @@ func (c *Control) RefuseJoin(ctx context.Context, joining Joining) error {
 // fingerprint. If none has it, or if that machine was removed, it records the
 // attempt in the audit log and returns ErrUnauthenticated.
 func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fingerprint) error {
-	machine, err := c.store.FindMachine(ctx, fingerprint[:])
+	machine, err := c.store.FindMachine(ctx, fingerprint)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
@@ -176,10 +174,10 @@ func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fin
 // UpdateMachine keeps what a machine says of itself, which can change whenever
 // it connects.
 func (c *Control) UpdateMachine(ctx context.Context, fingerprint trust.Fingerprint, architecture, podmanVersion string) error {
-	return c.store.UpdateMachine(ctx, fingerprint[:], architecture, podmanVersion)
+	return c.store.UpdateMachine(ctx, fingerprint, architecture, podmanVersion)
 }
 
 // SawMachine keeps when a machine that is connected was last seen.
 func (c *Control) SawMachine(ctx context.Context, fingerprint trust.Fingerprint, at time.Time) error {
-	return c.store.SawMachine(ctx, fingerprint[:], at)
+	return c.store.SawMachine(ctx, fingerprint, at)
 }

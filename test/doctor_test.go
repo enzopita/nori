@@ -1,27 +1,26 @@
 package test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // system is what nori doctor sees of a machine, as the user nori, whose ID is
-// 4242. A test cannot change the machine it runs on, so it gives nori these
-// files and programs instead of the ones of the machine.
+// the one of ordinaryUser. A test cannot change the machine it runs on, so it
+// gives nori these files and programs instead of the ones of the machine.
 type system struct {
 	files     map[string]string // content by path
 	firstPort string            // the first port that does not need root
 	programs  map[string]string // what each one prints
 }
 
-const controllers = "/sys/fs/cgroup/user.slice/user-4242.slice/user@4242.service/cgroup.controllers"
+const controllers = "/sys/fs/cgroup/user.slice/user-" + ordinaryUser + ".slice/user@" + ordinaryUser + ".service/cgroup.controllers"
 
 // readySystem is a machine that has everything Nori needs, and only just.
 func readySystem() system {
@@ -75,24 +74,17 @@ func (c *computer) noriOn(s system, args ...string) result {
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
 	nori := c.command(ctx, args...)
-	cmd := exec.CommandContext(ctx, "unshare", append([]string{
+	cmd := exec.CommandContext(ctx, "unshare", slices.Concat([]string{
 		"--map-root-user", "--net", "--mount", "sh", "-ec", `
-root=$1 bin=$2 first_port=$3
-shift 3
+root=$1 first_port=$2
+shift 2
 echo "$first_port" >/proc/sys/net/ipv4/ip_unprivileged_port_start
 for dir in /etc /run/user /var/lib/systemd /sys/fs/cgroup; do mount --bind "$root$dir" "$dir"; done
-exec unshare --user --map-user=4242 --map-group=4242 env PATH="$bin" "$@"`,
-		"sh", root, bin, s.firstPort,
-	}, nori.Args...)...)
+exec "$@"`,
+		"sh", root, s.firstPort,
+	}, asOrdinaryUser(), []string{"env", "PATH=" + bin}, nori.Args)...)
 	cmd.Env = nori.Env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		c.t.Fatalf("nori %s: %v\n%s", strings.Join(args, " "), errors.Join(err, ctx.Err()), stderr.String())
-	}
-	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
+	return runToEnd(ctx, c.t, cmd)
 }
 
 // write creates a file, and the directories that lead to it.
@@ -152,11 +144,13 @@ func TestDoctorListsProblemsInTheOrderToSolveThem(t *testing.T) {
 	s.firstPort = "1024"
 	r := newComputer(t).doctor(s)
 
-	clock := strings.Index(r.stdout, "\n  sudo timedatectl set-ntp true\n")
-	podman := strings.Index(r.stdout, "\n  sudo apt-get update && ")
-	port := strings.Index(r.stdout, "\n  sudo mkdir -p /etc/sysctl.d && ")
-	if clock < 0 || podman < clock || port < podman {
-		t.Errorf("want the commands for the clock, Podman and the port, in this order:\n%s", r.stdout)
+	rest := r.stdout
+	for _, fix := range []string{"sudo timedatectl set-ntp true\n", "sudo apt-get update && ", "sudo mkdir -p /etc/sysctl.d && "} {
+		_, after, found := strings.Cut(rest, "\n  "+fix)
+		if !found {
+			t.Fatalf("want %q after the problems to solve before it:\n%s", fix, r.stdout)
+		}
+		rest = after
 	}
 	if !strings.HasPrefix(r.stderr, "Error: ") {
 		t.Errorf("printed %q, want an error", r.stderr)
@@ -351,10 +345,12 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		},
 		"the user cannot limit memory": {
 			change: func(s *system) { s.files[controllers] = "cpu pids\n" },
-			check:  "resource-limits", reason: "memory",
+			check:  "resource-limits",
+			reason: "nori cannot limit what an app uses of: memory. The command lets every user of the machine do it, " +
+				"and restarts the services of nori, which stops its containers",
 			fix: "sudo mkdir -p /etc/systemd/system/user@.service.d" +
 				` && printf '[Service]\nDelegate=cpu memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/90-nori.conf` +
-				" && sudo systemctl daemon-reload && sudo systemctl restart user@4242.service",
+				" && sudo systemctl daemon-reload && sudo -iu nori podman system migrate && sudo systemctl restart user@4242.service",
 		},
 		"Podman cannot ask systemd for limits": {
 			change: func(s *system) { delete(s.files, "/run/user/4242/bus") },

@@ -328,6 +328,11 @@ func TestMachineThatAnswersAgainIsListed(t *testing.T) {
 	web := newMachine(t, "5.4.2")
 	web.hasContainers(podmanContainer{"site", "nginx", "running", 0})
 	agent := web.join(admin, "web")
+	// The server ends the connection of an agent that does not answer its first
+	// call. After this answer, that call is over.
+	if got := len(admin.containers().Containers); got != 1 {
+		t.Fatalf("container list has %d containers, want 1", got)
+	}
 	agent.signal(syscall.SIGSTOP)
 	if missing := admin.containers().MissingMachines; len(missing) != 1 {
 		t.Fatalf("the list is missing the containers of %v, want those of web", missing)
@@ -463,7 +468,7 @@ func TestAgentAsksPodmanOnlyToRead(t *testing.T) {
 	admin.containers()
 
 	want := []string{"--version", "ps --all --format json"}
-	if got := web.askedOfPodman(); !slices.Equal(got, want) {
+	if got := slices.Compact(web.askedOfPodman()); !slices.Equal(got, want) { // it asks for the version more than once
 		t.Errorf("the agent asked Podman for %q, want %q", got, want)
 	}
 }

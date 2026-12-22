@@ -3,13 +3,14 @@ package doctor
 import (
 	"bufio"
 	"cmp"
-	"context"
 	"fmt"
 	"os"
 	"os/user"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/enzopita/nori/internal/api"
 )
 
 const (
@@ -24,34 +25,35 @@ type idRange struct {
 	first, count uint64
 }
 
-func checkUserIDs(_ context.Context, current *user.User) (reason, fix string) {
+func (m machine) checkUserIDs() *api.Problem {
+	problem := problemOf("user-ids")
 	const allowReading = "sudo touch /etc/subuid /etc/subgid && sudo chmod a+r /etc/subuid /etc/subgid"
 	uids, err := readRanges("/etc/subuid")
 	if err != nil {
-		return err.Error(), allowReading
+		return problem(err.Error(), allowReading)
 	}
 	gids, err := readRanges("/etc/subgid")
 	if err != nil {
-		return err.Error(), allowReading
+		return problem(err.Error(), allowReading)
 	}
-	ownUIDs, ownGIDs := countIDs(uids, current), countIDs(gids, current)
+	ownUIDs, ownGIDs := countIDs(uids, m.user), countIDs(gids, m.user)
 	if ownUIDs >= neededIDs && ownGIDs >= neededIDs {
-		return "", ""
+		return nil
 	}
 	// Adding a range keeps the ones that containers use already. Replacing one
 	// would leave them with files that belong to nobody.
 	first := firstFreeID(slices.Concat(uids, gids))
 	added := fmt.Sprintf("%d-%d", first, first+neededIDs-1)
-	fix = "sudo usermod"
+	fix := "sudo usermod"
 	if ownUIDs < neededIDs {
 		fix += " --add-subuids " + added
 	}
 	if ownGIDs < neededIDs {
 		fix += " --add-subgids " + added
 	}
-	return fmt.Sprintf("%s has %d user IDs and %d group IDs, and Nori needs %d of each to keep projects apart. "+
-			"The command stops the containers that %[1]s is running", current.Username, ownUIDs, ownGIDs, neededIDs),
-		fmt.Sprintf("%s %s && sudo -iu %[2]s podman system migrate", fix, current.Username)
+	return problem(fmt.Sprintf("%s has %d user IDs and %d group IDs, and Nori needs %d of each to keep projects apart. "+
+		"The command stops the containers that %[1]s is running", m.user.Username, ownUIDs, ownGIDs, neededIDs),
+		fmt.Sprintf("%s %s && sudo -iu %[2]s podman system migrate", fix, m.user.Username))
 }
 
 // readRanges reads the lines of a file that have a range.
@@ -69,10 +71,13 @@ func readRanges(path string) ([]idRange, error) {
 		if len(fields) != 3 {
 			continue
 		}
-		first, firstErr := strconv.ParseUint(fields[1], 10, 32)
-		count, countErr := strconv.ParseUint(fields[2], 10, 32)
-		if firstErr != nil || countErr != nil {
-			continue // the system ignores it as well
+		first, err := strconv.ParseUint(fields[1], 10, 32)
+		if err != nil {
+			continue // the system ignores the line as well
+		}
+		count, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil {
+			continue
 		}
 		ranges = append(ranges, idRange{owner: fields[0], first: first, count: count})
 	}

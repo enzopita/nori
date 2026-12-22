@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -64,17 +65,27 @@ func TestAFreshMachineIsReadyAfterTheScript(t *testing.T) {
 			}
 			m.wantSameState(t, before)
 		})
-		t.Run("the script changes nothing on a system whose Podman is too old", func(t *testing.T) {
+		m.settle(t)
+		t.Run("the script does not ask to change a system whose Podman is too old", func(t *testing.T) {
 			before := m.state(t)
-			// These take the place of what asks the system for the version.
-			r := m.run(t, `mkdir -p /tmp/old && cd /tmp/old &&
-printf '#!/bin/sh\necho "  Candidate: 4.9.3+ds1-1"\n' >apt-cache && printf '#!/bin/sh\necho 4.9.3\n' >dnf && chmod +x apt-cache dnf && cd &&
-sudo env PATH="/tmp/old:$PATH" sh prepare-machine.sh --yes`)
+			// These answer what the ones of a system with Podman 4.9.3 do, in the
+			// language of the person.
+			m.must(t, `mkdir -p /tmp/old && cd /tmp/old && cat >apt-cache <<'EOF' && printf '#!/bin/sh\necho 4.9.3\n' >dnf && chmod +x apt-cache dnf
+#!/bin/sh
+case ${LC_ALL:-$LANG} in
+C*) echo '  Candidate: 4.9.3+ds1-1ubuntu0.2' ;;
+*) echo '  Candidato: 4.9.3+ds1-1ubuntu0.2' ;;
+esac
+EOF`)
+			r := m.runWith(t, `sudo env PATH="/tmp/old:$PATH" LANG=pt_BR.UTF-8 sh prepare-machine.sh`, nil, strings.NewReader("n\n"))
 			if r.exitCode == 0 {
 				t.Error("exited with 0")
 			}
-			if !strings.Contains(r.stderr, "Podman 4.9.3") {
-				t.Errorf("printed %q, want it to say the version", r.stderr)
+			if !strings.Contains(r.stdout, "Nothing was changed: this system offers Podman 4.9.3") {
+				t.Errorf("printed %q, want it to say why it stopped", r.stdout)
+			}
+			if strings.Contains(r.stdout, "Continue?") {
+				t.Errorf("printed %q, want it to stop before it asks", r.stdout)
 			}
 			m.wantSameState(t, before)
 		})
@@ -118,6 +129,19 @@ sudo env PATH="/tmp/old:$PATH" sh prepare-machine.sh --yes`)
 	})
 }
 
+// settle waits until the clock of a new machine is right, and until the jobs that
+// the jump of the clock starts have ended. They change the machine: on Debian,
+// the one of apt-listchanges removes its own timer.
+func (m *machine) settle(t *testing.T) {
+	t.Helper()
+	waitUntil(t, "the clock is right", func() bool {
+		return strings.Contains(m.must(t, "timedatectl show --property=NTPSynchronized"), "yes")
+	})
+	waitUntil(t, "no job runs", func() bool {
+		return m.must(t, "systemctl list-units --type=service --state=activating --plain --no-legend") == ""
+	})
+}
+
 // createImage makes a small image for the user nori, called probe, which can
 // only run cat. It needs no registry.
 func (m *machine) createImage(t *testing.T) {
@@ -140,9 +164,55 @@ func TestAPreparedMachineRunsWhatNoriNeeds(t *testing.T) {
 	})
 }
 
+// The sudo of AlmaLinux, and of the other systems of Red Hat, looks for programs
+// only in these directories, and /usr/local/bin is not one of them.
+const redHatPath = "/sbin:/bin:/usr/sbin:/usr/bin"
+
+func TestNoriIsFoundWithTheSudoOfRedHat(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.must(t, `echo 'Defaults secure_path="`+redHatPath+`"' | sudo tee /etc/sudoers.d/red-hat`)
+		r := m.nori(t, "doctor") // as the script and the README say
+		m.must(t, "sudo rm /etc/sudoers.d/red-hat")
+		if r.exitCode != 0 {
+			t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
+		}
+	})
+}
+
 // shortenIDs leaves nori with as many IDs as systems give by default, as if
 // someone had created it before the script.
 const shortenIDs = `sudo sed -i -E 's/^(nori:[0-9]+):.*/\1:65536/' /etc/subuid /etc/subgid && sudo -iu nori podman system migrate`
+
+// clockServices are what sets the clock of each system.
+var clockServices = map[string]string{"debian": "systemd-timesyncd", "fedora": "chronyd", "ubuntu": "chrony"}
+
+// The clock of a machine that has just started can be hours behind, and then the
+// system takes its packages for not valid yet.
+func TestTheScriptWaitsForTheClockBeforeItLooksForPodman(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		service := clockServices[m.system]
+		slow := "/run/systemd/system/" + service + ".service.d"
+		m.must(t, "sudo mkdir -p "+slow+` && printf '[Service]\nExecStartPre=/bin/sleep 5\n' | sudo tee `+slow+`/slow.conf
+sudo systemctl daemon-reload
+mkdir -p /tmp/outdated && printf '#!/bin/sh\necho podman version 4.9.3\n' >/tmp/outdated/podman && chmod +x /tmp/outdated/podman
+sudo systemctl stop `+service+` && sudo date --set '1 hour ago' && sudo systemctl --no-block start `+service)
+		defer m.must(t, "sudo rm -r "+slow+" && sudo systemctl daemon-reload")
+
+		said := m.runWith(t, `sudo env PATH="/tmp/outdated:$PATH" sh prepare-machine.sh`, nil, strings.NewReader("n\n")).stdout
+		_, after, waited := strings.Cut(said, "Waiting for the clock")
+		if !waited {
+			t.Fatalf("did not wait for the clock:\n%s", said)
+		}
+		if !strings.Contains(after, "Asking this system") {
+			t.Errorf("did not wait before it asked the system:\n%s", said)
+		}
+		if !strings.Contains(after, "Continue?") {
+			t.Errorf("did not go on after it waited:\n%s", said)
+		}
+	})
+}
 
 func TestTheScriptStopsWhenNewIDsCouldBreakWhatNoriHas(t *testing.T) {
 	onEach(t, func(t *testing.T, m *machine) {
@@ -271,5 +341,106 @@ func TestTheFixForTheIDsKeepsContainers(t *testing.T) {
 			t.Errorf("the container printed %q, want what it had in its volume", got)
 		}
 		m.must(t, "sudo -iu nori podman rm kept && sudo -iu nori podman volume rm kept")
+	})
+}
+
+var (
+	givenByTheScript = regexp.MustCompile(`Give nori the (user|group|user and group) IDs (\d+-\d+)`)
+	givenByTheDoctor = regexp.MustCompile(`--add-sub([ug])ids (\d+-\d+)`)
+)
+
+func TestTheScriptAndNoriDoctorGiveTheSameIDs(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.must(t, "sudo -iu nori podman rmi --all --force")
+		m.must(t, "sudo cp /etc/subuid /etc/subgid /root")
+		for name, test := range map[string]struct{ spoil, short string }{
+			"when both ranges are short":        {shortenIDs, "user and group"},
+			"when only the user IDs are short":  {"sudo sed -i -E 's/^(nori:[0-9]+):.*/\\1:65536/' /etc/subuid", "user"},
+			"when only the group IDs are short": {"sudo sed -i -E 's/^(nori:[0-9]+):.*/\\1:65536/' /etc/subgid", "group"},
+			"when nori has none":                {"sudo sed -i /^nori/d /etc/subuid /etc/subgid", "user and group"},
+			"when others have some after a gap": {"sudo sed -i /^nori/d /etc/subuid /etc/subgid && echo other:20000000:65536 | sudo tee -a /etc/subuid", "user and group"},
+			"when others have some in a gap":    {"sudo sed -i /^nori/d /etc/subuid /etc/subgid && echo other:5000000:65536 | sudo tee -a /etc/subgid", "user and group"},
+			"when others have some in no order": {"sudo sed -i /^nori/d /etc/subuid /etc/subgid && printf 'b:9000000:65536\\na:700000:65536\\n' | sudo tee -a /etc/subuid", "user and group"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				m.must(t, test.spoil)
+				var fix string
+				for _, p := range m.problems(t, "nori") {
+					if p.Check == "user-ids" {
+						fix = p.Fix
+					}
+				}
+				plan := m.runWith(t, "sudo sh prepare-machine.sh", nil, strings.NewReader("n\n")).stdout
+				m.must(t, "sudo cp /root/subuid /root/subgid /etc")
+
+				script := givenByTheScript.FindStringSubmatch(plan)
+				if script == nil {
+					t.Fatalf("the script gives no IDs:\n%s", plan)
+				}
+				if script[1] != test.short {
+					t.Errorf("the script gives %s IDs, want %s", script[1], test.short)
+				}
+				doctor := givenByTheDoctor.FindAllStringSubmatch(fix, -1)
+				if want := strings.Count(test.short, " and ") + 1; len(doctor) != want {
+					t.Fatalf("nori doctor gives %d ranges, want %d: %s", len(doctor), want, fix)
+				}
+				for _, given := range doctor {
+					if given[2] != script[2] {
+						t.Errorf("nori doctor gives the IDs %s, and the script %s", given[2], script[2])
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestLettingNoriLimitAppsStopsItsContainers(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		// This fails if Podman does not work, as when the services of its user
+		// restarted under its containers.
+		isRunning := func(t *testing.T) bool {
+			t.Helper()
+			return m.must(t, "sudo -iu nori podman inspect --format '{{.State.Status}}' web") == "running\n"
+		}
+		for by, repair := range map[string]func(*testing.T) string{
+			"the fix of nori doctor": func(t *testing.T) string {
+				t.Helper()
+				problems := m.problems(t, "nori")
+				if len(problems) != 1 {
+					t.Fatalf("nori doctor found %d problems, want 1: %+v", len(problems), problems)
+				}
+				m.must(t, problems[0].Fix)
+				return problems[0].Reason
+			},
+			"the script": func(t *testing.T) string {
+				t.Helper()
+				plan := m.runWith(t, "sudo sh prepare-machine.sh", nil, strings.NewReader("n\n")).stdout
+				if !isRunning(t) {
+					t.Error("the container stopped before an answer")
+				}
+				m.prepare(t)
+				return plan
+			},
+		} {
+			t.Run("with "+by, func(t *testing.T) {
+				m.must(t, "sudo systemctl reset-failed user@$(id -u nori)")
+				m.must(t, limitOnlyProcesses+" && sudo systemctl restart user@$(id -u nori)")
+				m.startContainer(t, "web")
+				said := repair(t)
+				for _, effect := range []string{"every user", "stops its containers"} {
+					if !strings.Contains(said, effect) {
+						t.Errorf("did not say %q:\n%s", effect, said)
+					}
+				}
+				if isRunning(t) {
+					t.Error("the container did not stop")
+				}
+				m.must(t, "sudo -iu nori podman rm web")
+			})
+		}
+		m.must(t, "sudo rm -r "+delegateSettings+" && sudo systemctl daemon-reload")
 	})
 }

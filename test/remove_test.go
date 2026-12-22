@@ -24,8 +24,12 @@ func TestRemovedMachineIsNotListed(t *testing.T) {
 	if want := "Removed the machine web.\n"; r.stdout != want {
 		t.Errorf("machine remove printed %q, want %q: %s", r.stdout, want, r.stderr)
 	}
-	if got := admin.machines(); len(got) != 1 || got[0].Name != "db" {
-		t.Errorf("the server has the machines %+v, want only db", got)
+	left := admin.machines()
+	if len(left) != 1 {
+		t.Fatalf("the server has %d machines, want 1: %+v", len(left), left)
+	}
+	if left[0].Name != "db" {
+		t.Errorf("the server has the machine %s, want db", left[0].Name)
 	}
 }
 

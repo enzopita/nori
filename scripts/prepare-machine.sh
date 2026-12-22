@@ -7,6 +7,7 @@
 # It shows what it will change and asks before it changes anything. With --yes,
 # it does not ask. Running it again changes only what is missing.
 set -eu
+export LC_ALL=C # some of the programs below answer in the language of the person
 
 user=nori
 needed_ids=16777216 # enough for 256 projects
@@ -64,6 +65,59 @@ user_exists() { getent passwd "$user" >/dev/null; }
 as_user() { runuser --login "$user" --command "$1"; }
 clock_says() { timedatectl show --property="$1" --value; }
 
+# With a wrong clock, the system refuses the packages as not valid yet.
+wait_for_clock() {
+  attempts=0
+  while [ "$(clock_says NTPSynchronized)" != yes ]; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -gt 120 ]; then
+      echo 'The clock is still not synchronized. If it is wrong, packages and certificates look invalid.' >&2
+      return
+    fi
+    sleep 1
+  done
+}
+
+# The version of Podman that this system offers now, or nothing if it cannot say.
+# Its lists of packages can be old or missing. This gets new ones in a directory
+# that it deletes, because the machine does not change before someone confirms.
+offered_podman() (
+  lists=$(mktemp -d /var/tmp/prepare-machine.XXXXXX) || exit 1 # not in /tmp, which can be in memory
+  trap 'rm -rf "$lists"' EXIT
+  trap 'exit 1' INT TERM
+  case $family in
+    debian)
+      chmod 755 "$lists" # apt gives up root to download
+      mkdir "$lists/apt" # apart from its settings, because apt deletes what it does not know there
+      # A clock that is wrong is for later, and what the system does after an
+      # update changes it.
+      cat >"$lists/apt.conf" <<END
+Dir::State::Lists "$lists/apt";
+Dir::Cache::pkgcache "";
+Dir::Cache::srcpkgcache "";
+Acquire::Check-Date "false";
+Acquire::Check-Valid-Until "false";
+Acquire::Languages "none";
+#clear APT::Update::Pre-Invoke;
+#clear APT::Update::Post-Invoke;
+#clear APT::Update::Post-Invoke-Success;
+END
+      apt-get --config-file "$lists/apt.conf" --quiet=2 update >&2 &&
+        apt-cache --config-file "$lists/apt.conf" policy podman | awk '$1 == "Candidate:" && $2 != "(none)" { print $2 }'
+      ;;
+    fedora)
+      # The older versions know only the first setting, and the newer ones use the
+      # second one for root.
+      dnf --quiet --setopt=cachedir="$lists" --setopt=system_cachedir="$lists" \
+        repoquery --latest-limit 1 --queryformat '%{version}\n' podman | head -n 1
+      ;;
+    suse)
+      zypper --non-interactive --cache-dir "$lists" refresh >&2 &&
+        zypper --non-interactive --cache-dir "$lists" info podman | sed -n 's/^Version *: //p'
+      ;;
+  esac
+)
+
 # How many IDs a file, /etc/subuid or /etc/subgid, gives to the user.
 count_ids() {
   if user_exists && [ -e "$1" ]; then
@@ -101,7 +155,7 @@ missing_packages=
 for package in $packages; do
   is_installed "$package" || missing_packages="$missing_packages $package"
 done
-update_podman=no install_clock=no add_user=no set_clock=no add_ids=no open_ports=no linger=no delegate=no start=no start_bus=no plan=
+update_podman=no install_clock=no add_user=no set_clock=no add_uids=no add_gids=no open_ports=no linger=no delegate=no start=no start_bus=no plan=
 
 change() { plan="$plan  - $1
 "; }
@@ -127,17 +181,23 @@ user_exists || {
   add_user=yes
   change "Create the user $user, without a password"
 }
-if [ "$(count_ids /etc/subuid)" -lt "$needed_ids" ] || [ "$(count_ids /etc/subgid)" -lt "$needed_ids" ]; then
+[ "$(count_ids /etc/subuid)" -ge "$needed_ids" ] || add_uids=yes
+[ "$(count_ids /etc/subgid)" -ge "$needed_ids" ] || add_gids=yes
+if [ "$add_uids" = yes ] || [ "$add_gids" = yes ]; then
   if user_exists && has_containers; then
     stop "$user has containers, volumes or images, or Podman cannot tell, and a range of $(count_ids /etc/subuid) user IDs and $(count_ids /etc/subgid) group IDs instead of $needed_ids of each.
 Their files belong to IDs of that range, so changing it can break them. Remove
 them and run this again, or keep them and run the command that this gives, which
 adds IDs and leaves the range as it is: sudo -iu $user nori doctor"
   fi
-  add_ids=yes
+  case $add_uids$add_gids in
+    yesyes) kinds='user and group' ;;
+    yesno) kinds=user ;;
+    *) kinds=group ;;
+  esac
   first=$(first_free_id)
   range=$first-$((first + needed_ids - 1))
-  change "Give $user the user and group IDs $range, for its containers"
+  change "Give $user the $kinds IDs $range, for its containers"
 fi
 if [ "$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)" -gt "$first_port" ]; then
   open_ports=yes
@@ -155,7 +215,8 @@ for controller in cpu memory pids; do
   case $controllers in *" $controller "*) ;; *) delegate=yes ;; esac
 done
 if [ "$delegate" = yes ]; then
-  change "Let $user limit the CPU, memory and processes of apps, in $delegate_setting, and restart its services"
+  change "Let every user limit the CPU, memory and processes of what they run, in $delegate_setting"
+  [ "$add_user" = yes ] || change "For that, restart the services of $user, which stops its containers"
 elif [ "$add_user" = no ] && ! systemctl --quiet is-active "user@$id.service"; then
   [ "$linger" = yes ] || {
     start=yes
@@ -169,6 +230,22 @@ fi
 if [ -z "$plan" ]; then
   echo 'This machine is already prepared. Nothing was changed.'
   exit 0
+fi
+
+# A machine that has just started may still be setting its clock.
+if { [ -n "$missing_packages" ] || [ "$update_podman" = yes ]; } &&
+  [ "$(clock_says NTPSynchronized)" != yes ] && [ "$(clock_says NTP)" = yes ]; then
+  echo 'Waiting for the clock to synchronize'
+  wait_for_clock
+fi
+
+# Arch Linux is not asked, because it only offers the newest version.
+if [ "$family" != arch ] && { [ "$update_podman" = yes ] || ! is_installed podman; }; then
+  echo 'Asking this system which version of Podman it offers'
+  offered=$(offered_podman) || offered=
+  [ -n "$offered" ] || stop 'this system does not say which version of Podman it offers.
+Solve what it says above and run this again. If its clock is wrong, set it first, as in: sudo date --set "2026-12-31 23:59"'
+  ! is_too_old "$offered" || stop "this system offers Podman $offered, and Nori needs $needed_podman or later"
 fi
 
 printf 'This will change the machine:\n\n%s\n' "$plan"
@@ -186,27 +263,6 @@ fi
 
 trap 'echo "The machine is not completely prepared. Solve the problem above and run this again." >&2' EXIT
 
-# With a wrong clock, the system refuses the packages as not valid yet.
-wait_for_clock() {
-  attempts=0
-  while [ "$(clock_says NTPSynchronized)" != yes ]; do
-    attempts=$((attempts + 1))
-    if [ "$attempts" -gt 120 ]; then
-      echo 'The clock is still not synchronized. If it is wrong, packages and certificates look invalid.' >&2
-      return
-    fi
-    sleep 1
-  done
-}
-
-# Stops if the Podman that the system offers is too old, before installing it.
-check_offered() {
-  if { [ "$update_podman" = yes ] || ! is_installed podman; } && is_too_old "$1"; then
-    echo "This system offers Podman $1, and Nori needs $needed_podman or later. No package was installed." >&2
-    exit 1
-  fi
-}
-
 # Installs the packages that are missing, or updates Podman, or both.
 # shellcheck disable=SC2086 # each word of missing_packages is a package
 install_packages() {
@@ -220,18 +276,15 @@ install_packages() {
         [ "$attempts" -lt 12 ]
         sleep 5
       done
-      check_offered "$(apt-cache policy podman | awk '$1 == "Candidate:" { print $2 }')"
       apt-get --option DPkg::Lock::Timeout=300 --quiet --yes install $missing_packages
       ;;
     fedora)
-      check_offered "$(dnf --quiet repoquery --latest-limit 1 --queryformat '%{version}\n' podman | head -n 1)"
       dnf --assumeyes install $missing_packages
       [ "$update_podman" = no ] || dnf --assumeyes upgrade podman # installing it again does not update it
       ;;
     suse)
       export ZYPP_LOCK_TIMEOUT=300
       zypper --non-interactive refresh
-      check_offered "$(zypper --non-interactive info podman | sed -n 's/^Version *: //p')"
       # It installed them too if it exits with 102 or 103, which ask for a restart.
       zypper --non-interactive install $missing_packages || case $? in 102 | 103) ;; *) return 1 ;; esac
       ;;
@@ -241,12 +294,10 @@ install_packages() {
 
 if [ "$set_clock" = yes ]; then
   timedatectl set-ntp true
+  echo 'Waiting for the clock to synchronize'
+  wait_for_clock
 fi
 if [ -n "$missing_packages" ] || [ "$update_podman" = yes ]; then
-  if [ "$(clock_says CanNTP)" = yes ]; then
-    echo 'Waiting for the clock to synchronize'
-    wait_for_clock
-  fi
   install_packages
 fi
 if [ "$install_clock" = yes ]; then
@@ -256,9 +307,10 @@ if [ "$add_user" = yes ]; then
   # Without a range of IDs, which would be too small.
   useradd --create-home --shell /bin/bash --key SUB_UID_COUNT=0 --key SUB_GID_COUNT=0 "$user"
 fi
-if [ "$add_ids" = yes ]; then
+if [ "$add_uids" = yes ] || [ "$add_gids" = yes ]; then
   touch /etc/subuid /etc/subgid
-  usermod --add-subuids "$range" --add-subgids "$range" "$user"
+  [ "$add_uids" = no ] || usermod --add-subuids "$range" "$user"
+  [ "$add_gids" = no ] || usermod --add-subgids "$range" "$user"
   [ "$add_user" = yes ] || as_user 'podman system migrate' # it may run already, with the IDs from before
 fi
 if [ "$open_ports" = yes ]; then
@@ -273,6 +325,9 @@ if [ "$delegate" = yes ]; then
   mkdir -p "$(dirname "$delegate_setting")"
   printf '[Service]\nDelegate=cpu memory pids\n' >"$delegate_setting"
   systemctl daemon-reload
+  # Podman 5.7 stops working if its containers end with the services, so it stops
+  # them itself first.
+  [ "$add_user" = yes ] || as_user 'podman system migrate'
   systemctl restart "user@$(id -u "$user").service"
 fi
 if [ "$linger" = yes ] || [ "$start" = yes ]; then

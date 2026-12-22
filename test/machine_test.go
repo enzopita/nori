@@ -47,7 +47,12 @@ case "$*" in
 *) echo "Error: the stand-in for podman does not know: $*" >&2; exit 125 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o700); err != nil {
+	// An agent can be running the one from before, which this never changes halfway.
+	path := filepath.Join(bin, "podman")
+	if err := os.WriteFile(path+".new", []byte(script), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
 		c.t.Fatal(err)
 	}
 	c.path = bin + ":" + standIns + ":" + os.Getenv("PATH")
@@ -384,7 +389,7 @@ func TestMachineAddWarnsInJSON(t *testing.T) {
 
 // inNetworkOf puts the computer in the network of a server.
 func (c *computer) inNetworkOf(s *server) *computer {
-	c.network = s
+	c.network = s.network
 	return c
 }
 

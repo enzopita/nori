@@ -41,9 +41,7 @@ changes it.`,
 			if err != nil {
 				return err
 			}
-			if err := warn(command, missingWarning(list.MissingMachines)); err != nil {
-				return err
-			}
+			warn(command, missingWarning(list.MissingMachines))
 			rows := [][]string{{"MACHINE", "NAME", "IMAGE", "STATE", "AGE", "KIND"}}
 			for _, container := range list.Containers {
 				rows = append(rows, []string{

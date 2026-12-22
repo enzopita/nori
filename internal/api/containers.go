@@ -24,7 +24,9 @@ type ContainerDescription struct {
 
 // Check returns why the description is not safe to show, if it is not.
 func (d ContainerDescription) Check() error {
-	return errors.Join(containerNameRule.check(d.Name), containerImageRule.check(d.Image), containerStateRule.check(d.State))
+	// Go reads times that it cannot write, such as one with a time zone of 24 hours.
+	_, err := d.CreatedAt.MarshalText()
+	return errors.Join(containerNameRule.check(d.Name), containerImageRule.check(d.Image), containerStateRule.check(d.State), err)
 }
 
 // Container describes a container of a machine.

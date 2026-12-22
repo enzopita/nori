@@ -1,5 +1,5 @@
 // Package service keeps Nori running as services of the current user. No other
-// package knows about systemd.
+// package installs, starts or stops a service.
 package service
 
 import (
@@ -26,15 +26,10 @@ type Service struct {
 	GivesUpWith int  // exit code after which starting it again is useless
 }
 
-var errRoot = errors.New("nori never runs as root. Do this as the user that will run it: sudo -iu nori")
-
 // Install makes the service run nori with these arguments from now on. If the
 // service runs already, it is stopped while prepare runs, and if prepare fails
 // it goes on as it was.
 func (s Service) Install(ctx context.Context, arguments []string, prepare func() error) error {
-	if os.Getuid() == 0 {
-		return errRoot
-	}
 	program, err := os.Executable()
 	if err != nil {
 		return err

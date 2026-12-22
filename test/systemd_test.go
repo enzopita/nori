@@ -181,8 +181,12 @@ func (s systemd) start(unit string) error {
 	if err := ready.SetReadDeadline(time.Now().Add(patience)); err != nil {
 		return err
 	}
-	if n, err := ready.Read(message); err != nil || !slices.Contains(strings.Split(string(message[:n]), "\n"), "READY=1") {
-		return fmt.Errorf("Job for %s.service failed because the service did not say that it is ready: %q, %w", unit, message[:n], err)
+	n, err := ready.Read(message)
+	if err != nil {
+		return fmt.Errorf("Job for %s.service failed because the service did not say that it is ready: %w", unit, err)
+	}
+	if said := string(message[:n]); !slices.Contains(strings.Split(said, "\n"), "READY=1") {
+		return fmt.Errorf("Job for %s.service failed because the service said %q, and not that it is ready", unit, said)
 	}
 	return nil
 }

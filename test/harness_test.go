@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,7 +89,10 @@ func createStandIns(dir string) (string, error) {
 	if err := os.Mkdir(standIns, 0o700); err != nil {
 		return "", err
 	}
-	return standIns, os.Symlink(self, filepath.Join(standIns, systemctlName))
+	if err := os.Symlink(self, filepath.Join(standIns, systemctlName)); err != nil {
+		return "", err
+	}
+	return standIns, nil
 }
 
 // testsRelease reports whether the tests drive the binary that mise run build
@@ -115,8 +117,8 @@ func buildNori() error {
 type computer struct {
 	t       *testing.T
 	home    string
-	path    string  // where it finds programs
-	network *server // the server whose network it is in, unless it is in the one of the tests
+	path    string   // where it finds programs
+	network *network // the one that it is in, or nil for the one of the tests
 }
 
 func newComputer(t *testing.T) *computer {
@@ -138,10 +140,8 @@ func (c *computer) in(t *testing.T) *computer {
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 	command := append([]string{noriBinary}, args...)
 	if c.network != nil {
-		command = append([]string{
-			"nsenter", "--target", strconv.Itoa(c.network.cmd.Process.Pid),
-			"--user", "--net", "--preserve-credentials",
-		}, command...)
+		// Only root can enter the network, and nori does not run as root.
+		command = c.network.inside(append(asOrdinaryUser(), command...)...)
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	// GORACE is for a nori built to detect data races: it reports them there.
@@ -160,14 +160,23 @@ func (c *computer) nori(stdin string, args ...string) result {
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
 	cmd := c.command(ctx, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &stdout, &stderr
+	cmd.Stdin = strings.NewReader(stdin)
+	return runToEnd(ctx, c.t, cmd)
+}
 
+// runToEnd runs a command that was created with ctx, and fails the test if it
+// does not end before ctx does.
+func runToEnd(ctx context.Context, t *testing.T, cmd *exec.Cmd) result {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		c.t.Fatalf("nori %s: %v\n%s", strings.Join(args, " "), errors.Join(err, ctx.Err()), stderr.String())
+	if ctx.Err() != nil {
+		t.Fatalf("%s did not end: %v\n%s", cmd, ctx.Err(), stderr.String())
+	}
+	if exit := new(exec.ExitError); err != nil && !errors.As(err, &exit) {
+		t.Fatalf("%s: %v", cmd, err)
 	}
 	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
@@ -184,13 +193,21 @@ type process struct {
 type server struct {
 	*process
 	address string
+	network *network // as the one of its computer
 }
 
 // startServer starts a server on a free port of 127.0.0.1 and waits until it listens.
 func (c *computer) startServer(args ...string) *server {
 	c.t.Helper()
-	return startServerWith(c.t, c.command(context.Background(),
-		append([]string{"server", "--listen", "127.0.0.1:0"}, args...)...))
+	return c.startServerWith(append([]string{"server", "--listen", "127.0.0.1:0"}, args...)...)
+}
+
+// startServerWith starts a server with exactly these arguments, and waits until
+// it listens.
+func (c *computer) startServerWith(args ...string) *server {
+	c.t.Helper()
+	p := start(c.t, c.command(context.Background(), args...))
+	return &server{process: p, address: p.waitFor(readyPattern)[1], network: c.network}
 }
 
 var ownAddresses atomic.Uint32
@@ -223,13 +240,6 @@ func start(t *testing.T, cmd *exec.Cmd) *process {
 	}()
 	t.Cleanup(func() { kill(cmd); <-p.exited })
 	return p
-}
-
-// startServerWith starts a server with a command, and waits until it listens.
-func startServerWith(t *testing.T, cmd *exec.Cmd) *server {
-	t.Helper()
-	p := start(t, cmd)
-	return &server{process: p, address: p.waitFor(readyPattern)[1]}
 }
 
 // waitFor waits until the process prints what matches a pattern, and returns

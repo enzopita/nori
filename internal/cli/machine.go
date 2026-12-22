@@ -27,9 +27,7 @@ func newMachineAddCommand() *cobra.Command {
 				return err
 			}
 			warning := unreachableWarning(c.Address(), created.ListensOn)
-			if err := warn(command, warning); err != nil {
-				return err
-			}
+			warn(command, warning)
 			join := fmt.Sprintf("nori agent install --server %s --join-token %s", c.Address(), created.Secret)
 			return answer(command, struct {
 				Command   string    `json:"command"`

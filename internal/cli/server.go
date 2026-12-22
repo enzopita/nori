@@ -28,7 +28,7 @@ func newServerCommand() *cobra.Command {
 
 To keep it running, and to start it with the machine, use nori server install.`,
 		Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
 			if err := completeServerConfig(&config); err != nil {
 				return err
 			}
@@ -38,7 +38,7 @@ To keep it running, and to start it with the machine, use nori server install.`,
 				}
 				return service.SayReady()
 			})
-		},
+		}),
 	}
 	addServerFlags(command, &config)
 	command.AddCommand(newServerInstallCommand(), newUninstallCommand("server", serverService))
@@ -63,7 +63,7 @@ machine, and again if it fails.
 The first time, it shows an access token, only once. Installing it again keeps
 what was chosen before, except for the flags that you give.`,
 		Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
+		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
 			if err := keepInstalledFlags(command, serverService); err != nil {
 				return err
 			}
@@ -77,7 +77,7 @@ what was chosen before, except for the flags that you give.`,
 				return err
 			}
 			return tell(command, runsAsService("server", serverService))
-		},
+		}),
 	}
 	addServerFlags(command, &config)
 	return command
@@ -124,9 +124,7 @@ func announce(command *cobra.Command, started server.Started, warning string) er
 	if started.AccessToken != "" && service.InJournal(command.OutOrStdout()) {
 		return errTokenInJournal
 	}
-	if err := warn(command, warning); err != nil {
-		return err
-	}
+	warn(command, warning)
 	return answer(command, struct {
 		Address     string `json:"address"`
 		Fingerprint string `json:"fingerprint"`

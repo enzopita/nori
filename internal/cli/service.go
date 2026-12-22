@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -11,6 +12,19 @@ import (
 	"github.com/enzopita/nori/internal/doctor"
 	"github.com/enzopita/nori/internal/service"
 )
+
+var errRoot = errors.New("nori never runs as root. Do this as the user that will run it: sudo -iu nori")
+
+// withoutRoot refuses to run a command as root. It is for the ones that run the
+// server or an agent, now or as a service (ADR 0001).
+func withoutRoot(run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+	return func(command *cobra.Command, args []string) error {
+		if os.Getuid() == 0 {
+			return errRoot
+		}
+		return run(command, args)
+	}
+}
 
 // newUninstallCommand returns the command that uninstalls the service of a
 // program, "server" or "agent".
@@ -43,11 +57,14 @@ func runsAsService(program string, s service.Service) string {
 // lingeringWarning is empty if the services of the current user run while nobody
 // is logged in.
 func lingeringWarning() (string, error) {
-	reason, fix, err := doctor.Lingering()
-	if err != nil || reason == "" {
+	problem, err := doctor.Lingering()
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s. To change that: %s", reason, fix), nil
+	if problem == nil {
+		return "", nil
+	}
+	return fmt.Sprintf("%s. To change that: %s", problem.Reason, problem.Fix), nil
 }
 
 // installedFlags returns the flags that a service runs nori with, by name.

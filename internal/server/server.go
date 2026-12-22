@@ -98,7 +98,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		TLSConfig: tlsConfig,
 		Protocols: protocols,
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
-			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { serveMachine(ctx, control, agents, conn) },
+			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { machines{control, agents}.serve(ctx, conn) },
 		},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

@@ -32,7 +32,7 @@ func (PodmanVersion) Schema(huma.Registry) *huma.Schema { return podmanVersionRu
 // MachineDescription is what a machine says of itself.
 type MachineDescription struct {
 	Architecture  string        `json:"architecture" enum:"amd64,arm64" doc:"Architecture of the machine"`
-	PodmanVersion PodmanVersion `json:"podman_version" doc:"Version of Podman on the machine"`
+	PodmanVersion PodmanVersion `json:"podman_version" doc:"Version of Podman on the machine, when its agent last connected"`
 }
 
 // Check returns why the API would refuse the description, if it would.

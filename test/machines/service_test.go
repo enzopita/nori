@@ -78,9 +78,9 @@ func (m *machine) signIn(t *testing.T, home *machine, token string) {
 	}
 }
 
-// person runs a command of nori as the person at the machine, and reads its
+// answerOf runs a command of nori as the person at the machine, and reads its
 // answer.
-func person[T any](t *testing.T, m *machine, command string) T {
+func answerOf[T any](t *testing.T, m *machine, command string) T {
 	t.Helper()
 	var answer T
 	output := m.must(t, "nori "+command+" --json")
@@ -93,7 +93,7 @@ func person[T any](t *testing.T, m *machine, command string) T {
 // addMachine returns the command that joins a new machine.
 func (i *installation) addMachine(t *testing.T) string {
 	t.Helper()
-	return person[struct {
+	return answerOf[struct {
 		Command string `json:"command"`
 	}](t, i.home, "machine add").Command
 }
@@ -110,14 +110,15 @@ func (i *installation) join(t *testing.T, m *machine) string {
 
 // listedMachine is what "nori machine list" says about a machine.
 type listedMachine struct {
-	Name     string    `json:"name"`
-	Online   bool      `json:"online"`
-	LastSeen time.Time `json:"last_seen"`
+	Name          string    `json:"name"`
+	PodmanVersion string    `json:"podman_version"`
+	Online        bool      `json:"online"`
+	LastSeen      time.Time `json:"last_seen"`
 }
 
 func (i *installation) machines(t *testing.T) []listedMachine {
 	t.Helper()
-	return person[struct {
+	return answerOf[struct {
 		Machines []listedMachine `json:"machines"`
 	}](t, i.home, "machine list").Machines
 }
@@ -226,10 +227,12 @@ func TestInstalledServices(t *testing.T) {
 		})
 		t.Run("show their log to nori", func(t *testing.T) {
 			for service, want := range map[string]string{"nori-server": "Listening on", "nori-agent": "is connected to"} {
-				// This is the command that nori prints when it installs a service.
-				if log := m.must(t, "sudo -iu nori journalctl --user --unit "+service); !strings.Contains(log, want) {
-					t.Errorf("the log of %s does not say %q:\n%s", service, want, log)
-				}
+				t.Run(service, func(t *testing.T) {
+					// This is the command that nori prints when it installs a service.
+					if log := m.must(t, "sudo -iu nori journalctl --user --unit "+service); !strings.Contains(log, want) {
+						t.Errorf("the log does not say %q:\n%s", want, log)
+					}
+				})
 			}
 		})
 		t.Run("write no secret to the journal", m.checkLog)
@@ -258,7 +261,7 @@ func TestContainersDoNotNoticeNori(t *testing.T) {
 		for _, action := range []struct{ name, command string }{
 			{"when the services stop", userSystemctl + "stop nori-agent nori-server"},
 			{"when the services start", userSystemctl + "start nori-server nori-agent"},
-			{"when nori is updated", "sudo install nori /usr/local/bin/nori && " + userSystemctl + "restart nori-server nori-agent"},
+			{"when nori is updated", installNori + " && " + userSystemctl + "restart nori-server nori-agent"},
 			{"when the services are uninstalled", "sudo -iu nori nori agent uninstall && sudo -iu nori nori server uninstall"},
 		} {
 			t.Run(action.name, func(t *testing.T) {
@@ -279,9 +282,9 @@ func TestUninstallingTheServicesKeepsTheirData(t *testing.T) {
 		// the name of the directory below.
 		const nori = "sudo -H -u nori nori "
 
-		// uninstall uninstalls the service of a program, whose data is in a
+		// reinstall uninstalls the service of a program, whose data is in a
 		// directory, and installs it again.
-		uninstall := func(t *testing.T, program, data, flags string) {
+		reinstall := func(t *testing.T, program, data, flags string) {
 			t.Helper()
 			if said := m.must(t, nori+program+" uninstall"); !strings.Contains(said, data) {
 				t.Errorf("printed %q, want it to say that the data is in %s", said, data)
@@ -294,7 +297,7 @@ func TestUninstallingTheServicesKeepsTheirData(t *testing.T) {
 			}
 		}
 		t.Run("of the agent", func(t *testing.T) {
-			uninstall(t, "agent", agentData, "")
+			reinstall(t, "agent", agentData, "")
 			i.waitForMachine(t, m, true)
 		})
 		t.Run("of the server", func(t *testing.T) {
@@ -302,7 +305,7 @@ func TestUninstallingTheServicesKeepsTheirData(t *testing.T) {
 			const data = serverData + `/50% "$HOME" \data`
 			flags := "--listen " + m.serverAddress() + " --data '" + data + "'"
 			moved := m.must(t, nori+"server install "+flags)
-			uninstall(t, "server", data, flags)
+			reinstall(t, "server", data, flags)
 			m.signIn(t, m, tokenPattern.FindString(moved))
 		})
 	})
@@ -362,10 +365,12 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 	var ofHome, ofOther []listedContainer
 	t.Run("as Podman does", func(t *testing.T) {
 		ofHome, ofOther = home.podmanContainers(t), other.podmanContainers(t)
-		if len(ofHome) != 5 || len(ofOther) != 5 {
-			t.Fatalf("the machines have the containers %v and %v, want 5 on each", ofHome, ofOther)
+		for _, containers := range [][]listedContainer{ofHome, ofOther} {
+			if len(containers) != 5 {
+				t.Fatalf("a machine has %d containers, want 5: %v", len(containers), containers)
+			}
 		}
-		list := person[containerList](t, home, "container list")
+		list := answerOf[containerList](t, home, "container list")
 		if want := slices.Concat(ofHome, ofOther); !slices.Equal(list.Containers, want) {
 			t.Errorf("container list has:\n%v\nwant:\n%v", list.Containers, want)
 		}
@@ -374,19 +379,19 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 		}
 	})
 	t.Run("to a person at another computer", func(t *testing.T) {
-		if got := person[containerList](t, other, "container list").Containers; len(got) != 10 {
+		if got := answerOf[containerList](t, other, "container list").Containers; len(got) != 10 {
 			t.Errorf("container list has %d containers, want 10", len(got))
 		}
 	})
 	t.Run("or those of one machine", func(t *testing.T) {
-		if got := person[containerList](t, home, "container list --machine "+other.system).Containers; !slices.Equal(got, ofOther) {
+		if got := answerOf[containerList](t, home, "container list --machine "+other.system).Containers; !slices.Equal(got, ofOther) {
 			t.Errorf("container list has:\n%v\nwant:\n%v", got, ofOther)
 		}
 	})
 	t.Run("but not those of root", func(t *testing.T) {
 		m := other
 		m.must(t, "tar --create --files-from /dev/null | sudo podman import --quiet - of-root && sudo podman create --name of-root of-root cat")
-		got := person[containerList](t, home, "container list").Containers
+		got := answerOf[containerList](t, home, "container list").Containers
 		m.must(t, "sudo podman rm of-root && sudo podman rmi of-root")
 		if slices.ContainsFunc(got, func(c listedContainer) bool { return c.Name == "of-root" }) {
 			t.Error("container list has a container of root")
@@ -395,7 +400,7 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 
 	checkMissing := func(t *testing.T) {
 		t.Helper()
-		list := person[containerList](t, home, "container list")
+		list := answerOf[containerList](t, home, "container list")
 		if !slices.Equal(list.Containers, ofHome) {
 			t.Errorf("container list has:\n%v\nwant:\n%v", list.Containers, ofHome)
 		}
@@ -408,7 +413,7 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 		checkMissing(t)
 		other.must(t, userSystemctl+"kill --signal CONT nori-agent")
 		waitUntil(t, other.system+" answers again", func() bool {
-			return len(person[containerList](t, home, "container list").MissingMachines) == 0
+			return len(answerOf[containerList](t, home, "container list").MissingMachines) == 0
 		})
 	})
 	t.Run("and names the machine whose agent is stopped", func(t *testing.T) {
@@ -462,6 +467,20 @@ func TestMachinesComeBack(t *testing.T) {
 			i.waitForMachine(t, m, true)
 		}
 	})
+	t.Run("with the Podman that they have now", func(t *testing.T) {
+		// The machine already has the newest Podman of its system, so a stand-in
+		// says that there is a newer one.
+		const updated = "/usr/local/bin/podman"
+		other.must(t, `printf '#!/bin/sh\n[ "$1" != --version ] && exec /usr/bin/podman "$@"\necho podman version 99.0.0\n' | `+
+			"sudo tee "+updated+" && sudo chmod 755 "+updated)
+		defer other.must(t, "sudo rm "+updated)
+		home.must(t, userSystemctl+"restart nori-server")
+		waitUntil(t, "the list shows the new version", func() bool {
+			return slices.ContainsFunc(i.machines(t), func(listed listedMachine) bool {
+				return listed.Name == other.system && listed.PodmanVersion == "99.0.0"
+			})
+		})
+	})
 	t.Run("after both restart, with nobody logged in", func(t *testing.T) {
 		step(t, "restart", func(t *testing.T, m *machine) { m.restart(t) })
 		began := time.Now()
@@ -479,7 +498,7 @@ func TestMachinesComeBack(t *testing.T) {
 		}
 	})
 	t.Run("and the first to use Podman after that can stop", func(t *testing.T) {
-		person[containerList](t, home, "container list") // the agents ask Podman
+		answerOf[containerList](t, home, "container list") // the agents ask Podman
 		other.startContainer(t, "web")
 		web := other.inspect(t, "web")
 		other.must(t, userSystemctl+"stop nori-agent")
@@ -500,7 +519,7 @@ type auditEntry struct {
 
 func (i *installation) auditLog(t *testing.T) []auditEntry {
 	t.Helper()
-	return person[struct {
+	return answerOf[struct {
 		Entries []auditEntry `json:"entries"`
 	}](t, i.home, "audit list").Entries
 }
@@ -522,7 +541,7 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 	command := i.join(t, other)
 
 	t.Run("a person who can only read does not remove it", func(t *testing.T) {
-		assistant := person[struct {
+		assistant := answerOf[struct {
 			Token string `json:"access_token"`
 		}](t, home, "token create assistant --permission read").Token
 		other.signIn(t, home, assistant)
@@ -549,8 +568,12 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 			}
 		}
 		home.must(t, userSystemctl+"reset-failed nori-stolen")
-		if list := i.machines(t); len(list) != 1 || list[0].Name != home.system {
-			t.Errorf("the server has the machines %v, want only %s", list, home.system)
+		left := i.machines(t)
+		if len(left) != 1 {
+			t.Fatalf("the server has %d machines, want 1: %v", len(left), left)
+		}
+		if left[0].Name != home.system {
+			t.Errorf("the server has the machine %s, want %s", left[0].Name, home.system)
 		}
 	})
 	t.Run("its containers go on", func(t *testing.T) {
