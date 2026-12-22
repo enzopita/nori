@@ -1,7 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -530,6 +536,29 @@ const (
 	exitDenied          = 5
 )
 
+// forgedCertificate returns a certificate that says that a server issued it, as
+// the one of an agent does, and its key.
+func forgedCertificate(t *testing.T) (key, certificate []byte) {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key, err = x509.MarshalECPrivateKey(private); err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "Nori certificate authority"},
+		NotBefore:   time.Now().Add(-24 * time.Hour),
+		NotAfter:    time.Now().Add(24 * time.Hour),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	if certificate, err = x509.CreateCertificate(rand.Reader, template, template, private.Public(), private); err != nil {
+		t.Fatal(err)
+	}
+	return key, certificate
+}
+
 func TestRemovedMachineLosesAccess(t *testing.T) {
 	// The other way around from the tests before.
 	home, other := pair[1], pair[0]
@@ -591,6 +620,23 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 			t.Errorf("the command exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
 		}
 	})
+	t.Run("nor with a certificate that the server did not issue", func(t *testing.T) {
+		var membership map[string]any
+		if err := json.Unmarshal([]byte(other.must(t, "sudo cat "+agentData+"/agent.json")), &membership); err != nil {
+			t.Fatal(err)
+		}
+		membership["key"], membership["certificate"] = forgedCertificate(t)
+		forged, err := json.Marshal(membership)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const data = agentData + "/forged"
+		other.runWith(t, "sudo -iu nori mkdir "+data+" && sudo -iu nori tee "+data+"/agent.json >/dev/null", bytes.NewReader(forged), nil)
+		start := len(i.auditLog(t))
+		other.must(t, "sudo systemd-run --quiet --user --machine nori@.host --unit nori-forged nori agent --data "+data)
+		waitUntil(t, "the audit log has the attempt", func() bool { return len(i.auditLog(t)) > start })
+		other.must(t, userSystemctl+"stop nori-forged")
+	})
 	t.Run("but with a new one", func(t *testing.T) { i.join(t, other) })
 	t.Run("the audit log says all of it", func(t *testing.T) {
 		admin := auditEntry{User: "admin", AccessToken: "first", Result: "success"}
@@ -610,6 +656,7 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 			did("remove-machine", other.system),
 			{Action: "authenticate", Target: other.system, Result: "denied"},
 			{User: "admin", AccessToken: "first", Action: "join-machine", Result: "denied"},
+			{Action: "authenticate", Result: "denied"},
 			did("add-machine", ""),
 			{Action: "authenticate", Target: other.system, Result: "denied"}, // it asks whether it was removed
 			did("join-machine", other.system),

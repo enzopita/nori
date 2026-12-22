@@ -171,6 +171,12 @@ func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fin
 	return nil
 }
 
+// RefuseMachine records in the audit log that an agent was refused because it did
+// not prove which machine it is on.
+func (c *Control) RefuseMachine(ctx context.Context) error {
+	return c.recordDenied(ctx, nobody, actionAuthenticate, "")
+}
+
 // UpdateMachine keeps what a machine says of itself, which can change whenever
 // it connects.
 func (c *Control) UpdateMachine(ctx context.Context, fingerprint trust.Fingerprint, architecture, podmanVersion string) error {

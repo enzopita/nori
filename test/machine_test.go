@@ -9,7 +9,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -601,23 +603,31 @@ func joinRequest(t *testing.T, change func(request map[string]any)) (*ecdsa.Priv
 	return key, bytes.NewBuffer(body)
 }
 
-func TestJoinedMachineCannotPoseAsTheServer(t *testing.T) {
-	t.Parallel()
-	s, admin := startServerAndSignIn(t)
-	key, body := joinRequest(t, func(map[string]any) {})
-	response := newTool(t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+admin.addMachine().JoinToken, body)
+// joinByHand joins a machine as the person signed in on the computer, without an
+// agent, and returns the certificate of the machine with its key.
+func (c *computer) joinByHand(s *server, name string) tls.Certificate {
+	c.t.Helper()
+	key, body := joinRequest(c.t, func(r map[string]any) { r["name"] = name })
+	response := newTool(c.t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+c.addMachine().JoinToken, body)
 	var joined struct {
 		Certificate []byte `json:"certificate"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&joined); err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
 	if len(joined.Certificate) == 0 {
-		t.Fatalf("the server answered %s without a certificate", response.Status)
+		c.t.Fatalf("the server answered %s without a certificate", response.Status)
 	}
+	return tls.Certificate{Certificate: [][]byte{joined.Certificate}, PrivateKey: key}
+}
 
-	chain := append([][]byte{joined.Certificate}, publicCertificates(t, s.address)...)
-	i := startImpostor(t, "127.0.0.1:0", tls.Certificate{Certificate: chain, PrivateKey: key})
+func TestJoinedMachineCannotPoseAsTheServer(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	certificate := admin.joinByHand(s, "web")
+	certificate.Certificate = append(certificate.Certificate, publicCertificates(t, s.address)...)
+
+	i := startImpostor(t, "127.0.0.1:0", certificate)
 	if r := newComputer(t).nori(s.token(), "login", i.listener.Addr().String()); r.exitCode != exitUntrusted {
 		t.Errorf("login exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
 	}
@@ -792,26 +802,82 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 	checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
 }
 
+// connectAsAgent connects to a server as an agent with this certificate does, or
+// as one without any if it is empty. It returns once the server hangs up.
+func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) {
+	t.Helper()
+	conn, err := tls.Dial("tcp", s.address, &tls.Config{
+		InsecureSkipVerify: true, NextProtos: []string{"nori-agent"},
+		// Go would not send a certificate that the server did not issue.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// The server refuses a certificate after the handshake of its client.
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Error("the server called an agent that it cannot identify")
+	}
+}
+
 func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
 	t.Parallel()
-	s := newComputer(t).startServer()
-	for name, certificates := range map[string][]tls.Certificate{
-		"and has none":           nil,
-		"and has one of its own": {forgedCertificate(t)},
+	forged := forgedCertificate(t)
+	for name, certificate := range map[string]func(ofMachine tls.Certificate) tls.Certificate{
+		"and has none":           func(tls.Certificate) tls.Certificate { return tls.Certificate{} },
+		"and has one of its own": func(tls.Certificate) tls.Certificate { return forged },
+		"and has the one of a machine without its key": func(ofMachine tls.Certificate) tls.Certificate {
+			return tls.Certificate{Certificate: ofMachine.Certificate, PrivateKey: forged.PrivateKey}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			conn, err := tls.Dial("tcp", s.address, &tls.Config{
-				InsecureSkipVerify: true, NextProtos: []string{"nori-agent"}, Certificates: certificates,
-			})
+			s, admin := startServerAndSignIn(t)
+			ofMachine := admin.joinByHand(s, "web")
+			start := len(admin.auditLog())
+
+			connectAsAgent(t, s, certificate(ofMachine))
+			waitUntil(t, "the audit log has the attempt", func() bool { return len(admin.auditLog()) > start })
+			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
+		})
+	}
+}
+
+func TestAuditLogDoesNotBlameAnAgentThatTheServerDidNotRefuse(t *testing.T) {
+	t.Parallel()
+	for name, giveUp := range map[string]func(net.Conn){
+		"because it refuses the server": func(net.Conn) {},
+		"because it hangs up":           func(conn net.Conn) { conn.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			start := len(admin.auditLog())
+			conn, err := net.Dial("tcp", s.address)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			// The server refuses the certificate after the handshake of its client.
-			if _, err := conn.Read(make([]byte, 1)); err == nil {
-				t.Error("the server called an agent that it cannot identify")
+			err = tls.Client(conn, &tls.Config{
+				InsecureSkipVerify: true, NextProtos: []string{"nori-agent"},
+				VerifyConnection: func(tls.ConnectionState) error {
+					giveUp(conn)
+					return errors.New("this is another server")
+				},
+			}).Handshake()
+			if err == nil {
+				t.Fatal("the agent accepted the server")
 			}
+			waitUntil(t, "the server notices", func() bool {
+				return strings.Contains(s.stderr.String(), "handshake error from "+conn.LocalAddr().String())
+			})
+
+			// The one that is refused after it shows that the server recorded nothing
+			// before.
+			connectAsAgent(t, s, tls.Certificate{})
+			waitUntil(t, "the audit log has the other attempt", func() bool { return len(admin.auditLog()) > start })
+			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "authenticate", Result: "denied"}})
 		})
 	}
 }

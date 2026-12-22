@@ -2,7 +2,6 @@ package test
 
 import (
 	"crypto/tls"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -17,17 +16,10 @@ import (
 // and an agent talk.
 func (c *computer) joinHostileMachine(s *server, name string, answers map[string]string) {
 	c.t.Helper()
-	key, body := joinRequest(c.t, func(r map[string]any) { r["name"] = name })
-	response := newTool(c.t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+c.addMachine().JoinToken, body)
-	var joined struct {
-		Certificate []byte `json:"certificate"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&joined); err != nil {
-		c.t.Fatal(err)
-	}
+	certificate := c.joinByHand(s, name)
 	conn, err := tls.Dial("tcp", s.address, &tls.Config{
 		InsecureSkipVerify: true, NextProtos: []string{"nori-agent"},
-		Certificates: []tls.Certificate{{Certificate: [][]byte{joined.Certificate}, PrivateKey: key}},
+		Certificates: []tls.Certificate{certificate},
 	})
 	if err != nil {
 		c.t.Fatal(err)

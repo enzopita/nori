@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"net"
+	"net/http"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
@@ -46,6 +48,17 @@ func (m machines) keep(ctx context.Context, conn *tls.Conn) error {
 		_ = agent.Refuse(ctx) //nolint:errcheck // the agent hears it when it connects again
 	}
 	return err
+}
+
+// ended records an agent that the server refused before it could serve it.
+func (m machines) ended(ctx context.Context, conn net.Conn, state http.ConnState) {
+	secured, ok := conn.(*tls.Conn)
+	if !ok || state != http.StateClosed || !trust.Refused(ctx, secured) {
+		return
+	}
+	if err := m.control.RefuseMachine(ctx); err != nil {
+		slog.Error("could not record that an agent was refused", "address", conn.RemoteAddr(), "error", err)
+	}
 }
 
 // follow keeps what the server shows of a machine up to date, until the agent

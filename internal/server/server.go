@@ -89,6 +89,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		}
 	}
 
+	m := machines{control, agents}
 	// Naming a protocol of our own would otherwise turn off HTTP/2.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
@@ -98,8 +99,9 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		TLSConfig: tlsConfig,
 		Protocols: protocols,
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
-			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { machines{control, agents}.serve(ctx, conn) },
+			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { m.serve(ctx, conn) },
 		},
+		ConnState:         func(conn net.Conn, state http.ConnState) { m.ended(ctx, conn, state) },
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	})

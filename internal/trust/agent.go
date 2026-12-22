@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"slices"
 )
@@ -106,6 +107,20 @@ func AgentOf(conn *tls.Conn) (Fingerprint, error) {
 		return Fingerprint{}, errors.New("the connection has no certificate of an agent")
 	}
 	return fingerprintOf(certificates[0]), nil
+}
+
+// Refused reports whether the server refused an agent while it was connecting,
+// because it did not prove which machine it is on. An agent that gave up, or
+// that lost the network, was not refused.
+func Refused(ctx context.Context, conn *tls.Conn) bool {
+	state := conn.ConnectionState()
+	if state.HandshakeComplete || state.NegotiatedProtocol != AgentProtocol {
+		return false
+	}
+	// This returns again how it ended, unless ctx is done.
+	err := conn.HandshakeContext(context.WithoutCancel(ctx))
+	_, failed := errors.AsType[net.Error](err)
+	return !failed && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // TLS returns the key in the form that a connection takes.
