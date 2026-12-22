@@ -18,8 +18,9 @@ import (
 
 // Config is what a person chooses when starting the server.
 type Config struct {
-	Listen string // address to listen on, as host:port
-	Data   string // directory of the server's data
+	Listen string   // address to listen on, as host:port
+	Hosts  []string // names and addresses that lead to the server, besides its own
+	Data   string   // directory of the server's data
 }
 
 // Started describes a server that is ready to answer.
@@ -49,7 +50,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
-	tlsConfig, err := authority.ServerConfig()
+	tlsConfig, err := authority.ServerConfig(config.Hosts)
 	if err != nil {
 		return err
 	}

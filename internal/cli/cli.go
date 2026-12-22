@@ -66,7 +66,7 @@ Exit codes:
 	}
 	root.PersistentFlags().Bool("json", false, "answer in JSON")
 	//nolint:contextcheck // Cobra gives each command its context when it runs
-	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newTokenCommand(), newAuditCommand(),
+	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newAuthorityCommand(), newTokenCommand(), newAuditCommand(),
 		newMachineCommand(), newContainerCommand(), newAgentCommand(), newDoctorCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)

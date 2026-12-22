@@ -35,8 +35,12 @@ var (
 // machine that joins.
 type Client struct {
 	address, token string
+	server         trust.Fingerprint // of the server that created the token
 	http           http.Client
 }
+
+// connectTimeout is how long a server has to prove who it is.
+const connectTimeout = 5 * time.Second
 
 // New returns a client for the server at address, as host:port.
 // The client sends nothing to any server but the one that created the token.
@@ -48,14 +52,14 @@ func New(address, token string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{address: address, token: token, http: http.Client{
+	return &Client{address: address, token: token, server: server, http: http.Client{
 		Timeout: 30 * time.Second,
 		// A redirect would send the token wherever the answer says,
 		// which no fingerprint protects. The answer is taken as it is instead.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			DialTLSContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-				ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 				defer cancel()
 				return trust.Dial(ctx, address, server)
 			},
@@ -66,6 +70,10 @@ func New(address, token string) (*Client, error) {
 // hostNamePattern takes the names that a resolver takes: parts with letters,
 // digits, - and _ between dots, and a dot to end the name where it is whole.
 var hostNamePattern = regexp.MustCompile(`^` + hostNamePart + `(\.` + hostNamePart + `)*\.?$`)
+
+// endsInNumber takes an IP address with a mistake in it, such as 10.0.0.300. No
+// name ends like that, because no domain at the top is a number.
+var endsInNumber = regexp.MustCompile(`(^|\.)[0-9]+\.?$`)
 
 const hostNamePart = `[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?`
 
@@ -84,14 +92,38 @@ func isAddress(address string) bool {
 	if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
 		return false
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
+	return IsHost(host)
+}
+
+// IsHost reports whether a text is a host name or an IP address that a client
+// can use.
+func IsHost(text string) bool {
+	if ip, err := netip.ParseAddr(text); err == nil {
 		return ip.Zone() == "" // a zone can be any text, and a URL would need it escaped
 	}
-	return hostNamePattern.MatchString(host)
+	return hostNamePattern.MatchString(text) && !endsInNumber.MatchString(text)
 }
 
 // Address returns the address of the server, as host:port.
 func (c *Client) Address() string { return c.address }
+
+// Authority returns the certificate of the authority of the server, and its
+// fingerprint. The server proves that they are its own, and does not receive the
+// access token.
+func (c *Client) Authority(ctx context.Context) (certificate []byte, _ trust.Fingerprint, err error) {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	certificate, err = trust.FetchAuthority(ctx, c.address, c.server)
+	if err != nil {
+		return nil, trust.Fingerprint{}, c.unusable(err)
+	}
+	return certificate, c.server, nil
+}
+
+// unusable blames the server for a failure to reach it, or to trust it.
+func (c *Client) unusable(err error) error {
+	return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
+}
 
 // WhoAmI returns who the server says is behind the access token.
 func (c *Client) WhoAmI(ctx context.Context) (api.Identity, error) {
@@ -195,8 +227,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 		if e, ok := errors.AsType[*url.Error](err); ok {
 			err = e.Err // without the method and the URL, which mean nothing to a person
 		}
-		// Only a failure to reach the server or to trust it is its fault.
-		return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
+		return c.unusable(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusMultipleChoices {

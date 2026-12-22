@@ -26,7 +26,7 @@ func TestClientDoesNotFollowItsServerToAnotherOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	certificate, err := authority.ServerCertificate()
+	config, err := authority.ServerConfig(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +38,8 @@ func TestClientDoesNotFollowItsServerToAnotherOne(t *testing.T) {
 	}))
 	t.Cleanup(other.Close)
 	mine := httptest.NewUnstartedServer(http.RedirectHandler(other.URL, http.StatusFound))
-	mine.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}}
-	mine.StartTLS()
+	mine.Listener = tls.NewListener(mine.Listener, config) // StartTLS would add a certificate of its own
+	mine.Start()
 	t.Cleanup(mine.Close)
 
 	c, err := client.New(mine.Listener.Addr().String(), trust.NewCredential(authority.Fingerprint()))

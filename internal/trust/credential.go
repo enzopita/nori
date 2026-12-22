@@ -51,6 +51,27 @@ func Dial(ctx context.Context, address string, server Fingerprint) (net.Conn, er
 	return dial(ctx, address, clientConfig(server))
 }
 
+// FetchAuthority returns the certificate of the authority with this fingerprint,
+// which its server at address, as host:port, presents to everyone. It fails as
+// Dial does.
+func FetchAuthority(ctx context.Context, address string, server Fingerprint) (certificate []byte, err error) {
+	config := clientConfig(server)
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		authority, err := verify(server, state.PeerCertificates)
+		if err != nil {
+			return err
+		}
+		certificate = authority.Raw
+		return nil
+	}
+	conn, err := dial(ctx, address, config)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return certificate, nil
+}
+
 func dial(ctx context.Context, address string, config *tls.Config) (net.Conn, error) {
 	conn, err := new(net.Dialer).DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -80,15 +101,16 @@ func clientConfig(server Fingerprint) *tls.Config {
 		// address. VerifyConnection replaces it and accepts one authority only.
 		InsecureSkipVerify: true, //nolint:gosec // G402: see above
 		VerifyConnection: func(state tls.ConnectionState) error {
-			return verify(server, state.PeerCertificates)
+			_, err := verify(server, state.PeerCertificates)
+			return err
 		},
 	}
 }
 
 // verify checks that the first certificate was issued by the authority with the
-// fingerprint. Presenting the certificate of that authority proves nothing,
-// because anyone can obtain it.
-func verify(server Fingerprint, presented []*x509.Certificate) error {
+// fingerprint, and returns the certificate of that authority. Presenting it
+// proves nothing, because anyone can obtain it.
+func verify(server Fingerprint, presented []*x509.Certificate) (*x509.Certificate, error) {
 	for _, certificate := range presented {
 		if fingerprintOf(certificate) != server {
 			continue
@@ -96,9 +118,9 @@ func verify(server Fingerprint, presented []*x509.Certificate) error {
 		authority := x509.NewCertPool()
 		authority.AddCert(certificate)
 		if _, err := presented[0].Verify(x509.VerifyOptions{Roots: authority}); err != nil {
-			return fmt.Errorf("%w: %w", ErrUntrustedServer, err)
+			return nil, fmt.Errorf("%w: %w", ErrUntrustedServer, err)
 		}
-		return nil
+		return certificate, nil
 	}
-	return ErrUntrustedServer
+	return nil, ErrUntrustedServer
 }

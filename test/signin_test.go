@@ -142,11 +142,12 @@ func TestLoginRefusesWhatIsNotAnAddress(t *testing.T) {
 	s := newComputer(t).startServer()
 
 	for name, address := range map[string]string{
-		"nothing":             "",
-		"a port and no host":  ":6674",
-		"a host and a colon":  "127.0.0.1:",
-		"a port out of range": "127.0.0.1:99999",
-		"a space":             "my server",
+		"nothing":                 "",
+		"a port and no host":      ":6674",
+		"a host and a colon":      "127.0.0.1:",
+		"a port out of range":     "127.0.0.1:99999",
+		"a space":                 "my server",
+		"a mistyped IPv4 address": "10.0.0.300:6674",
 		"a host name with nothing between two dots": "my..server:6674",
 		"an IPv4 address in brackets":               "[127.0.0.1]:6674",
 		"a host name in brackets":                   "[localhost]:6674",

@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/server"
 	"github.com/enzopita/nori/internal/service"
 )
@@ -61,7 +62,8 @@ func newServerInstallCommand() *cobra.Command {
 machine, and again if it fails.
 
 The first time, it shows an access token, only once. Installing it again keeps
-what was chosen before, except for the flags that you give.`,
+what was chosen before, except for the flags that you give. Each one replaces
+what it had, so give all the hosts again to add one, or --host "" for none.`,
 		Args: cobra.NoArgs,
 		RunE: withoutRoot(func(command *cobra.Command, _ []string) error {
 			if err := keepInstalledFlags(command, serverService); err != nil {
@@ -71,6 +73,9 @@ what was chosen before, except for the flags that you give.`,
 				return err
 			}
 			arguments := []string{"server", "--listen", config.Listen, "--data", config.Data}
+			if len(config.Hosts) > 0 {
+				arguments = append(arguments, "--host", strings.Join(config.Hosts, ","))
+			}
 			if err := serverService.Install(command.Context(), arguments, func() error {
 				return startOnce(command, config)
 			}); err != nil {
@@ -101,6 +106,8 @@ func startOnce(command *cobra.Command, config server.Config) error {
 
 func addServerFlags(command *cobra.Command, config *server.Config) {
 	command.Flags().StringVar(&config.Listen, "listen", defaultListen, "address to listen on")
+	command.Flags().StringArrayVar(&config.Hosts, "host", nil, "`name` or address that also leads to the server, "+
+		"for tools that verify it. Repeat it, or use commas, to give all of them")
 	command.Flags().StringVar(&config.Data, "data", "", "directory of the server's data (default ~/.local/share/nori)")
 }
 
@@ -111,7 +118,29 @@ func completeServerConfig(config *server.Config) error {
 	if config.Listen == "" {
 		return errors.New("--listen needs an address, such as " + defaultListen)
 	}
+	var err error
+	if config.Hosts, err = separateHosts(config.Hosts); err != nil {
+		return err
+	}
 	return completeData(&config.Data, "nori")
+}
+
+// separateHosts returns every host in the values of --host, which can each have
+// several, with commas between them. An empty value stands for no host.
+func separateHosts(values []string) ([]string, error) {
+	joined := strings.Join(values, ",")
+	if joined == "" {
+		return nil, nil
+	}
+	hosts := strings.Split(joined, ",")
+	for i, host := range hosts {
+		if !client.IsHost(host) {
+			return nil, fmt.Errorf("--host needs a host name or an IP address, without a port, and %q is neither", host)
+		}
+		// A certificate has the name without the dot that can end it.
+		hosts[i] = strings.TrimSuffix(host, ".")
+	}
+	return hosts, nil
 }
 
 // errTokenInJournal means that nobody but the journal would receive the first
