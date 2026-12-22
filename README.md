@@ -158,7 +158,7 @@ mise run lint
 
 The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. They install no service on your computer, because a stand-in takes the place of systemd. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
 
-`test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of each run of CI shows both values.
+`test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of a run of CI shows both values, except when the run skips the checks because the same code already passed.
 
 `mise run test:machines` runs on any system with [Multipass](https://multipass.run), Windows included. It creates a virtual machine with Debian 13, one with Ubuntu 26.04 and one with Fedora 45, each with 1 vCPU and 1 GB, uses Nori on them with real services, restarts and Podman, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
 
