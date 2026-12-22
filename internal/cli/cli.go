@@ -98,8 +98,7 @@ Exit codes:
 // --json can be the value of another flag.
 func asksForJSON(command *cobra.Command, readFlags bool, args []string) bool {
 	if readFlags && command.Flags().Parsed() {
-		asks, err := command.Flags().GetBool("json")
-		return err == nil && asks
+		return answersInJSON(command)
 	}
 	asks := false
 	for _, arg := range args {
@@ -117,12 +116,17 @@ func asksForJSON(command *cobra.Command, readFlags bool, args []string) bool {
 	return asks
 }
 
+// answersInJSON reports whether a command that has read its flags answers a tool,
+// and not a person.
+func answersInJSON(command *cobra.Command) bool {
+	asks, err := command.Flags().GetBool("json")
+	return err == nil && asks // it cannot fail, because every command has the flag
+}
+
 // answer prints the result of a command: value for a tool that asked for JSON,
 // or text for a person.
 func answer(command *cobra.Command, value any, text string) error {
-	if asJSON, err := command.Flags().GetBool("json"); err != nil {
-		return err
-	} else if asJSON {
+	if answersInJSON(command) {
 		return json.NewEncoder(command.OutOrStdout()).Encode(value)
 	}
 	_, err := fmt.Fprint(command.OutOrStdout(), text)
@@ -132,25 +136,19 @@ func answer(command *cobra.Command, value any, text string) error {
 // tell adds something for a person to what a command answered. A tool that asked
 // for JSON expects only one answer.
 func tell(command *cobra.Command, text string) error {
-	asJSON, err := command.Flags().GetBool("json")
-	if err != nil || asJSON {
-		return err
+	if answersInJSON(command) {
+		return nil
 	}
-	_, err = fmt.Fprint(command.OutOrStdout(), text)
+	_, err := fmt.Fprint(command.OutOrStdout(), text)
 	return err
 }
 
 // warn shows a warning, if there is one, to a person. A tool that asked for JSON
 // reads it in the answer, and expects nothing else.
-func warn(command *cobra.Command, warning string) error {
-	asJSON, err := command.Flags().GetBool("json")
-	if err != nil {
-		return err
-	}
-	if warning != "" && !asJSON {
+func warn(command *cobra.Command, warning string) {
+	if warning != "" && !answersInJSON(command) {
 		fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning) //nolint:errcheck // nothing else can take the warning
 	}
-	return nil
 }
 
 // newGroupCommand returns a command that only groups others.

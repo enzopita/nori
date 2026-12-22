@@ -86,9 +86,7 @@ add prints. After that, nori agent install needs no flags.`,
 			if err != nil {
 				return err
 			}
-			if err := warn(command, warning); err != nil {
-				return err
-			}
+			warn(command, warning)
 			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: warning},
 				fmt.Sprintf("The machine %s joined the server at %s\n%s", machine.Name, machine.Server, runsAsService("agent", agentService)))
 		}),

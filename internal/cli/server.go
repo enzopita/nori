@@ -124,9 +124,7 @@ func announce(command *cobra.Command, started server.Started, warning string) er
 	if started.AccessToken != "" && service.InJournal(command.OutOrStdout()) {
 		return errTokenInJournal
 	}
-	if err := warn(command, warning); err != nil {
-		return err
-	}
+	warn(command, warning)
 	return answer(command, struct {
 		Address     string `json:"address"`
 		Fingerprint string `json:"fingerprint"`
