@@ -1,0 +1,96 @@
+package test
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The memory budget: the most that each process may use while it is idle, in
+// bytes. Nothing else repeats these limits.
+const (
+	serverBudget = 35_000_000
+	agentBudget  = 30_000_000
+)
+
+// residentMemory returns how many bytes of memory the process occupies. It
+// counts the whole of what the process shares with others, such as the pages of
+// the nori binary: on most machines an agent has nobody to share them with.
+func (p *process) residentMemory() int {
+	p.t.Helper()
+	path := fmt.Sprintf("/proc/%d/smaps_rollup", p.cmd.Process.Pid)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	for line := range strings.Lines(string(content)) {
+		var kibibytes int
+		if _, err := fmt.Sscanf(line, "Rss: %d kB", &kibibytes); err == nil {
+			return kibibytes * 1024
+		}
+	}
+	p.t.Fatalf("%s does not say how much memory nori uses:\n%s", path, content)
+	return 0
+}
+
+func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
+	t.Parallel()
+	if !testsRelease() {
+		t.Skip("mise run test:memory measures the binary that is released")
+	}
+	s, admin := startServerAndSignIn(t)
+	agent := newMachine(t, "5.4.2").join(admin, "web")
+
+	// Nothing tells that memory will not grow any more, so this waits only to
+	// catch what grows while nobody asks for anything. The highest value counts.
+	var serverUse, agentUse int
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		serverUse = max(serverUse, s.residentMemory())
+		agentUse = max(agentUse, agent.residentMemory())
+	}
+
+	memories := []struct {
+		process     string
+		use, budget int
+	}{
+		{"server", serverUse, serverBudget},
+		{"agent", agentUse, agentBudget},
+	}
+	summary := "### Memory of an idle server with one connected agent\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
+	for _, m := range memories {
+		summary += fmt.Sprintf("| %s | %s | %s |\n", m.process, megabytes(m.use), megabytes(m.budget))
+	}
+	addToSummary(t, summary) // before the checks, so that a run that fails shows it too
+
+	for _, m := range memories {
+		t.Run(m.process, func(t *testing.T) {
+			t.Parallel()
+			t.Logf("uses %s", megabytes(m.use))
+			if m.use > m.budget {
+				t.Errorf("the idle %s is above its limit of %s", m.process, megabytes(m.budget))
+			}
+		})
+	}
+}
+
+func megabytes(bytes int) string { return fmt.Sprintf("%.2f MB", float64(bytes)/1e6) }
+
+// addToSummary adds Markdown to the page that GitHub shows for a run of CI. It
+// does nothing anywhere else.
+func addToSummary(t *testing.T, markdown string) {
+	t.Helper()
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(markdown); err != nil {
+		t.Fatal(err)
+	}
+}
