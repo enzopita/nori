@@ -1,0 +1,39 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/banner/nori-banner-dark.svg">
+    <img src="brand/banner/nori-banner-light.svg" width="100%" alt="Nori. Estabilidade em movimento.">
+  </picture>
+</p>
+
+<p align="center"><a href="README.md">English</a> · <strong>Português (Brasil)</strong></p>
+
+O Nori está sendo feito para você rodar e cuidar dos seus apps em um lugar só, tenha uma ou várias máquinas Linux. Quando cada app fica em uma máquina diferente, você acaba entrando em cada uma só para descobrir o que está rodando. As plataformas que resolvem isso podem exigir acesso root em todas as máquinas, consumir boa parte da memória das menores e não deixar claro quem fez cada mudança.
+
+O Nori ainda não cria, faz deploy nem gerencia apps, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os containers, os acessos e as ações.
+
+## O que já funciona
+
+Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
+
+## O que muda na prática
+
+Para adicionar uma máquina, basta um comando. Ela não abre nenhuma porta e se reconecta sozinha quando a rede cai e volta. Se algo não estiver pronto, o Nori explica o problema, por que ele importa e qual comando resolve.
+
+A preparação da máquina usa root uma vez. O script mostra cada mudança e pede sua autorização antes de aplicar. Depois, o Nori roda como um usuário comum, então uma falha nele não entrega a máquina inteira. Os containers que ele mostra continuam do jeito que estão e seguem no ar mesmo se o Nori parar ou receber uma atualização.
+
+O Nori foi pensado para deixar a memória livre para os apps, e os testes do projeto falham quando ele consome mais do que o planejado. Você escolhe onde cada app roda. O Nori não monta um cluster nem muda apps de máquina por conta própria.
+
+## O que vem pela frente
+
+O próximo passo é criar e controlar apps, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
+
+## Saiba mais
+
+A documentação abaixo está em inglês:
+
+- [Guia](docs/guide.md) para configurar, usar e manter o Nori rodando.
+- [Como contribuir](CONTRIBUTING.md) para compilar e testar.
+- [Glossário](GLOSSARY.md)
+- [Decisões de arquitetura](docs/adr), que explicam por que o Nori funciona assim.
+- [Identidade visual](brand)
+- [Licença](LICENSE): AGPL-3.0.
