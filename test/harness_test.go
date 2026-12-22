@@ -160,14 +160,23 @@ func (c *computer) nori(stdin string, args ...string) result {
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
 	cmd := c.command(ctx, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &stdout, &stderr
+	cmd.Stdin = strings.NewReader(stdin)
+	return runToEnd(ctx, c.t, cmd)
+}
 
+// runToEnd runs a command that was created with ctx, and fails the test if it
+// does not end before ctx does.
+func runToEnd(ctx context.Context, t *testing.T, cmd *exec.Cmd) result {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		c.t.Fatalf("nori %s: %v\n%s", strings.Join(args, " "), errors.Join(err, ctx.Err()), stderr.String())
+	if ctx.Err() != nil {
+		t.Fatalf("%s did not end: %v\n%s", cmd, ctx.Err(), stderr.String())
+	}
+	if exit := new(exec.ExitError); err != nil && !errors.As(err, &exit) {
+		t.Fatalf("%s: %v", cmd, err)
 	}
 	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }

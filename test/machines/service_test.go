@@ -78,9 +78,9 @@ func (m *machine) signIn(t *testing.T, home *machine, token string) {
 	}
 }
 
-// person runs a command of nori as the person at the machine, and reads its
+// answerOf runs a command of nori as the person at the machine, and reads its
 // answer.
-func person[T any](t *testing.T, m *machine, command string) T {
+func answerOf[T any](t *testing.T, m *machine, command string) T {
 	t.Helper()
 	var answer T
 	output := m.must(t, "nori "+command+" --json")
@@ -93,7 +93,7 @@ func person[T any](t *testing.T, m *machine, command string) T {
 // addMachine returns the command that joins a new machine.
 func (i *installation) addMachine(t *testing.T) string {
 	t.Helper()
-	return person[struct {
+	return answerOf[struct {
 		Command string `json:"command"`
 	}](t, i.home, "machine add").Command
 }
@@ -117,7 +117,7 @@ type listedMachine struct {
 
 func (i *installation) machines(t *testing.T) []listedMachine {
 	t.Helper()
-	return person[struct {
+	return answerOf[struct {
 		Machines []listedMachine `json:"machines"`
 	}](t, i.home, "machine list").Machines
 }
@@ -281,9 +281,9 @@ func TestUninstallingTheServicesKeepsTheirData(t *testing.T) {
 		// the name of the directory below.
 		const nori = "sudo -H -u nori nori "
 
-		// uninstall uninstalls the service of a program, whose data is in a
+		// reinstall uninstalls the service of a program, whose data is in a
 		// directory, and installs it again.
-		uninstall := func(t *testing.T, program, data, flags string) {
+		reinstall := func(t *testing.T, program, data, flags string) {
 			t.Helper()
 			if said := m.must(t, nori+program+" uninstall"); !strings.Contains(said, data) {
 				t.Errorf("printed %q, want it to say that the data is in %s", said, data)
@@ -296,7 +296,7 @@ func TestUninstallingTheServicesKeepsTheirData(t *testing.T) {
 			}
 		}
 		t.Run("of the agent", func(t *testing.T) {
-			uninstall(t, "agent", agentData, "")
+			reinstall(t, "agent", agentData, "")
 			i.waitForMachine(t, m, true)
 		})
 		t.Run("of the server", func(t *testing.T) {
@@ -304,7 +304,7 @@ func TestUninstallingTheServicesKeepsTheirData(t *testing.T) {
 			const data = serverData + `/50% "$HOME" \data`
 			flags := "--listen " + m.serverAddress() + " --data '" + data + "'"
 			moved := m.must(t, nori+"server install "+flags)
-			uninstall(t, "server", data, flags)
+			reinstall(t, "server", data, flags)
 			m.signIn(t, m, tokenPattern.FindString(moved))
 		})
 	})
@@ -369,7 +369,7 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 				t.Fatalf("a machine has %d containers, want 5: %v", len(containers), containers)
 			}
 		}
-		list := person[containerList](t, home, "container list")
+		list := answerOf[containerList](t, home, "container list")
 		if want := slices.Concat(ofHome, ofOther); !slices.Equal(list.Containers, want) {
 			t.Errorf("container list has:\n%v\nwant:\n%v", list.Containers, want)
 		}
@@ -378,19 +378,19 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 		}
 	})
 	t.Run("to a person at another computer", func(t *testing.T) {
-		if got := person[containerList](t, other, "container list").Containers; len(got) != 10 {
+		if got := answerOf[containerList](t, other, "container list").Containers; len(got) != 10 {
 			t.Errorf("container list has %d containers, want 10", len(got))
 		}
 	})
 	t.Run("or those of one machine", func(t *testing.T) {
-		if got := person[containerList](t, home, "container list --machine "+other.system).Containers; !slices.Equal(got, ofOther) {
+		if got := answerOf[containerList](t, home, "container list --machine "+other.system).Containers; !slices.Equal(got, ofOther) {
 			t.Errorf("container list has:\n%v\nwant:\n%v", got, ofOther)
 		}
 	})
 	t.Run("but not those of root", func(t *testing.T) {
 		m := other
 		m.must(t, "tar --create --files-from /dev/null | sudo podman import --quiet - of-root && sudo podman create --name of-root of-root cat")
-		got := person[containerList](t, home, "container list").Containers
+		got := answerOf[containerList](t, home, "container list").Containers
 		m.must(t, "sudo podman rm of-root && sudo podman rmi of-root")
 		if slices.ContainsFunc(got, func(c listedContainer) bool { return c.Name == "of-root" }) {
 			t.Error("container list has a container of root")
@@ -399,7 +399,7 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 
 	checkMissing := func(t *testing.T) {
 		t.Helper()
-		list := person[containerList](t, home, "container list")
+		list := answerOf[containerList](t, home, "container list")
 		if !slices.Equal(list.Containers, ofHome) {
 			t.Errorf("container list has:\n%v\nwant:\n%v", list.Containers, ofHome)
 		}
@@ -412,7 +412,7 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 		checkMissing(t)
 		other.must(t, userSystemctl+"kill --signal CONT nori-agent")
 		waitUntil(t, other.system+" answers again", func() bool {
-			return len(person[containerList](t, home, "container list").MissingMachines) == 0
+			return len(answerOf[containerList](t, home, "container list").MissingMachines) == 0
 		})
 	})
 	t.Run("and names the machine whose agent is stopped", func(t *testing.T) {
@@ -483,7 +483,7 @@ func TestMachinesComeBack(t *testing.T) {
 		}
 	})
 	t.Run("and the first to use Podman after that can stop", func(t *testing.T) {
-		person[containerList](t, home, "container list") // the agents ask Podman
+		answerOf[containerList](t, home, "container list") // the agents ask Podman
 		other.startContainer(t, "web")
 		web := other.inspect(t, "web")
 		other.must(t, userSystemctl+"stop nori-agent")
@@ -504,7 +504,7 @@ type auditEntry struct {
 
 func (i *installation) auditLog(t *testing.T) []auditEntry {
 	t.Helper()
-	return person[struct {
+	return answerOf[struct {
 		Entries []auditEntry `json:"entries"`
 	}](t, i.home, "audit list").Entries
 }
@@ -526,7 +526,7 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 	command := i.join(t, other)
 
 	t.Run("a person who can only read does not remove it", func(t *testing.T) {
-		assistant := person[struct {
+		assistant := answerOf[struct {
 			Token string `json:"access_token"`
 		}](t, home, "token create assistant --permission read").Token
 		other.signIn(t, home, assistant)

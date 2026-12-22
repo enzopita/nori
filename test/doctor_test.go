@@ -1,10 +1,8 @@
 package test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,8 +12,8 @@ import (
 )
 
 // system is what nori doctor sees of a machine, as the user nori, whose ID is
-// the one of ordinaryUser. A test cannot change the machine it runs on, so it gives nori these
-// files and programs instead of the ones of the machine.
+// the one of ordinaryUser. A test cannot change the machine it runs on, so it
+// gives nori these files and programs instead of the ones of the machine.
 type system struct {
 	files     map[string]string // content by path
 	firstPort string            // the first port that does not need root
@@ -86,14 +84,7 @@ exec "$@"`,
 		"sh", root, s.firstPort,
 	}, asOrdinaryUser(), []string{"env", "PATH=" + bin}, nori.Args)...)
 	cmd.Env = nori.Env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		c.t.Fatalf("nori %s: %v\n%s", strings.Join(args, " "), errors.Join(err, ctx.Err()), stderr.String())
-	}
-	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
+	return runToEnd(ctx, c.t, cmd)
 }
 
 // write creates a file, and the directories that lead to it.
