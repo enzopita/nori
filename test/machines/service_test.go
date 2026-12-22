@@ -362,8 +362,10 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 	var ofHome, ofOther []listedContainer
 	t.Run("as Podman does", func(t *testing.T) {
 		ofHome, ofOther = home.podmanContainers(t), other.podmanContainers(t)
-		if len(ofHome) != 5 || len(ofOther) != 5 {
-			t.Fatalf("the machines have the containers %v and %v, want 5 on each", ofHome, ofOther)
+		for _, containers := range [][]listedContainer{ofHome, ofOther} {
+			if len(containers) != 5 {
+				t.Fatalf("a machine has %d containers, want 5: %v", len(containers), containers)
+			}
 		}
 		list := person[containerList](t, home, "container list")
 		if want := slices.Concat(ofHome, ofOther); !slices.Equal(list.Containers, want) {
@@ -549,8 +551,12 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 			}
 		}
 		home.must(t, userSystemctl+"reset-failed nori-stolen")
-		if list := i.machines(t); len(list) != 1 || list[0].Name != home.system {
-			t.Errorf("the server has the machines %v, want only %s", list, home.system)
+		left := i.machines(t)
+		if len(left) != 1 {
+			t.Fatalf("the server has %d machines, want 1: %v", len(left), left)
+		}
+		if left[0].Name != home.system {
+			t.Errorf("the server has the machine %s, want %s", left[0].Name, home.system)
 		}
 	})
 	t.Run("its containers go on", func(t *testing.T) {

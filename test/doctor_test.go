@@ -153,11 +153,13 @@ func TestDoctorListsProblemsInTheOrderToSolveThem(t *testing.T) {
 	s.firstPort = "1024"
 	r := newComputer(t).doctor(s)
 
-	clock := strings.Index(r.stdout, "\n  sudo timedatectl set-ntp true\n")
-	podman := strings.Index(r.stdout, "\n  sudo apt-get update && ")
-	port := strings.Index(r.stdout, "\n  sudo mkdir -p /etc/sysctl.d && ")
-	if clock < 0 || podman < clock || port < podman {
-		t.Errorf("want the commands for the clock, Podman and the port, in this order:\n%s", r.stdout)
+	rest := r.stdout
+	for _, fix := range []string{"sudo timedatectl set-ntp true\n", "sudo apt-get update && ", "sudo mkdir -p /etc/sysctl.d && "} {
+		_, after, found := strings.Cut(rest, "\n  "+fix)
+		if !found {
+			t.Fatalf("want %q after the problems to solve before it:\n%s", fix, r.stdout)
+		}
+		rest = after
 	}
 	if !strings.HasPrefix(r.stderr, "Error: ") {
 		t.Errorf("printed %q, want an error", r.stderr)
