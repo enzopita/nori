@@ -226,10 +226,12 @@ func TestInstalledServices(t *testing.T) {
 		})
 		t.Run("show their log to nori", func(t *testing.T) {
 			for service, want := range map[string]string{"nori-server": "Listening on", "nori-agent": "is connected to"} {
-				// This is the command that nori prints when it installs a service.
-				if log := m.must(t, "sudo -iu nori journalctl --user --unit "+service); !strings.Contains(log, want) {
-					t.Errorf("the log of %s does not say %q:\n%s", service, want, log)
-				}
+				t.Run(service, func(t *testing.T) {
+					// This is the command that nori prints when it installs a service.
+					if log := m.must(t, "sudo -iu nori journalctl --user --unit "+service); !strings.Contains(log, want) {
+						t.Errorf("the log does not say %q:\n%s", want, log)
+					}
+				})
 			}
 		})
 		t.Run("write no secret to the journal", m.checkLog)

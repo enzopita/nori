@@ -21,10 +21,20 @@ func (c *computer) installServer(args ...string) string {
 	return tokenPattern.FindString(r.stdout)
 }
 
-// reaches reports whether the server at an address accepts an access token.
-func (c *computer) reaches(address, token string) bool {
+// checkAnswers checks that the server at an address accepts an access token.
+func (c *computer) checkAnswers(address, token string) {
 	c.t.Helper()
-	return c.nori(token, "login", address).exitCode == 0
+	if r := c.nori(token, "login", address); r.exitCode != 0 {
+		c.t.Errorf("login at %s exited with %d: %s", address, r.exitCode, r.stderr)
+	}
+}
+
+// checkStopped checks that no server is at an address.
+func (c *computer) checkStopped(address, token string) {
+	c.t.Helper()
+	if r := c.nori(token, "login", address); !strings.Contains(r.stderr, "connection refused") {
+		c.t.Errorf("login at %s exited with %d and printed %q, want it to find no server", address, r.exitCode, r.stderr)
+	}
 }
 
 func TestInstalledServerAnswers(t *testing.T) {
@@ -33,9 +43,7 @@ func TestInstalledServerAnswers(t *testing.T) {
 	address := freeAddress(t)
 	token := c.installServer("--listen", address)
 
-	if !c.reaches(address, token) {
-		t.Errorf("the server at %s does not accept the access token that it showed", address)
-	}
+	c.checkAnswers(address, token)
 }
 
 func TestLogOfAnInstalledServerHasNoAccessToken(t *testing.T) {
@@ -53,43 +61,54 @@ func TestLogOfAnInstalledServerHasNoAccessToken(t *testing.T) {
 	}
 }
 
-// Someone can write a service of their own, or delete the data of the installed
-// one.
-func TestServerDoesNotShowItsAccessTokenToTheJournal(t *testing.T) {
-	t.Parallel()
-	c := newComputer(t)
+// startServerInJournal starts a server that writes to the journal, as systemd
+// does, and returns what it wrote and its exit code. Someone can write a service
+// of their own, or delete the data of the installed one.
+func (c *computer) startServerInJournal() (log string, exitCode int) {
+	c.t.Helper()
 	journal, err := os.Create(filepath.Join(c.home, "journal"))
 	if err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
 	defer journal.Close()
 	var stat syscall.Stat_t
 	if err := syscall.Fstat(int(journal.Fd()), &stat); err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
 	cmd := c.command(ctx, "server", "--listen", "127.0.0.1:0")
 	cmd.Stdout, cmd.Stderr = journal, journal
-	cmd.Env = append(cmd.Env, fmt.Sprintf("JOURNAL_STREAM=%d:%d", stat.Dev, stat.Ino)) // as systemd does
+	cmd.Env = append(cmd.Env, fmt.Sprintf("JOURNAL_STREAM=%d:%d", stat.Dev, stat.Ino))
 
 	cmd.Run() //nolint:errcheck // the exit code says it
-	if code := cmd.ProcessState.ExitCode(); code != exitUnauthenticated {
-		t.Errorf("the server exited with %d, want %d", code, exitUnauthenticated)
-	}
-	log, err := os.ReadFile(journal.Name())
+	content, err := os.ReadFile(journal.Name())
 	if err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
-	if !strings.Contains(string(log), "nori server install") {
+	return string(content), cmd.ProcessState.ExitCode()
+}
+
+func TestServerDoesNotShowItsAccessTokenToTheJournal(t *testing.T) {
+	t.Parallel()
+	log, exitCode := newComputer(t).startServerInJournal()
+	if exitCode != exitUnauthenticated {
+		t.Errorf("the server exited with %d, want %d", exitCode, exitUnauthenticated)
+	}
+	if !strings.Contains(log, "nori server install") {
 		t.Errorf("printed %q, want it to say what to do", log)
 	}
-	if tokenPattern.Match(log) {
+	if tokenPattern.MatchString(log) {
 		t.Errorf("the journal has the access token:\n%s", log)
 	}
-	if c.startServer().token() == "" {
-		t.Error("the next start shows no access token")
-	}
+}
+
+func TestServerShowsLaterTheAccessTokenThatItDidNotShowToTheJournal(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	c.startServerInJournal()
+	s := c.startServer()
+	c.checkAnswers(s.address, s.token())
 }
 
 func TestUninstalledServerStops(t *testing.T) {
@@ -101,9 +120,7 @@ func TestUninstalledServerStops(t *testing.T) {
 	if r := c.nori("", "server", "uninstall"); r.exitCode != 0 {
 		t.Errorf("server uninstall exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if c.reaches(address, token) {
-		t.Error("the server still answers")
-	}
+	c.checkStopped(address, token)
 }
 
 func TestUninstallingTheServerKeepsItsData(t *testing.T) {
@@ -131,9 +148,7 @@ func TestUninstallingTheServerKeepsItsData(t *testing.T) {
 			if shown := c.installServer(args...); shown != "" {
 				t.Error("installing the server again created an access token, as if there was no data")
 			}
-			if !c.reaches(address, token) {
-				t.Error("the server does not accept the access token from before")
-			}
+			c.in(t).checkAnswers(address, token)
 		})
 	}
 }
@@ -163,9 +178,7 @@ func TestInstallingTheServerAgainKeepsWhatWasChosen(t *testing.T) {
 	if shown := c.installServer(); shown != "" {
 		t.Error("the server uses other data")
 	}
-	if !c.reaches(address, token) {
-		t.Errorf("the server does not answer at %s anymore", address)
-	}
+	c.checkAnswers(address, token)
 }
 
 func TestInstallingTheServerAgainChangesItsAddress(t *testing.T) {
@@ -175,12 +188,8 @@ func TestInstallingTheServerAgainChangesItsAddress(t *testing.T) {
 	token := c.installServer("--listen", before)
 	c.installServer("--listen", after)
 
-	if !c.reaches(after, token) {
-		t.Errorf("the server does not answer at %s", after)
-	}
-	if c.reaches(before, token) {
-		t.Errorf("the server still answers at %s", before)
-	}
+	c.checkAnswers(after, token)
+	c.checkStopped(before, token)
 }
 
 func TestServerThatCannotStartIsNotInstalled(t *testing.T) {
@@ -208,9 +217,7 @@ func TestInstalledServerGoesOnWhenItCannotChange(t *testing.T) {
 	token := c.installServer("--listen", address)
 
 	c.nori("", "server", "install", "--listen", taken)
-	if !c.reaches(address, token) {
-		t.Errorf("the server does not answer at %s anymore", address)
-	}
+	c.checkAnswers(address, token)
 }
 
 func TestServiceNeedsTheSystemdOfTheUser(t *testing.T) {
@@ -441,33 +448,45 @@ func TestInstalledAgentGoesOnWhenItCannotJoinAgain(t *testing.T) {
 	admin.waitForMachine("web", true)
 }
 
-func TestServicesAnswerInJSON(t *testing.T) {
+func TestInstallingTheServerAnswersInJSON(t *testing.T) {
 	t.Parallel()
-	c := newMachine(t, "5.4.2")
+	c := newComputer(t)
 	address := freeAddress(t)
-	installed := c.nori("", "server", "install", "--listen", address, "--json")
-	server := parseJSON(t, installed.stdout)
+	server := parseJSON(t, c.nori("", "server", "install", "--listen", address, "--json").stdout)
 	if server["address"] != address {
 		t.Errorf("server install says that the address is %q, want %s", server["address"], address)
 	}
-	if !c.reaches(address, server["access_token"]) {
-		t.Errorf("the access token %q does not work", server["access_token"])
-	}
+	c.checkAnswers(address, server["access_token"])
+}
 
-	joined := c.nori("", append([]string{"agent", "install", "--name", "web", "--json"}, c.addMachine().flags(t)...)...)
-	agent := parseJSON(t, joined.stdout)
+func TestInstallingTheAgentAnswersInJSON(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	flags := append([]string{"agent", "install", "--name", "web", "--json"}, admin.addMachine().flags(t)...)
+	agent := parseJSON(t, newMachine(t, "5.4.2").nori("", flags...).stdout)
 	if agent["name"] != "web" {
 		t.Errorf("agent install says that the machine is %q, want web", agent["name"])
 	}
-	if agent["server"] != address {
-		t.Errorf("agent install says that the server is %q, want %s", agent["server"], address)
+	if agent["server"] != s.address {
+		t.Errorf("agent install says that the server is %q, want %s", agent["server"], s.address)
 	}
+}
+
+func TestUninstallingAnswersInJSON(t *testing.T) {
+	t.Parallel()
+	c := newMachine(t, "5.4.2")
+	address := freeAddress(t)
+	c.checkAnswers(address, c.installServer("--listen", address))
+	c.installAgent(c, "web")
 
 	for program, data := range map[string]string{"server": "nori", "agent": "nori-agent"} {
-		uninstalled := parseJSON(t, c.nori("", program, "uninstall", "--json").stdout)
-		if want := filepath.Join(c.home, ".local", "share", data); uninstalled["data"] != want {
-			t.Errorf("%s uninstall says that the data is in %q, want %s", program, uninstalled["data"], want)
-		}
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			uninstalled := parseJSON(t, c.in(t).nori("", program, "uninstall", "--json").stdout)
+			if want := filepath.Join(c.home, ".local", "share", data); uninstalled["data"] != want {
+				t.Errorf("says that the data is in %q, want %s", uninstalled["data"], want)
+			}
+		})
 	}
 }
 

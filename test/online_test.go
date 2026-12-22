@@ -96,9 +96,16 @@ func TestMachineThatOnlyJoinedWasLastSeenThen(t *testing.T) {
 // announces.
 const noticed = 30 * time.Second
 
-func TestMachineThatLosesTheNetworkGoesOffline(t *testing.T) {
-	t.Parallel()
-	// The agent uses an address that goes away, and the person another one.
+// machineInNetwork is a machine that reaches its server at an address that can
+// go away. The person uses another one.
+type machineInNetwork struct {
+	admin   *computer
+	agent   *process
+	network *network
+}
+
+func joinInNetwork(t *testing.T) machineInNetwork {
+	t.Helper()
 	s := newComputer(t).startServerInNetwork([]string{"10.0.0.1/32"}, "--listen", "0.0.0.0:6674")
 	admin := newComputer(t).inNetworkOf(s)
 	if r := admin.nori(s.token(), "login", "127.0.0.1:6674"); r.exitCode != 0 {
@@ -107,17 +114,39 @@ func TestMachineThatLosesTheNetworkGoesOffline(t *testing.T) {
 	agent := newMachine(t, "5.4.2").inNetworkOf(s).startAgent(
 		"agent", "--server", "10.0.0.1:6674", "--join-token", admin.addMachine().JoinToken, "--name", "web")
 	admin.waitForMachine("web", true)
+	return machineInNetwork{admin, agent, s.network}
+}
 
+func (m machineInNetwork) loseNetwork() {
+	m.agent.t.Helper()
+	m.network.change("ip", "address", "del", "10.0.0.1/32", "dev", "lo")
+}
+
+func TestMachineThatLosesTheNetworkGoesOffline(t *testing.T) {
+	t.Parallel()
+	web := joinInNetwork(t)
 	before := time.Now()
-	s.network.change("ip", "address", "del", "10.0.0.1/32", "dev", "lo")
+	web.loseNetwork()
 	lost := time.Now()
-	offline := admin.waitLongerForMachine(noticed, "web", false)
+	offline := web.admin.waitLongerForMachine(noticed, "web", false)
 	// The agent can have been silent for some time before.
 	checkSeenBetween(t, offline, before.Add(-noticed), lost)
-	waitAtMost(t, noticed, "the agent notices too", func() bool {
-		return strings.Contains(agent.stderr.String(), "stopped answering")
-	})
+}
 
-	s.network.change("ip", "address", "add", "10.0.0.1/32", "dev", "lo")
-	admin.waitLongerForMachine(noticed, "web", true)
+func TestAgentNoticesThatItLostTheNetwork(t *testing.T) {
+	t.Parallel()
+	web := joinInNetwork(t)
+	web.loseNetwork()
+	waitAtMost(t, noticed, "the agent notices", func() bool {
+		return strings.Contains(web.agent.stderr.String(), "stopped answering")
+	})
+}
+
+func TestMachineComesBackWithTheNetwork(t *testing.T) {
+	t.Parallel()
+	web := joinInNetwork(t)
+	web.loseNetwork()
+	web.admin.waitLongerForMachine(noticed, "web", false)
+	web.network.change("ip", "address", "add", "10.0.0.1/32", "dev", "lo")
+	web.admin.waitLongerForMachine(noticed, "web", true)
 }
