@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/nori-signature-dark.svg">
+    <img src="brand/logo/nori-signature-light.svg" width="302" alt="Nori. Stability in motion.">
+  </picture>
+</p>
+
 # Nori
 
 Nori manages and deploys containerized applications across one or more machines, without root.
@@ -102,7 +109,7 @@ mise run test:machines   # on new virtual machines
 mise run lint
 ```
 
-`mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push.
+`mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push, unless the same code already passed.
 
 The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
 
@@ -114,6 +121,7 @@ The build works from any system. The tests need Linux, so on Windows run them in
 
 - [Glossary](GLOSSARY.md): what each term means
 - [Decisions](docs/adr): why Nori works the way it does
+- [Brand](brand): the logo, the colors and how to use them
 
 ## License
 
