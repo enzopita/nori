@@ -7,7 +7,7 @@ The wave is the change declared in Git. The base is the app that runs. The circl
 | File in `logo/` | Use it for |
 | --- | --- |
 | `nori-logo-*` | The interface |
-| `nori-signature-*` | Presenting Nori, such as in the README of the repository. It carries the motto, "Stability in motion." |
+| `nori-signature-*` | Presenting Nori where the banner does not fit. It carries the motto, "Stability in motion." |
 | `nori-light`, `nori-dark` | The symbol alone, where the logo does not fit |
 | `nori-*-small` | The symbol at 32 px or less. Its wave is more open |
 | `nori-mono` | The symbol in one color, inline in the page, where it takes `currentColor` |
@@ -19,6 +19,10 @@ The wave is the change declared in Git. The base is the app that runs. The circl
 - In a sidebar, show the symbol at 24 or 32 px.
 - When space is short, drop the motto first, and then the name.
 - Each copy of an inline SVG needs an `id` of its own for the mask, also where the mask is used. Two equal ones on a page clash.
+
+## Banner
+
+`banner/` holds the image at the top of the README, for a `light` and a `dark` background. It shows the name and the motto, so do not repeat the name in a heading next to it. It has no other text, so every language uses the same one.
 
 ## Colors
 
