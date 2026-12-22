@@ -40,9 +40,7 @@ type Identity struct {
 	User            string // name of the user the access token acts for
 	Permission      Permission
 	AccessTokenName string
-	// accessToken is how the store tells the access token apart. Its name does
-	// not, because the name of a revoked access token can go to another.
-	accessToken int64
+	accessTokenID   int64
 }
 
 // nobody acts without an access token: the server itself, or a caller that could
@@ -84,7 +82,7 @@ func (c *Control) CreateFirstToken(ctx context.Context, show func(token string) 
 // unknown or revoked, it records the attempt in the audit log and returns
 // ErrUnauthenticated.
 func (c *Control) Authenticate(ctx context.Context, token string) (Identity, error) {
-	id, found, err := c.store.FindAccessToken(ctx, hash(token))
+	found, err := c.store.FindAccessToken(ctx, hash(token))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return Identity{}, c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
@@ -95,7 +93,7 @@ func (c *Control) Authenticate(ctx context.Context, token string) (Identity, err
 		User:            found.User,
 		Permission:      Permission(found.Permission),
 		AccessTokenName: found.Name,
-		accessToken:     id,
+		accessTokenID:   found.ID,
 	}
 	if found.Revoked {
 		return Identity{}, c.deny(ctx, identity, actionAuthenticate, "", ErrUnauthenticated)
@@ -129,7 +127,14 @@ func (c *Control) recordDenied(ctx context.Context, by Identity, action, target 
 
 // entry is what the audit log says about an action of this identity.
 func (i Identity) entry(action, target, result string) store.AuditEntry {
-	return store.AuditEntry{User: i.User, AccessTokenName: i.AccessTokenName, Action: action, Target: target, Result: result}
+	return store.AuditEntry{
+		User:            i.User,
+		AccessTokenName: i.AccessTokenName,
+		AccessTokenID:   i.accessTokenID,
+		Action:          action,
+		Target:          target,
+		Result:          result,
+	}
 }
 
 // hash is what the server keeps of a token. A token is long and random, so it

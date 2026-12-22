@@ -80,7 +80,7 @@ func TestServerRefusesDataOfAVersionItDoesNotKnow(t *testing.T) {
 		message string
 	}{
 		"newer":          {1000, "newer version of Nori"},
-		"older":          {5, "older version of Nori"},
+		"older":          {6, "older version of Nori"},
 		"that cannot be": {-1, "is damaged"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestServerChangesNothingInTheDataOfAnOlderVersion(t *testing.T) {
 	c := newComputer(t)
 	data := t.TempDir()
 	c.startServer("--data", data).stop()
-	changeData(t, data, "PRAGMA user_version = 5")
+	changeData(t, data, "PRAGMA user_version = 6")
 	before := readFiles(t, data)
 
 	c.nori("", "server", "--listen", "127.0.0.1:0", "--data", data)

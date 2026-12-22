@@ -13,6 +13,7 @@ type AuditEntry struct {
 	Time            time.Time // set by the store
 	User            string    // empty if nobody could be identified
 	AccessTokenName string
+	AccessTokenID   int64 // 0 without an access token
 	Action          string
 	Target          string
 	Result          string
@@ -24,8 +25,10 @@ func (s *Store) AddAuditEntry(ctx context.Context, entry AuditEntry) error {
 }
 
 func addAuditEntry(ctx context.Context, tx *sql.Tx, entry AuditEntry) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO audit_log (user_name, access_token_name, action, target, result)
-		VALUES (?, ?, ?, ?, ?)`, entry.User, entry.AccessTokenName, entry.Action, entry.Target, entry.Result)
+	_, err := tx.ExecContext(ctx, `INSERT INTO audit_log
+			(time, user_name, access_token_name, access_token_id, action, target, result)
+		VALUES (unixepoch(), ?, ?, ?, ?, ?, ?)`,
+		entry.User, entry.AccessTokenName, entry.AccessTokenID, entry.Action, entry.Target, entry.Result)
 	return err
 }
 
@@ -42,7 +45,7 @@ func (s *Store) AuditLog(ctx context.Context, older int64, limit int) (AuditPage
 		older = math.MaxInt64
 	}
 	// One entry more than the limit tells whether there are older ones.
-	rows, err := s.db.QueryContext(ctx, `SELECT id, time, user_name, access_token_name, action, target, result
+	rows, err := s.db.QueryContext(ctx, `SELECT id, time, user_name, access_token_name, access_token_id, action, target, result
 		FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT ?`, older, limit+1)
 	if err != nil {
 		return AuditPage{}, err
@@ -57,7 +60,7 @@ func (s *Store) AuditLog(ctx context.Context, older int64, limit int) (AuditPage
 		}
 		var e AuditEntry
 		var unix int64
-		if err := rows.Scan(&oldest, &unix, &e.User, &e.AccessTokenName, &e.Action, &e.Target, &e.Result); err != nil {
+		if err := rows.Scan(&oldest, &unix, &e.User, &e.AccessTokenName, &e.AccessTokenID, &e.Action, &e.Target, &e.Result); err != nil {
 			return AuditPage{}, err
 		}
 		e.Time = time.Unix(unix, 0).UTC()

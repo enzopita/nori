@@ -42,7 +42,8 @@ func (c *Control) CreateToken(ctx context.Context, by Identity, name string, per
 	}
 	token := trust.NewCredential(c.authority.Fingerprint())
 	created := Token{Name: name, User: by.User, Permission: string(permission)}
-	switch err := c.store.CreateAccessToken(ctx, by.accessToken, created, hash(token), by.entry(actionCreateToken, name, resultSuccess)); {
+	id, err := c.store.CreateAccessToken(ctx, by.accessTokenID, created, hash(token), by.entry(actionCreateToken, name, resultSuccess))
+	switch {
 	case errors.Is(err, store.ErrRevoked):
 		return Token{}, "", c.deny(ctx, by, actionCreateToken, name, ErrUnauthenticated)
 	case errors.Is(err, store.ErrNameTaken):
@@ -50,6 +51,7 @@ func (c *Control) CreateToken(ctx context.Context, by Identity, name string, per
 	case err != nil:
 		return Token{}, "", err
 	}
+	created.ID = id
 	return created, token, nil
 }
 
@@ -61,7 +63,7 @@ func (c *Control) RevokeToken(ctx context.Context, by Identity, name string) err
 	if err := c.requireAdmin(ctx, by, actionRevokeToken, name); err != nil {
 		return err
 	}
-	switch err := c.store.RevokeAccessToken(ctx, by.accessToken, name, by.entry(actionRevokeToken, name, resultSuccess)); {
+	switch err := c.store.RevokeAccessToken(ctx, by.accessTokenID, name, by.entry(actionRevokeToken, name, resultSuccess)); {
 	case errors.Is(err, store.ErrRevoked):
 		return c.deny(ctx, by, actionRevokeToken, name, ErrUnauthenticated)
 	case errors.Is(err, store.ErrNotFound):

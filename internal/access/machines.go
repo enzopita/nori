@@ -67,7 +67,7 @@ func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string) e
 	if err := c.requireAdmin(ctx, by, actionRemoveMachine, name); err != nil {
 		return err
 	}
-	fingerprint, err := c.store.RemoveMachine(ctx, by.accessToken, name, by.entry(actionRemoveMachine, name, resultSuccess))
+	fingerprint, err := c.store.RemoveMachine(ctx, by.accessTokenID, name, by.entry(actionRemoveMachine, name, resultSuccess))
 	switch {
 	case errors.Is(err, store.ErrRevoked):
 		return c.deny(ctx, by, actionRemoveMachine, name, ErrUnauthenticated)
@@ -91,7 +91,7 @@ func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (joinToken s
 	}
 	joinToken = trust.NewCredential(c.authority.Fingerprint())
 	expiresAt = time.Now().Add(joinTokenLifetime).UTC().Truncate(time.Second)
-	switch err := c.store.CreateJoinToken(ctx, by.accessToken, hash(joinToken), expiresAt, by.entry(actionAddMachine, "", resultSuccess)); {
+	switch err := c.store.CreateJoinToken(ctx, by.accessTokenID, hash(joinToken), expiresAt, by.entry(actionAddMachine, "", resultSuccess)); {
 	case errors.Is(err, store.ErrRevoked):
 		return "", time.Time{}, c.deny(ctx, by, actionAddMachine, "", ErrUnauthenticated)
 	case err != nil:
@@ -119,7 +119,7 @@ func (c *Control) AuthenticateJoinToken(ctx context.Context, joinToken string) (
 	case err != nil:
 		return Joining{}, err
 	}
-	joining.by = Identity{User: found.User, AccessTokenName: found.AccessTokenName}
+	joining.by = Identity{User: found.User, AccessTokenName: found.AccessTokenName, accessTokenID: found.AccessTokenID}
 	if !found.Usable {
 		return Joining{}, c.deny(ctx, joining.by, actionJoinMachine, "", ErrUnauthenticated)
 	}

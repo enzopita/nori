@@ -100,6 +100,8 @@ The audit log shows who did what, with which access token and when, including wh
 nori audit list
 ```
 
+A new access token can have the name of one that was revoked. The token ID, which `nori token list` also shows, tells them apart.
+
 Remove a machine, and it loses access at once. Its containers stay as they are. To join it again, add it again:
 
 ```sh

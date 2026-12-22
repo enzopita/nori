@@ -18,6 +18,7 @@ type entry struct {
 	Time            time.Time `json:"time"`
 	User            string    `json:"user"`
 	AccessTokenName string    `json:"access_token_name"`
+	AccessTokenID   int       `json:"access_token_id"`
 	Action          string    `json:"action"`
 	Target          string    `json:"target"`
 	Result          string    `json:"result"`
@@ -40,12 +41,13 @@ func (c *computer) auditLog(args ...string) []entry {
 	return log.Entries
 }
 
-// checkEntries compares entries, but not when they happened.
+// checkEntries compares entries, but not when they happened, nor the ID of the
+// access token.
 func checkEntries(t *testing.T, got, want []entry) {
 	t.Helper()
 	got = slices.Clone(got)
 	for i := range got {
-		got[i].Time = time.Time{}
+		got[i].Time, got[i].AccessTokenID = time.Time{}, 0
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the audit log has:\n%+v\nwant:\n%+v", got, want)
@@ -91,10 +93,10 @@ func TestAuditListPrintsOneEntryPerLine(t *testing.T) {
 	r := admin.nori("", "audit", "list")
 	lines := strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n")
 	want := []string{
-		`^TIME +USER +ACCESS TOKEN +ACTION +TARGET +RESULT$`,
-		`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +create-access-token +first +success$`,
-		`^\S+ +admin +first +create-access-token +assistant +success$`,
-		`^\S+ +admin +first +revoke-access-token +assistant +success$`,
+		`^TIME +USER +ACCESS TOKEN +TOKEN ID +ACTION +TARGET +RESULT$`,
+		`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +- +create-access-token +first +success$`,
+		`^\S+ +admin +first +1 +create-access-token +assistant +success$`,
+		`^\S+ +admin +first +1 +revoke-access-token +assistant +success$`,
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("audit list printed %d lines, want %d:\n%s%s", len(lines), len(want), r.stdout, r.stderr)
@@ -161,6 +163,56 @@ func TestAuditLogShowsRefusalsToChangeAccessTokens(t *testing.T) {
 	}
 }
 
+func TestAuditLogTellsAccessTokensWithTheSameNameApart(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	start := len(admin.auditLog())
+	use := func() (id int) {
+		assistant := newComputer(t)
+		assistant.signInWith(admin.createToken("assistant", "read"), s)
+		assistant.nori("", "audit", "list") // it is denied, which leaves an entry
+		return admin.accessTokenID("assistant")
+	}
+	before := use()
+	admin.nori("", "token", "revoke", "assistant")
+	after := use()
+
+	if before == after {
+		t.Errorf("both access tokens have the ID %d", before)
+	}
+	var got []int
+	for _, e := range admin.auditLog()[start:] {
+		if e.AccessTokenName == "assistant" {
+			got = append(got, e.AccessTokenID)
+		}
+	}
+	if want := []int{before, after}; !slices.Equal(got, want) {
+		t.Errorf("the audit log has the IDs %v, want %v", got, want)
+	}
+}
+
+// accessTokenID returns the ID that the list of access tokens has for a name.
+func (c *computer) accessTokenID(name string) int {
+	c.t.Helper()
+	r := c.nori("", "token", "list", "--json")
+	var list struct {
+		AccessTokens []struct {
+			ID   int    `json:"id"`
+			Name string `json:"name"`
+		} `json:"access_tokens"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &list); err != nil {
+		c.t.Fatalf("token list printed %q: %v", r.stdout, err)
+	}
+	for _, token := range list.AccessTokens {
+		if token.Name == name {
+			return token.ID
+		}
+	}
+	c.t.Fatalf("token list does not have %s: %s", name, r.stdout)
+	return 0
+}
+
 // startServerWithEntries starts a server whose audit log ends with this many
 // entries, of which each has its number as its target, from 1 on. It returns the
 // computer of whoever can read them.
@@ -171,8 +223,8 @@ func startServerWithEntries(t *testing.T, entries int) *computer {
 	admin.signIn(s)
 	s.stop()
 	changeData(t, data, `WITH RECURSIVE numbers (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
-		INSERT INTO audit_log (time, user_name, access_token_name, action, target, result)
-			SELECT unixepoch(), '', '', 'authenticate', n, 'denied' FROM numbers`, entries)
+		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, action, target, result)
+			SELECT unixepoch(), '', '', 0, 'authenticate', n, 'denied' FROM numbers`, entries)
 	admin.startServer("--data", data, "--listen", s.address)
 	return admin
 }
