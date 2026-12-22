@@ -4,11 +4,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // parseJSON reads the only JSON object in the output of a command.
@@ -161,7 +164,12 @@ func newTool(t *testing.T, s *server) *tool {
 
 func (tool *tool) call(method, path, authorization string) *http.Response {
 	tool.t.Helper()
-	request, err := http.NewRequestWithContext(tool.t.Context(), method, "https://"+tool.server.address+path, http.NoBody)
+	return tool.send(method, path, authorization, http.NoBody)
+}
+
+func (tool *tool) send(method, path, authorization string, body io.Reader) *http.Response {
+	tool.t.Helper()
+	request, err := http.NewRequestWithContext(tool.t.Context(), method, "https://"+tool.server.address+path, body)
 	if err != nil {
 		tool.t.Fatal(err)
 	}
@@ -172,6 +180,51 @@ func (tool *tool) call(method, path, authorization string) *http.Response {
 	}
 	tool.t.Cleanup(func() { response.Body.Close() })
 	return response
+}
+
+// answer is what a server answered, or why it did not.
+type answer struct{ status, challenge string }
+
+// postWhile sends a request, and does something while the request waits, already
+// authenticated, for the rest of it to arrive.
+func (tool *tool) postWhile(path, authorization, body string, meanwhile func()) answer {
+	tool.t.Helper()
+	// A tool that asks before it sends learns that the server has authenticated
+	// the request and waits for the rest of it.
+	content, rest := io.Pipe()
+	waiting := make(chan struct{})
+	ctx := httptrace.WithClientTrace(tool.t.Context(), &httptrace.ClientTrace{Got100Continue: func() { close(waiting) }})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+tool.server.address+path, content)
+	if err != nil {
+		tool.t.Fatal(err)
+	}
+	request.Header.Set("Authorization", authorization)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Expect", "100-continue")
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := tool.http.Do(request)
+		if err != nil {
+			answered <- answer{status: err.Error()}
+			return
+		}
+		defer response.Body.Close()
+		answered <- answer{response.Status, response.Header.Get("WWW-Authenticate")}
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(patience):
+		tool.t.Fatal("the server never waited for the rest of the request")
+	}
+
+	meanwhile()
+	if _, err := io.WriteString(rest, body); err != nil {
+		tool.t.Fatal(err)
+	}
+	if err := rest.Close(); err != nil {
+		tool.t.Fatal(err)
+	}
+	return <-answered
 }
 
 // openAPIDocument is what the server says about its API.

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,26 +73,37 @@ func run(m *testing.M) int {
 
 // computer is where a person runs nori: a home directory of its own.
 type computer struct {
-	t    *testing.T
-	home string
+	t       *testing.T
+	home    string
+	path    string  // where it finds programs
+	network *server // the server whose network it is in, unless it is in the one of the tests
 }
 
 func newComputer(t *testing.T) *computer {
 	t.Helper()
-	return &computer{t: t, home: t.TempDir()}
+	return &computer{t: t, home: t.TempDir(), path: os.Getenv("PATH")}
 }
 
 // in is the same computer, for a subtest to use, so that a failure stops the
 // subtest that failed and not the test around it.
 func (c *computer) in(t *testing.T) *computer {
 	t.Helper()
-	return &computer{t: t, home: c.home}
+	other := *c
+	other.t = t
+	return &other
 }
 
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, noriBinary, args...)
+	command := append([]string{noriBinary}, args...)
+	if c.network != nil {
+		command = append([]string{
+			"nsenter", "--target", strconv.Itoa(c.network.cmd.Process.Pid),
+			"--user", "--net", "--preserve-credentials",
+		}, command...)
+	}
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	// GORACE is for a nori built to detect data races: it reports them there.
-	cmd.Env = []string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH"), "GORACE=log_path=" + raceReports}
+	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path, "GORACE=log_path=" + raceReports}
 	return cmd
 }
 
@@ -118,19 +130,24 @@ func (c *computer) nori(stdin string, args ...string) result {
 	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
 
-// server is a running "nori server".
-type server struct {
+// process is a nori that runs until something stops it.
+type process struct {
 	t              *testing.T
 	cmd            *exec.Cmd
 	stdout, stderr output
-	address        string
 	exited         chan struct{}
+}
+
+// server is a running "nori server".
+type server struct {
+	*process
+	address string
 }
 
 // startServer starts a server on a free port of 127.0.0.1 and waits until it listens.
 func (c *computer) startServer(args ...string) *server {
 	c.t.Helper()
-	return start(c.t, c.command(context.Background(),
+	return startServerWith(c.t, c.command(context.Background(),
 		append([]string{"server", "--listen", "127.0.0.1:0"}, args...)...))
 }
 
@@ -151,30 +168,42 @@ func kill(cmd *exec.Cmd) {
 	cmd.Process.Kill() //nolint:errcheck // it fails only when the command has ended
 }
 
-func start(t *testing.T, cmd *exec.Cmd) *server {
+func start(t *testing.T, cmd *exec.Cmd) *process {
 	t.Helper()
-	s := &server{t: t, cmd: cmd, exited: make(chan struct{})}
-	cmd.Stdout, cmd.Stderr = &s.stdout, &s.stderr
+	p := &process{t: t, cmd: cmd, exited: make(chan struct{})}
+	cmd.Stdout, cmd.Stderr = &p.stdout, &p.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
-		defer close(s.exited)
-		cmd.Wait() //nolint:errcheck // how the server ended is for stop to check
+		defer close(p.exited)
+		cmd.Wait() //nolint:errcheck // how the process ended is for stop to check
 	}()
-	t.Cleanup(func() { kill(cmd); <-s.exited })
+	t.Cleanup(func() { kill(cmd); <-p.exited })
+	return p
+}
 
+// startServerWith starts a server with a command, and waits until it listens.
+func startServerWith(t *testing.T, cmd *exec.Cmd) *server {
+	t.Helper()
+	p := start(t, cmd)
+	return &server{process: p, address: p.waitFor(readyPattern)[1]}
+}
+
+// waitFor waits until the process prints what matches a pattern, and returns
+// the match and its groups.
+func (p *process) waitFor(pattern *regexp.Regexp) []string {
+	p.t.Helper()
 	deadline := time.After(patience)
 	for {
-		if m := readyPattern.FindStringSubmatch(s.stdout.String()); m != nil {
-			s.address = m[1]
-			return s
+		if m := pattern.FindStringSubmatch(p.stdout.String()); m != nil {
+			return m
 		}
 		select {
-		case <-s.exited:
-			t.Fatalf("server exited: %v\n%s", cmd.ProcessState, s.stderr.String())
+		case <-p.exited:
+			p.t.Fatalf("nori ended: %v\n%s", p.cmd.ProcessState, p.stderr.String())
 		case <-deadline:
-			t.Fatalf("server is not listening\n%s%s", s.stdout.String(), s.stderr.String())
+			p.t.Fatalf("nori did not print %s\n%s%s", pattern, p.stdout.String(), p.stderr.String())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -190,7 +219,7 @@ func (s *server) token() string {
 	return token
 }
 
-// otherToken returns an access token that the server of token never created.
+// otherToken returns a token that the server of token never created.
 func otherToken(token string) string {
 	last := "A"
 	if strings.HasSuffix(token, last) {
@@ -212,19 +241,35 @@ func (c *computer) signInWith(token string, s *server) {
 	}
 }
 
-// stop ends the server the way a service manager does.
-func (s *server) stop() {
-	s.t.Helper()
-	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		s.t.Fatal(err)
+// stop ends the process the way a service manager does.
+func (p *process) stop() {
+	p.t.Helper()
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		p.t.Fatal(err)
 	}
+	if code := p.exitCode(); code != 0 {
+		p.t.Fatalf("nori stopped with exit code %d\n%s", code, p.stderr.String())
+	}
+}
+
+// exitCode waits for the process to end.
+func (p *process) exitCode() int {
+	p.t.Helper()
 	select {
-	case <-s.exited:
+	case <-p.exited:
 	case <-time.After(patience):
-		s.t.Fatal("server did not stop")
+		p.t.Fatal("nori did not end")
 	}
-	if code := s.cmd.ProcessState.ExitCode(); code != 0 {
-		s.t.Fatalf("server stopped with exit code %d\n%s", code, s.stderr.String())
+	return p.cmd.ProcessState.ExitCode()
+}
+
+// waitUntil waits for a condition that a command can observe.
+func waitUntil(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(patience); !condition(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("gave up waiting until %s", what)
+		}
 	}
 }
 

@@ -27,9 +27,12 @@ var (
 	ErrTokenRefused = errors.New("the server refused the access token")
 	// ErrDenied means that the access token is valid but may not do this.
 	ErrDenied = errors.New("the permission is not enough")
+	// ErrJoinTokenRefused means that the server does not accept the join token.
+	ErrJoinTokenRefused = errors.New("the server refused the join token")
 )
 
-// Client calls one server with one access token.
+// Client calls one server with one access token, or with the join token of a
+// machine that joins.
 type Client struct {
 	address, token string
 	http           http.Client
@@ -47,7 +50,7 @@ func New(address, token string) (*Client, error) {
 	}
 	return &Client{address: address, token: token, http: http.Client{
 		Timeout: 30 * time.Second,
-		// A redirect would send the access token wherever the answer says,
+		// A redirect would send the token wherever the answer says,
 		// which no fingerprint protects. The answer is taken as it is instead.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
@@ -87,6 +90,9 @@ func isAddress(address string) bool {
 	return hostNamePattern.MatchString(host)
 }
 
+// Address returns the address of the server, as host:port.
+func (c *Client) Address() string { return c.address }
+
 // WhoAmI returns who the server says is behind the access token.
 func (c *Client) WhoAmI(ctx context.Context) (api.Identity, error) {
 	return fetch[api.Identity](ctx, c, http.MethodGet, api.WhoAmIPath, nil)
@@ -115,6 +121,28 @@ func (c *Client) RevokeToken(ctx context.Context, name string) error {
 func (c *Client) AuditLog(ctx context.Context, limit int) (api.AuditLog, error) {
 	path := api.AuditLogPath + "?" + url.Values{"limit": {strconv.Itoa(limit)}}.Encode()
 	return fetch[api.AuditLog](ctx, c, http.MethodGet, path, nil)
+}
+
+// Machines lists the machines.
+func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
+	return fetch[api.Machines](ctx, c, http.MethodGet, api.MachinesPath, nil)
+}
+
+// CreateJoinToken creates a join token, with which one machine can join.
+func (c *Client) CreateJoinToken(ctx context.Context) (api.CreatedJoinToken, error) {
+	return fetch[api.CreatedJoinToken](ctx, c, http.MethodPost, api.JoinTokensPath, nil)
+}
+
+// Join joins a machine. It needs a client with a join token.
+func (c *Client) Join(ctx context.Context, machine api.JoiningMachine) (api.JoinedMachine, error) {
+	// The agent then opens a connection of another kind, and needs no other.
+	defer c.http.CloseIdleConnections()
+	joined, err := fetch[api.JoinedMachine](ctx, c, http.MethodPost, api.JoinPath, machine)
+	if errors.Is(err, ErrTokenRefused) {
+		return api.JoinedMachine{}, fmt.Errorf("%w: it was used already, it expired, or %s does not know it. "+
+			"Create another one with nori machine add", ErrJoinTokenRefused, c.address)
+	}
+	return joined, err
 }
 
 // fetch calls the server and returns its answer, or only an error.

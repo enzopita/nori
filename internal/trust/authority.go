@@ -25,12 +25,29 @@ const (
 	clockSkew = 24 * time.Hour
 )
 
-// Fingerprint identifies a certificate authority: the SHA-256 of its certificate.
+// Fingerprint identifies a certificate: the SHA-256 of it. A server is
+// identified by the certificate of its authority, and a machine by its own.
 type Fingerprint [sha256.Size]byte
 
-func fingerprintOf(certificate *x509.Certificate) Fingerprint { return sha256.Sum256(certificate.Raw) }
+func fingerprintOf(certificate *x509.Certificate) Fingerprint {
+	return fingerprintOfRaw(certificate.Raw)
+}
+
+func fingerprintOfRaw(certificate []byte) Fingerprint { return sha256.Sum256(certificate) }
 
 func (f Fingerprint) String() string { return hex.EncodeToString(f[:]) }
+
+// MarshalText writes the fingerprint as String does.
+func (f Fingerprint) MarshalText() ([]byte, error) { return hex.AppendEncode(nil, f[:]), nil }
+
+// UnmarshalText reads what MarshalText writes.
+func (f *Fingerprint) UnmarshalText(text []byte) error {
+	if hex.DecodedLen(len(text)) != len(f) {
+		return errors.New("this is not a fingerprint")
+	}
+	_, err := hex.Decode(f[:], text)
+	return err
+}
 
 // Authority is the certificate authority of one server.
 type Authority struct {

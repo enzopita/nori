@@ -49,20 +49,20 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
-	certificate, err := authority.ServerCertificate()
+	tlsConfig, err := authority.ServerConfig()
 	if err != nil {
 		return err
 	}
-	control := access.New(s, authority.Fingerprint())
-	handler, err := api.NewHandler(control)
-	if err != nil {
-		return err
-	}
-
 	address, err := netip.ParseAddrPort(listener.Addr().String())
 	if err != nil {
 		return err
 	}
+	control := access.New(s, authority)
+	handler, err := api.NewHandler(control, address.String())
+	if err != nil {
+		return err
+	}
+
 	public := isPublic(address.Addr())
 	if public {
 		if err := control.RecordPublicAddress(ctx, address.String()); err != nil {
@@ -88,9 +88,17 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		}
 	}
 
+	// Naming a protocol of our own would otherwise turn off HTTP/2.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
 	return serve(ctx, listener, &http.Server{
-		Handler:           handler,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13},
+		Handler:   handler,
+		TLSConfig: tlsConfig,
+		Protocols: protocols,
+		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
+			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { serveMachine(ctx, control, conn) },
+		},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	})

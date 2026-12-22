@@ -48,11 +48,15 @@ func ParseCredential(credential string) (Fingerprint, error) {
 // ErrUntrustedServer, before sending anything, unless the server proves to be
 // the one with this fingerprint, whatever its address is.
 func Dial(ctx context.Context, address string, server Fingerprint) (net.Conn, error) {
+	return dial(ctx, address, clientConfig(server))
+}
+
+func dial(ctx context.Context, address string, config *tls.Config) (net.Conn, error) {
 	conn, err := new(net.Dialer).DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
-	secure := tls.Client(conn, clientConfig(server))
+	secure := tls.Client(conn, config)
 	if err := secure.HandshakeContext(ctx); err != nil {
 		if !lostConnection(ctx, err) && !errors.Is(err, ErrUntrustedServer) {
 			err = fmt.Errorf("%w: %w", ErrUntrustedServer, err)

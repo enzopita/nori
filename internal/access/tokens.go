@@ -40,7 +40,7 @@ func (c *Control) CreateToken(ctx context.Context, by Identity, name string, per
 	if err := c.requireAdmin(ctx, by, actionCreateToken, name); err != nil {
 		return Token{}, "", err
 	}
-	token := trust.NewCredential(c.server)
+	token := trust.NewCredential(c.authority.Fingerprint())
 	created := Token{Name: name, User: by.User, Permission: string(permission)}
 	switch err := c.store.CreateAccessToken(ctx, by.accessToken, created, hash(token), by.entry(actionCreateToken, name, resultSuccess)); {
 	case errors.Is(err, store.ErrRevoked):

@@ -13,6 +13,8 @@ const (
 	actionRevokeToken  = "revoke-access-token"
 	actionListTokens   = "list-access-tokens"
 	actionListAuditLog = "list-audit-log"
+	actionAddMachine   = "add-machine"
+	actionJoinMachine  = "join-machine"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )
