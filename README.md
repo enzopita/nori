@@ -106,7 +106,37 @@ Remove a machine, and it loses access at once. Its containers stay as they are. 
 nori machine remove web
 ```
 
-Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token.
+Every command answers in JSON with `--json`.
+
+### From another tool
+
+Another tool can use the API of the server, as `nori` does. `/api/openapi.json` describes it, and needs an access token like the rest.
+
+First, let the tool verify the server, so that it never sends an access token to another one. The server has a certificate authority of its own, which no system knows. Get it on a computer where you are signed in. `nori` checks that it is the one of your server:
+
+```sh
+nori ca > nori-ca.pem
+```
+
+Give the tool an access token of its own. For `curl`, keep it in a file that only you can read, and not in the command, which stays in the history of your shell. Create the file, and use an editor to write the line `Authorization: Bearer nori_...` in it:
+
+```sh
+install -m 600 /dev/null header.txt
+```
+
+Then call the API:
+
+```sh
+curl --cacert nori-ca.pem --header @header.txt https://100.64.0.1:6674/api/v1/machines
+```
+
+This works at every address of the machine where the server listens. If a tool uses a name, or an address that belongs to something in front of the machine, such as a NAT, tell the server, as the user `nori`:
+
+```sh
+nori server install --host nori.example.com
+```
+
+To add another one later, give all of them again, each with its own `--host`, because they replace the ones before. The rest stays as you chose it.
 
 ## Keep it running
 
@@ -156,7 +186,7 @@ mise run lint
 
 `mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push, unless the same code already passed.
 
-The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. They install no service on your computer, because a stand-in takes the place of systemd. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
+The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. They install no service on your computer, because a stand-in takes the place of systemd. Some need `curl`, or `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where those are missing or not allowed.
 
 `test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of a run of CI shows both values, except when the run skips the checks because the same code already passed.
 
