@@ -1,0 +1,28 @@
+# Keeps the Go modules and the actions of CI up to date. A fix for a known
+# vulnerability does not wait for any of this: GitHub opens it when the alert
+# appears.
+#
+# Dependabot does not read mise.toml, so it never updates Go or golangci-lint.
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: daily # but a new version waits 3 days, the default, in case it is malicious
+    commit-message:
+      prefix: build
+      include: scope
+    assignees: [enzopita] # GitHub notifies who is assigned
+    groups:
+      golang-x: # they need each other, so they change together
+        patterns: ["golang.org/x/*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    commit-message:
+      prefix: ci
+      include: scope
+    assignees: [enzopita]
