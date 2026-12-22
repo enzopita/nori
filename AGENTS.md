@@ -10,6 +10,10 @@ Commit messages and pull request titles follow Conventional Commits, with one se
 
 Go code and its tests follow `CODING_STANDARDS.md`; read it before writing or reviewing either.
 
+## Behavior between machines
+
+Validate every change to behavior between machines (joining, the connection between server and agent, removal, services) on two virtual machines before its pull request is ready, and put the output in its evidence. The tests are not enough: they run everything on one kernel. See `docs/agents/virtual-machines.md`.
+
 ## Agent skills
 
 ### Issue tracker
