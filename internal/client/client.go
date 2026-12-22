@@ -71,6 +71,10 @@ func New(address, token string) (*Client, error) {
 // digits, - and _ between dots, and a dot to end the name where it is whole.
 var hostNamePattern = regexp.MustCompile(`^` + hostNamePart + `(\.` + hostNamePart + `)*\.?$`)
 
+// endsInNumber takes an IP address with a mistake in it, such as 10.0.0.300. No
+// name ends like that, because no domain at the top is a number.
+var endsInNumber = regexp.MustCompile(`(^|\.)[0-9]+\.?$`)
+
 const hostNamePart = `[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?`
 
 // isAddress reports whether address is only a host and a port. The address
@@ -97,7 +101,7 @@ func IsHost(text string) bool {
 	if ip, err := netip.ParseAddr(text); err == nil {
 		return ip.Zone() == "" // a zone can be any text, and a URL would need it escaped
 	}
-	return hostNamePattern.MatchString(text)
+	return hostNamePattern.MatchString(text) && !endsInNumber.MatchString(text)
 }
 
 // Address returns the address of the server, as host:port.

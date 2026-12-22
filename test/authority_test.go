@@ -145,6 +145,7 @@ func TestServerRefusesWhatIsNotAHost(t *testing.T) {
 		"a wildcard":        "*.example.com",
 		"nothing in a list": "nori.example.com,",
 		"two lines":         "nori.example.com\nother.example.com",
+		"a mistyped IP":     "203.0.113.700",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
