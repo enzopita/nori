@@ -50,7 +50,7 @@ esac
 	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o700); err != nil {
 		c.t.Fatal(err)
 	}
-	c.path = bin + ":" + os.Getenv("PATH")
+	c.path = bin + ":" + standIns + ":" + os.Getenv("PATH")
 }
 
 // addedMachine is what "nori machine add" answers to a tool.
@@ -73,14 +73,22 @@ func (c *computer) addMachine() addedMachine {
 	return added
 }
 
-// arguments returns what follows nori in the command to run on the machine.
+// flags returns the ones that the command to run on the machine gives to its
+// agent.
+func (m addedMachine) flags(t *testing.T) []string {
+	t.Helper()
+	flags, found := strings.CutPrefix(m.Command, "nori agent install ")
+	if !found {
+		t.Fatalf("%q does not install the agent", m.Command)
+	}
+	return strings.Fields(flags)
+}
+
+// arguments returns what makes nori join the machine as the command does, with
+// an agent that the test runs itself instead of a service.
 func (m addedMachine) arguments(t *testing.T) []string {
 	t.Helper()
-	arguments, found := strings.CutPrefix(m.Command, "nori ")
-	if !found {
-		t.Fatalf("%q does not run nori", m.Command)
-	}
-	return strings.Fields(arguments)
+	return append([]string{"agent"}, m.flags(t)...)
 }
 
 var connectedPattern = regexp.MustCompile(`(?m)^(?:.* is connected to |{.*"server":").*\n`)
@@ -93,8 +101,8 @@ func (c *computer) startAgent(args ...string) *process {
 	return p
 }
 
-// join adds a machine as the person signed in on admin, and runs on this
-// computer the command that joins it.
+// join adds a machine as the person signed in on admin, and runs an agent on
+// this computer that joins it.
 func (c *computer) join(admin *computer, name string) *process {
 	c.t.Helper()
 	return c.startAgent(append(admin.addMachine().arguments(c.t), "--name", name)...)
@@ -192,7 +200,7 @@ func TestMachineAddPrintsTheCommandToRun(t *testing.T) {
 	s, admin := startServerAndSignIn(t)
 
 	r := admin.nori("", "machine", "add")
-	command := regexp.MustCompile(`(?m)^  nori agent --server (\S+) --join-token nori_\S+$`).FindStringSubmatch(r.stdout)
+	command := regexp.MustCompile(`(?m)^  nori agent install --server (\S+) --join-token nori_\S+$`).FindStringSubmatch(r.stdout)
 	if command == nil {
 		t.Fatalf("machine add printed no command to run:\n%s%s", r.stdout, r.stderr)
 	}
@@ -303,7 +311,12 @@ func (p *process) ownSockets(state string, tables ...string) []socket {
 		}
 	}
 	return slices.DeleteFunc(p.sockets(tables...), func(s socket) bool {
-		return s.state != state || !own["socket:["+s.inode+"]"]
+		file := "socket:[" + s.inode + "]"
+		if s.state != state || !own[file] {
+			return true
+		}
+		own[file] = false // the kernel can list a socket again while others come and go
+		return false
 	})
 }
 
@@ -349,7 +362,7 @@ func TestMachineAddWarnsWhenOtherMachinesCannotReachTheServer(t *testing.T) {
 	if !strings.HasPrefix(r.stderr, "Warning: ") {
 		t.Errorf("printed %q, want a warning", r.stderr)
 	}
-	for _, part := range []string{"listens only on " + s.address, "other machines cannot reach it", "nori server --listen "} {
+	for _, part := range []string{"listens only on " + s.address, "other machines cannot reach it", "nori server install --listen "} {
 		if !strings.Contains(r.stderr, part) {
 			t.Errorf("printed %q, want it to say %q", r.stderr, part)
 		}

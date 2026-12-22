@@ -36,7 +36,13 @@ func checks(problems []problem) []string {
 
 // This is the first test, because it needs machines that nobody prepared.
 func TestAFreshMachineIsReadyAfterTheScript(t *testing.T) {
+	// The first ones that no user of the system has.
+	freeIDs := map[string]string{"debian": "165536-16942751", "fedora": "589824-17367039", "ubuntu": "165536-16942751"}
 	onEach(t, func(t *testing.T, m *machine) {
+		if m.system == "fedora" {
+			m.must(t, removePodman[m.system]) // its image comes with Podman
+			m.must(t, limitOnlyProcesses)     // as openSUSE does for a new user
+		}
 		m.run(t, "sudo -iu ubuntu true") // creates the files of a first login
 		t.Run("nori doctor finds what is missing", func(t *testing.T) {
 			found := checks(m.problems(t, "ubuntu"))
@@ -46,15 +52,29 @@ func TestAFreshMachineIsReadyAfterTheScript(t *testing.T) {
 				}
 			}
 		})
-		t.Run("the script changes nothing on another system", func(t *testing.T) {
+		t.Run("the script changes nothing on a system that it does not know", func(t *testing.T) {
 			before := m.state(t)
-			r := m.run(t, `printf 'ID=ubuntu\nVERSION_ID="24.04"\n' >/tmp/other && sudo unshare --mount sh -c `+
+			r := m.run(t, `printf 'PRETTY_NAME="NixOS 26.05"\nID=nixos\n' >/tmp/other && sudo unshare --mount sh -c `+
 				`'mount --bind /tmp/other /etc/os-release && sh prepare-machine.sh --yes'`)
 			if r.exitCode == 0 {
 				t.Error("exited with 0")
 			}
-			if !strings.Contains(r.stderr, "this system is ubuntu 24.04") {
+			if !strings.Contains(r.stderr, "NixOS 26.05") {
 				t.Errorf("printed %q, want it to name the system", r.stderr)
+			}
+			m.wantSameState(t, before)
+		})
+		t.Run("the script changes nothing on a system whose Podman is too old", func(t *testing.T) {
+			before := m.state(t)
+			// These take the place of what asks the system for the version.
+			r := m.run(t, `mkdir -p /tmp/old && cd /tmp/old &&
+printf '#!/bin/sh\necho "  Candidate: 4.9.3+ds1-1"\n' >apt-cache && printf '#!/bin/sh\necho 4.9.3\n' >dnf && chmod +x apt-cache dnf && cd &&
+sudo env PATH="/tmp/old:$PATH" sh prepare-machine.sh --yes`)
+			if r.exitCode == 0 {
+				t.Error("exited with 0")
+			}
+			if !strings.Contains(r.stderr, "Podman 4.9.3") {
+				t.Errorf("printed %q, want it to say the version", r.stderr)
 			}
 			m.wantSameState(t, before)
 		})
@@ -64,7 +84,7 @@ func TestAFreshMachineIsReadyAfterTheScript(t *testing.T) {
 			if r.exitCode == 0 {
 				t.Error("exited with 0")
 			}
-			for _, change := range []string{"Install podman", "Create the user nori", "IDs 165536-16942751", "ports from 80", "nobody is logged in"} {
+			for _, change := range []string{"Install podman", "Create the user nori", "IDs " + freeIDs[m.system], "ports from 80", "nobody is logged in"} {
 				if !strings.Contains(r.stdout, change) {
 					t.Errorf("did not say %q:\n%s", change, r.stdout)
 				}
@@ -170,26 +190,35 @@ func TestTheScriptStopsWhenPodmanCannotTellWhatNoriHas(t *testing.T) {
 	})
 }
 
+// removePodman are the commands that remove Podman from each system.
+var removePodman = map[string]string{
+	"debian": "sudo apt-get remove --yes podman",
+	"fedora": "sudo dnf remove --assumeyes podman",
+	"ubuntu": "sudo apt-get remove --yes podman",
+}
+
 // asNori starts a command that talks to the systemd of the user nori.
 const asNori = "sudo -u nori XDG_RUNTIME_DIR=/run/user/$(id -u nori) "
 
+// delegateSettings has what systemd lets the users of the system limit.
+const delegateSettings = "/etc/systemd/system/user@.service.d"
+
+// limitOnlyProcesses keeps every user from limiting the CPU and the memory.
+const limitOnlyProcesses = "sudo mkdir -p " + delegateSettings + " && sudo rm -f " + delegateSettings + "/* && " +
+	`printf '[Service]\nDelegate=\nDelegate=pids\n' | sudo tee ` + delegateSettings + "/00-less.conf && sudo systemctl daemon-reload"
+
 func TestTheFixesAndTheScriptRepairAMachine(t *testing.T) {
-	const (
-		settings = "/etc/systemd/system/user@.service.d"
-		onlyPids = `printf '[Service]\nDelegate=\nDelegate=pids\n' | sudo tee ` + settings + "/00-less.conf"
-	)
 	onEach(t, func(t *testing.T, m *machine) {
 		m.prepare(t)
 		for _, test := range []struct{ name, spoil, check string }{
 			{"the clock is wrong", "sudo timedatectl set-ntp false && sudo date --set '1 hour ago'", "clock"},
-			{"Podman is not installed", "sudo apt-get remove --yes podman", "podman"},
+			{"Podman is not installed", removePodman[m.system], "podman"},
 			{"nori has too few IDs", shortenIDs, "user-ids"},
-			{"ports below 1024 need root", "sudo rm /etc/sysctl.d/90-nori.conf && sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1024", "first-port"},
+			{"ports below 1024 need root", "sudo rm -rf /etc/sysctl.d && sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1024", "first-port"},
 			{"services need a login", "sudo loginctl disable-linger nori", "lingering"},
 			{"systemd does not run for nori", "sudo systemctl stop user@$(id -u nori)", "resource-limits"},
 			{
-				"nori can only limit processes", "sudo mkdir -p " + settings + " && sudo rm -f " + settings + "/* && " + onlyPids +
-					" && sudo systemctl daemon-reload && sudo systemctl restart user@$(id -u nori)", "resource-limits",
+				"nori can only limit processes", limitOnlyProcesses + " && sudo systemctl restart user@$(id -u nori)", "resource-limits",
 			},
 			{
 				"Podman cannot ask for limits", asNori + "systemctl --user stop dbus.socket" +
@@ -221,7 +250,7 @@ func TestTheFixesAndTheScriptRepairAMachine(t *testing.T) {
 				})
 			}
 		}
-		m.must(t, "sudo rm -r "+settings+" && sudo systemctl daemon-reload")
+		m.must(t, "sudo rm -r "+delegateSettings+" && sudo systemctl daemon-reload")
 	})
 }
 

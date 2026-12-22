@@ -4,5 +4,7 @@ package api
 type Problem struct {
 	Check  string `json:"check"`
 	Reason string `json:"reason"`
-	Fix    string `json:"fix"` // the command that solves it, for someone who can use sudo
+	// Fix is the command that solves it, for someone who can use sudo. On a
+	// system whose commands Nori does not know, it says what to install.
+	Fix string `json:"fix"`
 }

@@ -3,16 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,27 +30,63 @@ const patience = 3 * time.Minute
 // and find them as the test before left them.
 var machines []*machine
 
+// pair are the two machines of what happens between machines.
+var pair []*machine
+
 func TestMain(m *testing.M) {
 	id := os.Getenv(runVariable)
 	if id == "" {
 		fmt.Println("skipped: mise run test:machines creates the virtual machines that these tests need")
 		return
 	}
-	for system := range images {
-		machine := &machine{system: system, name: machineName(id, system)}
-		if err := machine.prepareToTest(); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", machine.name, err)
-			os.Exit(1)
+	for i, system := range slices.Sorted(maps.Keys(images)) {
+		m := &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1)}
+		machines = append(machines, m)
+		if system == "debian" || system == "ubuntu" {
+			pair = append(pair, m)
 		}
-		machines = append(machines, machine)
+	}
+	if err := atOnce(machines, (*machine).prepareToTest); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+// atOnce does something on some machines at the same time, and waits for all of
+// them.
+func atOnce(on []*machine, do func(*machine) error) error {
+	errs := make([]error, len(on))
+	var wait sync.WaitGroup
+	for i, m := range on {
+		wait.Go(func() {
+			if err := do(m); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", m.name, err)
+			}
+		})
+	}
+	wait.Wait()
+	return errors.Join(errs...)
+}
+
+// privateAddress returns the address of a machine in the private network of a
+// run. Runs can overlap on one computer, so each has a network of its own, in
+// the range that Tailscale uses.
+func privateAddress(id string, number int) string {
+	sum := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("100.%d.%d.%d", 64+sum[0]%64, sum[1], number)
 }
 
 // onEach runs a test on every machine at the same time.
 func onEach(t *testing.T, test func(*testing.T, *machine)) {
 	t.Helper()
-	for _, m := range machines {
+	runOn(t, machines, test)
+}
+
+// runOn runs a test on some machines at the same time.
+func runOn(t *testing.T, some []*machine, test func(*testing.T, *machine)) {
+	t.Helper()
+	for _, m := range some {
 		t.Run(m.system, func(t *testing.T) {
 			t.Parallel()
 			test(t, m)
@@ -55,10 +94,20 @@ func onEach(t *testing.T, test func(*testing.T, *machine)) {
 	}
 }
 
+// step does a part of a test on both machines of the pair at the same time, and
+// waits for them. The test goes on only if it worked.
+func step(t *testing.T, name string, do func(*testing.T, *machine)) {
+	t.Helper()
+	if !t.Run(name, func(t *testing.T) { runOn(t, pair, do) }) {
+		t.FailNow()
+	}
+}
+
 // machine is a virtual machine that this run created.
 type machine struct {
 	system     string // a key of images
 	name       string // what Multipass calls it
+	private    string // its address in the private network, which never changes
 	connection *ssh.Client
 }
 
@@ -70,7 +119,7 @@ func (m *machine) prepareToTest() error {
 		return err
 	}
 	for source, command := range map[string]string{
-		filepath.Join(os.Getenv(directoryVariable), noriFile): "sudo install /dev/stdin /usr/local/bin/nori",
+		filepath.Join(os.Getenv(directoryVariable), noriFile): "cat >nori && sudo install nori /usr/local/bin/nori",
 		"../../scripts/prepare-machine.sh":                    "cat >prepare-machine.sh",
 	} {
 		content, err := os.ReadFile(source)
@@ -80,6 +129,31 @@ func (m *machine) prepareToTest() error {
 		if r, err := m.execute(ctx, command, bytes.NewReader(content), nil); err != nil || r.exitCode != 0 {
 			return fmt.Errorf("cannot copy %s: %w\n%s", source, err, r.stderr)
 		}
+	}
+	return m.joinPrivateNetwork(ctx)
+}
+
+// joinPrivateNetwork gives the machine its address in the private network, now
+// and each time it starts. The address appears late, as the one of a VPN can,
+// so that the services of the users have started before.
+func (m *machine) joinPrivateNetwork(ctx context.Context) error {
+	unit := `[Unit]
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sleep 5; ip address replace ` + m.private + `/24 dev "$$(ip route show default | grep -o "dev [^ ]*" | cut -c5-)"'
+
+[Install]
+WantedBy=multi-user.target
+`
+	const file = "/etc/systemd/system/private-network.service"
+	r, err := m.execute(ctx, "sudo tee "+file+" >/dev/null && sudo systemctl enable --quiet --now private-network",
+		strings.NewReader(unit), nil)
+	if err != nil || r.exitCode != 0 {
+		return fmt.Errorf("cannot join the private network: %w\n%s", err, r.stderr)
 	}
 	return nil
 }
@@ -242,7 +316,13 @@ func (m *machine) restart(t *testing.T) {
 // waitUntil waits for something that a command can observe.
 func waitUntil(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(patience); !condition(); time.Sleep(time.Second) {
+	waitAtMost(t, patience, what, condition)
+}
+
+// waitAtMost waits, as waitUntil does, for what has to happen in less time.
+func waitAtMost(t *testing.T, limit time.Duration, what string, condition func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); !condition(); time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("gave up waiting until %s", what)
 		}
@@ -254,7 +334,7 @@ func (m *machine) state(t *testing.T) []string {
 	t.Helper()
 	return strings.Split(m.must(t, `
 sudo find /etc /home /root /usr/local /var/lib/systemd/linger -name containers -prune -o -printf '%p %m %u %g %s %C@\n'
-dpkg-query --show
+dpkg-query --show || rpm --query --all | sort
 getent passwd
 cat /proc/sys/net/ipv4/ip_unprivileged_port_start
 timedatectl show --property=NTP

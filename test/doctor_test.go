@@ -27,6 +27,7 @@ const controllers = "/sys/fs/cgroup/user.slice/user-4242.slice/user@4242.service
 func readySystem() system {
 	return system{
 		files: map[string]string{
+			"/etc/os-release":              "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nID=debian\n",
 			"/etc/passwd":                  "root:x:0:0::/root:/bin/sh\nnori:x:4242:4242::/home/nori:/bin/sh\n",
 			"/etc/subuid":                  "nori:100000:16777216\n",
 			"/etc/subgid":                  "nori:100000:16777216\n",
@@ -46,6 +47,12 @@ func readySystem() system {
 
 // doctor runs nori doctor on a computer that looks like this system.
 func (c *computer) doctor(s system, args ...string) result {
+	c.t.Helper()
+	return c.noriOn(s, append([]string{"doctor"}, args...)...)
+}
+
+// noriOn runs a command on a computer that looks like this system.
+func (c *computer) noriOn(s system, args ...string) result {
 	c.t.Helper()
 	needNamespaces(c.t)
 	root, bin := filepath.Join(c.home, "root"), filepath.Join(c.home, "bin")
@@ -67,7 +74,7 @@ func (c *computer) doctor(s system, args ...string) result {
 
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
-	nori := c.command(ctx, append([]string{"doctor"}, args...)...)
+	nori := c.command(ctx, args...)
 	cmd := exec.CommandContext(ctx, "unshare", append([]string{
 		"--map-root-user", "--net", "--mount", "sh", "-ec", `
 root=$1 bin=$2 first_port=$3
@@ -83,7 +90,7 @@ exec unshare --user --map-user=4242 --map-group=4242 env PATH="$bin" "$@"`,
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		c.t.Fatalf("nori doctor: %v\n%s", errors.Join(err, ctx.Err()), stderr.String())
+		c.t.Fatalf("nori %s: %v\n%s", strings.Join(args, " "), errors.Join(err, ctx.Err()), stderr.String())
 	}
 	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
@@ -147,7 +154,7 @@ func TestDoctorListsProblemsInTheOrderToSolveThem(t *testing.T) {
 
 	clock := strings.Index(r.stdout, "\n  sudo timedatectl set-ntp true\n")
 	podman := strings.Index(r.stdout, "\n  sudo apt-get update && ")
-	port := strings.Index(r.stdout, "\n  echo net.ipv4.")
+	port := strings.Index(r.stdout, "\n  sudo mkdir -p /etc/sysctl.d && ")
 	if clock < 0 || podman < clock || port < podman {
 		t.Errorf("want the commands for the clock, Podman and the port, in this order:\n%s", r.stdout)
 	}
@@ -186,6 +193,92 @@ func TestDoctorCountsEveryRangeOfTheUser(t *testing.T) {
 				t.Errorf("exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
 			}
 		})
+	}
+}
+
+func TestDoctorGivesTheCommandsOfTheSystem(t *testing.T) {
+	t.Parallel()
+	const (
+		debianPodman = "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session"
+		debianClock  = "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd"
+		fedoraPodman = "sudo dnf install --assumeyes podman shadow-utils passt"
+		fedoraClock  = "sudo dnf install --assumeyes chrony && sudo systemctl enable --now chronyd"
+		susePodman   = "sudo zypper --non-interactive install podman shadow passt"
+		suseClock    = "sudo zypper --non-interactive install chrony && sudo systemctl enable --now chronyd"
+		archPodman   = "sudo pacman -Syu --needed podman shadow passt"
+		archClock    = "sudo systemctl enable --now systemd-timesyncd"
+		otherPodman  = "Install Podman 5.4 or later, newuidmap, newgidmap and passt with the package manager of this system"
+		otherClock   = "Install chrony, or another program that synchronizes the clock, with the package manager of this system"
+	)
+	for name, test := range map[string]struct{ release, podman, clock string }{
+		"Ubuntu":                      {"ID=ubuntu\nID_LIKE=debian\n", debianPodman, debianClock},
+		"Linux Mint":                  {"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n", debianPodman, debianClock},
+		"Fedora":                      {"NAME=\"Fedora Linux\"\nID=fedora\n", fedoraPodman, fedoraClock},
+		"AlmaLinux":                   {"ID=\"almalinux\"\nID_LIKE=\"rhel centos fedora\"\n", fedoraPodman, fedoraClock},
+		"openSUSE Leap":               {"ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n", susePodman, suseClock},
+		"Arch Linux":                  {"ID=arch\n", archPodman, archClock},
+		"Manjaro":                     {"ID=manjaro\nID_LIKE='arch'\n", archPodman, archClock},
+		"one without a name":          {"", otherPodman, otherClock},
+		"one that Nori does not know": {"ID=nixos\nID_LIKE=\"\"\n", otherPodman, otherClock},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			s.files["/etc/os-release"] = test.release
+			s.programs["timedatectl"] = "CanNTP=no\nNTP=no\nNTPSynchronized=no"
+			delete(s.programs, "podman")
+			fixes := map[string]string{}
+			for _, p := range parseProblems(t, newComputer(t).doctor(s, "--json").stdout) {
+				fixes[p.Check] = p.Fix
+			}
+			if fixes["podman"] != test.podman {
+				t.Errorf("the fix for Podman is\n%s\nwant\n%s", fixes["podman"], test.podman)
+			}
+			if fixes["clock"] != test.clock {
+				t.Errorf("the fix for the clock is\n%s\nwant\n%s", fixes["clock"], test.clock)
+			}
+		})
+	}
+}
+
+func TestDoctorSaysHowToGetANewerPodman(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ release, fix string }{
+		// Installing it again does not update it there.
+		"on Fedora": {"ID=fedora\n", "sudo dnf upgrade --assumeyes podman"},
+		"on a system that Nori does not know": {
+			"ID=nixos\n", "Install Podman 5.4 or later, newuidmap, newgidmap and passt with the package manager of this system",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			s.files["/etc/os-release"] = test.release
+			s.programs["podman"] = "podman version 4.9.4"
+			problems := parseProblems(t, newComputer(t).doctor(s, "--json").stdout)
+			if len(problems) != 1 {
+				t.Fatalf("found %d problems, want 1: %+v", len(problems), problems)
+			}
+			if problems[0].Fix != test.fix {
+				t.Errorf("the fix is %q, want %q", problems[0].Fix, test.fix)
+			}
+		})
+	}
+}
+
+func TestDoctorStartsTheMessageBusThatOtherSystemsAlreadyHave(t *testing.T) {
+	t.Parallel()
+	s := readySystem()
+	s.files["/etc/os-release"] = "ID=fedora\n"
+	delete(s.files, "/run/user/4242/bus")
+	problems := parseProblems(t, newComputer(t).doctor(s, "--json").stdout)
+	if len(problems) != 1 {
+		t.Fatalf("found %d problems, want 1: %+v", len(problems), problems)
+	}
+	want := "sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user daemon-reload" +
+		" && sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user start dbus.socket"
+	if problems[0].Fix != want {
+		t.Errorf("the fix is\n%s\nwant\n%s", problems[0].Fix, want)
 	}
 }
 
@@ -246,7 +339,7 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		"ports below 1024 need root": {
 			change: func(s *system) { s.firstPort = "1024" },
 			check:  "first-port", reason: "1024",
-			fix: "echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-nori.conf && sudo sysctl --load /etc/sysctl.d/90-nori.conf",
+			fix: "sudo mkdir -p /etc/sysctl.d && echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-nori.conf && sudo sysctl --load /etc/sysctl.d/90-nori.conf",
 		},
 		"services need a login": {
 			change: func(s *system) { delete(s.files, "/var/lib/systemd/linger/nori") },

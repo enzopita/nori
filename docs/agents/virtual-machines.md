@@ -1,6 +1,6 @@
 # Virtual machines
 
-`mise run test:machines` validates behavior between machines: it creates one virtual machine of each supported system, each with 1 vCPU and 1 GB, runs the tests of `test/machines` on both at the same time, and deletes them. It takes about four minutes.
+`mise run test:machines` validates behavior between machines: it creates one virtual machine of each system that Nori is tested on, each with 1 vCPU and 1 GB, runs the tests of `test/machines` on all of them at the same time, and deletes them. It takes about five minutes.
 
 Run it where Multipass is installed. On Windows, that is Windows itself and not WSL, which has no route to the machines.
 
@@ -12,8 +12,10 @@ Run it where Multipass is installed. On Windows, that is Windows itself and not 
 
 ## Writing a test
 
-- **The tests share the two machines**, and find them as the test before left them. Start with `m.prepare(t)`, which makes a machine ready for Nori, and leave no container or service behind.
-- **`onEach` runs a test on both machines at the same time.** For one that needs both together, such as a server and its agents, use `machines`.
-- **`m.nori` runs `nori` as the user `nori`**, and `m.run` runs a shell command as a user who can use sudo. Each waits for the command to end, so start what must keep running with systemd.
-- **`m.restart` starts a machine again.** Its address can change, so ask `m.address` for it again. The clock of a machine that has just started can be hours behind, for up to a minute.
+- **The tests share the machines**, and find them as the test before left them. Start with `m.prepare(t)`, which makes a machine ready for Nori, and leave no container or service behind.
+- **`onEach` runs a test on every machine at the same time.** For one that needs two together, such as a server and its agents, use `pair`, which has Debian and Ubuntu, and do with `step` what each of the two can do at the same time as the other.
+- **`install` installs a server as a service, and `join` adds a machine to it.** When the test ends, the machines have no service, container or data of Nori. Two users take part: `nori` runs Nori, and the person who gives commands to it is another one, so that nobody needs to be logged in as `nori`.
+- **`m.private` is the address of a machine in a network between all of them.** It never changes, and like the one of a VPN, it appears some seconds after the machine starts, when the services run already. To cut the network without a trace, use `ip route add blackhole`.
+- **`m.nori` runs `nori` as the user `nori`**, and `m.run` runs a shell command as a user who can use sudo. Each waits for the command to end, so start what must keep running with systemd. `userSystemctl` starts a command for the services of `nori`.
+- **`m.restart` starts a machine again.** The address that `m.address` gives can change, so use `m.private` for what must find the machine later. The clock of a machine that has just started can be hours behind, for up to a minute.
 - **Reach a machine only through these helpers**, which use SSH. `multipass exec` loses what a command writes to standard error, and sometimes never ends.
