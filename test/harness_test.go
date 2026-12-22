@@ -259,12 +259,17 @@ func (c *computer) signInWith(token string, s *server) {
 	}
 }
 
+func (p *process) signal(s syscall.Signal) {
+	p.t.Helper()
+	if err := p.cmd.Process.Signal(s); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
 // stop ends the process the way a service manager does.
 func (p *process) stop() {
 	p.t.Helper()
-	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		p.t.Fatal(err)
-	}
+	p.signal(syscall.SIGTERM)
 	if code := p.exitCode(); code != 0 {
 		p.t.Fatalf("nori stopped with exit code %d\n%s", code, p.stderr.String())
 	}
