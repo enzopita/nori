@@ -64,17 +64,26 @@ func TestAFreshMachineIsReadyAfterTheScript(t *testing.T) {
 			}
 			m.wantSameState(t, before)
 		})
-		t.Run("the script changes nothing on a system whose Podman is too old", func(t *testing.T) {
+		t.Run("the script does not ask to change a system whose Podman is too old", func(t *testing.T) {
 			before := m.state(t)
-			// These take the place of what asks the system for the version.
-			r := m.run(t, `mkdir -p /tmp/old && cd /tmp/old &&
-printf '#!/bin/sh\necho "  Candidate: 4.9.3+ds1-1"\n' >apt-cache && printf '#!/bin/sh\necho 4.9.3\n' >dnf && chmod +x apt-cache dnf && cd &&
-sudo env PATH="/tmp/old:$PATH" sh prepare-machine.sh --yes`)
+			// These answer what the ones of a system with Podman 4.9.3 do, in the
+			// language of the person.
+			m.must(t, `mkdir -p /tmp/old && cd /tmp/old && cat >apt-cache <<'EOF' && printf '#!/bin/sh\necho 4.9.3\n' >dnf && chmod +x apt-cache dnf
+#!/bin/sh
+case ${LC_ALL:-$LANG} in
+C*) echo '  Candidate: 4.9.3+ds1-1ubuntu0.2' ;;
+*) echo '  Candidato: 4.9.3+ds1-1ubuntu0.2' ;;
+esac
+EOF`)
+			r := m.runWith(t, `sudo env PATH="/tmp/old:$PATH" LANG=pt_BR.UTF-8 sh prepare-machine.sh`, nil, strings.NewReader("n\n"))
 			if r.exitCode == 0 {
 				t.Error("exited with 0")
 			}
-			if !strings.Contains(r.stderr, "Podman 4.9.3") {
-				t.Errorf("printed %q, want it to say the version", r.stderr)
+			if !strings.Contains(r.stdout, "Nothing was changed: this system offers Podman 4.9.3") {
+				t.Errorf("printed %q, want it to say why it stopped", r.stdout)
+			}
+			if strings.Contains(r.stdout, "Continue?") {
+				t.Errorf("printed %q, want it to stop before it asks", r.stdout)
 			}
 			m.wantSameState(t, before)
 		})

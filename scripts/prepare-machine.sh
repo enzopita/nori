@@ -7,6 +7,7 @@
 # It shows what it will change and asks before it changes anything. With --yes,
 # it does not ask. Running it again changes only what is missing.
 set -eu
+export LC_ALL=C # some of the programs below answer in the language of the person
 
 user=nori
 needed_ids=16777216 # enough for 256 projects
@@ -63,6 +64,46 @@ is_too_old() { # whether this version of Podman is, if there is one
 user_exists() { getent passwd "$user" >/dev/null; }
 as_user() { runuser --login "$user" --command "$1"; }
 clock_says() { timedatectl show --property="$1" --value; }
+
+# The version of Podman that this system offers now, or nothing if it cannot say.
+# Its lists of packages can be old or missing. This gets new ones in a directory
+# that it deletes, because the machine does not change before someone confirms.
+offered_podman() (
+  lists=$(mktemp -d /var/tmp/prepare-machine.XXXXXX) || exit 1 # not in /tmp, which can be in memory
+  trap 'rm -rf "$lists"' EXIT
+  trap 'exit 1' INT TERM
+  case $family in
+    debian)
+      chmod 755 "$lists" # apt gives up root to download
+      mkdir "$lists/apt" # apart from its settings, because apt deletes what it does not know there
+      # A clock that is wrong is for later, and what the system does after an
+      # update changes it.
+      cat >"$lists/apt.conf" <<END
+Dir::State::Lists "$lists/apt";
+Dir::Cache::pkgcache "";
+Dir::Cache::srcpkgcache "";
+Acquire::Check-Date "false";
+Acquire::Check-Valid-Until "false";
+Acquire::Languages "none";
+#clear APT::Update::Pre-Invoke;
+#clear APT::Update::Post-Invoke;
+#clear APT::Update::Post-Invoke-Success;
+END
+      apt-get --config-file "$lists/apt.conf" --quiet=2 update >&2 &&
+        apt-cache --config-file "$lists/apt.conf" policy podman | awk '$1 == "Candidate:" && $2 != "(none)" { print $2 }'
+      ;;
+    fedora)
+      # The older versions know only the first setting, and the newer ones use the
+      # second one for root.
+      dnf --quiet --setopt=cachedir="$lists" --setopt=system_cachedir="$lists" \
+        repoquery --latest-limit 1 --queryformat '%{version}\n' podman | head -n 1
+      ;;
+    suse)
+      zypper --non-interactive --cache-dir "$lists" refresh >&2 &&
+        zypper --non-interactive --cache-dir "$lists" info podman | sed -n 's/^Version *: //p'
+      ;;
+  esac
+)
 
 # How many IDs a file, /etc/subuid or /etc/subgid, gives to the user.
 count_ids() {
@@ -171,6 +212,15 @@ if [ -z "$plan" ]; then
   exit 0
 fi
 
+# Arch Linux is not asked, because it only offers the newest version.
+if [ "$family" != arch ] && { [ "$update_podman" = yes ] || ! is_installed podman; }; then
+  echo 'Asking this system which version of Podman it offers'
+  offered=$(offered_podman) || offered=
+  [ -n "$offered" ] || stop 'this system does not say which version of Podman it offers.
+Solve what it says above and run this again. If its clock is wrong, set it first: sudo timedatectl set-ntp true'
+  ! is_too_old "$offered" || stop "this system offers Podman $offered, and Nori needs $needed_podman or later"
+fi
+
 printf 'This will change the machine:\n\n%s\n' "$plan"
 if [ "$confirmed" = no ]; then
   [ -t 0 ] || stop 'run it in a terminal to be asked, or with --yes'
@@ -199,14 +249,6 @@ wait_for_clock() {
   done
 }
 
-# Stops if the Podman that the system offers is too old, before installing it.
-check_offered() {
-  if { [ "$update_podman" = yes ] || ! is_installed podman; } && is_too_old "$1"; then
-    echo "This system offers Podman $1, and Nori needs $needed_podman or later. No package was installed." >&2
-    exit 1
-  fi
-}
-
 # Installs the packages that are missing, or updates Podman, or both.
 # shellcheck disable=SC2086 # each word of missing_packages is a package
 install_packages() {
@@ -220,18 +262,15 @@ install_packages() {
         [ "$attempts" -lt 12 ]
         sleep 5
       done
-      check_offered "$(apt-cache policy podman | awk '$1 == "Candidate:" { print $2 }')"
       apt-get --option DPkg::Lock::Timeout=300 --quiet --yes install $missing_packages
       ;;
     fedora)
-      check_offered "$(dnf --quiet repoquery --latest-limit 1 --queryformat '%{version}\n' podman | head -n 1)"
       dnf --assumeyes install $missing_packages
       [ "$update_podman" = no ] || dnf --assumeyes upgrade podman # installing it again does not update it
       ;;
     suse)
       export ZYPP_LOCK_TIMEOUT=300
       zypper --non-interactive refresh
-      check_offered "$(zypper --non-interactive info podman | sed -n 's/^Version *: //p')"
       # It installed them too if it exits with 102 or 103, which ask for a restart.
       zypper --non-interactive install $missing_packages || case $? in 102 | 103) ;; *) return 1 ;; esac
       ;;

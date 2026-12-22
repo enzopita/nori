@@ -34,7 +34,7 @@ sudo -iu nori nori doctor
 
 `nori doctor` changes nothing. When something is missing, it says why Nori needs it and which command of your system solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
 
-The script changes nothing on a system that it does not know, and installs no package if the Podman of the system is too old. To prepare another system yourself, create the user `nori`, and solve what `nori doctor` finds.
+The script changes nothing on a system that it does not know, or that only offers a Podman that is too old. To prepare another system yourself, create the user `nori`, and solve what `nori doctor` finds.
 
 If `nori` already has containers, volumes or images, the script does not touch its range of user IDs, because their files belong to it. It stops and says what you can do.
 
