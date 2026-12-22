@@ -57,11 +57,14 @@ func runsAsService(program string, s service.Service) string {
 // lingeringWarning is empty if the services of the current user run while nobody
 // is logged in.
 func lingeringWarning() (string, error) {
-	reason, fix, err := doctor.Lingering()
-	if err != nil || reason == "" {
+	problem, err := doctor.Lingering()
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s. To change that: %s", reason, fix), nil
+	if problem == nil {
+		return "", nil
+	}
+	return fmt.Sprintf("%s. To change that: %s", problem.Reason, problem.Fix), nil
 }
 
 // installedFlags returns the flags that a service runs nori with, by name.
