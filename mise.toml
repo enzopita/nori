@@ -36,6 +36,10 @@ run = [
 description = "Use Nori on new virtual machines, and delete them. Needs Multipass"
 run = "go run ./test/machines"
 
+[tasks.vulnerabilities]
+description = "Look for known vulnerabilities that Nori reaches, in Go and in the modules. Needs Linux"
+run = "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./..."
+
 [tasks.build]
 description = "Build static binaries for Linux, from any system"
 depends = ["build:*"]
