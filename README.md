@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/nori-signature-dark.svg">
+    <img src="brand/logo/nori-signature-light.svg" width="302" alt="Nori. Stability in motion.">
+  </picture>
+</p>
+
 # Nori
 
 Nori manages and deploys containerized applications across one or more machines, without root.
@@ -72,6 +79,7 @@ The build works from any system. The tests need Linux, so on Windows run them in
 
 - [Glossary](GLOSSARY.md): what each term means
 - [Decisions](docs/adr): why Nori works the way it does
+- [Brand](brand): the logo, the colors and how to use them
 
 ## License
 

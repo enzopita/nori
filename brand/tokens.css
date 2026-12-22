@@ -1,0 +1,20 @@
+/* The colors of Nori, under the names that shadcn/ui reads.
+   README.md, beside this file, says how to use them. */
+
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #171d27;
+  --muted-foreground: #505e72;
+  --primary: #a33f12; /* terracotta */
+  --primary-foreground: #ffffff;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #101319; /* graphite */
+  --foreground: #f1f3f6;
+  --muted-foreground: #abb6c6;
+  --primary: #ffb48c; /* peach */
+  --primary-foreground: #101319;
+}
