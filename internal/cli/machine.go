@@ -13,7 +13,7 @@ import (
 )
 
 func newMachineCommand() *cobra.Command {
-	return newGroupCommand("machine", "Manage machines", newMachineAddCommand(), newMachineListCommand())
+	return newGroupCommand("machine", "Manage machines", newMachineAddCommand(), newMachineListCommand(), newMachineRemoveCommand())
 }
 
 func newMachineAddCommand() *cobra.Command {
@@ -84,18 +84,42 @@ func meansThisComputer(address string) bool {
 func newMachineListCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List the machines",
+		Short: "List the machines, and when the ones that are offline were last seen",
 		Args:  cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Machines(command.Context())
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "ARCHITECTURE", "PODMAN"}}
+			rows := [][]string{{"NAME", "STATUS", "LAST SEEN", "ARCHITECTURE", "PODMAN"}}
 			for _, machine := range list.Machines {
-				rows = append(rows, []string{string(machine.Name), machine.Architecture, string(machine.PodmanVersion)})
+				status, lastSeen := "offline", machine.LastSeen.UTC().Format(time.RFC3339)
+				if machine.Online {
+					status, lastSeen = "online", "now"
+				}
+				rows = append(rows, []string{string(machine.Name), status, lastSeen, machine.Architecture, string(machine.PodmanVersion)})
 			}
 			return answer(command, list, table(rows))
+		}),
+	}
+}
+
+func newMachineRemoveCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "remove <name>",
+		Short: "Remove a machine, which loses access at once",
+		Long: `Remove a machine, which loses access at once.
+
+Its agent is disconnected and cannot connect again. Its containers stay as they
+are. To join the machine again, use nori machine add.`,
+		Args: cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			if err := c.RemoveMachine(command.Context(), args[0]); err != nil {
+				return err
+			}
+			return answer(command, struct {
+				Name string `json:"name"`
+			}{args[0]}, fmt.Sprintf("Removed the machine %s.\n", args[0]))
 		}),
 	}
 }

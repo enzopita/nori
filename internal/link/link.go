@@ -24,6 +24,7 @@ import (
 const (
 	describePath   = "/v1/machine"
 	containersPath = "/v1/containers"
+	refusePath     = "/v1/refusal"
 )
 
 const (
@@ -33,10 +34,23 @@ const (
 	// maxAnswer is far more than an answer takes, and far less than what would
 	// fill the memory of the server.
 	maxAnswer = 1 << 20
+	// refusalTimeout is how long an agent that is refused can take to hear it.
+	refusalTimeout = 2 * time.Second
+	// silence is how long one side lets the other be silent before it asks for a
+	// sign of life, and patience is how long it then waits for it. A network that
+	// fails announces nothing, so this is how both notice.
+	silence  = 10 * time.Second
+	patience = 10 * time.Second
 )
 
 // ErrDisconnected means that a connection ended before anyone asked for it.
 var ErrDisconnected = errors.New("the connection ended")
+
+// ErrRefused means that the server does not accept the machine of the agent.
+var ErrRefused = errors.New("the server refused this machine")
+
+// errSilent is why a connection ended if the network failed.
+var errSilent = errors.New("the other side stopped answering")
 
 // Machine is what an agent tells the server about its machine.
 type Machine struct {
@@ -46,8 +60,9 @@ type Machine struct {
 }
 
 // Serve answers the calls of the server over a connection that the agent opened,
-// until ctx is done or the connection ends, which is ErrDisconnected. It calls accepted
-// once, on the first call, because a server calls only an agent that it accepts.
+// until ctx is done, the connection ends, which is ErrDisconnected, or the server
+// refuses the machine, which is ErrRefused. It calls accepted once, when the
+// server asks about the machine, because it asks only an agent that it accepts.
 // It gives up if accepted fails.
 func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() error) error {
 	watched := watch(conn)
@@ -55,11 +70,21 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 
 	var first sync.Once
 	failed := make(chan error, 1)
+	fail := func(err error) {
+		select {
+		case failed <- err:
+		default: // it gives up already
+		}
+	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+refusePath, func(w http.ResponseWriter, _ *http.Request) {
+		fail(ErrRefused)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET "+describePath, func(w http.ResponseWriter, _ *http.Request) {
 		first.Do(func() {
 			if err := accepted(); err != nil {
-				failed <- err
+				fail(err)
 			}
 		})
 		writeAnswer(w, machine.Description)
@@ -73,7 +98,7 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 		}
 		writeAnswer(w, containers)
 	})
-	s := &http.Server{Handler: mux, Protocols: http2Only(), ReadHeaderTimeout: callTimeout}
+	s := &http.Server{Handler: mux, Protocols: http2Only(), HTTP2: signsOfLife(), ReadHeaderTimeout: callTimeout}
 	defer s.Close()
 	go s.Serve(&listener{conn: watched, closed: make(chan struct{})}) //nolint:errcheck // it ends with the connection, which says why
 
@@ -83,6 +108,12 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	case err := <-failed:
 		return err
 	case <-watched.closed:
+	}
+	// A server that refuses the machine also hangs up.
+	select {
+	case err := <-failed:
+		return err
+	default:
 		return watched.reason()
 	}
 }
@@ -104,6 +135,7 @@ func Open(ctx context.Context, conn net.Conn) (*Agent, error) {
 	watched := watch(conn)
 	transport := &http.Transport{
 		Protocols:   http2Only(),
+		HTTP2:       signsOfLife(),
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return watched, nil },
 	}
 	client, err := transport.NewClientConn(ctx, "http", "agent:80")
@@ -116,12 +148,23 @@ func Open(ctx context.Context, conn net.Conn) (*Agent, error) {
 // Close disconnects the agent.
 func (a *Agent) Close() error { return a.http.Close() }
 
-// Wait returns when the connection ends, or when ctx is done.
-func (a *Agent) Wait(ctx context.Context) {
-	select {
-	case <-a.conn.closed:
-	case <-ctx.Done():
+// Disconnected is closed when the connection ends.
+func (a *Agent) Disconnected() <-chan struct{} { return a.conn.closed }
+
+// LastSeen returns when the agent last sent something.
+func (a *Agent) LastSeen() time.Time { return a.conn.lastRead() }
+
+// Refuse tells the agent that the server does not accept its machine, so that it
+// stops connecting. It is for the caller to close the agent, which can fail to
+// hear it.
+func (a *Agent) Refuse(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, refusalTimeout)
+	defer cancel()
+	response, err := a.call(ctx, http.MethodPost, refusePath)
+	if err != nil {
+		return err
 	}
+	return response.Body.Close()
 }
 
 // Describe asks the agent about its machine. The answer is safe to show, even if
@@ -157,11 +200,7 @@ func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
 	var answer, nothing T
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent"+path, http.NoBody)
-	if err != nil {
-		return nothing, err
-	}
-	response, err := a.http.RoundTrip(request)
+	response, err := a.call(ctx, http.MethodGet, path)
 	if err != nil {
 		return nothing, err
 	}
@@ -175,6 +214,15 @@ func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
 	return answer, nil
 }
 
+// call asks something of the agent. The caller closes the answer.
+func (a *Agent) call(ctx context.Context, method, path string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	return a.http.RoundTrip(request)
+}
+
 // http2Only lets many calls share one connection. The connection is encrypted
 // already, so HTTP does not encrypt it again.
 func http2Only() *http.Protocols {
@@ -183,19 +231,25 @@ func http2Only() *http.Protocols {
 	return protocols
 }
 
-// watchedConn is a connection that tells when it ends, and why. HTTP keeps both
-// to itself.
+// signsOfLife ends a connection whose other side does not answer anymore.
+func signsOfLife() *http.HTTP2Config {
+	return &http.HTTP2Config{SendPingTimeout: silence, PingTimeout: patience}
+}
+
+// watchedConn is a connection that tells when it ends, why, and when the other
+// side last sent something. HTTP keeps all of it to itself.
 type watchedConn struct {
 	net.Conn
 	closed chan struct{}
 	close  func() error
 
-	mu  sync.Mutex
-	err error // why reading failed first
+	mu   sync.Mutex
+	err  error     // why reading failed first
+	read time.Time // when something was last read, or when the connection began
 }
 
 func watch(conn net.Conn) *watchedConn {
-	w := &watchedConn{Conn: conn, closed: make(chan struct{})}
+	w := &watchedConn{Conn: conn, closed: make(chan struct{}), read: time.Now()}
 	w.close = sync.OnceValue(func() error {
 		defer close(w.closed)
 		return conn.Close()
@@ -205,22 +259,39 @@ func watch(conn net.Conn) *watchedConn {
 
 func (w *watchedConn) Read(p []byte) (int, error) {
 	n, err := w.Conn.Read(p)
-	if err != nil {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if w.err == nil {
-			w.err = err
-		}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// An agent that ends sends the end of the connection.
+	if n > 0 || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		w.read = time.Now()
+	}
+	if err != nil && w.err == nil {
+		w.err = err
 	}
 	return n, err
 }
 
-func (w *watchedConn) Close() error { return w.close() }
+func (w *watchedConn) lastRead() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.read
+}
+
+// Close ends the connection from this side. HTTP does it when reading failed, or
+// when it got no sign of life.
+func (w *watchedConn) Close() error {
+	w.mu.Lock()
+	if w.err == nil {
+		w.err = errSilent
+	}
+	w.mu.Unlock()
+	return w.close()
+}
 
 func (w *watchedConn) reason() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.err == nil || errors.Is(w.err, io.EOF) {
+	if errors.Is(w.err, io.EOF) {
 		return ErrDisconnected
 	}
 	return fmt.Errorf("%w: %w", ErrDisconnected, w.err)

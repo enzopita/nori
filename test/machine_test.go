@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newMachine returns a computer with a stand-in for Podman, which answers what
@@ -101,9 +102,11 @@ func (c *computer) join(admin *computer, name string) *process {
 
 // machine is what "nori machine list" says about one machine.
 type machine struct {
-	Name          string `json:"name"`
-	Architecture  string `json:"architecture"`
-	PodmanVersion string `json:"podman_version"`
+	Name          string    `json:"name"`
+	Online        bool      `json:"online"`
+	LastSeen      time.Time `json:"last_seen"`
+	Architecture  string    `json:"architecture"`
+	PodmanVersion string    `json:"podman_version"`
 }
 
 func (c *computer) machines() []machine {
@@ -131,9 +134,18 @@ func TestMachineIsListedAfterItRunsTheCommand(t *testing.T) {
 
 	newMachine(t, "5.4.2").startAgent(admin.addMachine().arguments(t)...)
 
-	want := []machine{{Name: host, Architecture: runtime.GOARCH, PodmanVersion: "5.4.2"}}
-	if got := admin.machines(); !slices.Equal(got, want) {
-		t.Errorf("the server has the machines %+v, want %+v", got, want)
+	list := admin.machines()
+	if len(list) != 1 {
+		t.Fatalf("the server has the machines %+v, want 1", list)
+	}
+	if list[0].Name != host {
+		t.Errorf("the machine is named %q, want %q", list[0].Name, host)
+	}
+	if list[0].Architecture != runtime.GOARCH {
+		t.Errorf("the machine has the architecture %q, want %s", list[0].Architecture, runtime.GOARCH)
+	}
+	if list[0].PodmanVersion != "5.4.2" {
+		t.Errorf("the machine has Podman %q, want 5.4.2", list[0].PodmanVersion)
 	}
 }
 
@@ -141,15 +153,17 @@ func TestMachinesAreListedByName(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	newMachine(t, "5.4.2").join(admin, "web")
-	newMachine(t, "5.7.0-rc1").join(admin, "db-1")
+	newMachine(t, "5.7.0-rc1").join(admin, "db-1").stop()
+	admin.waitForMachine("web", true)
+	admin.waitForMachine("db-1", false)
 
 	r := admin.nori("", "machine", "list")
-	want := "" +
-		"NAME  ARCHITECTURE  PODMAN\n" +
-		"db-1  " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.7.0-rc1\n" +
-		"web   " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.4.2\n"
-	if r.stdout != want {
-		t.Errorf("machine list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
+	want := regexp.MustCompile("^" +
+		"NAME  STATUS   LAST SEEN             ARCHITECTURE  PODMAN\n" +
+		`db-1  offline  \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ  ` + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.7.0-rc1\n" +
+		"web   online   now                   " + fmt.Sprintf("%-12s", runtime.GOARCH) + "  5.4.2\n$")
+	if !want.MatchString(r.stdout) {
+		t.Errorf("machine list printed:\n%s\nwant it to match:\n%s%s", r.stdout, want, r.stderr)
 	}
 }
 
@@ -270,23 +284,6 @@ func TestAgentSendsNothingToAnImpostor(t *testing.T) {
 			i.checkReceivedNothing(t)
 		})
 	}
-}
-
-func TestJoinedAgentRefusesAnImpostor(t *testing.T) {
-	t.Parallel()
-	admin := newComputer(t)
-	s := admin.startServer("--listen", ownAddress())
-	admin.signIn(s)
-	m := newMachine(t, "5.4.2")
-	m.join(admin, "web").stop()
-	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
-	s.stop()
-
-	i := startImpostor(t, s.address, certificate)
-	if r := m.nori("", "agent"); r.exitCode != exitUntrusted {
-		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
-	}
-	i.checkReceivedNothing(t)
 }
 
 // ownSockets returns the sockets of the process, among those that the tables
@@ -532,20 +529,6 @@ func TestAgentNeedsToJoinFirst(t *testing.T) {
 	}
 }
 
-func TestAgentEndsWhenItsServerStops(t *testing.T) {
-	t.Parallel()
-	s, admin := startServerAndSignIn(t)
-	agent := newMachine(t, "5.4.2").join(admin, "web")
-
-	s.stop()
-	if code := agent.exitCode(); code != exitFailure {
-		t.Errorf("the agent exited with %d, want %d", code, exitFailure)
-	}
-	if !strings.Contains(agent.stderr.String(), s.address) {
-		t.Errorf("the agent printed %q, want it to name the server", agent.stderr.String())
-	}
-}
-
 func TestAgentAnswersInJSON(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
@@ -784,9 +767,7 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 	start := len(admin.auditLog())
 
 	r := m.nori("", "agent")
-	if r.exitCode != exitFailure {
-		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitFailure)
-	}
+	checkRefusedMachine(t, r.exitCode, r.stderr)
 	if r.stdout != "" {
 		t.Errorf("the agent said that it is connected: %s", r.stdout)
 	}

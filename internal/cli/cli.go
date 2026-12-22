@@ -33,7 +33,8 @@ func exitCode(err error) int {
 	switch {
 	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken),
 		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
-		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined):
+		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined),
+		errors.Is(err, agent.ErrRefused):
 		return exitUnauthenticated
 	case errors.Is(err, trust.ErrUntrustedServer):
 		return exitUntrusted
@@ -56,7 +57,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 Exit codes:
   0  success
   1  failure
-  3  the access token, or the join token, is missing or was refused
+  3  the access token, the join token or the machine was refused, or is missing
   4  the server is not the one that created the token
   5  the permission of the access token is not enough
   6  nori doctor found that this machine is not ready`,

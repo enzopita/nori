@@ -289,7 +289,13 @@ func (p *process) exitCode() int {
 // waitUntil waits for a condition that a command can observe.
 func waitUntil(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(patience); !condition(); time.Sleep(10 * time.Millisecond) {
+	waitAtMost(t, patience, what, condition)
+}
+
+// waitAtMost waits, as waitUntil does, for a condition that can take longer.
+func waitAtMost(t *testing.T, limit time.Duration, what string, condition func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); !condition(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("gave up waiting until %s", what)
 		}
