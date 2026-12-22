@@ -109,3 +109,19 @@ jobs:
         run: |
           file dist/nori-linux-amd64 | grep 'x86-64.*statically linked'
           file dist/nori-linux-arm64 | grep 'aarch64.*statically linked'
+
+  # The only check that dev requires: a job that is not in this list cannot stop
+  # a merge. GitHub takes a skipped check for one that passed, so this one runs
+  # even when the others fail or are canceled.
+  ci:
+    needs: [changes, lint, test, race, memory, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that every job passed, or was skipped because the same code did
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOBS"
+          jq -e '(.changes.outputs.code == "false") as $passed
+            | all(.[]; .result == "success" or ($passed and .result == "skipped"))' <<< "$JOBS"
