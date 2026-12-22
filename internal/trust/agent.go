@@ -61,7 +61,7 @@ func (a *Authority) AgentCertificate(request []byte) (certificate []byte, _ Fing
 	}
 	// Only the public key of the request counts: the rest is for the server to
 	// decide.
-	template := newTemplate("Nori agent")
+	template := newTemplate("Nori agent", validity)
 	template.KeyUsage = x509.KeyUsageDigitalSignature
 	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	certificate, err = x509.CreateCertificate(rand.Reader, template, a.certificate, parsed.PublicKey, a.key)
@@ -72,24 +72,25 @@ func (a *Authority) AgentCertificate(request []byte) (certificate []byte, _ Fing
 }
 
 // ServerConfig is how the server proves who it is, and how it recognizes the
-// agents that it gave a certificate to.
-func (a *Authority) ServerConfig() (*tls.Config, error) {
-	certificate, err := a.ServerCertificate()
+// agents that it gave a certificate to. The hosts are the names and addresses
+// that lead to the server, and that it cannot find out on its own.
+func (a *Authority) ServerConfig(hosts []string) (*tls.Config, error) {
+	certificates, err := a.serverCertificates(hosts)
 	if err != nil {
 		return nil, err
 	}
 	authority := x509.NewCertPool()
 	authority.AddCert(a.certificate)
 	forAgents := &tls.Config{
-		Certificates: []tls.Certificate{certificate},
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{AgentProtocol},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ClientCAs:    authority,
+		GetCertificate: certificates.issue,
+		MinVersion:     tls.VersionTLS13,
+		NextProtos:     []string{AgentProtocol},
+		ClientAuth:     tls.RequireAndVerifyClientCert,
+		ClientCAs:      authority,
 	}
 	return &tls.Config{
-		Certificates: []tls.Certificate{certificate},
-		MinVersion:   tls.VersionTLS13,
+		GetCertificate: certificates.issue,
+		MinVersion:     tls.VersionTLS13,
 		GetConfigForClient: func(client *tls.ClientHelloInfo) (*tls.Config, error) {
 			if slices.Contains(client.SupportedProtos, AgentProtocol) {
 				return forAgents, nil

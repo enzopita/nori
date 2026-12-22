@@ -13,7 +13,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/enzopita/nori/internal/store"
@@ -21,6 +23,9 @@ import (
 
 const (
 	validity = 10 * 365 * 24 * time.Hour
+	// serverValidity is short because the server gets a new certificate for every
+	// connection, and because some systems refuse one that lasts for years.
+	serverValidity = 365 * 24 * time.Hour
 	// clockSkew lets a computer whose clock is behind accept a new certificate.
 	clockSkew = 24 * time.Hour
 )
@@ -83,29 +88,61 @@ func parseAuthority(certificate, key []byte) (*Authority, error) {
 // Fingerprint identifies this authority.
 func (a *Authority) Fingerprint() Fingerprint { return fingerprintOf(a.certificate) }
 
-// ServerCertificate issues a certificate for the server, followed by the
-// certificate of the authority.
-func (a *Authority) ServerCertificate() (tls.Certificate, error) {
-	template := newTemplate("Nori server")
-	template.KeyUsage = x509.KeyUsageDigitalSignature
-	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-	template.DNSNames = []string{"localhost"}
-	template.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+// serverCertificates issues the certificates with which the server proves who it
+// is to tools that verify its address, and not only its authority.
+type serverCertificates struct {
+	authority *Authority
+	key       *ecdsa.PrivateKey
+	names     []string
+	addresses []net.IP
+}
 
+// serverCertificates returns what issues the certificates of a server that these
+// hosts lead to, besides its own computer.
+func (a *Authority) serverCertificates(hosts []string) (*serverCertificates, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, err
+		return nil, err
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, a.certificate, key.Public(), a.key)
+	s := &serverCertificates{
+		authority: a,
+		key:       key,
+		names:     []string{"localhost"},
+		addresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+	}
+	for _, host := range hosts {
+		if address := net.ParseIP(host); address != nil {
+			s.addresses = append(s.addresses, address)
+		} else {
+			s.names = append(s.names, host)
+		}
+	}
+	return s, nil
+}
+
+// issue returns a certificate for the address where a connection arrived,
+// followed by the certificate of the authority. The addresses of a computer
+// change while the server runs, and only the connection says which one was used.
+func (s *serverCertificates) issue(client *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	arrived, ok := client.Conn.LocalAddr().(*net.TCPAddr)
+	if !ok {
+		return nil, fmt.Errorf("%s is not an address that a certificate can have", client.Conn.LocalAddr())
+	}
+	template := newTemplate("Nori server", serverValidity)
+	template.KeyUsage = x509.KeyUsageDigitalSignature
+	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	template.DNSNames = s.names
+	template.IPAddresses = append(slices.Clone(s.addresses), arrived.IP)
+	certificate, err := x509.CreateCertificate(rand.Reader, template, s.authority.certificate, s.key.Public(), s.authority.key)
 	if err != nil {
-		return tls.Certificate{}, err
+		return nil, err
 	}
-	return tls.Certificate{Certificate: [][]byte{der, a.certificate.Raw}, PrivateKey: key}, nil
+	return &tls.Certificate{Certificate: [][]byte{certificate, s.authority.certificate.Raw}, PrivateKey: s.key}, nil
 }
 
 // createAuthority creates the authority and keeps it in the store.
 func createAuthority(ctx context.Context, s *store.Store) (*Authority, error) {
-	template := newTemplate("Nori certificate authority")
+	template := newTemplate("Nori certificate authority", validity)
 	template.IsCA = true
 	template.KeyUsage = x509.KeyUsageCertSign
 	template.MaxPathLenZero = true
@@ -128,7 +165,7 @@ func createAuthority(ctx context.Context, s *store.Store) (*Authority, error) {
 	return parseAuthority(certificate, key)
 }
 
-func newTemplate(name string) *x509.Certificate {
+func newTemplate(name string, validity time.Duration) *x509.Certificate {
 	now := time.Now()
 	return &x509.Certificate{
 		Subject:               pkix.Name{CommonName: name},

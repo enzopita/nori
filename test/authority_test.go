@@ -3,6 +3,7 @@ package test
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"os"
@@ -65,12 +66,156 @@ func (r result) checkShowsAdmin(t *testing.T) {
 	}
 }
 
-func TestToolVerifiesTheServerOnItsOwnComputer(t *testing.T) {
+func TestToolVerifiesTheServerAtTheAddressThatItUses(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ listen, address string }{
+		"of a private network":                       {"10.0.0.1:6674", "10.0.0.1:6674"},
+		"of a private network with IPv6":             {"[fd00::1]:6674", "[fd00::1]:6674"},
+		"when it listens on every IPv4 address":      {"0.0.0.0:6674", "10.0.0.1:6674"},
+		"when it listens on every address":           {"[::]:6674", "10.0.0.1:6674"},
+		"when it listens on every address, and IPv6": {"[::]:6674", "[fd00::1]:6674"},
+		"of its own computer":                        {"127.0.0.1:6674", "127.0.0.1:6674"},
+		"by the name of its own computer":            {"127.0.0.1:6674", "localhost:6674"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newComputer(t).startServerInNetwork([]string{"10.0.0.1/32", "fd00::1/128"}, "--listen", test.listen)
+			c := newComputer(t).inNetworkOf(s)
+			c.signInAt(test.address, s.token())
+			c.curl(c.authority(), s.token(), test.address).checkShowsAdmin(t)
+		})
+	}
+}
+
+func TestToolVerifiesTheServerAtAnAddressThatAppearsLater(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServerInNetwork(nil, "--listen", "0.0.0.0:6674")
+	c := newComputer(t).inNetworkOf(s)
+	c.signInAt("127.0.0.1:6674", s.token())
+	authority := c.authority()
+
+	s.network.change("ip", "address", "add", "100.64.0.1/32", "dev", "lo")
+	c.curl(authority, s.token(), "100.64.0.1:6674").checkShowsAdmin(t)
+}
+
+func TestToolVerifiesTheServerByTheHostsThatItWasGiven(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
-	s := c.startServer()
+	s := c.startServer("--host", "nori.example.com,203.0.113.7", "--host", "other.example.com")
 	c.signIn(s)
-	c.curl(c.authority(), s.token(), s.address).checkShowsAdmin(t)
+	authority := c.authority()
+
+	for _, host := range []string{"nori.example.com", "203.0.113.7", "other.example.com"} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			// What leads there is not on the computer of the server, as with a NAT.
+			newComputer(t).curl(authority, s.token(), host, "--connect-to", "::"+s.address).checkShowsAdmin(t)
+		})
+	}
+	t.Run("and by no other", func(t *testing.T) {
+		t.Parallel()
+		r := newComputer(t).curl(authority, s.token(), "another.example.com", "--connect-to", "::"+s.address)
+		if r.exitCode != curlRefuses {
+			t.Errorf("curl exited with %d, want %d: %s", r.exitCode, curlRefuses, r.stderr)
+		}
+	})
+}
+
+func TestHostCanEndWithADot(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer("--host", "nori.example.com.")
+
+	// Some tools accept a certificate with the dot in it, such as curl, and others
+	// do not, such as those written in Go.
+	certificate, err := x509.ParseCertificate(publicCertificates(t, s.address)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := certificate.VerifyHostname("nori.example.com"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestServerRefusesWhatIsNotAHost(t *testing.T) {
+	t.Parallel()
+	for name, host := range map[string]string{
+		"a port":            "nori.example.com:6674",
+		"a URL":             "https://nori.example.com",
+		"a space":           "my server",
+		"a wildcard":        "*.example.com",
+		"nothing in a list": "nori.example.com,",
+		"two lines":         "nori.example.com\nother.example.com",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", "server", "--listen", "127.0.0.1:0", "--host", host)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			if !strings.Contains(r.stderr, "--host") {
+				t.Errorf("printed %q, want it to mention --host", r.stderr)
+			}
+		})
+	}
+}
+
+func TestGivingTheServerAHostKeepsWhoIsSignedIn(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	s := c.startServer("--listen", ownAddress())
+	c.signIn(s)
+	s.stop()
+	c.startServer("--listen", s.address, "--host", "nori.example.com")
+
+	if r := c.nori("", "whoami"); r.exitCode != 0 {
+		t.Errorf("whoami exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+func TestInstallingTheServerAgainKeepsItsHosts(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	address := freeAddress(t)
+	token := c.installServer("--listen", address, "--host", "nori.example.com", "--host", "203.0.113.7")
+	c.installServer()
+	c.signInAt(address, token)
+	authority := c.authority()
+
+	for _, host := range []string{"nori.example.com", "203.0.113.7"} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			newComputer(t).curl(authority, token, host, "--connect-to", "::"+address).checkShowsAdmin(t)
+		})
+	}
+}
+
+func TestInstallingTheServerAgainReplacesItsHosts(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	address := freeAddress(t)
+	token := c.installServer("--listen", address, "--host", "nori.example.com")
+	c.installServer("--host", "other.example.com")
+	c.signInAt(address, token)
+	authority := c.authority()
+
+	c.curl(authority, token, "other.example.com", "--connect-to", "::"+address).checkShowsAdmin(t)
+	if r := c.curl(authority, token, "nori.example.com", "--connect-to", "::"+address); r.exitCode != curlRefuses {
+		t.Errorf("curl exited with %d for the host before, want %d: %s", r.exitCode, curlRefuses, r.stderr)
+	}
+}
+
+func TestInstallingTheServerAgainCanTakeItsHostsAway(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	address := freeAddress(t)
+	token := c.installServer("--listen", address, "--host", "nori.example.com")
+	c.installServer("--host", "")
+	c.signInAt(address, token)
+
+	r := c.curl(c.authority(), token, "nori.example.com", "--connect-to", "::"+address)
+	if r.exitCode != curlRefuses {
+		t.Errorf("curl exited with %d, want %d: %s", r.exitCode, curlRefuses, r.stderr)
+	}
 }
 
 func TestToolRefusesAnotherServer(t *testing.T) {

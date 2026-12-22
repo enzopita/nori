@@ -88,10 +88,16 @@ func isAddress(address string) bool {
 	if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
 		return false
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
+	return IsHost(host)
+}
+
+// IsHost reports whether a text is a host name or an IP address that a client
+// can use.
+func IsHost(text string) bool {
+	if ip, err := netip.ParseAddr(text); err == nil {
 		return ip.Zone() == "" // a zone can be any text, and a URL would need it escaped
 	}
-	return hostNamePattern.MatchString(host)
+	return hostNamePattern.MatchString(text)
 }
 
 // Address returns the address of the server, as host:port.
