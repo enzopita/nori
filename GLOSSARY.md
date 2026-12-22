@@ -27,7 +27,7 @@ A **Machine** chosen to build the images of a **Project**. Any **Machine** can b
 _Avoid_: Build server, runner, CI
 
 **Runtime**:
-The container engine a **Machine** uses to run containers, such as Podman.
+The container engine a **Machine** uses to run containers. It is always Podman.
 _Avoid_: Engine, language runtime (Node.js, Go and Python are not **Runtimes**)
 
 **Gateway**:
