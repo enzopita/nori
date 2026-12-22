@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,7 +23,8 @@ const (
 )
 
 func checkPodman(ctx context.Context, _ *user.User) (reason, fix string) {
-	const install = "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session"
+	system := systemCommands()
+	install := system.installPodman
 	version, err := agent.PodmanVersion(ctx)
 	if errors.Is(err, exec.ErrNotFound) {
 		return "Podman, which runs the containers, is not installed", install
@@ -35,7 +37,8 @@ func checkPodman(ctx context.Context, _ *user.User) (reason, fix string) {
 		return fmt.Sprintf("Podman says that its version is %q, which is not a version", version), install
 	}
 	if major < podmanMajor || major == podmanMajor && minor < podmanMinor {
-		return fmt.Sprintf("Podman %s is too old: Nori needs %d.%d or later", version, podmanMajor, podmanMinor), install
+		return fmt.Sprintf("Podman %s is too old: Nori needs %d.%d or later", version, podmanMajor, podmanMinor),
+			cmp.Or(system.updatePodman, system.installPodman)
 	}
 	for _, helper := range []string{"newuidmap", "newgidmap"} {
 		if _, err := exec.LookPath(helper); err != nil {
@@ -49,8 +52,9 @@ func checkPodman(ctx context.Context, _ *user.User) (reason, fix string) {
 const neededPort = 80
 
 func checkFirstPort(context.Context, *user.User) (reason, fix string) {
-	const setting = "/etc/sysctl.d/90-nori.conf"
-	fix = fmt.Sprintf("echo net.ipv4.ip_unprivileged_port_start=%d | sudo tee %s && sudo sysctl --load %[2]s", neededPort, setting)
+	const settings = "/etc/sysctl.d" // which small systems do not have
+	fix = fmt.Sprintf("sudo mkdir -p %s && echo net.ipv4.ip_unprivileged_port_start=%d | sudo tee %[1]s/90-nori.conf"+
+		" && sudo sysctl --load %[1]s/90-nori.conf", settings, neededPort)
 	content, err := os.ReadFile("/proc/sys/net/ipv4/ip_unprivileged_port_start")
 	if err != nil {
 		return err.Error(), fix
@@ -109,9 +113,12 @@ func checkResourceLimits(_ context.Context, current *user.User) (reason, fix str
 	}
 	runtime := "/run/user/" + current.Uid
 	if _, err := os.Stat(runtime + "/bus"); err != nil {
-		systemctl := fmt.Sprintf(" && sudo -u %s XDG_RUNTIME_DIR=%s systemctl --user ", current.Username, runtime)
-		return fmt.Sprintf("Podman ignores the limits of an app, because the message bus of %s is not running", current.Username),
-			"sudo apt-get install --yes dbus-user-session" + systemctl + "daemon-reload" + systemctl + "start dbus.socket"
+		systemctl := fmt.Sprintf("sudo -u %s XDG_RUNTIME_DIR=%s systemctl --user ", current.Username, runtime)
+		fix = systemctl + "daemon-reload && " + systemctl + "start dbus.socket"
+		if install := systemCommands().installBus; install != "" {
+			fix = install + " && " + fix
+		}
+		return fmt.Sprintf("Podman ignores the limits of an app, because the message bus of %s is not running", current.Username), fix
 	}
 	return "", ""
 }
@@ -119,7 +126,7 @@ func checkResourceLimits(_ context.Context, current *user.User) (reason, fix str
 // checkClock looks at whether something keeps the clock right. With a wrong
 // one, the machine refuses the certificates of others, and they refuse its own.
 func checkClock(ctx context.Context, _ *user.User) (reason, fix string) {
-	const install = "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd"
+	install := systemCommands().installClock
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "timedatectl", "show").Output()

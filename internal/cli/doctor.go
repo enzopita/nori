@@ -20,7 +20,9 @@ func newDoctorCommand() *cobra.Command {
 		Long: `Check whether this machine is ready to run Nori as the current user.
 
 It changes nothing. Each problem comes with the command that solves it, for
-someone who can use sudo.`,
+someone who can use sudo. Nori knows the commands of Debian, Fedora, openSUSE,
+Arch Linux and the systems that derive from them. On another one, it says what to
+install instead.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			found, err := doctor.Examine(command.Context())
@@ -49,6 +51,6 @@ func examinationText(found doctor.Examination) string {
 	for _, problem := range found.Problems {
 		fmt.Fprintf(&text, "%s: %s\n\n  %s\n\n", problem.Check, problem.Reason, problem.Fix)
 	}
-	text.WriteString("Run these commands in this order, as a user who can use sudo.\n")
+	text.WriteString("Solve them in this order, as a user who can use sudo.\n")
 	return text.String()
 }
