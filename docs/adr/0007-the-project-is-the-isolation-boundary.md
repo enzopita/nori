@@ -2,7 +2,7 @@
 
 Everything on a machine runs as one Unix user, so by default a process that escapes its container lands on the user that controls every app. To prevent that, each project gets its own fixed range of user IDs and its own network, isolated from every other network. An escaped process then lands on an ID that owns nothing outside its project.
 
-Network isolation is mandatory. Other protections are on by default, and only an `admin` can relax them, for one app at a time, with the change recorded in the audit log. Apps that nobody trusts belong on a separate machine.
+Network isolation is mandatory. Other protections are on by default, and only an `admin` of the whole installation can relax them, because an escape puts every project of the machine at risk. They do it for one app at a time, and the audit log records it. Apps that nobody trusts belong on a separate machine.
 
 ## Considered Options
 
@@ -13,5 +13,5 @@ Network isolation is mandatory. Other protections are on by default, and only an
 
 - An attacker who escapes one app may reach the other apps of the same project.
 - Each project keeps its own copy of the images it uses. Measured at about 300 MB for the Postgres image.
-- The user needs a range of 16,777,216 IDs, enough for 256 projects, configured while preparing the machine. Changing the range after apps exist breaks them.
+- The user needs a range of 16,777,216 IDs, enough for 256 projects (ADR 0013), configured while preparing the machine. Changing the range after apps exist breaks them.
 - Networks need the `isolate` option. Separate Podman networks can still reach each other by IP without it.
