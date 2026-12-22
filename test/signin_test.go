@@ -208,9 +208,9 @@ func TestLoginSendsNothingToAnImpostor(t *testing.T) {
 	public := publicCertificates(t, s.address)
 
 	for name, certificate := range map[string]tls.Certificate{
-		"with its own certificate":                         forgedCertificate(t),
-		"that also presents the certificates of my server": forgedCertificate(t, public...),
-		"that presents only the certificates of my server": {Certificate: public, PrivateKey: forgedCertificate(t).PrivateKey},
+		"with its own certificate":                         forgedCertificate(t, newMLDSAKey(t)),
+		"that also presents the certificates of my server": forgedCertificate(t, newMLDSAKey(t), public...),
+		"that presents only the certificates of my server": {Certificate: public, PrivateKey: newMLDSAKey(t)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -265,7 +265,7 @@ func TestSignedInCommandSendsNothingToAnImpostor(t *testing.T) {
 	c := newComputer(t)
 	s := c.startServer("--listen", ownAddress())
 	c.signIn(s)
-	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
+	certificate := forgedCertificate(t, newMLDSAKey(t), publicCertificates(t, s.address)...)
 	s.stop()
 
 	i := startImpostor(t, s.address, certificate)

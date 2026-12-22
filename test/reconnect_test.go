@@ -181,7 +181,7 @@ func TestJoinedAgentOutlastsAnImpostor(t *testing.T) {
 	admin.signIn(s)
 	m := newMachine(t, "5.4.2")
 	m.join(admin, "web").stop()
-	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
+	certificate := forgedCertificate(t, newMLDSAKey(t), publicCertificates(t, s.address)...)
 	s.stop()
 
 	i := startImpostor(t, s.address, certificate)

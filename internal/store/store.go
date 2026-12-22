@@ -19,13 +19,24 @@ var ErrNotFound = errors.New("not found")
 
 const databaseName = "nori.db"
 
-// migrations bring a database from any earlier version to the current one. A
-// released migration never changes: add a new one instead.
+// firstVersion is the version of the data that the first migration makes. Nori
+// does not read the ones before it, which no release had.
+const firstVersion = 6
+
+// migrations bring a database from any version since the first one to the current
+// one. A released migration never changes: add a new one instead.
 var migrations = []string{
+	// A revoked access token, a join token that was used or that expired, and a
+	// machine that was removed are kept, so that the audit log can name them when
+	// someone still uses them. The name of the access token or of the machine can
+	// go to a new one. Entries of the audit log keep names rather than references,
+	// so that they stay as they were written.
 	`CREATE TABLE certificate_authority (
-		id          INTEGER PRIMARY KEY CHECK (id = 1),
-		certificate BLOB NOT NULL,
-		sealed_key  BLOB NOT NULL
+		id                INTEGER PRIMARY KEY CHECK (id = 1),
+		mldsa_certificate BLOB NOT NULL,
+		sealed_mldsa_key  BLOB NOT NULL,
+		ecdsa_certificate BLOB NOT NULL,
+		sealed_ecdsa_key  BLOB NOT NULL
 	) STRICT;
 	CREATE TABLE users (
 		id   INTEGER PRIMARY KEY,
@@ -34,41 +45,13 @@ var migrations = []string{
 	CREATE TABLE access_tokens (
 		id         INTEGER PRIMARY KEY,
 		user_id    INTEGER NOT NULL REFERENCES users (id),
-		permission TEXT NOT NULL CHECK (permission IN ('read', 'operate', 'admin')),
-		hash       BLOB NOT NULL UNIQUE
-	) STRICT;`,
-	// Access tokens get a name. Until now, the only one was the one of the
-	// first start. SQLite adds a column that cannot be null only with a default,
-	// which would outlive this migration, so the table is made again. A revoked
-	// token is kept, so that the audit log can name it when someone still uses
-	// it. Its name can go to a new token.
-	`CREATE TABLE named_access_tokens (
-		id         INTEGER PRIMARY KEY,
-		user_id    INTEGER NOT NULL REFERENCES users (id),
 		name       TEXT NOT NULL,
 		permission TEXT NOT NULL CHECK (permission IN ('read', 'operate', 'admin')),
 		hash       BLOB NOT NULL UNIQUE,
 		revoked_at INTEGER
 	) STRICT;
-	INSERT INTO named_access_tokens (id, user_id, name, permission, hash)
-		SELECT id, user_id, 'first', permission, hash FROM access_tokens;
-	DROP TABLE access_tokens;
-	ALTER TABLE named_access_tokens RENAME TO access_tokens;
-	CREATE UNIQUE INDEX access_token_names ON access_tokens (name) WHERE revoked_at IS NULL;`,
-	// Entries keep names rather than references, so that they stay as they
-	// were written.
-	`CREATE TABLE audit_log (
-		id                INTEGER PRIMARY KEY,
-		time              INTEGER NOT NULL DEFAULT (unixepoch()),
-		user_name         TEXT NOT NULL,
-		access_token_name TEXT NOT NULL,
-		action            TEXT NOT NULL,
-		target            TEXT NOT NULL,
-		result            TEXT NOT NULL
-	) STRICT;`,
-	// A join token that was used or that expired is kept, so that the audit log
-	// can say who created it when someone still uses it.
-	`CREATE TABLE join_tokens (
+	CREATE UNIQUE INDEX access_token_names ON access_tokens (name) WHERE revoked_at IS NULL;
+	CREATE TABLE join_tokens (
 		id              INTEGER PRIMARY KEY,
 		access_token_id INTEGER NOT NULL REFERENCES access_tokens (id),
 		hash            BLOB NOT NULL UNIQUE,
@@ -77,17 +60,6 @@ var migrations = []string{
 	) STRICT;
 	CREATE TABLE machines (
 		id             INTEGER PRIMARY KEY,
-		name           TEXT NOT NULL UNIQUE,
-		architecture   TEXT NOT NULL,
-		podman_version TEXT NOT NULL,
-		fingerprint    BLOB NOT NULL UNIQUE
-	) STRICT;`,
-	// Machines get the time when they were last seen. For the ones that are there
-	// already, that is when they joined, which the audit log says. A machine that
-	// was removed is kept, so that the audit log can name it when its agent still
-	// connects. Its name can go to a new machine.
-	`CREATE TABLE seen_machines (
-		id             INTEGER PRIMARY KEY,
 		name           TEXT NOT NULL,
 		architecture   TEXT NOT NULL,
 		podman_version TEXT NOT NULL,
@@ -95,14 +67,16 @@ var migrations = []string{
 		last_seen_at   INTEGER NOT NULL,
 		removed_at     INTEGER
 	) STRICT;
-	INSERT INTO seen_machines (id, name, architecture, podman_version, fingerprint, last_seen_at)
-		SELECT id, name, architecture, podman_version, fingerprint,
-			(SELECT max(time) FROM audit_log
-				WHERE action = 'join-machine' AND target = machines.name AND result = 'success')
-		FROM machines;
-	DROP TABLE machines;
-	ALTER TABLE seen_machines RENAME TO machines;
-	CREATE UNIQUE INDEX machine_names ON machines (name) WHERE removed_at IS NULL;`,
+	CREATE UNIQUE INDEX machine_names ON machines (name) WHERE removed_at IS NULL;
+	CREATE TABLE audit_log (
+		id                INTEGER PRIMARY KEY,
+		time              INTEGER NOT NULL DEFAULT (unixepoch()),
+		user_name         TEXT NOT NULL,
+		access_token_name TEXT NOT NULL,
+		action            TEXT NOT NULL,
+		target            TEXT NOT NULL,
+		result            TEXT NOT NULL
+	) STRICT;`,
 }
 
 // Store is an open database.
@@ -146,7 +120,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, sealer: sealer}
-	if err := s.migrate(ctx); err != nil {
+	if err := s.migrate(ctx, dir); err != nil {
 		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
 	}
 	return s, nil
@@ -155,27 +129,34 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate(ctx context.Context) error {
+func (s *Store) migrate(ctx context.Context, dir string) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		var version int
 		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 			return err
 		}
-		if version < 0 {
+		const none = 0 // the version of a database that was just created
+		current := firstVersion + len(migrations) - 1
+		if version < none {
 			return fmt.Errorf("the data is damaged: its version is %d", version)
 		}
-		if version > len(migrations) {
+		if version > current {
 			return errors.New("the data was written by a newer version of Nori")
 		}
-		if version == len(migrations) {
+		if version == current {
 			return nil
 		}
-		for _, migration := range migrations[version:] {
+		if version > none && version < firstVersion {
+			return fmt.Errorf("the data was written by an older version of Nori, and this one cannot use it. "+
+				"Move %s away to start with new data", dir)
+		}
+		done := max(version-firstVersion+1, 0)
+		for _, migration := range migrations[done:] {
 			if _, err := tx.ExecContext(ctx, migration); err != nil {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)))
+		_, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, current))
 		return err
 	})
 }

@@ -1,8 +1,10 @@
 package test
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,14 +25,28 @@ type impostor struct {
 	heardAll chan struct{} // closed once it stopped, and heard every client out
 }
 
-// forgedCertificate returns a certificate that looks like the one of a server.
-// It can come with certificates that belong to someone else.
-func forgedCertificate(t *testing.T, stolen ...[]byte) tls.Certificate {
+func newMLDSAKey(t *testing.T) *mldsa.PrivateKey {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func newECDSAKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return key
+}
+
+// forgedCertificate returns a certificate that looks like the one of a server,
+// for a key. It can come with certificates that belong to someone else.
+func forgedCertificate(t *testing.T, key crypto.Signer, stolen ...[]byte) tls.Certificate {
+	t.Helper()
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "Nori server"},

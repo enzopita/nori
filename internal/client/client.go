@@ -35,7 +35,6 @@ var (
 // machine that joins.
 type Client struct {
 	address, token string
-	server         trust.Fingerprint // of the server that created the token
 	http           http.Client
 }
 
@@ -52,7 +51,7 @@ func New(address, token string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{address: address, token: token, server: server, http: http.Client{
+	return &Client{address: address, token: token, http: http.Client{
 		Timeout: 30 * time.Second,
 		// A redirect would send the token wherever the answer says,
 		// which no fingerprint protects. The answer is taken as it is instead.
@@ -107,24 +106,6 @@ func IsHost(text string) bool {
 // Address returns the address of the server, as host:port.
 func (c *Client) Address() string { return c.address }
 
-// Authority returns the certificate of the authority of the server, and its
-// fingerprint. The server proves that they are its own, and does not receive the
-// access token.
-func (c *Client) Authority(ctx context.Context) (certificate []byte, _ trust.Fingerprint, err error) {
-	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
-	defer cancel()
-	certificate, err = trust.FetchAuthority(ctx, c.address, c.server)
-	if err != nil {
-		return nil, trust.Fingerprint{}, c.unusable(err)
-	}
-	return certificate, c.server, nil
-}
-
-// unusable blames the server for a failure to reach it, or to trust it.
-func (c *Client) unusable(err error) error {
-	return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
-}
-
 // WhoAmI returns who the server says is behind the access token.
 func (c *Client) WhoAmI(ctx context.Context) (api.Identity, error) {
 	return fetch[api.Identity](ctx, c, http.MethodGet, api.WhoAmIPath, nil)
@@ -147,6 +128,11 @@ func (c *Client) RevokeToken(ctx context.Context, name string) error {
 		return err
 	}
 	return c.call(ctx, http.MethodDelete, api.AccessTokensPath+"/"+url.PathEscape(name), nil, nil)
+}
+
+// CertificateAuthority returns what another tool needs to verify the server.
+func (c *Client) CertificateAuthority(ctx context.Context) (api.CertificateAuthority, error) {
+	return fetch[api.CertificateAuthority](ctx, c, http.MethodGet, api.CertificateAuthorityPath, nil)
 }
 
 // AuditLog returns the newest entries of the audit log, oldest first.
@@ -227,7 +213,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 		if e, ok := errors.AsType[*url.Error](err); ok {
 			err = e.Err // without the method and the URL, which mean nothing to a person
 		}
-		return c.unusable(err)
+		return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusMultipleChoices {

@@ -78,7 +78,7 @@ type CreatedJoinToken struct {
 type JoiningMachine struct {
 	Name MachineName `json:"name" doc:"Name for the machine, which no other machine has"`
 	MachineDescription
-	CertificateRequest []byte `json:"certificate_request" doc:"Request for the certificate of the agent, as PKCS #10 in DER"`
+	CertificateRequest []byte `json:"certificate_request" doc:"Request for the certificate of the agent, which has an ML-DSA-65 key, as PKCS #10 in DER"`
 }
 
 // JoinedMachine is what a machine receives when it joins.

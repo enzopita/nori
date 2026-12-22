@@ -60,7 +60,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	}
 	agents := newConnectedAgents()
 	control := access.New(s, authority, agents)
-	handler, err := api.NewHandler(control, agents, address.String())
+	handler, err := api.NewHandler(control, agents, authority, address.String())
 	if err != nil {
 		return err
 	}

@@ -3,8 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -69,7 +68,7 @@ func (m *machine) clean() error {
 sudo -iu nori nori agent uninstall
 sudo -iu nori nori server uninstall
 sudo -iu nori podman rm --all --force --time 0
-sudo rm -rf `+serverData+" "+agentData+` .config/nori nori-ca.pem
+sudo rm -rf `+serverData+" "+agentData+` .config/nori nori-ca.pem nori-ca-mldsa.pem
 `+userSystemctl+`list-units --all --plain --no-legend 'nori*'`, nil, nil)
 	if err != nil {
 		return err
@@ -250,7 +249,8 @@ func TestInstalledServices(t *testing.T) {
 }
 
 // curl asks the server at an address who is behind an access token, with the curl
-// of the system and the certificate authority in the file nori-ca.pem.
+// of the system and the certificate authority in the file nori-ca.pem, unless an
+// option names another file.
 func (m *machine) curl(t *testing.T, address, token string, options ...string) result {
 	t.Helper()
 	command := "curl --silent --show-error --cacert nori-ca.pem --header @- https://" + address + "/api/v1/whoami " + strings.Join(options, " ")
@@ -274,6 +274,19 @@ func TestCurlVerifiesTheServerFromEveryMachine(t *testing.T) {
 			}
 		})
 	})
+	for name, options := range map[string]string{
+		"with only the certificate with ML-DSA": "--cacert nori-ca-mldsa.pem",
+		"without ML-DSA":                        "--sigalgs ECDSA+SHA256",
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEach(t, func(t *testing.T, m *machine) {
+				m.must(t, "sed '/END CERTIFICATE/q' nori-ca.pem > nori-ca-mldsa.pem")
+				if r := m.curl(t, home.serverAddress(), i.token, options); r.exitCode != 0 {
+					t.Errorf("curl exited with %d: %s", r.exitCode, r.stderr)
+				}
+			})
+		})
+	}
 	t.Run("also by a name", func(t *testing.T) {
 		if r := home.nori(t, "server install --host nori.example.com"); r.exitCode != 0 {
 			t.Fatalf("server install exited with %d: %s", r.exitCode, r.stderr)
@@ -593,11 +606,11 @@ const (
 // the one of an agent does, and its key.
 func forgedCertificate(t *testing.T) (key, certificate []byte) {
 	t.Helper()
-	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key, err = x509.MarshalECPrivateKey(private); err != nil {
+	if key, err = x509.MarshalPKCS8PrivateKey(private); err != nil {
 		t.Fatal(err)
 	}
 	template := &x509.Certificate{
@@ -735,7 +748,7 @@ func (m *machine) connectHostileAgent(t *testing.T, home *machine, answers map[s
 	if err := json.Unmarshal([]byte(m.must(t, "sudo cat "+agentData+"/agent.json")), &membership); err != nil {
 		t.Fatal(err)
 	}
-	key, err := x509.ParseECPrivateKey(membership.Key)
+	key, err := x509.ParsePKCS8PrivateKey(membership.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
