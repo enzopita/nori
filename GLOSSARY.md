@@ -49,7 +49,7 @@ An **App** that runs until it ends, such as the migration of a database, instead
 _Avoid_: Task, one-off, cron
 
 **Revision**:
-The whole configuration of an **App** at one moment, which has a number and never changes. Each change to the **App** that works makes a new one.
+The whole configuration of an **App** at one moment, which has a number and never changes. Each change that stays makes a new one, even if the **App** does not work with it. One that Nori undid makes none.
 _Avoid_: Version (that is the one of an image), release, deployment
 
 **Config File**:
