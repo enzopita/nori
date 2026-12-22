@@ -352,10 +352,12 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		},
 		"the user cannot limit memory": {
 			change: func(s *system) { s.files[controllers] = "cpu pids\n" },
-			check:  "resource-limits", reason: "memory",
+			check:  "resource-limits",
+			reason: "nori cannot limit what an app uses of: memory. The command lets every user of the machine do it, " +
+				"and restarts the services of nori, which stops its containers",
 			fix: "sudo mkdir -p /etc/systemd/system/user@.service.d" +
 				` && printf '[Service]\nDelegate=cpu memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/90-nori.conf` +
-				" && sudo systemctl daemon-reload && sudo systemctl restart user@4242.service",
+				" && sudo systemctl daemon-reload && sudo -iu nori podman system migrate && sudo systemctl restart user@4242.service",
 		},
 		"Podman cannot ask systemd for limits": {
 			change: func(s *system) { delete(s.files, "/run/user/4242/bus") },

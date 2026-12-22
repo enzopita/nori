@@ -202,7 +202,8 @@ for controller in cpu memory pids; do
   case $controllers in *" $controller "*) ;; *) delegate=yes ;; esac
 done
 if [ "$delegate" = yes ]; then
-  change "Let $user limit the CPU, memory and processes of apps, in $delegate_setting, and restart its services"
+  change "Let every user limit the CPU, memory and processes of what they run, in $delegate_setting"
+  [ "$add_user" = yes ] || change "For that, restart the services of $user, which stops its containers"
 elif [ "$add_user" = no ] && ! systemctl --quiet is-active "user@$id.service"; then
   [ "$linger" = yes ] || {
     start=yes
@@ -319,6 +320,9 @@ if [ "$delegate" = yes ]; then
   mkdir -p "$(dirname "$delegate_setting")"
   printf '[Service]\nDelegate=cpu memory pids\n' >"$delegate_setting"
   systemctl daemon-reload
+  # Podman 5.7 stops working if its containers end with the services, so it stops
+  # them itself first.
+  [ "$add_user" = yes ] || as_user 'podman system migrate'
   systemctl restart "user@$(id -u "$user").service"
 fi
 if [ "$linger" = yes ] || [ "$start" = yes ]; then

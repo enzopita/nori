@@ -106,10 +106,13 @@ func checkResourceLimits(_ context.Context, current *user.User) (reason, fix str
 	}
 	if len(missing) > 0 {
 		const settings = "/etc/systemd/system/user@.service.d"
-		return fmt.Sprintf("%s cannot limit what an app uses of: %s. The command restarts the services of %[1]s",
-				current.Username, strings.Join(missing, ", ")),
+		// Podman 5.7 stops working if its containers end with the services, so it
+		// stops them itself first.
+		return fmt.Sprintf("%s cannot limit what an app uses of: %s. The command lets every user of the machine do it, "+
+				"and restarts the services of %[1]s, which stops its containers", current.Username, strings.Join(missing, ", ")),
 			fmt.Sprintf(`sudo mkdir -p %s && printf '[Service]\nDelegate=cpu memory pids\n' | sudo tee %[1]s/90-nori.conf`+
-				" && sudo systemctl daemon-reload && sudo systemctl restart %s", settings, service)
+				" && sudo systemctl daemon-reload && sudo -iu %s podman system migrate && sudo systemctl restart %s",
+				settings, current.Username, service)
 	}
 	runtime := "/run/user/" + current.Uid
 	if _, err := os.Stat(runtime + "/bus"); err != nil {

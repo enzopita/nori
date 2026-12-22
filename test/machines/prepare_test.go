@@ -350,3 +350,53 @@ func TestTheScriptAndNoriDoctorGiveTheSameIDs(t *testing.T) {
 		}
 	})
 }
+
+func TestLettingNoriLimitAppsStopsItsContainers(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		// This fails if Podman does not work, as when the services of its user
+		// restarted under its containers.
+		isRunning := func(t *testing.T) bool {
+			t.Helper()
+			return m.must(t, "sudo -iu nori podman inspect --format '{{.State.Status}}' web") == "running\n"
+		}
+		for by, repair := range map[string]func(*testing.T) string{
+			"the fix of nori doctor": func(t *testing.T) string {
+				t.Helper()
+				problems := m.problems(t, "nori")
+				if len(problems) != 1 {
+					t.Fatalf("nori doctor found %d problems, want 1: %+v", len(problems), problems)
+				}
+				m.must(t, problems[0].Fix)
+				return problems[0].Reason
+			},
+			"the script": func(t *testing.T) string {
+				t.Helper()
+				plan := m.runWith(t, "sudo sh prepare-machine.sh", nil, strings.NewReader("n\n")).stdout
+				if !isRunning(t) {
+					t.Error("the container stopped before an answer")
+				}
+				m.prepare(t)
+				return plan
+			},
+		} {
+			t.Run("with "+by, func(t *testing.T) {
+				m.must(t, "sudo systemctl reset-failed user@$(id -u nori)")
+				m.must(t, limitOnlyProcesses+" && sudo systemctl restart user@$(id -u nori)")
+				m.startContainer(t, "web")
+				said := repair(t)
+				for _, effect := range []string{"every user", "stops its containers"} {
+					if !strings.Contains(said, effect) {
+						t.Errorf("did not say %q:\n%s", effect, said)
+					}
+				}
+				if isRunning(t) {
+					t.Error("the container did not stop")
+				}
+				m.must(t, "sudo -iu nori podman rm web")
+			})
+		}
+		m.must(t, "sudo rm -r "+delegateSettings+" && sudo systemctl daemon-reload")
+	})
+}
