@@ -1,5 +1,5 @@
 // Package service keeps Nori running as services of the current user. No other
-// package knows about systemd.
+// package installs, starts or stops a service.
 package service
 
 import (
