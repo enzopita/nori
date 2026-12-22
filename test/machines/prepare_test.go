@@ -214,6 +214,32 @@ sudo systemctl stop `+service+` && sudo date --set '1 hour ago' && sudo systemct
 	})
 }
 
+// A network can block the servers that tell the time.
+func TestTheScriptGivesUpOnlyOnceOnAClockThatNothingSets(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		// With these, the clock is never synchronized, a second takes no time, and
+		// there is something to do that needs a right clock.
+		m.must(t, `mkdir -p /tmp/unset && cd /tmp/unset && cat >timedatectl <<'EOF' && cat >sleep <<'EOF' && printf '#!/bin/sh\necho podman version 4.9.3\n' >podman && chmod +x *
+#!/bin/sh
+case $* in *NTPSynchronized*) echo no ;; *) echo yes ;; esac
+EOF
+#!/bin/sh
+[ "$1" = 1 ] || exec /usr/bin/sleep "$@"
+EOF`)
+		r := m.run(t, `sudo env PATH="/tmp/unset:$PATH" sh prepare-machine.sh --yes`)
+		if r.exitCode != 0 {
+			t.Errorf("exited with %d, want it to go on", r.exitCode)
+		}
+		if !strings.Contains(r.stdout, "This machine is prepared") {
+			t.Errorf("printed %q, want it to prepare the machine", r.stdout)
+		}
+		if gaveUp := strings.Count(r.stderr, "still not synchronized"); gaveUp != 1 {
+			t.Errorf("gave up %d times, want 1:\n%s", gaveUp, r.stderr)
+		}
+	})
+}
+
 func TestTheScriptStopsWhenNewIDsCouldBreakWhatNoriHas(t *testing.T) {
 	onEach(t, func(t *testing.T, m *machine) {
 		m.prepare(t)

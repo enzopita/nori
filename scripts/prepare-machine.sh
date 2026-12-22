@@ -65,13 +65,17 @@ user_exists() { getent passwd "$user" >/dev/null; }
 as_user() { runuser --login "$user" --command "$1"; }
 clock_says() { timedatectl show --property="$1" --value; }
 
-# With a wrong clock, the system refuses the packages as not valid yet.
+# With a wrong clock, the system refuses the packages as not valid yet. A network
+# can block the servers that tell the time, so this gives up, and only once.
+clock_given_up=no
 wait_for_clock() {
+  [ "$clock_given_up" = no ] || return 0
   attempts=0
   while [ "$(clock_says NTPSynchronized)" != yes ]; do
     attempts=$((attempts + 1))
     if [ "$attempts" -gt 120 ]; then
       echo 'The clock is still not synchronized. If it is wrong, packages and certificates look invalid.' >&2
+      clock_given_up=yes
       return
     fi
     sleep 1
