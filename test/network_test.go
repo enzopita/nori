@@ -1,13 +1,14 @@
 package test
 
 import (
-	"context"
 	"encoding/hex"
 	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -25,21 +26,57 @@ func needNamespaces(t *testing.T) {
 	}
 }
 
-// startServerInNetwork starts a server on a computer that has these addresses
-// besides 127.0.0.1 and ::1, and no other network.
-func (c *computer) startServerInNetwork(addresses []string, args ...string) *server {
-	c.t.Helper()
-	needNamespaces(c.t)
+// network is a network of its own. It exists while the process that created it
+// runs, which is until the test ends.
+type network struct{ *process }
+
+// startNetwork creates a network that has these addresses besides 127.0.0.1 and
+// ::1, and that reaches no other.
+func startNetwork(t *testing.T, addresses []string) *network {
+	t.Helper()
+	needNamespaces(t)
 	script := "ip link set lo up\n"
 	for _, address := range addresses {
 		script += fmt.Sprintf("ip address add %s dev lo\n", address)
 	}
-	script += `exec "$@"`
+	n := &network{start(t, exec.Command("unshare", "--map-root-user", "--net", "sh", "-ec", script+"echo ready\nexec sleep infinity"))}
+	n.waitFor(regexp.MustCompile("ready\n"))
+	return n
+}
 
-	nori := c.command(context.Background(), append([]string{"server"}, args...)...)
-	cmd := exec.Command("unshare", append([]string{"--map-root-user", "--net", "sh", "-ec", script, "sh"}, nori.Args...)...)
-	cmd.Env = nori.Env
-	return startServerWith(c.t, cmd)
+// inside returns a command that runs another one in the network, as root there.
+func (n *network) inside(command ...string) []string {
+	return append([]string{
+		"nsenter", "--target", strconv.Itoa(n.cmd.Process.Pid), "--user", "--net", "--preserve-credentials",
+	}, command...)
+}
+
+// change runs a command, such as "ip address add", in the network.
+func (n *network) change(command ...string) {
+	n.t.Helper()
+	inside := n.inside(command...)
+	if out, err := exec.Command(inside[0], inside[1:]...).CombinedOutput(); err != nil {
+		n.t.Fatalf("%s: %v\n%s", strings.Join(command, " "), err, out)
+	}
+}
+
+// ordinaryUser is the ID that nori gets where a test needs to be root to prepare
+// what surrounds it.
+const ordinaryUser = "4242"
+
+// asOrdinaryUser starts a command that root gives, and that runs as an ordinary
+// user.
+func asOrdinaryUser() []string {
+	return []string{"unshare", "--user", "--map-user=" + ordinaryUser, "--map-group=" + ordinaryUser}
+}
+
+// startServerInNetwork starts a server on a computer that has these addresses
+// besides 127.0.0.1 and ::1, and no other network.
+func (c *computer) startServerInNetwork(addresses []string, args ...string) *server {
+	c.t.Helper()
+	connected := *c
+	connected.network = startNetwork(c.t, addresses)
+	return connected.startServerWith(append([]string{"server"}, args...)...)
 }
 
 // socket is a line of the tables in which the kernel lists sockets.

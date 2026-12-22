@@ -389,7 +389,7 @@ func TestMachineAddWarnsInJSON(t *testing.T) {
 
 // inNetworkOf puts the computer in the network of a server.
 func (c *computer) inNetworkOf(s *server) *computer {
-	c.network = s
+	c.network = s.network
 	return c
 }
 

@@ -230,14 +230,15 @@ func TestServiceNeedsTheSystemdOfTheUser(t *testing.T) {
 	}
 }
 
-func TestNoServiceRunsAsRoot(t *testing.T) {
+func TestNoriNeverRunsAsRoot(t *testing.T) {
 	t.Parallel()
 	needNamespaces(t)
-	for _, args := range [][]string{{"server", "install"}, {"agent", "install"}} {
-		t.Run(args[0], func(t *testing.T) {
+	for _, args := range [][]string{{"server"}, {"server", "install"}, {"agent"}, {"agent", "install"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
-			c := newMachine(t, "5.4.2")
-			nori := c.command(context.Background(), args...)
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			defer cancel()
+			nori := newMachine(t, "5.4.2").command(ctx, args...)
 			nori.Path, nori.Args = "/usr/bin/unshare", append([]string{"unshare", "--map-root-user"}, nori.Args...)
 			output, err := nori.CombinedOutput()
 			if err == nil {

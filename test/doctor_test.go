@@ -8,12 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // system is what nori doctor sees of a machine, as the user nori, whose ID is
-// 4242. A test cannot change the machine it runs on, so it gives nori these
+// the one of ordinaryUser. A test cannot change the machine it runs on, so it gives nori these
 // files and programs instead of the ones of the machine.
 type system struct {
 	files     map[string]string // content by path
@@ -21,7 +22,7 @@ type system struct {
 	programs  map[string]string // what each one prints
 }
 
-const controllers = "/sys/fs/cgroup/user.slice/user-4242.slice/user@4242.service/cgroup.controllers"
+const controllers = "/sys/fs/cgroup/user.slice/user-" + ordinaryUser + ".slice/user@" + ordinaryUser + ".service/cgroup.controllers"
 
 // readySystem is a machine that has everything Nori needs, and only just.
 func readySystem() system {
@@ -75,15 +76,15 @@ func (c *computer) noriOn(s system, args ...string) result {
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
 	nori := c.command(ctx, args...)
-	cmd := exec.CommandContext(ctx, "unshare", append([]string{
+	cmd := exec.CommandContext(ctx, "unshare", slices.Concat([]string{
 		"--map-root-user", "--net", "--mount", "sh", "-ec", `
-root=$1 bin=$2 first_port=$3
-shift 3
+root=$1 first_port=$2
+shift 2
 echo "$first_port" >/proc/sys/net/ipv4/ip_unprivileged_port_start
 for dir in /etc /run/user /var/lib/systemd /sys/fs/cgroup; do mount --bind "$root$dir" "$dir"; done
-exec unshare --user --map-user=4242 --map-group=4242 env PATH="$bin" "$@"`,
-		"sh", root, bin, s.firstPort,
-	}, nori.Args...)...)
+exec "$@"`,
+		"sh", root, s.firstPort,
+	}, asOrdinaryUser(), []string{"env", "PATH=" + bin}, nori.Args)...)
 	cmd.Env = nori.Env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

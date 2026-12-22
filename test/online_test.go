@@ -3,8 +3,6 @@ package test
 import (
 	"fmt"
 	"net/http"
-	"os/exec"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,18 +96,6 @@ func TestMachineThatOnlyJoinedWasLastSeenThen(t *testing.T) {
 // announces.
 const noticed = 30 * time.Second
 
-// changeNetwork runs a command, such as "ip address add", in the network of a
-// server.
-func (s *server) changeNetwork(command ...string) {
-	s.t.Helper()
-	cmd := exec.Command("nsenter", append([]string{
-		"--target", strconv.Itoa(s.cmd.Process.Pid), "--user", "--net", "--preserve-credentials",
-	}, command...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		s.t.Fatalf("%s: %v\n%s", strings.Join(command, " "), err, out)
-	}
-}
-
 func TestMachineThatLosesTheNetworkGoesOffline(t *testing.T) {
 	t.Parallel()
 	// The agent uses an address that goes away, and the person another one.
@@ -123,7 +109,7 @@ func TestMachineThatLosesTheNetworkGoesOffline(t *testing.T) {
 	admin.waitForMachine("web", true)
 
 	before := time.Now()
-	s.changeNetwork("ip", "address", "del", "10.0.0.1/32", "dev", "lo")
+	s.network.change("ip", "address", "del", "10.0.0.1/32", "dev", "lo")
 	lost := time.Now()
 	offline := admin.waitLongerForMachine(noticed, "web", false)
 	// The agent can have been silent for some time before.
@@ -132,6 +118,6 @@ func TestMachineThatLosesTheNetworkGoesOffline(t *testing.T) {
 		return strings.Contains(agent.stderr.String(), "stopped answering")
 	})
 
-	s.changeNetwork("ip", "address", "add", "10.0.0.1/32", "dev", "lo")
+	s.network.change("ip", "address", "add", "10.0.0.1/32", "dev", "lo")
 	admin.waitLongerForMachine(noticed, "web", true)
 }
