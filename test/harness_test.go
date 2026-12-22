@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,12 +26,16 @@ const patience = 10 * time.Second
 
 var (
 	noriBinary   string
+	standIns     string // programs that every computer of a test finds before the real ones
 	raceReports  string // a nori built to detect data races writes them to files that start with this
 	tokenPattern = regexp.MustCompile(`nori_\S+`)
 	readyPattern = regexp.MustCompile(`(?m)^(?:Listening on |{.*"address":")([^"\s]+).*\n`)
 )
 
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == systemctlName {
+		os.Exit(standInForSystemctl(os.Args[1:]))
+	}
 	os.Exit(run(m))
 }
 
@@ -42,6 +47,10 @@ func run(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 
+	if standIns, err = createStandIns(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	noriBinary, raceReports = filepath.Join(dir, "nori"), filepath.Join(dir, "race")
 	if testsRelease() {
 		if noriBinary, err = filepath.Abs("../dist/nori-linux-" + runtime.GOARCH); err != nil {
@@ -69,6 +78,19 @@ func run(m *testing.M) int {
 		code = 1
 	}
 	return code
+}
+
+// createStandIns creates the directory of the stand-ins.
+func createStandIns(dir string) (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	standIns := filepath.Join(dir, "stand-ins")
+	if err := os.Mkdir(standIns, 0o700); err != nil {
+		return "", err
+	}
+	return standIns, os.Symlink(self, filepath.Join(standIns, systemctlName))
 }
 
 // testsRelease reports whether the tests drive the binary that mise run build
@@ -99,7 +121,9 @@ type computer struct {
 
 func newComputer(t *testing.T) *computer {
 	t.Helper()
-	return &computer{t: t, home: t.TempDir(), path: os.Getenv("PATH")}
+	c := &computer{t: t, home: t.TempDir(), path: standIns + ":" + os.Getenv("PATH")}
+	t.Cleanup(c.stopServices)
+	return c
 }
 
 // in is the same computer, for a subtest to use, so that a failure stops the
@@ -318,4 +342,17 @@ func (o *output) String() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.buf.String()
+}
+
+// freeAddress returns an address with a port that nothing uses, for a server
+// that someone else starts. Nothing else uses the address either, so the port
+// stays free.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", ownAddress())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	return listener.Addr().String()
 }

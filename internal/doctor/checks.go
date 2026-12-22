@@ -65,6 +65,17 @@ func checkFirstPort(context.Context, *user.User) (reason, fix string) {
 	return "", ""
 }
 
+// Lingering returns why the services of the current user do not run all the
+// time, and the command that solves it. Both are empty if they do.
+func Lingering() (reason, fix string, err error) {
+	current, err := user.Current()
+	if err != nil {
+		return "", "", fmt.Errorf("cannot tell who the current user is: %w", err)
+	}
+	reason, fix = checkLingering(context.Background(), current)
+	return reason, fix, nil
+}
+
 func checkLingering(_ context.Context, current *user.User) (reason, fix string) {
 	if _, err := os.Stat("/var/lib/systemd/linger/" + current.Username); err != nil {
 		return fmt.Sprintf("the services of %s only run while someone is logged in as %[1]s", current.Username),

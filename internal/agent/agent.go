@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"path/filepath"
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
@@ -31,9 +30,9 @@ type Join struct {
 	Name   string // name for the machine
 }
 
-// Connected describes an agent that is connected to its server.
-type Connected struct {
-	Name   string // name of the machine
+// Machine is a machine that joined a server.
+type Machine struct {
+	Name   string
 	Server string // address of the server
 }
 
@@ -41,33 +40,57 @@ type Connected struct {
 // is done: it connects again whenever the connection ends. It calls connected
 // each time that the server accepts the agent, and gives up if connected fails.
 // It opens no port.
-func Run(ctx context.Context, config Config, connected func(Connected) error) error {
-	path := filepath.Join(config.Data, membershipName)
-	m, err := loadMembership(path)
-	joined, joins := err == nil, config.Join != nil
-	if err != nil && (!joins || !errors.Is(err, ErrNotJoined)) {
-		return err
-	}
-	description, err := describe(ctx)
+func Run(ctx context.Context, config Config, connected func(Machine) error) error {
+	m, description, err := enter(ctx, config)
 	if err != nil {
 		return err
 	}
+	return stayConnected(ctx, m.Server, func() error { return connect(ctx, m, description, config.membershipPath(), connected) })
+}
+
+// Enter finds out whether Run can work later: it joins the server if config says
+// so, and otherwise asks the server whether it still accepts the machine. A
+// server that cannot be reached is no reason to fail, because Run waits for it.
+func Enter(ctx context.Context, config Config) (Machine, error) {
+	m, description, err := enter(ctx, config)
+	if err != nil {
+		return Machine{}, err
+	}
+	if config.Join == nil {
+		if err := tryToConnect(ctx, m, description, config.membershipPath()); err != nil && !isTemporary(err) {
+			return Machine{}, err
+		}
+	}
+	return m.machine(), nil
+}
+
+func enter(ctx context.Context, config Config) (membership, api.MachineDescription, error) {
+	path := config.membershipPath()
+	m, err := loadMembership(path)
+	joined, joins := err == nil, config.Join != nil
+	if err != nil && (!joins || !errors.Is(err, ErrNotJoined)) {
+		return membership{}, api.MachineDescription{}, err
+	}
+	description, err := describe(ctx)
+	if err != nil {
+		return membership{}, api.MachineDescription{}, err
+	}
 	if joined && joins {
 		if err := requireRemoved(ctx, m, description, path); err != nil {
-			return err
+			return membership{}, api.MachineDescription{}, err
 		}
 	}
 	if joins {
 		if m, err = join(ctx, *config.Join, description, path); err != nil {
-			return err
+			return membership{}, api.MachineDescription{}, err
 		}
 	}
-	return stayConnected(ctx, m.Server, func() error { return connect(ctx, m, description, path, connected) })
+	return m, description, nil
 }
 
 // connect connects to the server of a membership, which path keeps, until ctx is
 // done, the connection ends or connected fails.
-func connect(ctx context.Context, m membership, description api.MachineDescription, path string, connected func(Connected) error) error {
+func connect(ctx context.Context, m membership, description api.MachineDescription, path string, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
 		return fmt.Errorf("%s is damaged: %w", path, err)
@@ -77,7 +100,7 @@ func connect(ctx context.Context, m membership, description api.MachineDescripti
 		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
 	err = link.Serve(ctx, conn, link.Machine{Description: description, Containers: containers}, func() error {
-		return connected(Connected{Name: m.Name, Server: m.Server})
+		return connected(m.machine())
 	})
 	if errors.Is(err, ErrRefused) {
 		return fmt.Errorf("%w: it was removed, or %s does not know it. "+
@@ -86,20 +109,37 @@ func connect(ctx context.Context, m membership, description api.MachineDescripti
 	return err
 }
 
+// tryToConnect returns why the server of a membership does not accept the
+// machine, or nothing if it does.
+func tryToConnect(ctx context.Context, m membership, description api.MachineDescription, path string) error {
+	errAccepted := errors.New("accepted") // ends the connection
+	err := connect(ctx, m, description, path, func(Machine) error { return errAccepted })
+	if errors.Is(err, errAccepted) {
+		return nil
+	}
+	return err
+}
+
 // requireRemoved returns why a machine cannot join again, unless the server that
 // it joined refuses it. Only that server knows whether it was removed.
 func requireRemoved(ctx context.Context, m membership, description api.MachineDescription, path string) error {
-	stillJoined := fmt.Errorf("this machine already joined the server at %s, as %s: run nori agent, without a join token", m.Server, m.Name)
-	err := connect(ctx, m, description, path, func(Connected) error { return stillJoined })
+	err := tryToConnect(ctx, m, description, path)
 	switch {
+	case err == nil:
+		return fmt.Errorf("this machine already joined the server at %s, as %s, so it needs no --server and no --join-token", m.Server, m.Name)
 	case errors.Is(err, ErrRefused):
 		return nil
-	case errors.Is(err, errNotConnected), errors.Is(err, link.ErrDisconnected):
+	case isTemporary(err):
 		return fmt.Errorf("this machine joined the server at %s, which cannot say whether it was removed: %w. "+
 			"If you do not use that server anymore, delete %s", m.Server, err, path)
 	default:
 		return err
 	}
+}
+
+// isTemporary reports whether connecting again later can work.
+func isTemporary(err error) bool {
+	return errors.Is(err, errNotConnected) || errors.Is(err, link.ErrDisconnected)
 }
 
 // ErrRefused means that the server does not accept this machine anymore.
@@ -129,7 +169,7 @@ func stayConnected(ctx context.Context, server string, connect func() error) err
 		if ctx.Err() != nil {
 			return nil //nolint:nilerr // the agent was asked to stop, which ends the connection
 		}
-		if !errors.Is(err, errNotConnected) && !errors.Is(err, link.ErrDisconnected) {
+		if !isTemporary(err) {
 			return err
 		}
 		// A server that accepts the agent and then fails, again and again, does

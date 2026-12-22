@@ -30,14 +30,14 @@ func newMachineAddCommand() *cobra.Command {
 			if err := warn(command, warning); err != nil {
 				return err
 			}
-			join := fmt.Sprintf("nori agent --server %s --join-token %s", c.Address(), created.Secret)
+			join := fmt.Sprintf("nori agent install --server %s --join-token %s", c.Address(), created.Secret)
 			return answer(command, struct {
 				Command   string    `json:"command"`
 				JoinToken string    `json:"join_token"`
 				ExpiresAt time.Time `json:"expires_at"`
 				Warning   string    `json:"warning,omitempty"`
 			}{join, created.Secret, created.ExpiresAt, warning},
-				fmt.Sprintf("Run this on the new machine, before %s. It works only once:\n\n  %s\n",
+				fmt.Sprintf("Run this on the new machine as the user nori, before %s. It works only once:\n\n  %s\n",
 					created.ExpiresAt.UTC().Format(time.RFC3339), join))
 		}),
 	}
@@ -50,7 +50,7 @@ func unreachableWarning(address, listensOn string) string {
 	case isLoopback(listensOn):
 		return fmt.Sprintf("the server listens only on %s, so other machines cannot reach it. "+
 			"To change that, start it with an address in a private network, such as "+
-			"nori server --listen 100.64.0.1:%s, sign in to that address, and add the machine again.", listensOn, defaultPort)
+			"nori server install --listen 100.64.0.1:%s, sign in to that address, and add the machine again.", listensOn, defaultPort)
 	case meansThisComputer(address):
 		return fmt.Sprintf("other machines cannot reach the server at %s, which each of them takes for itself. "+
 			"Sign in to an address of the server in your network, and add the machine again.", address)

@@ -31,7 +31,7 @@ const (
 
 func exitCode(err error) int {
 	switch {
-	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken),
+	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken), errors.Is(err, errTokenInJournal),
 		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
 		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined),
 		errors.Is(err, agent.ErrRefused):
@@ -126,6 +126,17 @@ func answer(command *cobra.Command, value any, text string) error {
 		return json.NewEncoder(command.OutOrStdout()).Encode(value)
 	}
 	_, err := fmt.Fprint(command.OutOrStdout(), text)
+	return err
+}
+
+// tell adds something for a person to what a command answered. A tool that asked
+// for JSON expects only one answer.
+func tell(command *cobra.Command, text string) error {
+	asJSON, err := command.Flags().GetBool("json")
+	if err != nil || asJSON {
+		return err
+	}
+	_, err = fmt.Fprint(command.OutOrStdout(), text)
 	return err
 }
 

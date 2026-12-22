@@ -47,6 +47,12 @@ func readySystem() system {
 // doctor runs nori doctor on a computer that looks like this system.
 func (c *computer) doctor(s system, args ...string) result {
 	c.t.Helper()
+	return c.noriOn(s, append([]string{"doctor"}, args...)...)
+}
+
+// noriOn runs a command on a computer that looks like this system.
+func (c *computer) noriOn(s system, args ...string) result {
+	c.t.Helper()
 	needNamespaces(c.t)
 	root, bin := filepath.Join(c.home, "root"), filepath.Join(c.home, "bin")
 	// Everything else that the machine has in these directories disappears.
@@ -67,7 +73,7 @@ func (c *computer) doctor(s system, args ...string) result {
 
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
-	nori := c.command(ctx, append([]string{"doctor"}, args...)...)
+	nori := c.command(ctx, args...)
 	cmd := exec.CommandContext(ctx, "unshare", append([]string{
 		"--map-root-user", "--net", "--mount", "sh", "-ec", `
 root=$1 bin=$2 first_port=$3
@@ -83,7 +89,7 @@ exec unshare --user --map-user=4242 --map-group=4242 env PATH="$bin" "$@"`,
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		c.t.Fatalf("nori doctor: %v\n%s", errors.Join(err, ctx.Err()), stderr.String())
+		c.t.Fatalf("nori %s: %v\n%s", strings.Join(args, " "), errors.Join(err, ctx.Err()), stderr.String())
 	}
 	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
