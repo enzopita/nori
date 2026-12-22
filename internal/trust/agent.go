@@ -2,8 +2,7 @@ package trust
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,8 +18,9 @@ import (
 const AgentProtocol = "nori-agent"
 
 // ErrNotCertificateRequest means that some bytes are not a request for a
-// certificate, or that whoever made them does not have the private key.
-var ErrNotCertificateRequest = errors.New("this is not a valid request for a certificate")
+// certificate, that whoever made them does not have the private key, or that the
+// key is of another kind.
+var ErrNotCertificateRequest = errors.New("this is not a valid request for the certificate of an ML-DSA-65 key")
 
 // AgentKey is how an agent proves which machine it is on. The private key is
 // created on that machine and never leaves it.
@@ -32,7 +32,7 @@ type AgentKey struct {
 // NewAgentKey creates a private key, and the request for its certificate, which
 // is what a server needs to issue it.
 func NewAgentKey() (key AgentKey, request []byte, err error) {
-	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return AgentKey{}, nil, err
 	}
@@ -40,7 +40,7 @@ func NewAgentKey() (key AgentKey, request []byte, err error) {
 	if err != nil {
 		return AgentKey{}, nil, err
 	}
-	encoded, err := x509.MarshalECPrivateKey(private)
+	encoded, err := x509.MarshalPKCS8PrivateKey(private)
 	if err != nil {
 		return AgentKey{}, nil, err
 	}
@@ -56,6 +56,9 @@ func (a *Authority) AgentCertificate(request []byte) (certificate []byte, _ Fing
 	if err != nil {
 		return nil, Fingerprint{}, ErrNotCertificateRequest
 	}
+	if parsed.SignatureAlgorithm != x509.MLDSA65 {
+		return nil, Fingerprint{}, ErrNotCertificateRequest
+	}
 	if err := parsed.CheckSignature(); err != nil {
 		return nil, Fingerprint{}, ErrNotCertificateRequest
 	}
@@ -64,7 +67,7 @@ func (a *Authority) AgentCertificate(request []byte) (certificate []byte, _ Fing
 	template := newTemplate("Nori agent", validity)
 	template.KeyUsage = x509.KeyUsageDigitalSignature
 	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-	certificate, err = x509.CreateCertificate(rand.Reader, template, a.certificate, parsed.PublicKey, a.key)
+	certificate, err = a.mldsa.issue(template, parsed.PublicKey)
 	if err != nil {
 		return nil, Fingerprint{}, err
 	}
@@ -80,7 +83,7 @@ func (a *Authority) ServerConfig(hosts []string) (*tls.Config, error) {
 		return nil, err
 	}
 	authority := x509.NewCertPool()
-	authority.AddCert(a.certificate)
+	authority.AddCert(a.mldsa.certificate)
 	forAgents := &tls.Config{
 		GetCertificate: certificates.issue,
 		MinVersion:     tls.VersionTLS13,
@@ -126,7 +129,7 @@ func Refused(ctx context.Context, conn *tls.Conn) bool {
 
 // TLS returns the key in the form that a connection takes.
 func (k AgentKey) TLS() (tls.Certificate, error) {
-	private, err := x509.ParseECPrivateKey(k.Private)
+	private, err := parseKey(k.Private)
 	if err != nil {
 		return tls.Certificate{}, err
 	}

@@ -3,11 +3,11 @@ package test
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -286,8 +286,8 @@ func TestAgentSendsNothingToAnImpostor(t *testing.T) {
 	joinToken := admin.addMachine().JoinToken
 
 	for name, certificate := range map[string]tls.Certificate{
-		"with a certificate of its own":           forgedCertificate(t),
-		"with the certificates of the server too": forgedCertificate(t, publicCertificates(t, s.address)...),
+		"with a certificate of its own":           forgedCertificate(t, newMLDSAKey(t)),
+		"with the certificates of the server too": forgedCertificate(t, newMLDSAKey(t), publicCertificates(t, s.address)...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -581,19 +581,23 @@ func TestAccessTokenDoesNotJoinAMachine(t *testing.T) {
 	}
 }
 
-// joinRequest is what an agent sends to join, for a tool that acts as one.
-func joinRequest(t *testing.T, change func(request map[string]any)) (*ecdsa.PrivateKey, *bytes.Buffer) {
+// certificateRequest is how a machine asks for the certificate of its key.
+func certificateRequest(t *testing.T, key crypto.Signer) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	request, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certificateRequest, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return request
+}
+
+// joinRequest is what an agent sends to join, for a tool that acts as one.
+func joinRequest(t *testing.T, change func(request map[string]any)) (crypto.Signer, *bytes.Buffer) {
+	t.Helper()
+	key := newMLDSAKey(t)
 	request := map[string]any{
-		"name": "web", "architecture": "amd64", "podman_version": "5.4.2", "certificate_request": certificateRequest,
+		"name": "web", "architecture": "amd64", "podman_version": "5.4.2",
+		"certificate_request": certificateRequest(t, key),
 	}
 	change(request)
 	body, err := json.Marshal(request)
@@ -654,6 +658,30 @@ func TestServerRefusesAMachineThatIsNotDescribedClearly(t *testing.T) {
 				t.Errorf("the server answered %s", response.Status)
 			}
 		})
+	}
+}
+
+func TestServerRefusesAMachineWithoutMLDSA(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+
+	_, body := joinRequest(t, func(r map[string]any) { r["certificate_request"] = certificateRequest(t, newECDSAKey(t)) })
+	response := newTool(t, s).send(http.MethodPost, "/api/v1/join", "Bearer "+admin.addMachine().JoinToken, body)
+	if response.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("the server answered %s", response.Status)
+	}
+}
+
+func TestCertificateOfAMachineIsSignedWithMLDSA(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+
+	certificate, err := x509.ParseCertificate(admin.joinByHand(s, "web").Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if certificate.SignatureAlgorithm != x509.MLDSA65 {
+		t.Errorf("the certificate is signed with %v, want %v", certificate.SignatureAlgorithm, x509.MLDSA65)
 	}
 }
 
@@ -730,21 +758,56 @@ func TestSecondAgentDoesNotUndoWhatTheFirstOneJoined(t *testing.T) {
 	m.startAgent("agent")
 }
 
+// agentFile is where a machine keeps the key of its agent.
+func (c *computer) agentFile() string {
+	return filepath.Join(c.home, ".local", "share", "nori-agent", "agent.json")
+}
+
+func (c *computer) replaceAgentKey(key []byte) {
+	c.t.Helper()
+	content, err := os.ReadFile(c.agentFile())
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	encoded := `"key":"` + base64.StdEncoding.EncodeToString(key) + `"`
+	replaced := regexp.MustCompile(`"key":"[^"]*"`).ReplaceAllLiteral(content, []byte(encoded))
+	if err := os.WriteFile(c.agentFile(), replaced, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestAgentWithAKeyThatItCannotUseSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	ofOlderVersion, err := x509.MarshalECPrivateKey(newECDSAKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, admin := startServerAndSignIn(t)
+	for name, key := range map[string][]byte{"damaged": []byte("damaged"), "of-an-older-version": ofOlderVersion} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t, "5.4.2")
+			m.join(admin.in(t), name).stop()
+			m.replaceAgentKey(key)
+
+			r := m.nori("", "agent")
+			if r.exitCode != exitFailure {
+				t.Errorf("the agent exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			if want := "Delete " + m.agentFile() + " and join"; !strings.Contains(r.stderr, want) {
+				t.Errorf("printed %q, want it to say %q", r.stderr, want)
+			}
+		})
+	}
+}
+
 func TestAgentDoesNotBlameTheServerForItsOwnFailures(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
 	for name, prepare := range map[string]func(t *testing.T, m *computer) *exec.Cmd{
 		"when its key is damaged": func(t *testing.T, m *computer) *exec.Cmd {
 			t.Helper()
-			path := filepath.Join(m.home, ".local", "share", "nori-agent", "agent.json")
-			content, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			damaged := regexp.MustCompile(`"key":"[^"]*"`).ReplaceAll(content, []byte(`"key":"AAAA"`))
-			if err := os.WriteFile(path, damaged, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			m.in(t).replaceAgentKey([]byte("damaged"))
 			return m.command(t.Context(), "agent")
 		},
 		"when nobody can read what it prints": func(t *testing.T, m *computer) *exec.Cmd {
@@ -823,7 +886,7 @@ func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) {
 
 func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
 	t.Parallel()
-	forged := forgedCertificate(t)
+	forged := forgedCertificate(t, newMLDSAKey(t))
 	for name, certificate := range map[string]func(ofMachine tls.Certificate) tls.Certificate{
 		"and has none":           func(tls.Certificate) tls.Certificate { return tls.Certificate{} },
 		"and has one of its own": func(tls.Certificate) tls.Certificate { return forged },

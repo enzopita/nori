@@ -98,7 +98,8 @@ func prepare(ctx context.Context, config Config) (membership, error) {
 func (m membership) connect(ctx context.Context, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
-		return fmt.Errorf("%s is damaged: %w", m.path, err)
+		return fmt.Errorf("the key of this machine is damaged, or an older version of Nori made it. "+
+			"Delete %s and join the machine again with the command that nori machine add prints", m.path)
 	}
 	if _, err := describe(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errNotConnected, err)

@@ -118,6 +118,8 @@ First, let the tool verify the server, so that it never sends an access token to
 nori ca > nori-ca.pem
 ```
 
+Give the tool the whole file, which has two certificates. The first one is for tools that know ML-DSA, whose signatures resist quantum computers, and the second one, with ECDSA, is for the others. A tool that knows ML-DSA is protected from quantum computers only if you give it the first one alone.
+
 Give the tool an access token of its own. For `curl`, keep it in a file that only you can read, and not in the command, which stays in the history of your shell. Create the file, and use an editor to write the line `Authorization: Bearer nori_...` in it:
 
 ```sh

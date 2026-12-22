@@ -119,6 +119,7 @@ type computer struct {
 	home    string
 	path    string   // where it finds programs
 	network *network // the one that it is in, or nil for the one of the tests
+	openSSL string   // file with the settings of OpenSSL, or empty for the ones of the tests
 }
 
 func newComputer(t *testing.T) *computer {

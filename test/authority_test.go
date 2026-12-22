@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -50,7 +52,31 @@ func (c *computer) curl(authority, token, address string, args ...string) result
 	if c.network != nil {
 		command = c.network.inside(command...)
 	}
-	return runToEnd(ctx, c.t, exec.CommandContext(ctx, command[0], command[1:]...))
+	run := exec.CommandContext(ctx, command[0], command[1:]...)
+	if c.openSSL != "" {
+		run.Env = append(os.Environ(), "OPENSSL_CONF="+c.openSSL)
+	}
+	return runToEnd(ctx, c.t, run)
+}
+
+// withoutMLDSA is the same computer with an OpenSSL that knows only ECDSA. The
+// versions before 3.5 do not know ML-DSA.
+func (c *computer) withoutMLDSA() *computer {
+	c.t.Helper()
+	other := *c
+	other.openSSL = filepath.Join(c.home, "openssl.cnf")
+	const settings = `openssl_conf = settings
+[settings]
+ssl_conf = tls
+[tls]
+system_default = signatures
+[signatures]
+SignatureAlgorithms = ECDSA+SHA256
+`
+	if err := os.WriteFile(other.openSSL, []byte(settings), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	return &other
 }
 
 // curlRefuses is the exit code of curl when it does not trust a server.
@@ -85,6 +111,15 @@ func TestToolVerifiesTheServerAtTheAddressThatItUses(t *testing.T) {
 			c.curl(c.authority(), s.token(), test.address).checkShowsAdmin(t)
 		})
 	}
+}
+
+func TestToolWithoutMLDSAVerifiesTheServer(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	s := c.startServer()
+	c.signIn(s)
+
+	c.withoutMLDSA().curl(c.authority(), s.token(), s.address).checkShowsAdmin(t)
 }
 
 func TestToolVerifiesTheServerAtAnAddressThatAppearsLater(t *testing.T) {
@@ -237,7 +272,12 @@ func TestToolSendsNothingToAnImpostor(t *testing.T) {
 	c := newComputer(t)
 	s := c.startServer()
 	c.signIn(s)
-	i := startImpostor(t, "127.0.0.1:0", forgedCertificate(t, publicCertificates(t, s.address)...))
+	// Every tool knows ECDSA, so none refuses the impostor for lack of ML-DSA.
+	var stolen [][]byte
+	for _, authority := range c.authorities() {
+		stolen = append(stolen, authority.Raw)
+	}
+	i := startImpostor(t, "127.0.0.1:0", forgedCertificate(t, newECDSAKey(t), stolen...))
 
 	r := c.curl(c.authority(), s.token(), i.listener.Addr().String())
 	if r.exitCode != curlRefuses {
@@ -251,7 +291,7 @@ func TestCertificateAuthorityOfAnImpostorIsNotPrinted(t *testing.T) {
 	c := newComputer(t)
 	s := c.startServer("--listen", ownAddress())
 	c.signIn(s)
-	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
+	certificate := forgedCertificate(t, newMLDSAKey(t), publicCertificates(t, s.address)...)
 	s.stop()
 	startImpostor(t, s.address, certificate)
 
@@ -271,31 +311,89 @@ func TestCertificateAuthorityNeedsASession(t *testing.T) {
 	}
 }
 
-func TestCertificateAuthorityInJSONHasTheFingerprintOfTheServer(t *testing.T) {
+// authorities returns the certificates that nori ca prints for the person at the
+// computer.
+func (c *computer) authorities() []*x509.Certificate {
+	c.t.Helper()
+	content, err := os.ReadFile(c.authority())
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return parsePEM(c.t, string(content))
+}
+
+// parsePEM reads the certificates of a text that has nothing else.
+func parsePEM(t *testing.T, text string) []*x509.Certificate {
+	t.Helper()
+	var certificates []*x509.Certificate
+	for rest := []byte(text); len(rest) > 0; {
+		block, after := pem.Decode(rest)
+		if block == nil {
+			t.Fatalf("%q is not a certificate in PEM", rest)
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certificates, rest = append(certificates, certificate), after
+	}
+	return certificates
+}
+
+func TestCertificateAuthorityComesWithOneForToolsWithoutMLDSA(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+
+	var got []x509.SignatureAlgorithm
+	for _, certificate := range admin.authorities() {
+		got = append(got, certificate.SignatureAlgorithm)
+	}
+	if want := []x509.SignatureAlgorithm{x509.MLDSA65, x509.ECDSAWithSHA256}; !slices.Equal(got, want) {
+		t.Errorf("ca printed certificates signed with %v, want %v", got, want)
+	}
+}
+
+func TestTokensHaveTheFingerprintOfTheAuthorityWithMLDSA(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(admin.authorities()[0].Raw))
+
+	for name, token := range map[string]string{
+		"an access token": s.token(),
+		"a join token":    admin.addMachine().JoinToken,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if want := "nori_" + fingerprint + "_"; !strings.HasPrefix(token, want) {
+				t.Errorf("the token is %q, want it to start with %q", token, want)
+			}
+		})
+	}
+}
+
+func TestCertificateAuthorityInJSONIsTheOneInText(t *testing.T) {
 	t.Parallel()
 	c := newComputer(t)
 	s := c.startServer("--json")
 	started := parseJSON(t, s.stdout.String())
 	c.signInAt(started["address"], started["access_token"])
+	text := c.nori("", "ca").stdout
 
 	r := c.nori("", "ca", "--json")
-	if r.exitCode != 0 {
-		t.Fatalf("ca exited with %d: %s", r.exitCode, r.stderr)
+	want := map[string]string{"fingerprint": started["fingerprint"], "certificates": text}
+	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
+		t.Errorf("ca answered %v, want %v", got, want)
 	}
-	answer := parseJSON(t, r.stdout)
-	want := started["fingerprint"]
-	if answer["fingerprint"] != want {
-		t.Errorf("the fingerprint is %q, want %q", answer["fingerprint"], want)
-	}
-	block, rest := pem.Decode([]byte(answer["certificate"]))
-	if block == nil {
-		t.Fatalf("%q is not a certificate in PEM", answer["certificate"])
-	}
-	if len(rest) != 0 {
-		t.Errorf("the certificate is followed by %q", rest)
-	}
-	if sum := sha256.Sum256(block.Bytes); hex.EncodeToString(sum[:]) != want {
-		t.Errorf("the fingerprint of the certificate is %x, want %s", sum, want)
+}
+
+func TestCertificateAuthorityNeedsOnlyToRead(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	reader := newComputer(t)
+	reader.signInAt(s.address, admin.createToken("reader", "read"))
+
+	if r := reader.nori("", "ca"); r.exitCode != 0 {
+		t.Errorf("ca exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
 

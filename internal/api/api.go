@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/trust"
 )
 
 const (
@@ -32,14 +33,17 @@ const (
 	JoinTokensPath = "/api/v1/join-tokens" //nolint:gosec // G101: a path, not a credential
 	// JoinPath is where a machine joins, with a join token.
 	JoinPath = "/api/v1/join"
+	// CertificateAuthorityPath is where the certificate authority is shown.
+	CertificateAuthorityPath = "/api/v1/certificate-authority"
 
 	openAPIPath = "/api/openapi.json"
 )
 
-// NewHandler returns the whole API of the server that listens on an address. It
-// answers nothing, not even which paths exist, to a caller without a valid
-// access token. A valid join token lets a machine join, and nothing else.
-func NewHandler(control *access.Control, agents Agents, listensOn string) (http.Handler, error) {
+// NewHandler returns the whole API of the server with a certificate authority,
+// which listens on an address. It answers nothing, not even which paths exist, to
+// a caller without a valid access token. A valid join token lets a machine join,
+// and nothing else.
+func NewHandler(control *access.Control, agents Agents, authority *trust.Authority, listensOn string) (http.Handler, error) {
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
@@ -52,12 +56,13 @@ func NewHandler(control *access.Control, agents Agents, listensOn string) (http.
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
-	r := routes{api: api, control: control, agents: agents, listensOn: listensOn}
+	r := routes{api: api, control: control, agents: agents, authority: authority, listensOn: listensOn}
 	r.registerWhoAmI()
 	r.registerAccessTokens()
 	r.registerAuditLog()
 	r.registerMachines()
 	r.registerContainers()
+	r.registerCertificateAuthority()
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
@@ -74,6 +79,7 @@ type routes struct {
 	api       huma.API
 	control   *access.Control
 	agents    Agents
+	authority *trust.Authority
 	listensOn string // address of the server
 }
 
