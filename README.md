@@ -70,12 +70,15 @@ mise install
 mise run build   # static binaries for Linux, in dist/
 mise run test
 mise run test:race   # the same tests, on a nori that stops at a data race
+mise run test:memory   # whether an idle server and agent stay within the memory budget
 mise run lint
 ```
 
 `mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push.
 
 The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
+
+`test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of each run of CI shows both values.
 
 ## Learn more
 
