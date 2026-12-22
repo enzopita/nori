@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -296,5 +297,56 @@ func TestTheFixForTheIDsKeepsContainers(t *testing.T) {
 			t.Errorf("the container printed %q, want what it had in its volume", got)
 		}
 		m.must(t, "sudo -iu nori podman rm kept && sudo -iu nori podman volume rm kept")
+	})
+}
+
+var (
+	givenByTheScript = regexp.MustCompile(`Give nori the (user|group|user and group) IDs (\d+-\d+)`)
+	givenByTheDoctor = regexp.MustCompile(`--add-sub([ug])ids (\d+-\d+)`)
+)
+
+func TestTheScriptAndNoriDoctorGiveTheSameIDs(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.must(t, "sudo -iu nori podman rmi --all --force")
+		m.must(t, "sudo cp /etc/subuid /etc/subgid /root")
+		for name, test := range map[string]struct{ spoil, short string }{
+			"when both ranges are short":        {shortenIDs, "user and group"},
+			"when only the user IDs are short":  {"sudo sed -i -E 's/^(nori:[0-9]+):.*/\\1:65536/' /etc/subuid", "user"},
+			"when only the group IDs are short": {"sudo sed -i -E 's/^(nori:[0-9]+):.*/\\1:65536/' /etc/subgid", "group"},
+			"when nori has none":                {"sudo sed -i /^nori/d /etc/subuid /etc/subgid", "user and group"},
+			"when others have some after a gap": {"sudo sed -i /^nori/d /etc/subuid /etc/subgid && echo other:20000000:65536 | sudo tee -a /etc/subuid", "user and group"},
+			"when others have some in a gap":    {"sudo sed -i /^nori/d /etc/subuid /etc/subgid && echo other:5000000:65536 | sudo tee -a /etc/subgid", "user and group"},
+			"when others have some in no order": {"sudo sed -i /^nori/d /etc/subuid /etc/subgid && printf 'b:9000000:65536\\na:700000:65536\\n' | sudo tee -a /etc/subuid", "user and group"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				m.must(t, test.spoil)
+				var fix string
+				for _, p := range m.problems(t, "nori") {
+					if p.Check == "user-ids" {
+						fix = p.Fix
+					}
+				}
+				plan := m.runWith(t, "sudo sh prepare-machine.sh", nil, strings.NewReader("n\n")).stdout
+				m.must(t, "sudo cp /root/subuid /root/subgid /etc")
+
+				script := givenByTheScript.FindStringSubmatch(plan)
+				if script == nil {
+					t.Fatalf("the script gives no IDs:\n%s", plan)
+				}
+				if script[1] != test.short {
+					t.Errorf("the script gives %s IDs, want %s", script[1], test.short)
+				}
+				doctor := givenByTheDoctor.FindAllStringSubmatch(fix, -1)
+				if want := strings.Count(test.short, " and ") + 1; len(doctor) != want {
+					t.Fatalf("nori doctor gives %d ranges, want %d: %s", len(doctor), want, fix)
+				}
+				for _, given := range doctor {
+					if given[2] != script[2] {
+						t.Errorf("nori doctor gives the IDs %s, and the script %s", given[2], script[2])
+					}
+				}
+			})
+		}
 	})
 }

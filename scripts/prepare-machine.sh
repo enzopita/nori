@@ -142,7 +142,7 @@ missing_packages=
 for package in $packages; do
   is_installed "$package" || missing_packages="$missing_packages $package"
 done
-update_podman=no install_clock=no add_user=no set_clock=no add_ids=no open_ports=no linger=no delegate=no start=no start_bus=no plan=
+update_podman=no install_clock=no add_user=no set_clock=no add_uids=no add_gids=no open_ports=no linger=no delegate=no start=no start_bus=no plan=
 
 change() { plan="$plan  - $1
 "; }
@@ -168,17 +168,23 @@ user_exists || {
   add_user=yes
   change "Create the user $user, without a password"
 }
-if [ "$(count_ids /etc/subuid)" -lt "$needed_ids" ] || [ "$(count_ids /etc/subgid)" -lt "$needed_ids" ]; then
+[ "$(count_ids /etc/subuid)" -ge "$needed_ids" ] || add_uids=yes
+[ "$(count_ids /etc/subgid)" -ge "$needed_ids" ] || add_gids=yes
+if [ "$add_uids" = yes ] || [ "$add_gids" = yes ]; then
   if user_exists && has_containers; then
     stop "$user has containers, volumes or images, or Podman cannot tell, and a range of $(count_ids /etc/subuid) user IDs and $(count_ids /etc/subgid) group IDs instead of $needed_ids of each.
 Their files belong to IDs of that range, so changing it can break them. Remove
 them and run this again, or keep them and run the command that this gives, which
 adds IDs and leaves the range as it is: sudo -iu $user nori doctor"
   fi
-  add_ids=yes
+  case $add_uids$add_gids in
+    yesyes) kinds='user and group' ;;
+    yesno) kinds=user ;;
+    *) kinds=group ;;
+  esac
   first=$(first_free_id)
   range=$first-$((first + needed_ids - 1))
-  change "Give $user the user and group IDs $range, for its containers"
+  change "Give $user the $kinds IDs $range, for its containers"
 fi
 if [ "$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)" -gt "$first_port" ]; then
   open_ports=yes
@@ -295,9 +301,10 @@ if [ "$add_user" = yes ]; then
   # Without a range of IDs, which would be too small.
   useradd --create-home --shell /bin/bash --key SUB_UID_COUNT=0 --key SUB_GID_COUNT=0 "$user"
 fi
-if [ "$add_ids" = yes ]; then
+if [ "$add_uids" = yes ] || [ "$add_gids" = yes ]; then
   touch /etc/subuid /etc/subgid
-  usermod --add-subuids "$range" --add-subgids "$range" "$user"
+  [ "$add_uids" = no ] || usermod --add-subuids "$range" "$user"
+  [ "$add_gids" = no ] || usermod --add-subgids "$range" "$user"
   [ "$add_user" = yes ] || as_user 'podman system migrate' # it may run already, with the IDs from before
 fi
 if [ "$open_ports" = yes ]; then
