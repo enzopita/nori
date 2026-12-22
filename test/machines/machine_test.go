@@ -362,7 +362,7 @@ func waitAtMost(t *testing.T, limit time.Duration, what string, condition func()
 func (m *machine) state(t *testing.T) []string {
 	t.Helper()
 	return strings.Split(m.must(t, `
-sudo find /etc /home /root /usr/local /var/lib/systemd/linger -name containers -prune -o -printf '%p %m %u %g %s %C@\n'
+sudo find /etc /home /root /usr/local /var/lib/dnf /var/lib/systemd/linger -name containers -prune -o -printf '%p %m %u %g %s %C@\n'
 dpkg-query --show || rpm --query --all | sort
 getent passwd
 cat /proc/sys/net/ipv4/ip_unprivileged_port_start

@@ -106,9 +106,12 @@ END
         apt-cache --config-file "$lists/apt.conf" policy podman | awk '$1 == "Candidate:" && $2 != "(none)" { print $2 }'
       ;;
     fedora)
+      # Before version 5, dnf also keeps a list for the completion of commands,
+      # which no setting moves.
+      case $(dnf --version) in dnf5*) set -- ;; *) set -- --disableplugin=generate_completion_cache ;; esac
       # The older versions know only the first setting, and the newer ones use the
-      # second one for root.
-      dnf --quiet --setopt=cachedir="$lists" --setopt=system_cachedir="$lists" \
+      # second one for root. The third one is where dnf counts its own uses.
+      dnf --quiet --setopt=cachedir="$lists" --setopt=system_cachedir="$lists" --setopt=persistdir="$lists" "$@" \
         repoquery --latest-limit 1 --queryformat '%{version}\n' podman | head -n 1
       ;;
     suse)
