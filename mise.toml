@@ -24,6 +24,14 @@ description = "Run the tests on a nori that stops at a data race. Needs a C comp
 env = { NORI_TEST_RACE = "1" }
 run = "go test -count=1 ./..."
 
+[tasks."test:memory"]
+description = "Check that an idle server and agent stay within the memory budget. Needs Linux"
+env = { NORI_TEST_RELEASE = "1" }
+run = [
+  'mise run "build:$(go env GOARCH)"', # measure the binary that is released
+  "go test -count=1 -v -run '^TestIdleNoriStaysWithinTheMemoryBudget$' ./test",
+]
+
 [tasks."test:machines"]
 description = "Prepare and check new virtual machines, and delete them. Needs Multipass"
 run = "go run ./test/machines"

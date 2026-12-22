@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,14 +43,13 @@ func run(m *testing.M) int {
 	defer os.RemoveAll(dir)
 
 	noriBinary, raceReports = filepath.Join(dir, "nori"), filepath.Join(dir, "race")
-	flags, cgo := []string{"build"}, "CGO_ENABLED=0"
-	if os.Getenv("NORI_TEST_RACE") != "" {
-		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
-	}
-	build := exec.Command("go", append(flags, "-o", noriBinary, "../cmd/nori")...)
-	build.Env = append(os.Environ(), cgo)
-	if out, err := build.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "build nori: %v\n%s", err, out)
+	if testsRelease() {
+		if noriBinary, err = filepath.Abs("../dist/nori-linux-" + runtime.GOARCH); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	} else if err := buildNori(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 
@@ -69,6 +69,24 @@ func run(m *testing.M) int {
 		code = 1
 	}
 	return code
+}
+
+// testsRelease reports whether the tests drive the binary that mise run build
+// made for this computer, which is the one that is released.
+func testsRelease() bool { return os.Getenv("NORI_TEST_RELEASE") != "" }
+
+// buildNori builds the binary that the tests drive otherwise.
+func buildNori() error {
+	flags, cgo := []string{"build"}, "CGO_ENABLED=0"
+	if os.Getenv("NORI_TEST_RACE") != "" {
+		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
+	}
+	build := exec.Command("go", append(flags, "-o", noriBinary, "../cmd/nori")...)
+	build.Env = append(os.Environ(), cgo)
+	if out, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("build nori: %w\n%s", err, out)
+	}
+	return nil
 }
 
 // computer is where a person runs nori: a home directory of its own.
@@ -241,12 +259,17 @@ func (c *computer) signInWith(token string, s *server) {
 	}
 }
 
+func (p *process) signal(s syscall.Signal) {
+	p.t.Helper()
+	if err := p.cmd.Process.Signal(s); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
 // stop ends the process the way a service manager does.
 func (p *process) stop() {
 	p.t.Helper()
-	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		p.t.Fatal(err)
-	}
+	p.signal(syscall.SIGTERM)
 	if code := p.exitCode(); code != 0 {
 		p.t.Fatalf("nori stopped with exit code %d\n%s", code, p.stderr.String())
 	}

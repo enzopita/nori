@@ -7,11 +7,12 @@ import (
 	"time"
 )
 
-// Machine is what the store keeps of a machine, besides its certificate.
+// Machine is what the store keeps of a machine.
 type Machine struct {
 	Name          string
 	Architecture  string
 	PodmanVersion string
+	Fingerprint   []byte // of its certificate
 }
 
 // JoinToken is what the store keeps of a join token, besides its hash.
@@ -65,11 +66,10 @@ func (s *Store) FindJoinToken(ctx context.Context, hash []byte) (JoinToken, erro
 var ErrUnusable = errors.New("join token not usable")
 
 // AddMachine adds a machine that joins with the join token with a hash, which
-// is then used up, and adds entry to the audit log. The fingerprint is the one
-// of the certificate of the machine. It returns ErrUnusable if the join token
-// cannot be used, and ErrNameTaken if another machine has the same name, which
-// leaves the join token as it was.
-func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machine, fingerprint []byte, entry AuditEntry) error {
+// is then used up, and adds entry to the audit log. It returns ErrUnusable if the
+// join token cannot be used, and ErrNameTaken if another machine has the same
+// name, which leaves the join token as it was.
+func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machine, entry AuditEntry) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		used, err := changesRow(ctx, tx, `UPDATE join_tokens SET used_at = unixepoch() WHERE hash = ? AND `+joinTokenUsable, joinToken)
 		if err != nil {
@@ -79,7 +79,7 @@ func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machin
 			return ErrUnusable
 		}
 		added, err := changesRow(ctx, tx, `INSERT INTO machines (name, architecture, podman_version, fingerprint) VALUES (?, ?, ?, ?)
-			ON CONFLICT (name) DO NOTHING`, machine.Name, machine.Architecture, machine.PodmanVersion, fingerprint)
+			ON CONFLICT (name) DO NOTHING`, machine.Name, machine.Architecture, machine.PodmanVersion, machine.Fingerprint)
 		if err != nil {
 			return err
 		}
@@ -110,7 +110,7 @@ func (s *Store) UpdateMachine(ctx context.Context, fingerprint []byte, architect
 
 // Machines returns every machine, by name.
 func (s *Store) Machines(ctx context.Context) ([]Machine, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, architecture, podman_version FROM machines ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, architecture, podman_version, fingerprint FROM machines ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (s *Store) Machines(ctx context.Context) ([]Machine, error) {
 	var machines []Machine
 	for rows.Next() {
 		var machine Machine
-		if err := rows.Scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion); err != nil {
+		if err := rows.Scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion, &machine.Fingerprint); err != nil {
 			return nil, err
 		}
 		machines = append(machines, machine)

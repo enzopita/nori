@@ -2,7 +2,7 @@
 
 Nori manages and deploys containerized applications across one or more machines, without root.
 
-**Nori is not usable yet.** It cannot manage apps. All it can do today is start a server, let you sign in to it from the command line, control who can do what, and join machines to it.
+**Nori is not usable yet.** It cannot manage apps. All it can do today is start a server, let you sign in to it from the command line, control who can do what, join machines to it, and list the containers that they already have.
 
 ## Try it
 
@@ -48,6 +48,15 @@ nori machine list
 
 The agent opens no port: it connects to the server and stays connected until you stop it, or until the connection ends. After that, start it again with `nori agent`, without flags.
 
+See the containers of every machine in one list, including the stopped ones, or only those of one machine:
+
+```sh
+nori container list
+nori container list --machine web
+```
+
+Nori did not create any of them, so it marks them all as unmanaged, and never changes them. It sees only the containers of the user that runs the agent, `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
+
 The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.
 
 Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token.
@@ -80,6 +89,7 @@ mise install
 mise run build   # static binaries for Linux, in dist/
 mise run test
 mise run test:race   # the same tests, on a nori that stops at a data race
+mise run test:memory   # whether an idle server and agent stay within the memory budget
 mise run test:machines   # on new virtual machines
 mise run lint
 ```
@@ -87,6 +97,8 @@ mise run lint
 `mise install` also turns on the Git hooks in `.githooks`. They refuse a commit that fails the lint, and a push that fails the lint or the tests. CI runs the same checks on every push.
 
 The build works from any system. The tests need Linux, so on Windows run them in WSL. They build the real `nori` command and run it the way a person would. Some need `unshare`, `nsenter` and `ip` to create a network of their own, and are skipped where that is not allowed.
+
+`test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of each run of CI shows both values.
 
 `mise run test:machines` runs on any system with [Multipass](https://multipass.run), Windows included. It creates a Debian 13 and an Ubuntu 26.04 virtual machine, tests there what needs a whole machine, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
 
