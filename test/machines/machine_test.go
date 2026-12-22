@@ -161,7 +161,8 @@ func (m *machine) prepareToTest() error {
 
 // joinPrivateNetwork gives the machine its address in the private network, now
 // and each time it starts. The address appears late, as the one of a VPN can,
-// so that the services of the users have started before.
+// so that the services of the users have started before. Multipass can cut the
+// network of a new machine for some seconds, and then it has no route.
 func (m *machine) joinPrivateNetwork(ctx context.Context) error {
 	unit := `[Unit]
 Wants=network-online.target
@@ -170,7 +171,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'sleep 5; ip address replace ` + m.private + `/24 dev "$$(ip route show default | grep -o "dev [^ ]*" | cut -c5-)"'
+ExecStart=/bin/sh -c 'sleep 5; until ip route show default | grep -q dev; do sleep 1; done; ip address replace ` + m.private + `/24 dev "$$(ip route show default | grep -o "dev [^ ]*" | cut -c5-)"'
 
 [Install]
 WantedBy=multi-user.target
