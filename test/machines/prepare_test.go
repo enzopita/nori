@@ -170,6 +170,36 @@ func TestNoriIsFoundWithTheSudoOfRedHat(t *testing.T) {
 // someone had created it before the script.
 const shortenIDs = `sudo sed -i -E 's/^(nori:[0-9]+):.*/\1:65536/' /etc/subuid /etc/subgid && sudo -iu nori podman system migrate`
 
+// clockServices are what sets the clock of each system.
+var clockServices = map[string]string{"debian": "systemd-timesyncd", "fedora": "chronyd", "ubuntu": "chrony"}
+
+// The clock of a machine that has just started can be hours behind, and then the
+// system takes its packages for not valid yet.
+func TestTheScriptWaitsForTheClockBeforeItLooksForPodman(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		service := clockServices[m.system]
+		slow := "/run/systemd/system/" + service + ".service.d"
+		m.must(t, "sudo mkdir -p "+slow+` && printf '[Service]\nExecStartPre=/bin/sleep 5\n' | sudo tee `+slow+`/slow.conf
+sudo systemctl daemon-reload
+mkdir -p /tmp/outdated && printf '#!/bin/sh\necho podman version 4.9.3\n' >/tmp/outdated/podman && chmod +x /tmp/outdated/podman
+sudo systemctl stop `+service+` && sudo date --set '1 hour ago' && sudo systemctl --no-block start `+service)
+		defer m.must(t, "sudo rm -r "+slow+" && sudo systemctl daemon-reload")
+
+		said := m.runWith(t, `sudo env PATH="/tmp/outdated:$PATH" sh prepare-machine.sh`, nil, strings.NewReader("n\n")).stdout
+		_, after, waited := strings.Cut(said, "Waiting for the clock")
+		if !waited {
+			t.Fatalf("did not wait for the clock:\n%s", said)
+		}
+		if !strings.Contains(after, "Asking this system") {
+			t.Errorf("did not wait before it asked the system:\n%s", said)
+		}
+		if !strings.Contains(after, "Continue?") {
+			t.Errorf("did not go on after it waited:\n%s", said)
+		}
+	})
+}
+
 func TestTheScriptStopsWhenNewIDsCouldBreakWhatNoriHas(t *testing.T) {
 	onEach(t, func(t *testing.T, m *machine) {
 		m.prepare(t)

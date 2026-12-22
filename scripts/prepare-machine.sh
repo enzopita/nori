@@ -65,6 +65,19 @@ user_exists() { getent passwd "$user" >/dev/null; }
 as_user() { runuser --login "$user" --command "$1"; }
 clock_says() { timedatectl show --property="$1" --value; }
 
+# With a wrong clock, the system refuses the packages as not valid yet.
+wait_for_clock() {
+  attempts=0
+  while [ "$(clock_says NTPSynchronized)" != yes ]; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -gt 120 ]; then
+      echo 'The clock is still not synchronized. If it is wrong, packages and certificates look invalid.' >&2
+      return
+    fi
+    sleep 1
+  done
+}
+
 # The version of Podman that this system offers now, or nothing if it cannot say.
 # Its lists of packages can be old or missing. This gets new ones in a directory
 # that it deletes, because the machine does not change before someone confirms.
@@ -219,12 +232,19 @@ if [ -z "$plan" ]; then
   exit 0
 fi
 
+# A machine that has just started may still be setting its clock.
+if { [ -n "$missing_packages" ] || [ "$update_podman" = yes ]; } &&
+  [ "$(clock_says NTPSynchronized)" != yes ] && [ "$(clock_says NTP)" = yes ]; then
+  echo 'Waiting for the clock to synchronize'
+  wait_for_clock
+fi
+
 # Arch Linux is not asked, because it only offers the newest version.
 if [ "$family" != arch ] && { [ "$update_podman" = yes ] || ! is_installed podman; }; then
   echo 'Asking this system which version of Podman it offers'
   offered=$(offered_podman) || offered=
   [ -n "$offered" ] || stop 'this system does not say which version of Podman it offers.
-Solve what it says above and run this again. If its clock is wrong, set it first: sudo timedatectl set-ntp true'
+Solve what it says above and run this again. If its clock is wrong, set it first, as in: sudo date --set "2026-12-31 23:59"'
   ! is_too_old "$offered" || stop "this system offers Podman $offered, and Nori needs $needed_podman or later"
 fi
 
@@ -242,19 +262,6 @@ fi
 # From here on, the machine changes.
 
 trap 'echo "The machine is not completely prepared. Solve the problem above and run this again." >&2' EXIT
-
-# With a wrong clock, the system refuses the packages as not valid yet.
-wait_for_clock() {
-  attempts=0
-  while [ "$(clock_says NTPSynchronized)" != yes ]; do
-    attempts=$((attempts + 1))
-    if [ "$attempts" -gt 120 ]; then
-      echo 'The clock is still not synchronized. If it is wrong, packages and certificates look invalid.' >&2
-      return
-    fi
-    sleep 1
-  done
-}
 
 # Installs the packages that are missing, or updates Podman, or both.
 # shellcheck disable=SC2086 # each word of missing_packages is a package
@@ -287,12 +294,10 @@ install_packages() {
 
 if [ "$set_clock" = yes ]; then
   timedatectl set-ntp true
+  echo 'Waiting for the clock to synchronize'
+  wait_for_clock
 fi
 if [ -n "$missing_packages" ] || [ "$update_podman" = yes ]; then
-  if [ "$(clock_says CanNTP)" = yes ]; then
-    echo 'Waiting for the clock to synchronize'
-    wait_for_clock
-  fi
   install_packages
 fi
 if [ "$install_clock" = yes ]; then
