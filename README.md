@@ -33,7 +33,7 @@ The audit log shows who did what, with which access token and when, including wh
 nori audit list
 ```
 
-Add a machine, which needs Podman and `nori`:
+Add a machine that is [prepared](#prepare-a-machine):
 
 ```sh
 nori machine add
@@ -51,6 +51,25 @@ The agent opens no port: it connects to the server and stays connected until you
 The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.
 
 Every command answers in JSON with `--json`. The server describes its API in `/api/openapi.json`, which needs an access token.
+
+## Prepare a machine
+
+A machine needs Debian 13 or Ubuntu 26.04, with systemd. Copy [`prepare-machine.sh`](scripts/prepare-machine.sh) and `nori` to it, and run the script once, with root. It shows what it will change, and asks before it changes anything:
+
+```sh
+sudo install nori-linux-amd64 /usr/local/bin/nori
+sudo sh prepare-machine.sh
+```
+
+It installs Podman and creates the user `nori`, which runs everything from then on, without root. Check the machine at any time, as that user:
+
+```sh
+sudo -iu nori nori doctor
+```
+
+`nori doctor` changes nothing. When something is missing, it says why Nori needs it and which command solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
+
+If `nori` already has containers, volumes or images, the script does not touch its range of user IDs, because their files belong to it. It stops and says what you can do.
 
 ## Build and test
 
