@@ -288,7 +288,14 @@ func (c *computer) signIn(s *server) {
 
 func (c *computer) signInWith(token string, s *server) {
 	c.t.Helper()
-	if r := c.nori(token, "login", s.address); r.exitCode != 0 {
+	c.signInAt(s.address, token)
+}
+
+// signInAt signs in to the server at an address, which can be another than the
+// one that the server says.
+func (c *computer) signInAt(address, token string) {
+	c.t.Helper()
+	if r := c.nori(token, "login", address); r.exitCode != 0 {
 		c.t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
