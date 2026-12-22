@@ -63,7 +63,7 @@ type AccessTokens struct {
 
 func (r routes) registerAccessTokens() {
 	type listResponse struct{ Body AccessTokens }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "list-access-tokens",
 		Method:      http.MethodGet,
 		Path:        AccessTokensPath,
@@ -78,7 +78,7 @@ func (r routes) registerAccessTokens() {
 	})
 
 	type createResponse struct{ Body CreatedAccessToken }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID:   "create-access-token",
 		Method:        http.MethodPost,
 		Path:          AccessTokensPath,
@@ -93,7 +93,7 @@ func (r routes) registerAccessTokens() {
 		return &createResponse{Body: CreatedAccessToken{AccessToken: accessTokenOf(token), Secret: secret}}, nil
 	})
 
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "revoke-access-token",
 		Method:      http.MethodDelete,
 		Path:        AccessTokensPath + "/{name}",

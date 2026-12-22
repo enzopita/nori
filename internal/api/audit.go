@@ -35,7 +35,7 @@ type AuditLog struct {
 // registerAuditLog offers the audit log only to be read.
 func (r routes) registerAuditLog() {
 	type listResponse struct{ Body AuditLog }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "list-audit-log",
 		Method:      http.MethodGet,
 		Path:        AuditLogPath,

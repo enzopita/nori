@@ -19,7 +19,7 @@ type CertificateAuthority struct {
 // own.
 func (r routes) registerCertificateAuthority() {
 	type response struct{ Body CertificateAuthority }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "get-certificate-authority",
 		Method:      http.MethodGet,
 		Path:        CertificateAuthorityPath,

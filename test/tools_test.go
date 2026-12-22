@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,8 +313,13 @@ func (tool *tool) postWhile(path, authorization, body string, meanwhile func()) 
 
 // openAPIDocument is what the server says about its API.
 type openAPIDocument struct {
-	OpenAPI string                    `json:"openapi"`
-	Paths   map[string]map[string]any `json:"paths"`
+	OpenAPI string                          `json:"openapi"`
+	Paths   map[string]map[string]operation `json:"paths"` // by path and by method
+}
+
+// operation is what an OpenAPI document says about one method of a path.
+type operation struct {
+	Responses map[string]any `json:"responses"` // by status
 }
 
 func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
@@ -337,8 +343,28 @@ func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {
 	if !strings.HasPrefix(document.OpenAPI, "3.") {
 		t.Errorf("the document follows OpenAPI %q, want 3", document.OpenAPI)
 	}
-	if document.Paths["/api/v1/whoami"]["get"] == nil {
+	if _, described := document.Paths["/api/v1/whoami"]["get"]; !described {
 		t.Errorf("the document does not describe whoami: %+v", document.Paths)
+	}
+}
+
+func TestEveryOperationDeclaresThatItRefusesACallerWithoutAToken(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	document := newTool(t, s).openAPIDocument("Bearer " + s.token())
+	if len(document.Paths) == 0 {
+		t.Error("the document describes no operation")
+	}
+	for path, operations := range document.Paths {
+		for method, operation := range operations {
+			t.Run(method+" "+path, func(t *testing.T) {
+				t.Parallel()
+				if operation.Responses["401"] == nil {
+					t.Errorf("it declares only %v", slices.Sorted(maps.Keys(operation.Responses)))
+				}
+			})
+		}
 	}
 }
 
