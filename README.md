@@ -46,7 +46,15 @@ nori agent --server 100.64.0.1:6674 --join-token nori_...
 nori machine list
 ```
 
-The agent opens no port: it connects to the server and stays connected until you stop it, or until the connection ends. After that, start it again with `nori agent`, without flags.
+The list shows which machines are online, and when the others were last seen. A machine that loses the network shows as offline within 20 seconds.
+
+The agent opens no port: it connects to the server and stays connected until you stop it. When the network or the server fails, it connects again on its own. To start it again, use `nori agent`, without flags.
+
+Remove a machine, and it loses access at once. Its containers stay as they are. To join it again, add it again:
+
+```sh
+nori machine remove web
+```
 
 See the containers of every machine in one list, including the stopped ones, or only those of one machine:
 

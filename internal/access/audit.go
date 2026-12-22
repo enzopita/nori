@@ -8,13 +8,14 @@ import (
 
 // Actions, as the audit log names them.
 const (
-	actionAuthenticate = "authenticate"
-	actionCreateToken  = "create-access-token"
-	actionRevokeToken  = "revoke-access-token"
-	actionListTokens   = "list-access-tokens"
-	actionListAuditLog = "list-audit-log"
-	actionAddMachine   = "add-machine"
-	actionJoinMachine  = "join-machine"
+	actionAuthenticate  = "authenticate"
+	actionCreateToken   = "create-access-token"
+	actionRevokeToken   = "revoke-access-token"
+	actionListTokens    = "list-access-tokens"
+	actionListAuditLog  = "list-audit-log"
+	actionAddMachine    = "add-machine"
+	actionJoinMachine   = "join-machine"
+	actionRemoveMachine = "remove-machine"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

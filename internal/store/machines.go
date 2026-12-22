@@ -12,7 +12,9 @@ type Machine struct {
 	Name          string
 	Architecture  string
 	PodmanVersion string
-	Fingerprint   []byte // of its certificate
+	Fingerprint   []byte    // of its certificate
+	LastSeen      time.Time // set by the store when the machine joins
+	Removed       bool
 }
 
 // JoinToken is what the store keeps of a join token, besides its hash.
@@ -78,8 +80,9 @@ func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machin
 		if !used {
 			return ErrUnusable
 		}
-		added, err := changesRow(ctx, tx, `INSERT INTO machines (name, architecture, podman_version, fingerprint) VALUES (?, ?, ?, ?)
-			ON CONFLICT (name) DO NOTHING`, machine.Name, machine.Architecture, machine.PodmanVersion, machine.Fingerprint)
+		added, err := changesRow(ctx, tx, `INSERT INTO machines (name, architecture, podman_version, fingerprint, last_seen_at)
+			VALUES (?, ?, ?, ?, unixepoch())
+			ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING`, machine.Name, machine.Architecture, machine.PodmanVersion, machine.Fingerprint)
 		if err != nil {
 			return err
 		}
@@ -90,35 +93,79 @@ func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machin
 	})
 }
 
-// HasMachine reports whether a machine has the certificate with a fingerprint.
-func (s *Store) HasMachine(ctx context.Context, fingerprint []byte) (bool, error) {
-	var has bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM machines WHERE fingerprint = ?)`, fingerprint).Scan(&has)
-	if err != nil {
-		return false, err
+const machineColumns = `name, architecture, podman_version, fingerprint, last_seen_at, removed_at IS NOT NULL`
+
+func scanMachine(scan func(...any) error) (Machine, error) {
+	var machine Machine
+	var lastSeen int64
+	if err := scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion, &machine.Fingerprint, &lastSeen, &machine.Removed); err != nil {
+		return Machine{}, err
 	}
-	return has, nil
+	machine.LastSeen = time.Unix(lastSeen, 0).UTC()
+	return machine, nil
+}
+
+// FindMachine returns the machine whose certificate has a fingerprint, even if
+// it was removed, or ErrNotFound.
+func (s *Store) FindMachine(ctx context.Context, fingerprint []byte) (Machine, error) {
+	machine, err := scanMachine(s.db.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE fingerprint = ?`, fingerprint).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Machine{}, ErrNotFound
+	}
+	return machine, err
+}
+
+// RemoveMachine removes the machine with a name, on behalf of the access token
+// with the id by, and adds entry to the audit log. It returns the fingerprint of
+// the certificate of the machine. It returns ErrRevoked if by was revoked, and
+// ErrNotFound if no machine has the name.
+func (s *Store) RemoveMachine(ctx context.Context, by int64, name string, entry AuditEntry) (fingerprint []byte, err error) {
+	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
+		if err := requireActive(ctx, tx, by); err != nil {
+			return err
+		}
+		err := tx.QueryRowContext(ctx, `UPDATE machines SET removed_at = unixepoch() WHERE name = ? AND removed_at IS NULL
+			RETURNING fingerprint`, name).Scan(&fingerprint)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return addAuditEntry(ctx, tx, entry)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fingerprint, nil
 }
 
 // UpdateMachine replaces what the store keeps of the machine whose certificate
-// has a fingerprint, except its name.
+// has a fingerprint, except its name and when it was last seen.
 func (s *Store) UpdateMachine(ctx context.Context, fingerprint []byte, architecture, podmanVersion string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE machines SET architecture = ?, podman_version = ? WHERE fingerprint = ?`,
 		architecture, podmanVersion, fingerprint)
 	return err
 }
 
-// Machines returns every machine, by name.
+// SawMachine keeps when the machine whose certificate has a fingerprint was seen,
+// unless it was seen after that.
+func (s *Store) SawMachine(ctx context.Context, fingerprint []byte, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE machines SET last_seen_at = max(last_seen_at, ?) WHERE fingerprint = ?`, at.Unix(), fingerprint)
+	return err
+}
+
+// Machines returns every machine that was not removed, by name.
 func (s *Store) Machines(ctx context.Context) ([]Machine, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, architecture, podman_version, fingerprint FROM machines ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE removed_at IS NULL ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var machines []Machine
 	for rows.Next() {
-		var machine Machine
-		if err := rows.Scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion, &machine.Fingerprint); err != nil {
+		machine, err := scanMachine(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
 		machines = append(machines, machine)

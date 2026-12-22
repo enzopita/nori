@@ -57,8 +57,8 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
-	control := access.New(s, authority)
 	agents := newConnectedAgents()
+	control := access.New(s, authority, agents)
 	handler, err := api.NewHandler(control, agents, address.String())
 	if err != nil {
 		return err

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite" // to prepare data that only another version of Nori would write
 )
@@ -154,4 +155,39 @@ func TestServerKeepsTheAccessTokenOfTheFirstVersion(t *testing.T) {
 	if !slices.EqualFunc(list.AccessTokens, want, maps.Equal[map[string]string]) {
 		t.Errorf("the server has the access tokens %v, want %v", list.AccessTokens, want)
 	}
+}
+
+// machinesOfVersion4 puts the machines back as they were in version 4 of the
+// data, which did not say when they were last seen.
+const machinesOfVersion4 = `
+	CREATE TABLE machines_of_version_4 (
+		id             INTEGER PRIMARY KEY,
+		name           TEXT NOT NULL UNIQUE,
+		architecture   TEXT NOT NULL,
+		podman_version TEXT NOT NULL,
+		fingerprint    BLOB NOT NULL UNIQUE
+	) STRICT;
+	INSERT INTO machines_of_version_4 SELECT id, name, architecture, podman_version, fingerprint FROM machines;
+	DROP TABLE machines;
+	ALTER TABLE machines_of_version_4 RENAME TO machines;
+	PRAGMA user_version = 4;`
+
+func TestServerKeepsTheMachinesOfVersion4(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	m := newMachine(t, "5.4.2")
+	m.join(admin, "web").stop()
+	s.stop()
+	changeData(t, data, machinesOfVersion4)
+	// The only time that such data has is the one in the audit log.
+	changeData(t, data, `UPDATE audit_log SET time = 1700000000 WHERE action = 'join-machine'`)
+	admin.startServer("--data", data, "--listen", s.address)
+
+	if got, want := admin.waitForMachine("web", false).LastSeen, time.Unix(1700000000, 0); !got.Equal(want) {
+		t.Errorf("the machine was last seen at %v, want %v, when it joined", got, want)
+	}
+	m.startAgent("agent")
+	admin.waitForMachine("web", true)
 }

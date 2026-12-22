@@ -128,6 +128,14 @@ func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
 	return fetch[api.Machines](ctx, c, http.MethodGet, api.MachinesPath, nil)
 }
 
+// RemoveMachine removes a machine.
+func (c *Client) RemoveMachine(ctx context.Context, name string) error {
+	if err := api.MachineName(name).Check(); err != nil {
+		return err
+	}
+	return c.call(ctx, http.MethodDelete, api.MachinesPath+"/"+url.PathEscape(name), nil, nil)
+}
+
 // Containers lists the containers of the machine with a name, or of every machine
 // if the name is empty.
 func (c *Client) Containers(ctx context.Context, machine string) (api.Containers, error) {
