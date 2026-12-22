@@ -2,7 +2,7 @@
 
 Nori manages and deploys containerized applications across one or more machines, without root.
 
-**Nori is not usable yet.** It cannot manage apps. All it can do today is start a server, let you sign in to it from the command line, control who can do what, and join machines to it.
+**Nori is not usable yet.** It cannot manage apps. All it can do today is start a server, let you sign in to it from the command line, control who can do what, join machines to it, and list the containers that they already have.
 
 ## Try it
 
@@ -47,6 +47,15 @@ nori machine list
 ```
 
 The agent opens no port: it connects to the server and stays connected until you stop it, or until the connection ends. After that, start it again with `nori agent`, without flags.
+
+See the containers of every machine in one list, including the stopped ones, or only those of one machine:
+
+```sh
+nori container list
+nori container list --machine web
+```
+
+Nori did not create any of them, so it marks them all as unmanaged, and never changes them. It sees only the containers of the user that runs the agent, `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
 
 The server listens only on `127.0.0.1`. To reach it from another computer, give it an address in a private network, such as Tailscale or WireGuard: `nori server --listen 100.64.0.1:6674`.
 
