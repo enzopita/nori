@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -18,7 +19,10 @@ func newWhoAmICommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return answer(command, identity,
+			return answer(command, struct {
+				api.Identity
+				Warning string `json:"warning,omitempty"`
+			}{identity, sessionWarning()},
 				fmt.Sprintf("User:       %s\nPermission: %s\n", identity.User, identity.Permission))
 		}),
 	}

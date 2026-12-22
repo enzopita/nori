@@ -46,7 +46,8 @@ type Started struct {
 	Address     string
 	Public      bool // whether the internet may reach the address
 	Fingerprint trust.Fingerprint
-	AccessToken string // only on the first start
+	AccessToken string   // only on the first start
+	Exposed     []string // files with the data, or with its key, that other users can read
 }
 
 // Run serves until ctx is done. It calls started once, when it is ready to
@@ -101,6 +102,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 			Public:      public,
 			Fingerprint: authority.Fingerprint(),
 			AccessToken: token,
+			Exposed:     s.Exposed(),
 		})
 	}
 	// Once the token is shown, stopping the server must not lose it.

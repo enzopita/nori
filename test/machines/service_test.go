@@ -664,6 +664,49 @@ func TestServerIsInstalledAfterAFirstStartThatWasCutShort(t *testing.T) {
 	})
 }
 
+func TestInstalledServerWarnsWhenOthersCanReadItsKey(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		const data = "/srv/nori" // other users can enter it, unlike the home of nori
+		const key = data + "/nori.key"
+		m.must(t, "sudo install --directory --owner nori --group nori --mode 755 "+data)
+		defer m.must(t, "sudo rm -rf "+data)
+		defer func() {
+			if err := m.clean(); err != nil {
+				t.Error(err)
+			}
+		}()
+		r := m.nori(t, "server install --listen", m.serverAddress(), "--data", data)
+		if r.exitCode != 0 {
+			t.Fatalf("server install exited with %d: %s", r.exitCode, r.stderr)
+		}
+		m.signIn(t, m, tokenPattern.FindString(r.stdout))
+
+		// restart starts the server again, and returns what this start wrote.
+		restart := func(t *testing.T) string {
+			t.Helper()
+			m.must(t, userSystemctl+"restart nori-server")
+			waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
+			return m.must(t, "sudo journalctl --output cat --no-pager _SYSTEMD_INVOCATION_ID="+m.property(t, "nori-server", "InvocationID"))
+		}
+		for _, owner := range []struct{ name, runs, fix string }{
+			{"nori", "sudo -iu nori sh -c", "chmod 600 '" + key + "'"},
+			{"root", "sh -c", "sudo chown " + strings.TrimSpace(m.must(t, "id -u nori")) + " '" + key + "' && sudo chmod 600 '" + key + "'"},
+		} {
+			t.Run("and says how to change that if it is of "+owner.name, func(t *testing.T) {
+				m.must(t, "sudo chown "+owner.name+" "+key+" && sudo chmod 644 "+key)
+				if log, want := restart(t), "To change that: "+owner.fix+" ("; !strings.Contains(log, want) {
+					t.Errorf("the log does not say %q:\n%s", want, log)
+				}
+				m.must(t, owner.runs+` "`+owner.fix+`"`)
+				if log := restart(t); strings.Contains(log, "Warning") {
+					t.Errorf("the log still warns after %s:\n%s", owner.fix, log)
+				}
+			})
+		}
+	})
+}
+
 // auditEntry is what the audit log says about an action.
 type auditEntry struct {
 	User        string `json:"user"`

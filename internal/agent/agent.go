@@ -32,8 +32,9 @@ type Join struct {
 
 // Machine is a machine that joined a server.
 type Machine struct {
-	Name   string
-	Server string // address of the server
+	Name    string
+	Server  string   // address of the server
+	Exposed []string // files with the data of the agent that other users can read
 }
 
 // Run joins the server if config says so, and stays connected to it until ctx

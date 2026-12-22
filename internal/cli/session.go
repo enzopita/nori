@@ -16,8 +16,8 @@ import (
 
 var errNotSignedIn = errors.New("you are not signed in: use nori login <address>")
 
-// session is the server a person signed in to. It holds the access token, so
-// only that person can read its file.
+// session is the server a person signed in to. It holds the access token, so its
+// file is created for that person only.
 type session struct {
 	Address     string `json:"address"`
 	AccessToken string `json:"access_token"`
@@ -50,14 +50,25 @@ func loadSession() (session, error) {
 	return s, nil
 }
 
+// sessionWarning is empty unless there is a session that other users can read.
+func sessionWarning() string {
+	path, err := sessionPath()
+	if err != nil {
+		return "" // there is no session without a path
+	}
+	return exposedWarning("your session, which has your access token", private.Exposed(path))
+}
+
 // signedIn returns what a command does, with a client of the server the person
-// signed in to.
+// signed in to. It warns a person whose session others can read. A tool reads that
+// only in the answers about the session, which are the ones of login and whoami.
 func signedIn(run func(command *cobra.Command, c *client.Client, args []string) error) func(*cobra.Command, []string) error {
 	return func(command *cobra.Command, args []string) error {
 		s, err := loadSession()
 		if err != nil {
 			return err
 		}
+		warn(command, sessionWarning())
 		c, err := client.New(s.Address, s.AccessToken)
 		if err != nil {
 			return err

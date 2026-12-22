@@ -34,7 +34,7 @@ To keep it running, and to start it with the machine, use nori server install.`,
 				return err
 			}
 			return server.Run(command.Context(), config, func(started server.Started) error {
-				if err := announce(command, started, publicWarning(started)); err != nil {
+				if err := announce(command, started); err != nil {
 					return err
 				}
 				return service.SayReady()
@@ -100,7 +100,7 @@ func startOnce(command *cobra.Command, config server.Config) error {
 	defer stop()
 	return server.Run(ctx, config, func(started server.Started) error {
 		defer stop()
-		return announce(command, started, strings.TrimSpace(publicWarning(started)+" "+lingering))
+		return announce(command, started, lingering)
 	})
 }
 
@@ -148,18 +148,20 @@ func separateHosts(values []string) ([]string, error) {
 var errTokenInJournal = errors.New("this is the first start, which shows an access token, and the journal would keep it. " +
 	"Use nori server install, which shows it only to you")
 
-// announce prints what a person or a tool needs to use the server that started.
-func announce(command *cobra.Command, started server.Started, warning string) error {
+// announce prints what a person or a tool needs to use the server that started,
+// with the warnings about it and these other ones.
+func announce(command *cobra.Command, started server.Started, others ...string) error {
 	if started.AccessToken != "" && service.InJournal(command.OutOrStdout()) {
 		return errTokenInJournal
 	}
-	warn(command, warning)
+	warnings := append([]string{publicWarning(started), exposedWarning("the data of the server", started.Exposed)}, others...)
+	warn(command, warnings...)
 	return answer(command, struct {
 		Address     string `json:"address"`
 		Fingerprint string `json:"fingerprint"`
 		AccessToken string `json:"access_token,omitempty"`
 		Warning     string `json:"warning,omitempty"`
-	}{started.Address, started.Fingerprint.String(), started.AccessToken, warning}, startedText(started))
+	}{started.Address, started.Fingerprint.String(), started.AccessToken, joinWarnings(warnings...)}, startedText(started))
 }
 
 // publicWarning is empty unless the internet may reach the server.
