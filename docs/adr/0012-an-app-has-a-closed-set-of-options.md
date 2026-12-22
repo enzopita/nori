@@ -10,4 +10,4 @@ Nori has to understand everything that it manages. An argument that it only pass
 
 ## Consequences
 
-- Some apps cannot run on Nori until it has the option that they need. Out of 1,259 public Compose files that we counted, about 15% use an option beyond the most common ones, and most of those options are in the first version.
+- Some apps cannot run on Nori until it has the option that they need. In the 852 Compose files of Dokploy's public templates, 16% use an option beyond the most common ones, and most of those options are in the first version.
