@@ -52,14 +52,15 @@ var nobody Identity
 // Control decides who may do what on one server, and records it in the audit
 // log.
 type Control struct {
-	store       *store.Store
-	authority   *trust.Authority
-	connections connections
+	store     *store.Store
+	authority *trust.Authority
+	agents    Agents
 }
 
-// New returns the access control of the server with this authority.
-func New(s *store.Store, authority *trust.Authority) *Control {
-	return &Control{store: s, authority: authority, connections: connections{open: map[string]map[*Connection]bool{}}}
+// New returns the access control of the server with this authority and these
+// agents.
+func New(s *store.Store, authority *trust.Authority, agents Agents) *Control {
+	return &Control{store: s, authority: authority, agents: agents}
 }
 
 // Names of what the first start creates.

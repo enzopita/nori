@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -18,16 +19,18 @@ import (
 	"github.com/enzopita/nori/internal/api"
 )
 
-// The operations that an agent offers. The list is fixed, and none of them runs
-// a command that the server chooses.
+// The operations that an agent offers. The list is fixed: none of them changes
+// anything on the machine, or runs a command that the server chooses.
 const (
-	describePath = "/v1/machine"
-	refusePath   = "/v1/refusal"
+	describePath   = "/v1/machine"
+	containersPath = "/v1/containers"
+	refusePath     = "/v1/refusal"
 )
 
 const (
-	// callTimeout is how long an agent has to answer a call.
-	callTimeout = 10 * time.Second
+	// callTimeout is how long an agent has to answer a call. Podman takes less
+	// than a second on a small machine that is busy, and a person may be waiting.
+	callTimeout = 5 * time.Second
 	// maxAnswer is far more than an answer takes, and far less than what would
 	// fill the memory of the server.
 	maxAnswer = 1 << 20
@@ -49,12 +52,19 @@ var ErrRefused = errors.New("the server refused this machine")
 // errSilent is why a connection ended if the network failed.
 var errSilent = errors.New("the other side stopped answering")
 
+// Machine is what an agent tells the server about its machine.
+type Machine struct {
+	Description api.MachineDescription
+	// Containers reads the containers whenever the server asks for them.
+	Containers func(ctx context.Context) ([]api.ContainerDescription, error)
+}
+
 // Serve answers the calls of the server over a connection that the agent opened,
 // until ctx is done, the connection ends, which is ErrDisconnected, or the server
 // refuses the machine, which is ErrRefused. It calls accepted once, when the
 // server asks about the machine, because it asks only an agent that it accepts.
 // It gives up if accepted fails.
-func Serve(ctx context.Context, conn net.Conn, machine api.MachineDescription, accepted func() error) error {
+func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() error) error {
 	watched := watch(conn)
 	defer watched.Close()
 
@@ -77,8 +87,16 @@ func Serve(ctx context.Context, conn net.Conn, machine api.MachineDescription, a
 				fail(err)
 			}
 		})
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(machine) //nolint:errcheck // it fails when the connection ended, which ends Serve
+		writeAnswer(w, machine.Description)
+	})
+	mux.HandleFunc("GET "+containersPath, func(w http.ResponseWriter, r *http.Request) {
+		containers, err := machine.Containers(r.Context())
+		if err != nil {
+			slog.Error("could not answer the server", "error", err)
+			http.Error(w, "the agent failed, and its log says why", http.StatusInternalServerError)
+			return
+		}
+		writeAnswer(w, containers)
 	})
 	s := &http.Server{Handler: mux, Protocols: http2Only(), HTTP2: signsOfLife(), ReadHeaderTimeout: callTimeout}
 	defer s.Close()
@@ -98,6 +116,11 @@ func Serve(ctx context.Context, conn net.Conn, machine api.MachineDescription, a
 	default:
 		return watched.reason()
 	}
+}
+
+func writeAnswer(w http.ResponseWriter, answer any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer) //nolint:errcheck // it fails when the server hung up, and nobody is there to tell
 }
 
 // Agent is an agent that is connected to the server.
@@ -147,24 +170,48 @@ func (a *Agent) Refuse(ctx context.Context) error {
 // Describe asks the agent about its machine. The answer is safe to show, even if
 // someone else controls the machine.
 func (a *Agent) Describe(ctx context.Context) (api.MachineDescription, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	response, err := a.call(ctx, http.MethodGet, describePath)
+	machine, err := ask[api.MachineDescription](ctx, a, describePath)
 	if err != nil {
-		return api.MachineDescription{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return api.MachineDescription{}, fmt.Errorf("the agent answered %s", response.Status)
-	}
-	var machine api.MachineDescription
-	if err := json.NewDecoder(io.LimitReader(response.Body, maxAnswer)).Decode(&machine); err != nil {
 		return api.MachineDescription{}, err
 	}
 	if err := machine.Check(); err != nil {
 		return api.MachineDescription{}, err
 	}
 	return machine, nil
+}
+
+// Containers asks the agent for the containers of its machine. The answer is safe
+// to show, even if someone else controls the machine.
+func (a *Agent) Containers(ctx context.Context) ([]api.ContainerDescription, error) {
+	containers, err := ask[[]api.ContainerDescription](ctx, a, containersPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, container := range containers {
+		if err := container.Check(); err != nil {
+			return nil, err
+		}
+	}
+	return containers, nil
+}
+
+// ask calls an operation of the agent and returns its answer, or only an error.
+func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
+	var answer, nothing T
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	response, err := a.call(ctx, http.MethodGet, path)
+	if err != nil {
+		return nothing, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nothing, fmt.Errorf("the agent answered %s", response.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxAnswer)).Decode(&answer); err != nil {
+		return nothing, err
+	}
+	return answer, nil
 }
 
 // call asks something of the agent. The caller closes the answer.

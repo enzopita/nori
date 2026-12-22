@@ -38,9 +38,14 @@ func (c *computer) installPodman(version string) {
 		c.t.Fatal(err)
 	}
 	script := `#!/bin/sh
-[ "$*" = --version ] && echo "podman version ` + version + `" && exit
-echo "Error: the stand-in for podman does not know: $*" >&2
-exit 125
+echo "$*" >>"$HOME/asked-of-podman"
+case "$*" in
+--version) echo "podman version ` + version + `" ;;
+"ps --all --format json")
+	[ -e "$HOME/containers.sh" ] && . "$HOME/containers.sh"
+	cat "$HOME/containers.json" 2>/dev/null || echo "[]" ;;
+*) echo "Error: the stand-in for podman does not know: $*" >&2; exit 125 ;;
+esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o700); err != nil {
 		c.t.Fatal(err)

@@ -57,8 +57,9 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	if err != nil {
 		return err
 	}
-	control := access.New(s, authority)
-	handler, err := api.NewHandler(control, address.String())
+	agents := newConnectedAgents()
+	control := access.New(s, authority, agents)
+	handler, err := api.NewHandler(control, agents, address.String())
 	if err != nil {
 		return err
 	}
@@ -97,7 +98,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		TLSConfig: tlsConfig,
 		Protocols: protocols,
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
-			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { serveMachine(ctx, control, conn) },
+			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { serveMachine(ctx, control, agents, conn) },
 		},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

@@ -26,6 +26,8 @@ const (
 	AuditLogPath = "/api/v1/audit-log"
 	// MachinesPath is where machines are listed and removed.
 	MachinesPath = "/api/v1/machines"
+	// ContainersPath is where containers are listed.
+	ContainersPath = "/api/v1/containers"
 	// JoinTokensPath is where join tokens are created.
 	JoinTokensPath = "/api/v1/join-tokens" //nolint:gosec // G101: a path, not a credential
 	// JoinPath is where a machine joins, with a join token.
@@ -37,7 +39,7 @@ const (
 // NewHandler returns the whole API of the server that listens on an address. It
 // answers nothing, not even which paths exist, to a caller without a valid
 // access token. A valid join token lets a machine join, and nothing else.
-func NewHandler(control *access.Control, listensOn string) (http.Handler, error) {
+func NewHandler(control *access.Control, agents Agents, listensOn string) (http.Handler, error) {
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
@@ -50,11 +52,12 @@ func NewHandler(control *access.Control, listensOn string) (http.Handler, error)
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
-	r := routes{api: api, control: control, listensOn: listensOn}
+	r := routes{api: api, control: control, agents: agents, listensOn: listensOn}
 	r.registerWhoAmI()
 	r.registerAccessTokens()
 	r.registerAuditLog()
 	r.registerMachines()
+	r.registerContainers()
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
@@ -70,6 +73,7 @@ func NewHandler(control *access.Control, listensOn string) (http.Handler, error)
 type routes struct {
 	api       huma.API
 	control   *access.Control
+	agents    Agents
 	listensOn string // address of the server
 }
 
