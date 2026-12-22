@@ -10,7 +10,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Code that already passed is not checked again.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # to find the runs that passed
+      contents: read
+    outputs:
+      code: ${{ steps.compare.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Look for a commit that passed with the same code
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Everything but documents is code. What a branch passed with is not checked
+        # again in dev, nor when only documents change. Code that failed never
+        # matches, and if the comparison itself fails, everything runs.
+        # Take brand out of the list once a build uses it.
+        run: |
+          code=true
+          for passed in $(gh run list --workflow ci.yml --status success --limit 50 --json headSha --jq '.[].headSha'); do
+            if files=$(git diff --name-only --no-renames "$passed" HEAD -- . ':!*.md' ':!docs' ':!brand' ':!LICENSE') && [ -z "$files" ]; then
+              echo "The code is the same as in $passed, which passed"
+              code=false
+              break
+            fi
+          done
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -18,6 +52,8 @@ jobs:
       - run: mise run lint
 
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,6 +63,8 @@ jobs:
       - run: mise run test
 
   race:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +85,8 @@ jobs:
           grep '^| agent ' "$GITHUB_STEP_SUMMARY"
 
   build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
