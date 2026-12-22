@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"math"
 	"slices"
 	"time"
 )
@@ -28,27 +29,43 @@ func addAuditEntry(ctx context.Context, tx *sql.Tx, entry AuditEntry) error {
 	return err
 }
 
-// AuditLog returns the newest entries of the audit log, oldest first.
-func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT time, user_name, access_token_name, action, target, result
-		FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
+// AuditPage is a part of the audit log.
+type AuditPage struct {
+	Entries []AuditEntry // oldest first
+	Older   int64        // what gives the page before this one, or 0 if this one has the first entry
+}
+
+// AuditLog returns the newest entries of the audit log, or the ones right before
+// a page if older is what it has in Older.
+func (s *Store) AuditLog(ctx context.Context, older int64, limit int) (AuditPage, error) {
+	if older == 0 {
+		older = math.MaxInt64
+	}
+	// One entry more than the limit tells whether there are older ones.
+	rows, err := s.db.QueryContext(ctx, `SELECT id, time, user_name, access_token_name, action, target, result
+		FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT ?`, older, limit+1)
 	if err != nil {
-		return nil, err
+		return AuditPage{}, err
 	}
 	defer rows.Close()
-	var entries []AuditEntry
+	var page AuditPage
+	var oldest int64
 	for rows.Next() {
+		if len(page.Entries) == limit {
+			page.Older = oldest
+			break
+		}
 		var e AuditEntry
 		var unix int64
-		if err := rows.Scan(&unix, &e.User, &e.AccessTokenName, &e.Action, &e.Target, &e.Result); err != nil {
-			return nil, err
+		if err := rows.Scan(&oldest, &unix, &e.User, &e.AccessTokenName, &e.Action, &e.Target, &e.Result); err != nil {
+			return AuditPage{}, err
 		}
 		e.Time = time.Unix(unix, 0).UTC()
-		entries = append(entries, e)
+		page.Entries = append(page.Entries, e)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return AuditPage{}, err
 	}
-	slices.Reverse(entries) // the newest came first
-	return entries, nil
+	slices.Reverse(page.Entries) // the newest came first
+	return page, nil
 }

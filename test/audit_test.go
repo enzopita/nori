@@ -2,10 +2,12 @@ package test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +158,105 @@ func TestAuditLogShowsRefusalsToChangeAccessTokens(t *testing.T) {
 			test.want.User, test.want.AccessTokenName, test.want.Result = "admin", "first", "denied"
 			checkEntries(t, admin.auditLog()[start:], []entry{test.want})
 		})
+	}
+}
+
+// startServerWithEntries starts a server whose audit log ends with this many
+// entries, of which each has its number as its target, from 1 on. It returns the
+// computer of whoever can read them.
+func startServerWithEntries(t *testing.T, entries int) *computer {
+	t.Helper()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	s.stop()
+	changeData(t, data, `WITH RECURSIVE numbers (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
+		INSERT INTO audit_log (time, user_name, access_token_name, action, target, result)
+			SELECT unixepoch(), '', '', 'authenticate', n, 'denied' FROM numbers`, entries)
+	admin.startServer("--data", data, "--listen", s.address)
+	return admin
+}
+
+// checkNumbered checks that entries have the numbers from first to last.
+func checkNumbered(t *testing.T, entries []entry, first, last int) {
+	t.Helper()
+	if want := last - first + 1; len(entries) != want {
+		t.Fatalf("got %d entries, want %d", len(entries), want)
+	}
+	for i, e := range entries {
+		if want := strconv.Itoa(first + i); e.Target != want {
+			t.Fatalf("entry %d is %s, want %s", i, e.Target, want)
+		}
+	}
+}
+
+func TestAuditListReadsAsManyEntriesAsItIsAskedFor(t *testing.T) {
+	t.Parallel()
+	admin := startServerWithEntries(t, 5100)
+	for _, limit := range []int{999, 1000, 1001, 5000} {
+		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			t.Parallel()
+			checkNumbered(t, admin.in(t).auditLog("--limit", strconv.Itoa(limit)), 5100-limit+1, 5100)
+		})
+	}
+}
+
+func TestAuditListEndsWithTheFirstEntry(t *testing.T) {
+	t.Parallel()
+	admin := startServerWithEntries(t, 2000)
+
+	log := admin.auditLog("--limit", "1000000")
+	if first := log[0]; first.Target != "first" {
+		t.Errorf("the oldest entry is %+v, want the one of the first access token", first)
+	}
+	checkNumbered(t, log[1:], 1, 2000)
+}
+
+// auditPage is what the API answers to whoever reads the audit log.
+type auditPage struct {
+	Entries []entry `json:"entries"`
+	Older   int     `json:"older"`
+}
+
+func (tool *tool) auditPage(query string) auditPage {
+	tool.t.Helper()
+	response := tool.call(http.MethodGet, "/api/v1/audit-log?"+query, "Bearer "+tool.server.token())
+	if response.StatusCode != http.StatusOK {
+		tool.t.Fatalf("the server answered %s to %s", response.Status, query)
+	}
+	var page auditPage
+	if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+		tool.t.Fatal(err)
+	}
+	return page
+}
+
+func TestAPIGivesTheWholeAuditLogInPages(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	tool := newTool(t, s)
+	for range 5 { // with the one of the first access token, both pages are full
+		tool.call(http.MethodDelete, "/api/v1/access-tokens/first", "Bearer "+s.token())
+	}
+	want := tool.auditPage("limit=1000").Entries
+
+	newest := tool.auditPage("limit=3")
+	oldest := tool.auditPage(fmt.Sprintf("limit=3&before=%d", newest.Older))
+	if got := slices.Concat(oldest.Entries, newest.Entries); !slices.Equal(got, want) {
+		t.Errorf("the pages have:\n%+v\nwant:\n%+v", got, want)
+	}
+	if oldest.Older != 0 {
+		t.Errorf("the page with the first entry says that there are older ones, before %d", oldest.Older)
+	}
+}
+
+func TestAPIRefusesAPageOfTheAuditLogThatIsTooLong(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	response := newTool(t, s).call(http.MethodGet, "/api/v1/audit-log?limit=1001", "Bearer "+s.token())
+	if response.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("the server answered %s", response.Status)
 	}
 }
 
