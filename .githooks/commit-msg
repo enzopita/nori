@@ -11,8 +11,14 @@ printf '%s\n' "$message" | sed '/./,$!d' | head -n 1 | grep -qE \
   '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^[:space:]]|Merge |fixup! |squash! )' ||
   fail 'the first line must follow Conventional Commits, like "feat(agent): list containers"'
 
+# A trailer that credits someone is always refused. A sentence such as "written
+# by a newer version of Nori" is refused only when it names a known tool or has a
+# link. Cursor has to end the line, because it is an ordinary word as well.
+tools='claude|anthropic|codex|openai|chatgpt|gpt-?[0-9]|copilot|gemini|devin|aider|windsurf|opencode|crush|jules|junie|kiro|cline|amazon q'
+cursor='cursor( agent| ai)?[^[:alnum:]]*$'
 printf '%s\n' "$message" | grep -qiE \
-  '^[^[:alnum:]]*(co-authored-by:|(generated|made|created|written) (with|by|using) )' &&
+  -e '^[^[:alnum:]]*((co-authored|co-developed|assisted|generated|made|created|written)-(by|with|using)|claude-session):' \
+  -e "^[^[:alnum:]]*(assisted|generated|made|created|written) (by|with|using) ((.*[^[:alnum:]])?($tools|https?://)|[^[:alnum:]]*$cursor)" &&
   fail 'remove the attribution line (Co-Authored-By, "Generated with")'
 
 exit 0
