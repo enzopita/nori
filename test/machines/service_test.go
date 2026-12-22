@@ -1,0 +1,603 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	serverData = "/home/nori/.local/share/nori"
+	agentData  = "/home/nori/.local/share/nori-agent"
+)
+
+var tokenPattern = regexp.MustCompile(`nori_[0-9a-f]{64}_[A-Z2-7]+`)
+
+// installation is a server that runs as a service on one of the machines.
+type installation struct {
+	home  *machine // where the server runs
+	token string   // the first access token
+}
+
+// install installs a server on a machine that is ready for Nori, and signs in
+// the person at each of these machines. That person is not the user nori, so
+// what goes on running does not need nori to be logged in. The test leaves
+// nothing of Nori on the machines.
+func install(t *testing.T, home *machine, people ...*machine) *installation {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := atOnce(people, (*machine).clean); err != nil {
+			t.Error(err)
+		}
+	})
+	r := home.nori(t, "server install --listen", home.serverAddress())
+	if r.exitCode != 0 {
+		t.Fatalf("server install exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i := &installation{home: home, token: tokenPattern.FindString(r.stdout)}
+	for _, m := range people {
+		m.signIn(t, home, i.token)
+	}
+	return i
+}
+
+// serverAddress is where a server on the machine listens in these tests.
+func (m *machine) serverAddress() string { return m.private + ":6674" }
+
+// clean leaves the machine without services, containers and data of Nori.
+func (m *machine) clean() error {
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	r, err := m.execute(ctx, `
+sudo -iu nori nori agent uninstall
+sudo -iu nori nori server uninstall
+sudo -iu nori podman rm --all --force --time 0
+sudo rm -rf `+serverData+" "+agentData+` .config/nori
+`+userSystemctl+`list-units --all --plain --no-legend 'nori*'`, nil, nil)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(r.stdout, ".service") {
+		return fmt.Errorf("the test left services behind:\n%s%s", r.stdout, r.stderr)
+	}
+	return nil
+}
+
+// signIn signs in the person at the machine to a server.
+func (m *machine) signIn(t *testing.T, home *machine, token string) {
+	t.Helper()
+	if r := m.runWith(t, "nori login "+home.serverAddress(), strings.NewReader(token), nil); r.exitCode != 0 {
+		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+// person runs a command of nori as the person at the machine, and reads its
+// answer.
+func person[T any](t *testing.T, m *machine, command string) T {
+	t.Helper()
+	var answer T
+	output := m.must(t, "nori "+command+" --json")
+	if err := json.Unmarshal([]byte(output), &answer); err != nil {
+		t.Fatalf("nori %s printed %q: %v", command, output, err)
+	}
+	return answer
+}
+
+// addMachine returns the command that joins a new machine.
+func (i *installation) addMachine(t *testing.T) string {
+	t.Helper()
+	return person[struct {
+		Command string `json:"command"`
+	}](t, i.home, "machine add").Command
+}
+
+// join joins a machine with the name of its system, and returns the command that
+// did it.
+func (i *installation) join(t *testing.T, m *machine) string {
+	t.Helper()
+	command := i.addMachine(t) + " --name " + m.system
+	m.must(t, "sudo -iu nori "+command)
+	i.waitForMachine(t, m, true)
+	return command
+}
+
+// listedMachine is what "nori machine list" says about a machine.
+type listedMachine struct {
+	Name     string    `json:"name"`
+	Online   bool      `json:"online"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+func (i *installation) machines(t *testing.T) []listedMachine {
+	t.Helper()
+	return person[struct {
+		Machines []listedMachine `json:"machines"`
+	}](t, i.home, "machine list").Machines
+}
+
+// isListed reports whether the list says that a machine is online, or that it is
+// offline.
+func (i *installation) isListed(t *testing.T, m *machine, online bool) bool {
+	t.Helper()
+	return slices.ContainsFunc(i.machines(t), func(listed listedMachine) bool {
+		return listed.Name == m.system && listed.Online == online
+	})
+}
+
+func (i *installation) waitForMachine(t *testing.T, m *machine, online bool) {
+	t.Helper()
+	waitUntil(t, fmt.Sprintf("the list says that %s has online: %v", m.system, online), func() bool {
+		return i.isListed(t, m, online)
+	})
+}
+
+// userSystemctl starts a command for the systemd of the user nori, which the
+// person at the machine gives without being nori.
+const userSystemctl = "sudo systemctl --user --machine nori@.host "
+
+// property returns what systemd says of a service of the user nori.
+func (m *machine) property(t *testing.T, service, name string) string {
+	t.Helper()
+	return strings.TrimSpace(m.must(t, userSystemctl+"show --value --property="+name+" "+service))
+}
+
+// startContainer starts a container of the user nori that runs until something
+// stops it.
+func (m *machine) startContainer(t *testing.T, name string) {
+	t.Helper()
+	m.must(t, "sudo -iu nori podman run --detach --interactive --name "+name+" probe cat")
+}
+
+// inspect returns everything that Podman knows of a container of the user nori,
+// with the process that it runs and when it started.
+func (m *machine) inspect(t *testing.T, name string) string {
+	t.Helper()
+	return m.must(t, "sudo -iu nori podman inspect "+name)
+}
+
+// checkLog checks that nothing that nori wrote to the journal since the machine
+// exists has a secret.
+func (m *machine) checkLog(t *testing.T) {
+	t.Helper()
+	log := m.must(t, "sudo journalctl --output cat --no-pager _UID=$(id -u nori)")
+	if !strings.Contains(log, "is connected to") {
+		t.Errorf("the log does not say what nori did:\n%s", log)
+	}
+	if strings.Contains(log, "nori_") {
+		t.Errorf("the log has a token:\n%s", log)
+	}
+	if strings.Contains(log, "PRIVATE KEY") {
+		t.Errorf("the log has a private key:\n%s", log)
+	}
+	for _, path := range []string{agentData + "/agent.json", serverData + "/nori.key"} {
+		content := m.run(t, "sudo cat "+path)
+		if content.exitCode != 0 {
+			continue // this machine has no server, or no agent
+		}
+		key := []byte(content.stdout)
+		var membership struct {
+			Key []byte `json:"key"`
+		}
+		if json.Unmarshal(key, &membership) == nil {
+			key = membership.Key
+		}
+		if len(key) == 0 {
+			t.Fatalf("%s has no key", path)
+		}
+		for _, written := range []string{string(key), hex.EncodeToString(key), base64.StdEncoding.EncodeToString(key)} {
+			if strings.Contains(log, written) {
+				t.Errorf("the log has the key of %s:\n%s", path, log)
+			}
+		}
+	}
+}
+
+func TestInstalledServices(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		i := install(t, m, m)
+		i.join(t, m)
+		services := []string{"nori-server", "nori-agent"}
+
+		t.Run("run without root", func(t *testing.T) {
+			for _, service := range services {
+				if user := strings.TrimSpace(m.must(t, "ps -o user= -p "+m.property(t, service, "MainPID"))); user != "nori" {
+					t.Errorf("%s runs as %s", service, user)
+				}
+			}
+		})
+		t.Run("start again after a crash", func(t *testing.T) {
+			for _, service := range services {
+				before := m.property(t, service, "MainPID")
+				m.must(t, "sudo kill -KILL "+before)
+				waitUntil(t, service+" runs again", func() bool {
+					now := m.property(t, service, "MainPID")
+					return now != "0" && now != before && m.property(t, service, "ActiveState") == "active"
+				})
+				i.waitForMachine(t, m, true)
+			}
+		})
+		t.Run("show their log to nori", func(t *testing.T) {
+			for service, want := range map[string]string{"nori-server": "Listening on", "nori-agent": "is connected to"} {
+				// This is the command that nori prints when it installs a service.
+				if log := m.must(t, "sudo -iu nori journalctl --user --unit "+service); !strings.Contains(log, want) {
+					t.Errorf("the log of %s does not say %q:\n%s", service, want, log)
+				}
+			}
+		})
+		t.Run("write no secret to the journal", m.checkLog)
+	})
+}
+
+func TestContainersDoNotNoticeNori(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		m.startContainer(t, "before")
+		containers := map[string]string{"before": m.inspect(t, "before")}
+		check := func(t *testing.T) {
+			t.Helper()
+			for name, was := range containers {
+				if now := m.inspect(t, name); now != was {
+					t.Errorf("the container %s was\n%s\nand is now\n%s", name, was, now)
+				}
+			}
+		}
+
+		i := install(t, m, m)
+		i.join(t, m)
+		m.startContainer(t, "after") // the agent has used Podman by now
+		containers["after"] = m.inspect(t, "after")
+		for _, action := range []struct{ name, command string }{
+			{"when the services stop", userSystemctl + "stop nori-agent nori-server"},
+			{"when the services start", userSystemctl + "start nori-server nori-agent"},
+			{"when nori is updated", "sudo install nori /usr/local/bin/nori && " + userSystemctl + "restart nori-server nori-agent"},
+			{"when the services are uninstalled", "sudo -iu nori nori agent uninstall && sudo -iu nori nori server uninstall"},
+		} {
+			t.Run(action.name, func(t *testing.T) {
+				m.must(t, action.command)
+				check(t)
+			})
+		}
+	})
+}
+
+func TestUninstallingTheServicesKeepsTheirData(t *testing.T) {
+	onEach(t, func(t *testing.T, m *machine) {
+		m.prepare(t)
+		i := install(t, m, m)
+		i.join(t, m)
+
+		// Unlike sudo -i, this gives the arguments to no shell, which would change
+		// the name of the directory below.
+		const nori = "sudo -H -u nori nori "
+
+		// uninstall uninstalls the service of a program, whose data is in a
+		// directory, and installs it again.
+		uninstall := func(t *testing.T, program, data, flags string) {
+			t.Helper()
+			if said := m.must(t, nori+program+" uninstall"); !strings.Contains(said, data) {
+				t.Errorf("printed %q, want it to say that the data is in %s", said, data)
+			}
+			if left := m.must(t, userSystemctl+"list-units --all --plain --no-legend nori-"+program+".service"); left != "" {
+				t.Errorf("systemd still knows the service: %s", left)
+			}
+			if again := m.must(t, nori+program+" install "+flags); tokenPattern.MatchString(again) {
+				t.Error("installing it again created an access token, as if there was no data")
+			}
+		}
+		t.Run("of the agent", func(t *testing.T) {
+			uninstall(t, "agent", agentData, "")
+			i.waitForMachine(t, m, true)
+		})
+		t.Run("of the server", func(t *testing.T) {
+			// Without the right quotes, systemd would change this name.
+			const data = serverData + `/50% "$HOME" \data`
+			flags := "--listen " + m.serverAddress() + " --data '" + data + "'"
+			moved := m.must(t, nori+"server install "+flags)
+			uninstall(t, "server", data, flags)
+			m.signIn(t, m, tokenPattern.FindString(moved))
+		})
+	})
+}
+
+// listedContainer is what "nori container list" says about a container.
+type listedContainer struct {
+	Machine string `json:"machine"`
+	Name    string `json:"name"`
+	Image   string `json:"image"`
+	State   string `json:"state"`
+	Kind    string `json:"kind"`
+}
+
+type containerList struct {
+	Containers      []listedContainer `json:"containers"`
+	MissingMachines []string          `json:"missing_machines"`
+}
+
+// podmanContainers returns what the list should say of the containers of a
+// machine, according to its Podman.
+func (m *machine) podmanContainers(t *testing.T) []listedContainer {
+	t.Helper()
+	var listed []struct {
+		Names []string `json:"Names"`
+		Image string   `json:"Image"`
+		State string   `json:"State"`
+	}
+	output := m.must(t, "sudo -iu nori podman ps --all --format json")
+	if err := json.Unmarshal([]byte(output), &listed); err != nil {
+		t.Fatalf("podman printed %q: %v", output, err)
+	}
+	var containers []listedContainer
+	for _, c := range listed {
+		containers = append(containers, listedContainer{m.system, c.Names[0], c.Image, c.State, "unmanaged"})
+	}
+	slices.SortFunc(containers, func(a, b listedContainer) int { return strings.Compare(a.Name, b.Name) })
+	return containers
+}
+
+func TestOneServerShowsTheContainersOfBothMachines(t *testing.T) {
+	home, other := machines[0], machines[1]
+	step(t, "containers that nori did not create", func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		m.startContainer(t, "web")
+		m.startContainer(t, "frozen")
+		m.must(t, `sudo -iu nori podman pause frozen
+sudo -iu nori podman create --name never-started probe cat
+sudo -iu nori podman run --name ended probe cat /dev/null
+sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-directory --rootfs files cat`)
+	})
+	i := install(t, home, machines...)
+	i.join(t, home)
+	i.join(t, other)
+
+	var ofHome, ofOther []listedContainer
+	t.Run("as Podman does", func(t *testing.T) {
+		ofHome, ofOther = home.podmanContainers(t), other.podmanContainers(t)
+		if len(ofHome) != 5 || len(ofOther) != 5 {
+			t.Fatalf("the machines have the containers %v and %v, want 5 on each", ofHome, ofOther)
+		}
+		list := person[containerList](t, home, "container list")
+		if want := slices.Concat(ofHome, ofOther); !slices.Equal(list.Containers, want) {
+			t.Errorf("container list has:\n%v\nwant:\n%v", list.Containers, want)
+		}
+		if len(list.MissingMachines) != 0 {
+			t.Errorf("the list is missing the containers of %v", list.MissingMachines)
+		}
+	})
+	t.Run("to a person at another computer", func(t *testing.T) {
+		if got := person[containerList](t, other, "container list").Containers; len(got) != 10 {
+			t.Errorf("container list has %d containers, want 10", len(got))
+		}
+	})
+	t.Run("or those of one machine", func(t *testing.T) {
+		if got := person[containerList](t, home, "container list --machine "+other.system).Containers; !slices.Equal(got, ofOther) {
+			t.Errorf("container list has:\n%v\nwant:\n%v", got, ofOther)
+		}
+	})
+	t.Run("but not those of root", func(t *testing.T) {
+		m := other
+		m.must(t, "tar --create --files-from /dev/null | sudo podman import --quiet - of-root && sudo podman create --name of-root of-root cat")
+		got := person[containerList](t, home, "container list").Containers
+		m.must(t, "sudo podman rm of-root && sudo podman rmi of-root")
+		if slices.ContainsFunc(got, func(c listedContainer) bool { return c.Name == "of-root" }) {
+			t.Error("container list has a container of root")
+		}
+	})
+
+	checkMissing := func(t *testing.T) {
+		t.Helper()
+		list := person[containerList](t, home, "container list")
+		if !slices.Equal(list.Containers, ofHome) {
+			t.Errorf("container list has:\n%v\nwant:\n%v", list.Containers, ofHome)
+		}
+		if !slices.Equal(list.MissingMachines, []string{other.system}) {
+			t.Errorf("the list is missing the containers of %v, want %s", list.MissingMachines, other.system)
+		}
+	}
+	t.Run("and names the machine whose agent hangs", func(t *testing.T) {
+		other.must(t, userSystemctl+"kill --signal STOP nori-agent")
+		checkMissing(t)
+		other.must(t, userSystemctl+"kill --signal CONT nori-agent")
+		waitUntil(t, other.system+" answers again", func() bool {
+			return len(person[containerList](t, home, "container list").MissingMachines) == 0
+		})
+	})
+	t.Run("and names the machine whose agent is stopped", func(t *testing.T) {
+		other.must(t, userSystemctl+"stop nori-agent")
+		i.waitForMachine(t, other, false)
+		checkMissing(t)
+		other.must(t, userSystemctl+"start nori-agent")
+		i.waitForMachine(t, other, true)
+	})
+	t.Run("and changes none of them", func(t *testing.T) {
+		if now := home.podmanContainers(t); !slices.Equal(now, ofHome) {
+			t.Errorf("the containers of %s were\n%v\nand are now\n%v", home.system, ofHome, now)
+		}
+		if now := other.podmanContainers(t); !slices.Equal(now, ofOther) {
+			t.Errorf("the containers of %s were\n%v\nand are now\n%v", other.system, ofOther, now)
+		}
+	})
+}
+
+func TestMachinesComeBack(t *testing.T) {
+	home, other := machines[0], machines[1]
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
+	i := install(t, home, machines...)
+	i.join(t, home)
+	i.join(t, other)
+
+	t.Run("after the network fails", func(t *testing.T) {
+		// Nothing goes from one machine to the other, and nobody tells them.
+		other.must(t, "sudo ip route add blackhole "+home.private)
+		began := time.Now()
+		waitAtMost(t, 30*time.Second, "the list says that "+other.system+" is offline", func() bool { return i.isListed(t, other, false) })
+		t.Logf("offline after %v", time.Since(began).Round(time.Second))
+		if !i.isListed(t, home, true) {
+			t.Errorf("%s is offline too", home.system)
+		}
+
+		other.must(t, "sudo ip route delete blackhole "+home.private)
+		began = time.Now()
+		i.waitForMachine(t, other, true)
+		t.Logf("online after %v", time.Since(began).Round(time.Second))
+	})
+	t.Run("after the server stops for a while", func(t *testing.T) {
+		home.must(t, userSystemctl+"stop nori-server")
+		for _, m := range machines {
+			waitUntil(t, "the agent of "+m.system+" notices", func() bool {
+				return strings.Contains(m.must(t, "sudo journalctl --output cat --no-pager --since -30s _SYSTEMD_USER_UNIT=nori-agent.service"), "not connected to the server")
+			})
+		}
+		home.must(t, userSystemctl+"start nori-server")
+		for _, m := range machines {
+			i.waitForMachine(t, m, true)
+		}
+	})
+	t.Run("after both restart, with nobody logged in", func(t *testing.T) {
+		step(t, "restart", func(t *testing.T, m *machine) { m.restart(t) })
+		began := time.Now()
+		for _, m := range machines {
+			// The server can take a moment to start.
+			waitUntil(t, m.system+" is online", func() bool {
+				return home.run(t, "nori machine list").exitCode == 0 && i.isListed(t, m, true)
+			})
+		}
+		t.Logf("online %v after both let someone sign in", time.Since(began).Round(time.Second))
+		for _, m := range machines {
+			if state := strings.TrimSpace(m.must(t, "loginctl show-user nori --property=State --value")); state != "lingering" {
+				t.Errorf("nori is %s on %s, want nobody logged in", state, m.system)
+			}
+		}
+	})
+	t.Run("and the first to use Podman after that can stop", func(t *testing.T) {
+		person[containerList](t, home, "container list") // the agents ask Podman
+		other.startContainer(t, "web")
+		web := other.inspect(t, "web")
+		other.must(t, userSystemctl+"stop nori-agent")
+		if now := other.inspect(t, "web"); now != web {
+			t.Errorf("the container was\n%s\nand is now\n%s", web, now)
+		}
+	})
+}
+
+// auditEntry is what the audit log says about an action.
+type auditEntry struct {
+	User        string `json:"user"`
+	AccessToken string `json:"access_token_name"`
+	Action      string `json:"action"`
+	Target      string `json:"target"`
+	Result      string `json:"result"`
+}
+
+func (i *installation) auditLog(t *testing.T) []auditEntry {
+	t.Helper()
+	return person[struct {
+		Entries []auditEntry `json:"entries"`
+	}](t, i.home, "audit list").Entries
+}
+
+// Exit codes of nori.
+const (
+	exitUnauthenticated = 3
+	exitDenied          = 5
+)
+
+func TestRemovedMachineLosesAccess(t *testing.T) {
+	// The other way around from the tests before.
+	home, other := machines[1], machines[0]
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
+	other.startContainer(t, "web")
+	web := other.inspect(t, "web")
+	i := install(t, home, machines...)
+	i.join(t, home)
+	command := i.join(t, other)
+
+	t.Run("a person who can only read does not remove it", func(t *testing.T) {
+		assistant := person[struct {
+			Token string `json:"access_token"`
+		}](t, home, "token create assistant --permission read").Token
+		other.signIn(t, home, assistant)
+		if r := other.run(t, "nori machine remove "+other.system); r.exitCode != exitDenied {
+			t.Errorf("machine remove exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+		}
+		i.waitForMachine(t, other, true)
+	})
+	t.Run("its agent stops, and so does one with a copy of its key", func(t *testing.T) {
+		key := other.must(t, "sudo cat "+agentData+"/agent.json")
+		const stolen = serverData + "/stolen"
+		home.runWith(t, "sudo -iu nori mkdir "+stolen+" && sudo -iu nori tee "+stolen+"/agent.json >/dev/null", strings.NewReader(key), nil)
+		home.must(t, "sudo systemd-run --quiet --user --machine nori@.host --unit nori-stolen nori agent --data "+stolen)
+		waitUntil(t, "the copy is connected", func() bool {
+			return strings.Contains(home.must(t, "sudo journalctl --output cat --no-pager _SYSTEMD_USER_UNIT=nori-stolen.service"), "The machine "+other.system+" is connected")
+		})
+
+		home.must(t, "nori machine remove "+other.system)
+		for service, m := range map[string]*machine{"nori-agent": other, "nori-stolen": home} {
+			// Systemd would say "activating" if it was about to start it again.
+			waitUntil(t, service+" ends", func() bool { return m.property(t, service, "ActiveState") == "failed" })
+			if code := m.property(t, service, "ExecMainStatus"); code != fmt.Sprint(exitUnauthenticated) {
+				t.Errorf("%s exited with %s, want %d", service, code, exitUnauthenticated)
+			}
+		}
+		home.must(t, userSystemctl+"reset-failed nori-stolen")
+		if list := i.machines(t); len(list) != 1 || list[0].Name != home.system {
+			t.Errorf("the server has the machines %v, want only %s", list, home.system)
+		}
+	})
+	t.Run("its containers go on", func(t *testing.T) {
+		if now := other.inspect(t, "web"); now != web {
+			t.Errorf("the container was\n%s\nand is now\n%s", web, now)
+		}
+	})
+	t.Run("it does not come back on its own", func(t *testing.T) {
+		if r := other.nori(t, "agent install"); r.exitCode != exitUnauthenticated {
+			t.Errorf("agent install exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
+		}
+	})
+	t.Run("nor with the join token that it used", func(t *testing.T) {
+		if r := other.run(t, "sudo -iu nori "+command); r.exitCode != exitUnauthenticated {
+			t.Errorf("the command exited with %d, want %d: %s", r.exitCode, exitUnauthenticated, r.stderr)
+		}
+	})
+	t.Run("but with a new one", func(t *testing.T) { i.join(t, other) })
+	t.Run("the audit log says all of it", func(t *testing.T) {
+		admin := auditEntry{User: "admin", AccessToken: "first", Result: "success"}
+		did := func(action, target string) auditEntry {
+			entry := admin
+			entry.Action, entry.Target = action, target
+			return entry
+		}
+		want := []auditEntry{
+			{Action: "create-access-token", Target: "first", Result: "success"},
+			did("add-machine", ""),
+			did("join-machine", home.system),
+			did("add-machine", ""),
+			did("join-machine", other.system),
+			did("create-access-token", "assistant"),
+			{User: "admin", AccessToken: "assistant", Action: "remove-machine", Target: other.system, Result: "denied"},
+			did("remove-machine", other.system),
+			{Action: "authenticate", Target: other.system, Result: "denied"},
+			{User: "admin", AccessToken: "first", Action: "join-machine", Result: "denied"},
+			did("add-machine", ""),
+			{Action: "authenticate", Target: other.system, Result: "denied"}, // it asks whether it was removed
+			did("join-machine", other.system),
+		}
+		// Several attempts in a row to use the key of the machine count as one.
+		got := slices.Compact(i.auditLog(t))
+		if !slices.Equal(got, want) {
+			t.Errorf("the audit log has:\n%+v\nwant:\n%+v", got, want)
+		}
+	})
+	t.Run("no journal has a secret", func(t *testing.T) {
+		onEach(t, func(t *testing.T, m *machine) { m.checkLog(t) })
+	})
+}
