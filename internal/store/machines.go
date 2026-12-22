@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -12,8 +14,8 @@ type Machine struct {
 	Name          string
 	Architecture  string
 	PodmanVersion string
-	Fingerprint   []byte    // of its certificate
-	LastSeen      time.Time // set by the store when the machine joins
+	Fingerprint   [sha256.Size]byte // of its certificate
+	LastSeen      time.Time         // set by the store when the machine joins
 	Removed       bool
 }
 
@@ -82,7 +84,7 @@ func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machin
 		}
 		added, err := changesRow(ctx, tx, `INSERT INTO machines (name, architecture, podman_version, fingerprint, last_seen_at)
 			VALUES (?, ?, ?, ?, unixepoch())
-			ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING`, machine.Name, machine.Architecture, machine.PodmanVersion, machine.Fingerprint)
+			ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING`, machine.Name, machine.Architecture, machine.PodmanVersion, machine.Fingerprint[:])
 		if err != nil {
 			return err
 		}
@@ -95,10 +97,26 @@ func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machin
 
 const machineColumns = `name, architecture, podman_version, fingerprint, last_seen_at, removed_at IS NOT NULL`
 
+// scannedFingerprint reads a fingerprint from the database.
+type scannedFingerprint [sha256.Size]byte
+
+func (f *scannedFingerprint) Scan(value any) error {
+	content, isBlob := value.([]byte)
+	if !isBlob {
+		return fmt.Errorf("a fingerprint is of the type %T", value)
+	}
+	if len(content) != len(f) {
+		return fmt.Errorf("a fingerprint has %d bytes", len(content))
+	}
+	copy(f[:], content)
+	return nil
+}
+
 func scanMachine(scan func(...any) error) (Machine, error) {
 	var machine Machine
 	var lastSeen int64
-	if err := scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion, &machine.Fingerprint, &lastSeen, &machine.Removed); err != nil {
+	if err := scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion,
+		(*scannedFingerprint)(&machine.Fingerprint), &lastSeen, &machine.Removed); err != nil {
 		return Machine{}, err
 	}
 	machine.LastSeen = time.Unix(lastSeen, 0).UTC()
@@ -107,8 +125,8 @@ func scanMachine(scan func(...any) error) (Machine, error) {
 
 // FindMachine returns the machine whose certificate has a fingerprint, even if
 // it was removed, or ErrNotFound.
-func (s *Store) FindMachine(ctx context.Context, fingerprint []byte) (Machine, error) {
-	machine, err := scanMachine(s.db.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE fingerprint = ?`, fingerprint).Scan)
+func (s *Store) FindMachine(ctx context.Context, fingerprint [sha256.Size]byte) (Machine, error) {
+	machine, err := scanMachine(s.db.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE fingerprint = ?`, fingerprint[:]).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, ErrNotFound
 	}
@@ -119,13 +137,13 @@ func (s *Store) FindMachine(ctx context.Context, fingerprint []byte) (Machine, e
 // with the id by, and adds entry to the audit log. It returns the fingerprint of
 // the certificate of the machine. It returns ErrRevoked if by was revoked, and
 // ErrNotFound if no machine has the name.
-func (s *Store) RemoveMachine(ctx context.Context, by int64, name string, entry AuditEntry) (fingerprint []byte, err error) {
+func (s *Store) RemoveMachine(ctx context.Context, by int64, name string, entry AuditEntry) (fingerprint [sha256.Size]byte, err error) {
 	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
 		if err := requireActive(ctx, tx, by); err != nil {
 			return err
 		}
 		err := tx.QueryRowContext(ctx, `UPDATE machines SET removed_at = unixepoch() WHERE name = ? AND removed_at IS NULL
-			RETURNING fingerprint`, name).Scan(&fingerprint)
+			RETURNING fingerprint`, name).Scan((*scannedFingerprint)(&fingerprint))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -135,23 +153,23 @@ func (s *Store) RemoveMachine(ctx context.Context, by int64, name string, entry 
 		return addAuditEntry(ctx, tx, entry)
 	})
 	if err != nil {
-		return nil, err
+		return [sha256.Size]byte{}, err
 	}
 	return fingerprint, nil
 }
 
 // UpdateMachine replaces what the store keeps of the machine whose certificate
 // has a fingerprint, except its name and when it was last seen.
-func (s *Store) UpdateMachine(ctx context.Context, fingerprint []byte, architecture, podmanVersion string) error {
+func (s *Store) UpdateMachine(ctx context.Context, fingerprint [sha256.Size]byte, architecture, podmanVersion string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE machines SET architecture = ?, podman_version = ? WHERE fingerprint = ?`,
-		architecture, podmanVersion, fingerprint)
+		architecture, podmanVersion, fingerprint[:])
 	return err
 }
 
 // SawMachine keeps when the machine whose certificate has a fingerprint was seen,
 // unless it was seen after that.
-func (s *Store) SawMachine(ctx context.Context, fingerprint []byte, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE machines SET last_seen_at = max(last_seen_at, ?) WHERE fingerprint = ?`, at.Unix(), fingerprint)
+func (s *Store) SawMachine(ctx context.Context, fingerprint [sha256.Size]byte, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE machines SET last_seen_at = max(last_seen_at, ?) WHERE fingerprint = ?`, at.Unix(), fingerprint[:])
 	return err
 }
 

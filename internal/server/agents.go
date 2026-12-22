@@ -15,13 +15,12 @@ import (
 	"github.com/enzopita/nori/internal/trust"
 )
 
-// connectedAgents holds the agents that are connected, by the fingerprint of the
-// certificate of their machine. A machine has two while the server has not
-// noticed that the first one ended, while a person runs a second one, or if
-// someone copied its certificate.
+// connectedAgents holds the agents that are connected. A machine has two while
+// the server has not noticed that the first one ended, while a person runs a
+// second one, or if someone copied its certificate.
 type connectedAgents struct {
 	mu   sync.Mutex
-	open map[string][]*connectedAgent // the newest last
+	open map[trust.Fingerprint][]*connectedAgent // the newest last
 }
 
 type connectedAgent struct {
@@ -31,21 +30,20 @@ type connectedAgent struct {
 }
 
 func newConnectedAgents() *connectedAgents {
-	return &connectedAgents{open: map[string][]*connectedAgent{}}
+	return &connectedAgents{open: map[trust.Fingerprint][]*connectedAgent{}}
 }
 
 // add holds an agent until remove is called.
 func (a *connectedAgents) add(machine trust.Fingerprint, agent *connectedAgent) (remove func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := string(machine[:])
-	a.open[key] = append(a.open[key], agent)
+	a.open[machine] = append(a.open[machine], agent)
 	return func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.open[key] = slices.DeleteFunc(a.open[key], func(other *connectedAgent) bool { return other == agent })
-		if len(a.open[key]) == 0 {
-			delete(a.open, key)
+		a.open[machine] = slices.DeleteFunc(a.open[machine], func(other *connectedAgent) bool { return other == agent })
+		if len(a.open[machine]) == 0 {
+			delete(a.open, machine)
 		}
 	}
 }
@@ -60,7 +58,7 @@ func (a *connectedAgents) accept(agent *connectedAgent) {
 func (a *connectedAgents) newest(machine access.Machine) (agent *link.Agent, connected bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, agent := range slices.Backward(a.open[string(machine.Fingerprint)]) {
+	for _, agent := range slices.Backward(a.open[machine.Fingerprint]) {
 		if agent.accepted {
 			return agent.Agent, true
 		}
@@ -69,28 +67,28 @@ func (a *connectedAgents) newest(machine access.Machine) (agent *link.Agent, con
 }
 
 // LastSeen returns when each machine that is connected was last seen.
-func (a *connectedAgents) LastSeen() map[string]time.Time {
+func (a *connectedAgents) LastSeen() map[trust.Fingerprint]time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	machines := map[string]time.Time{}
-	for key, agents := range a.open {
+	lastSeen := map[trust.Fingerprint]time.Time{}
+	for machine, agents := range a.open {
 		for _, agent := range agents {
-			if at := agent.LastSeen(); agent.accepted && at.After(machines[key]) {
-				machines[key] = at
+			if at := agent.LastSeen(); agent.accepted && at.After(lastSeen[machine]) {
+				lastSeen[machine] = at
 			}
 		}
 	}
-	return machines
+	return lastSeen
 }
 
 // errRemoved means that a machine was removed while it was connected.
 var errRemoved = errors.New("the machine was removed")
 
 // Disconnect ends every connection of a machine that was removed.
-func (a *connectedAgents) Disconnect(fingerprint []byte) {
+func (a *connectedAgents) Disconnect(machine trust.Fingerprint) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, agent := range a.open[string(fingerprint)] {
+	for _, agent := range a.open[machine] {
 		agent.end(errRemoved)
 	}
 }
