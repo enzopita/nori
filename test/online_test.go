@@ -131,4 +131,7 @@ func TestMachineThatLosesTheNetworkGoesOffline(t *testing.T) {
 	waitAtMost(t, noticed, "the agent notices too", func() bool {
 		return strings.Contains(agent.stderr.String(), "stopped answering")
 	})
+
+	s.changeNetwork("ip", "address", "add", "10.0.0.1/32", "dev", "lo")
+	admin.waitLongerForMachine(noticed, "web", true)
 }

@@ -38,6 +38,9 @@ func keepMachine(ctx context.Context, control *access.Control, conn *tls.Conn) (
 	// The certificate alone is not enough: the server must still know the
 	// machine. Until then, it asks nothing of the agent.
 	connection, err := control.Connect(ctx, fingerprint, agent.LastSeen)
+	if errors.Is(err, access.ErrUnauthenticated) {
+		_ = agent.Refuse(ctx) //nolint:errcheck // the agent hears it when it connects again
+	}
 	if err != nil {
 		return err
 	}

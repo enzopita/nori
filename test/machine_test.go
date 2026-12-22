@@ -281,23 +281,6 @@ func TestAgentSendsNothingToAnImpostor(t *testing.T) {
 	}
 }
 
-func TestJoinedAgentRefusesAnImpostor(t *testing.T) {
-	t.Parallel()
-	admin := newComputer(t)
-	s := admin.startServer("--listen", ownAddress())
-	admin.signIn(s)
-	m := newMachine(t, "5.4.2")
-	m.join(admin, "web").stop()
-	certificate := forgedCertificate(t, publicCertificates(t, s.address)...)
-	s.stop()
-
-	i := startImpostor(t, s.address, certificate)
-	if r := m.nori("", "agent"); r.exitCode != exitUntrusted {
-		t.Errorf("the agent exited with %d, want %d: %s", r.exitCode, exitUntrusted, r.stderr)
-	}
-	i.checkReceivedNothing(t)
-}
-
 // ownSockets returns the sockets of the process, among those that the tables
 // with these names list in a state.
 func (p *process) ownSockets(state string, tables ...string) []socket {
@@ -541,20 +524,6 @@ func TestAgentNeedsToJoinFirst(t *testing.T) {
 	}
 }
 
-func TestAgentEndsWhenItsServerStops(t *testing.T) {
-	t.Parallel()
-	s, admin := startServerAndSignIn(t)
-	agent := newMachine(t, "5.4.2").join(admin, "web")
-
-	s.stop()
-	if code := agent.exitCode(); code != exitFailure {
-		t.Errorf("the agent exited with %d, want %d", code, exitFailure)
-	}
-	if !strings.Contains(agent.stderr.String(), s.address) {
-		t.Errorf("the agent printed %q, want it to name the server", agent.stderr.String())
-	}
-}
-
 func TestAgentAnswersInJSON(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
@@ -793,9 +762,7 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 	start := len(admin.auditLog())
 
 	r := m.nori("", "agent")
-	if r.exitCode != exitFailure {
-		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitFailure)
-	}
+	checkRefusedMachine(t, r.exitCode, r.stderr)
 	if r.stdout != "" {
 		t.Errorf("the agent said that it is connected: %s", r.stdout)
 	}

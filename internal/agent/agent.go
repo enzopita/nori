@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"time"
@@ -37,8 +38,9 @@ type Connected struct {
 }
 
 // Run joins the server if config says so, and stays connected to it until ctx
-// is done. It calls connected once, when the server accepts the agent, and gives
-// up if connected fails. It opens no port.
+// is done: it connects again whenever the connection ends. It calls connected
+// each time that the server accepts the agent, and gives up if connected fails.
+// It opens no port.
 func Run(ctx context.Context, config Config, connected func(Connected) error) error {
 	path := filepath.Join(config.Data, membershipName)
 	m, err := loadMembership(path)
@@ -62,18 +64,65 @@ func Run(ctx context.Context, config Config, connected func(Connected) error) er
 	if err != nil {
 		return fmt.Errorf("%s is damaged: %w", path, err)
 	}
-
-	conn, err := dial(ctx, m, certificate)
-	if err != nil {
-		return fmt.Errorf("cannot connect to the server at %s: %w", m.Server, err)
-	}
-	err = link.Serve(ctx, conn, description, func() error {
-		return connected(Connected{Name: m.Name, Server: m.Server})
+	return stayConnected(ctx, m.Server, func() error {
+		conn, err := dial(ctx, m, certificate)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errNotConnected, err)
+		}
+		err = link.Serve(ctx, conn, description, func() error {
+			return connected(Connected{Name: m.Name, Server: m.Server})
+		})
+		if errors.Is(err, ErrRefused) {
+			return fmt.Errorf("%w: it was removed, or %s does not know it. "+
+				"Join it again with the command that nori machine add prints", err, m.Server)
+		}
+		return err
 	})
-	if errors.Is(err, link.ErrDisconnected) {
-		return fmt.Errorf("the server at %s: %w", m.Server, err)
+}
+
+// ErrRefused means that the server does not accept this machine anymore.
+var ErrRefused = link.ErrRefused
+
+// errNotConnected means that the agent could not connect to its server.
+var errNotConnected = errors.New("cannot connect")
+
+// How long the agent waits before it tries to connect again. The wait doubles
+// with every attempt, up to the longest one.
+const (
+	shortestWait = 500 * time.Millisecond
+	longestWait  = 30 * time.Second
+)
+
+// stayConnected calls connect, which returns when the connection ends, until ctx
+// is done or connect fails for a reason that another attempt does not change.
+//
+// Another server at the address is not such a reason. The agent sends nothing to
+// it, and whoever controls the network for a moment could otherwise keep the
+// machine offline until someone starts the agent again.
+func stayConnected(ctx context.Context, server string, connect func() error) error {
+	wait := shortestWait
+	for {
+		began := time.Now()
+		err := connect()
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr // the agent was asked to stop, which ends the connection
+		}
+		if !errors.Is(err, errNotConnected) && !errors.Is(err, link.ErrDisconnected) {
+			return err
+		}
+		// A server that accepts the agent and then fails, again and again, does
+		// not start the waits over.
+		if time.Since(began) > longestWait {
+			wait = shortestWait
+		}
+		slog.Warn("not connected to the server", "server", server, "error", err, "next_attempt_in", wait)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, longestWait)
 	}
-	return err
 }
 
 func dial(ctx context.Context, m membership, certificate tls.Certificate) (net.Conn, error) {
