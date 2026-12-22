@@ -80,7 +80,7 @@ add prints. After that, nori agent install needs no flags.`,
 			// The service gets no join token, which works only once.
 			var machine agent.Machine
 			err = agentService.Install(command.Context(), []string{"agent", "--data", config.Data}, func() (err error) {
-				machine, err = agent.Enter(command.Context(), config)
+				machine, err = agent.CheckOrJoin(command.Context(), config)
 				return err
 			})
 			if err != nil {
