@@ -1,5 +1,5 @@
-// Command machines creates one virtual machine of each system that Nori
-// supports, runs the tests of this package on them, and deletes them.
+// Command machines creates one virtual machine of each system that Nori is
+// tested on, runs the tests of this package on them, and deletes them.
 //
 //	go run ./test/machines [flags of go test]
 //
@@ -26,8 +26,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// images are what Multipass calls the systems that Nori supports.
-var images = map[string]string{"debian": "trixie", "ubuntu": "26.04"}
+// images are what Multipass calls the systems that Nori is tested on.
+var images = map[string]string{"debian": "trixie", "fedora": "fedora", "ubuntu": "26.04"}
 
 // The tests read these from their environment.
 const (

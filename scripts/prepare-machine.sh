@@ -13,7 +13,7 @@ needed_ids=16777216 # enough for 256 projects
 first_port=80
 port_setting=/etc/sysctl.d/90-nori.conf
 delegate_setting=/etc/systemd/system/user@.service.d/90-nori.conf
-packages='podman uidmap passt dbus-user-session'
+needed_podman=5.4
 
 stop() {
   echo "Nothing was changed: $1" >&2
@@ -27,17 +27,39 @@ case "$*" in
   *) stop 'the only option is --yes, which does not ask before changing the machine' ;;
 esac
 
-system=$(. /etc/os-release && echo "${ID:-} ${VERSION_ID:-}") || system=unknown
-case $system in
-  'debian 13' | 'ubuntu 26.04') ;;
-  *) stop "this script prepares Debian 13 and Ubuntu 26.04, and this system is $system" ;;
+# A system that derives from another one, such as Linux Mint, names it in ID_LIKE.
+family=
+for id in $(. /etc/os-release && echo "${ID:-} ${ID_LIKE:-}"); do
+  case $id in debian | fedora | suse | arch) family=$id && break ;; esac
+done
+# If nothing sets the clock yet, clock_package brings clock_service, which does.
+case $family in
+  debian) packages='podman uidmap passt dbus-user-session' clock_service=systemd-timesyncd clock_package=systemd-timesyncd ;;
+  fedora) packages='podman shadow-utils passt' clock_service=chronyd clock_package=chrony ;;
+  suse) packages='podman shadow passt' clock_service=chronyd clock_package=chrony ;;
+  arch) packages='podman shadow passt' clock_service=systemd-timesyncd clock_package=systemd ;;
+  *)
+    system=$(. /etc/os-release && echo "${PRETTY_NAME:-${ID:-}}") || system=
+    stop "this script prepares Debian, Fedora, openSUSE, Arch Linux and the systems that derive from them, and this one is ${system:-unknown}.
+To prepare it yourself, create a user for Nori, run nori doctor as that user, and solve what it finds"
+    ;;
 esac
+[ -d /run/systemd/system ] || stop 'Nori needs systemd, and it does not run on this system'
 
 [ "$(id -u)" = 0 ] || stop 'preparing a machine needs root. Run: sudo sh prepare-machine.sh'
 
 # What the machine has.
 
-is_installed() { [ "$(dpkg-query --show --showformat='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]; }
+is_installed() {
+  case $family in
+    debian) [ "$(dpkg-query --show --showformat='${db:Status-Status}' "$1" 2>/dev/null)" = installed ] ;;
+    fedora | suse) rpm --query --quiet "$1" ;;
+    arch) pacman --query --quiet "$1" >/dev/null 2>&1 ;;
+  esac
+}
+is_too_old() { # whether this version of Podman is, if there is one
+  [ -n "$1" ] && [ "$(printf '%s\n' "$needed_podman" "$1" | sort --version-sort | head -n 1)" != "$needed_podman" ]
+}
 user_exists() { getent passwd "$user" >/dev/null; }
 as_user() { runuser --login "$user" --command "$1"; }
 clock_says() { timedatectl show --property="$1" --value; }
@@ -79,18 +101,26 @@ missing_packages=
 for package in $packages; do
   is_installed "$package" || missing_packages="$missing_packages $package"
 done
-add_user=no set_clock=no add_ids=no open_ports=no linger=no delegate=no start=no start_bus=no plan=
+update_podman=no install_clock=no add_user=no set_clock=no add_ids=no open_ports=no linger=no delegate=no start=no start_bus=no plan=
 
 change() { plan="$plan  - $1
 "; }
 
 if [ "$(clock_says NTPSynchronized)" != yes ]; then
   if [ "$(clock_says CanNTP)" != yes ]; then
-    missing_packages="$missing_packages systemd-timesyncd"
+    install_clock=yes
+    missing_packages="$missing_packages $clock_package"
   elif [ "$(clock_says NTP)" != yes ]; then
     set_clock=yes
     change 'Turn on the synchronization of the clock'
   fi
+fi
+if is_installed podman && is_too_old "$(podman --version | awk '{ print $3 }')"; then
+  update_podman=yes
+  change 'Update Podman, which is too old for Nori'
+fi
+if [ -n "$missing_packages" ] || [ "$update_podman" = yes ]; then
+  [ "$family" != arch ] || change 'Update the whole system, because Arch Linux supports no other way to install a package'
 fi
 [ -z "$missing_packages" ] || change "Install$missing_packages, and what they need"
 user_exists || {
@@ -117,24 +147,23 @@ fi
   linger=yes
   change "Let services of $user run while nobody is logged in"
 }
-if user_exists; then
-  service=user@$(id -u "$user").service
-  runtime=/run/user/$(id -u "$user")
-  controllers=" $(systemctl show "$service" --property=DelegateControllers --value) "
-  for controller in cpu memory pids; do
-    case $controllers in *" $controller "*) ;; *) delegate=yes ;; esac
-  done
-  if [ "$delegate" = yes ]; then
-    change "Let $user limit the CPU, memory and processes of apps, in $delegate_setting, and restart its services"
-  elif ! systemctl --quiet is-active "$service"; then
-    [ "$linger" = yes ] || {
-      start=yes
-      change "Start the services of $user"
-    }
-  elif [ ! -e "$runtime/bus" ]; then
-    start_bus=yes
-    change "Start the message bus of $user, which Podman needs to limit what apps use"
-  fi
+# Until the user exists, root tells what the system gives to every user.
+id=$(id -u "$user" 2>/dev/null) || id=0
+runtime=/run/user/$id
+controllers=" $(systemctl show "user@$id.service" --property=DelegateControllers --value) "
+for controller in cpu memory pids; do
+  case $controllers in *" $controller "*) ;; *) delegate=yes ;; esac
+done
+if [ "$delegate" = yes ]; then
+  change "Let $user limit the CPU, memory and processes of apps, in $delegate_setting, and restart its services"
+elif [ "$add_user" = no ] && ! systemctl --quiet is-active "user@$id.service"; then
+  [ "$linger" = yes ] || {
+    start=yes
+    change "Start the services of $user"
+  }
+elif [ "$add_user" = no ] && [ ! -e "$runtime/bus" ]; then
+  start_bus=yes
+  change "Start the message bus of $user, which Podman needs to limit what apps use"
 fi
 
 if [ -z "$plan" ]; then
@@ -170,23 +199,58 @@ wait_for_clock() {
   done
 }
 
+# Stops if the Podman that the system offers is too old, before installing it.
+check_offered() {
+  if { [ "$update_podman" = yes ] || ! is_installed podman; } && is_too_old "$1"; then
+    echo "This system offers Podman $1, and Nori needs $needed_podman or later. No package was installed." >&2
+    exit 1
+  fi
+}
+
+# Installs the packages that are missing, or updates Podman, or both.
+# shellcheck disable=SC2086 # each word of missing_packages is a package
+install_packages() {
+  [ "$update_podman" = no ] || missing_packages="$missing_packages podman"
+  case $family in
+    debian)
+      export DEBIAN_FRONTEND=noninteractive
+      attempts=0
+      until apt-get --quiet update; do # it fails while the daily updates of the system run
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 12 ]
+        sleep 5
+      done
+      check_offered "$(apt-cache policy podman | awk '$1 == "Candidate:" { print $2 }')"
+      apt-get --option DPkg::Lock::Timeout=300 --quiet --yes install $missing_packages
+      ;;
+    fedora)
+      check_offered "$(dnf --quiet repoquery --latest-limit 1 --queryformat '%{version}\n' podman | head -n 1)"
+      dnf --assumeyes install $missing_packages
+      [ "$update_podman" = no ] || dnf --assumeyes upgrade podman # installing it again does not update it
+      ;;
+    suse)
+      export ZYPP_LOCK_TIMEOUT=300
+      zypper --non-interactive refresh
+      check_offered "$(zypper --non-interactive info podman | sed -n 's/^Version *: //p')"
+      # It installed them too if it exits with 102 or 103, which ask for a restart.
+      zypper --non-interactive install $missing_packages || case $? in 102 | 103) ;; *) return 1 ;; esac
+      ;;
+    arch) pacman -Syu --needed --noconfirm $missing_packages ;;
+  esac
+}
+
 if [ "$set_clock" = yes ]; then
   timedatectl set-ntp true
 fi
-if [ -n "$missing_packages" ]; then
+if [ -n "$missing_packages" ] || [ "$update_podman" = yes ]; then
   if [ "$(clock_says CanNTP)" = yes ]; then
     echo 'Waiting for the clock to synchronize'
     wait_for_clock
   fi
-  export DEBIAN_FRONTEND=noninteractive
-  attempts=0
-  until apt-get --quiet update; do # it fails while the daily updates of the system run
-    attempts=$((attempts + 1))
-    [ "$attempts" -lt 12 ]
-    sleep 5
-  done
-  # shellcheck disable=SC2086 # each word is a package
-  apt-get --option DPkg::Lock::Timeout=300 --quiet --yes install $missing_packages
+  install_packages
+fi
+if [ "$install_clock" = yes ]; then
+  systemctl enable --now "$clock_service"
 fi
 if [ "$add_user" = yes ]; then
   # Without a range of IDs, which would be too small.
@@ -198,6 +262,7 @@ if [ "$add_ids" = yes ]; then
   [ "$add_user" = yes ] || as_user 'podman system migrate' # it may run already, with the IDs from before
 fi
 if [ "$open_ports" = yes ]; then
+  mkdir -p "$(dirname "$port_setting")"
   echo "net.ipv4.ip_unprivileged_port_start=$first_port" >"$port_setting"
   sysctl --quiet --load "$port_setting"
 fi
@@ -208,7 +273,7 @@ if [ "$delegate" = yes ]; then
   mkdir -p "$(dirname "$delegate_setting")"
   printf '[Service]\nDelegate=cpu memory pids\n' >"$delegate_setting"
   systemctl daemon-reload
-  systemctl restart "$service"
+  systemctl restart "user@$(id -u "$user").service"
 fi
 if [ "$linger" = yes ] || [ "$start" = yes ]; then
   systemctl start "user@$(id -u "$user").service" # and wait until it runs

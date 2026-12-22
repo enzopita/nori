@@ -13,7 +13,9 @@ Nori manages and deploys containerized applications across one or more machines,
 
 ## Set it up
 
-You need one or more machines with Debian 13 or Ubuntu 26.04, and systemd. To reach each other, they need a network. A private one, such as Tailscale or WireGuard, is safer than the internet, and the address below is of such a network.
+You need one or more Linux machines with systemd, whose system offers Podman 5.4 or later. Nori is tested on Debian 13, Ubuntu 26.04 and Fedora 45. The script and the commands below also know openSUSE, Arch Linux, and the systems that derive from any of these, such as AlmaLinux and Linux Mint.
+
+To reach each other, the machines need a network. A private one, such as Tailscale or WireGuard, is safer than the internet, and the address below is of such a network.
 
 ### 1. Prepare each machine
 
@@ -30,7 +32,9 @@ It installs Podman and creates the user `nori`, which runs everything from then 
 sudo -iu nori nori doctor
 ```
 
-`nori doctor` changes nothing. When something is missing, it says why Nori needs it and which command solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
+`nori doctor` changes nothing. When something is missing, it says why Nori needs it and which command of your system solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
+
+The script changes nothing on a system that it does not know, and installs no package if the Podman of the system is too old. To prepare another system yourself, create the user `nori`, and solve what `nori doctor` finds.
 
 If `nori` already has containers, volumes or images, the script does not touch its range of user IDs, because their files belong to it. It stops and says what you can do.
 
@@ -146,7 +150,7 @@ mise run build   # static binaries for Linux, in dist/
 mise run test
 mise run test:race   # the same tests, on a nori that stops at a data race
 mise run test:memory   # whether an idle server and agent stay within the memory budget
-mise run test:machines   # on two new virtual machines
+mise run test:machines   # on new virtual machines
 mise run lint
 ```
 
@@ -156,7 +160,7 @@ The build works from any system. The tests need Linux, so on Windows run them in
 
 `test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of each run of CI shows both values.
 
-`mise run test:machines` runs on any system with [Multipass](https://multipass.run), Windows included. It creates a Debian 13 and an Ubuntu 26.04 virtual machine with 1 vCPU and 1 GB each, uses Nori on them with real services, restarts and Podman, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
+`mise run test:machines` runs on any system with [Multipass](https://multipass.run), Windows included. It creates a virtual machine with Debian 13, one with Ubuntu 26.04 and one with Fedora 45, each with 1 vCPU and 1 GB, uses Nori on them with real services, restarts and Podman, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
 
 ## Learn more
 

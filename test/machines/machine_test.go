@@ -30,6 +30,9 @@ const patience = 3 * time.Minute
 // and find them as the test before left them.
 var machines []*machine
 
+// pair are the two machines of what happens between machines.
+var pair []*machine
+
 func TestMain(m *testing.M) {
 	id := os.Getenv(runVariable)
 	if id == "" {
@@ -37,7 +40,11 @@ func TestMain(m *testing.M) {
 		return
 	}
 	for i, system := range slices.Sorted(maps.Keys(images)) {
-		machines = append(machines, &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1)})
+		m := &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1)}
+		machines = append(machines, m)
+		if system == "debian" || system == "ubuntu" {
+			pair = append(pair, m)
+		}
 	}
 	if err := atOnce(machines, (*machine).prepareToTest); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -73,7 +80,13 @@ func privateAddress(id string, number int) string {
 // onEach runs a test on every machine at the same time.
 func onEach(t *testing.T, test func(*testing.T, *machine)) {
 	t.Helper()
-	for _, m := range machines {
+	runOn(t, machines, test)
+}
+
+// runOn runs a test on some machines at the same time.
+func runOn(t *testing.T, some []*machine, test func(*testing.T, *machine)) {
+	t.Helper()
+	for _, m := range some {
 		t.Run(m.system, func(t *testing.T) {
 			t.Parallel()
 			test(t, m)
@@ -81,11 +94,11 @@ func onEach(t *testing.T, test func(*testing.T, *machine)) {
 	}
 }
 
-// step does a part of a test on every machine at the same time, and waits for
-// all of them. The test goes on only if it worked.
+// step does a part of a test on both machines of the pair at the same time, and
+// waits for them. The test goes on only if it worked.
 func step(t *testing.T, name string, do func(*testing.T, *machine)) {
 	t.Helper()
-	if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
+	if !t.Run(name, func(t *testing.T) { runOn(t, pair, do) }) {
 		t.FailNow()
 	}
 }
@@ -321,7 +334,7 @@ func (m *machine) state(t *testing.T) []string {
 	t.Helper()
 	return strings.Split(m.must(t, `
 sudo find /etc /home /root /usr/local /var/lib/systemd/linger -name containers -prune -o -printf '%p %m %u %g %s %C@\n'
-dpkg-query --show
+dpkg-query --show || rpm --query --all | sort
 getent passwd
 cat /proc/sys/net/ipv4/ip_unprivileged_port_start
 timedatectl show --property=NTP

@@ -344,7 +344,7 @@ func (m *machine) podmanContainers(t *testing.T) []listedContainer {
 }
 
 func TestOneServerShowsTheContainersOfBothMachines(t *testing.T) {
-	home, other := machines[0], machines[1]
+	home, other := pair[0], pair[1]
 	step(t, "containers that nori did not create", func(t *testing.T, m *machine) {
 		m.prepare(t)
 		m.createImage(t)
@@ -355,7 +355,7 @@ sudo -iu nori podman create --name never-started probe cat
 sudo -iu nori podman run --name ended probe cat /dev/null
 sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-directory --rootfs files cat`)
 	})
-	i := install(t, home, machines...)
+	i := install(t, home, pair...)
 	i.join(t, home)
 	i.join(t, other)
 
@@ -429,9 +429,9 @@ sudo -iu nori mkdir -p files && sudo -iu nori podman create --name from-director
 }
 
 func TestMachinesComeBack(t *testing.T) {
-	home, other := machines[0], machines[1]
+	home, other := pair[0], pair[1]
 	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
-	i := install(t, home, machines...)
+	i := install(t, home, pair...)
 	i.join(t, home)
 	i.join(t, other)
 
@@ -452,27 +452,27 @@ func TestMachinesComeBack(t *testing.T) {
 	})
 	t.Run("after the server stops for a while", func(t *testing.T) {
 		home.must(t, userSystemctl+"stop nori-server")
-		for _, m := range machines {
+		for _, m := range pair {
 			waitUntil(t, "the agent of "+m.system+" notices", func() bool {
 				return strings.Contains(m.must(t, "sudo journalctl --output cat --no-pager --since -30s _SYSTEMD_USER_UNIT=nori-agent.service"), "not connected to the server")
 			})
 		}
 		home.must(t, userSystemctl+"start nori-server")
-		for _, m := range machines {
+		for _, m := range pair {
 			i.waitForMachine(t, m, true)
 		}
 	})
 	t.Run("after both restart, with nobody logged in", func(t *testing.T) {
 		step(t, "restart", func(t *testing.T, m *machine) { m.restart(t) })
 		began := time.Now()
-		for _, m := range machines {
+		for _, m := range pair {
 			// The server can take a moment to start.
 			waitUntil(t, m.system+" is online", func() bool {
 				return home.run(t, "nori machine list").exitCode == 0 && i.isListed(t, m, true)
 			})
 		}
 		t.Logf("online %v after both let someone sign in", time.Since(began).Round(time.Second))
-		for _, m := range machines {
+		for _, m := range pair {
 			if state := strings.TrimSpace(m.must(t, "loginctl show-user nori --property=State --value")); state != "lingering" {
 				t.Errorf("nori is %s on %s, want nobody logged in", state, m.system)
 			}
@@ -513,11 +513,11 @@ const (
 
 func TestRemovedMachineLosesAccess(t *testing.T) {
 	// The other way around from the tests before.
-	home, other := machines[1], machines[0]
+	home, other := pair[1], pair[0]
 	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
 	other.startContainer(t, "web")
 	web := other.inspect(t, "web")
-	i := install(t, home, machines...)
+	i := install(t, home, pair...)
 	i.join(t, home)
 	command := i.join(t, other)
 
@@ -597,7 +597,5 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 			t.Errorf("the audit log has:\n%+v\nwant:\n%+v", got, want)
 		}
 	})
-	t.Run("no journal has a secret", func(t *testing.T) {
-		onEach(t, func(t *testing.T, m *machine) { m.checkLog(t) })
-	})
+	step(t, "no journal has a secret", func(t *testing.T, m *machine) { m.checkLog(t) })
 }

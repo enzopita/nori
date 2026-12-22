@@ -33,7 +33,7 @@ run = [
 ]
 
 [tasks."test:machines"]
-description = "Use Nori on two new virtual machines, and delete them. Needs Multipass"
+description = "Use Nori on new virtual machines, and delete them. Needs Multipass"
 run = "go run ./test/machines"
 
 [tasks.build]
