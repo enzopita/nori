@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -14,9 +15,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/enzopita/nori/test/hostile"
 )
 
 const (
@@ -473,14 +477,13 @@ func TestMachinesComeBack(t *testing.T) {
 			i.waitForMachine(t, m, true)
 		}
 	})
-	t.Run("with the Podman that they have now", func(t *testing.T) {
+	t.Run("and show the Podman that was updated while they stay connected", func(t *testing.T) {
 		// The machine already has the newest Podman of its system, so a stand-in
 		// says that there is a newer one.
 		const updated = "/usr/local/bin/podman"
 		other.must(t, `printf '#!/bin/sh\n[ "$1" != --version ] && exec /usr/bin/podman "$@"\necho podman version 99.0.0\n' | `+
 			"sudo tee "+updated+" && sudo chmod 755 "+updated)
 		defer other.must(t, "sudo rm "+updated)
-		home.must(t, userSystemctl+"restart nori-server")
 		waitUntil(t, "the list shows the new version", func() bool {
 			return slices.ContainsFunc(i.machines(t), func(listed listedMachine) bool {
 				return listed.Name == other.system && listed.PodmanVersion == "99.0.0"
@@ -668,4 +671,77 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 		}
 	})
 	step(t, "no journal has a secret", func(t *testing.T, m *machine) { m.checkLog(t) })
+}
+
+// connectHostileAgent connects an agent to a server from a machine that joined
+// it, with the key of the machine, as whoever controls the machine can. It gives
+// these answers to what the server asks, by path.
+func (m *machine) connectHostileAgent(t *testing.T, home *machine, answers map[string]string) {
+	t.Helper()
+	var membership struct {
+		Key         []byte `json:"key"`
+		Certificate []byte `json:"certificate"`
+	}
+	if err := json.Unmarshal([]byte(m.must(t, "sudo cat "+agentData+"/agent.json")), &membership); err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.ParseECPrivateKey(membership.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := m.connection.Dial("tcp", home.serverAddress()) // from the machine, and not from this computer
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hostile.Connect(conn, tls.Certificate{Certificate: [][]byte{membership.Certificate}, PrivateKey: key}, answers))
+}
+
+func TestHostileMachineHarmsOnlyItself(t *testing.T) {
+	home, other := pair[0], pair[1]
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
+	i := install(t, home, pair...)
+	i.join(t, home)
+	i.join(t, other)
+	home.startContainer(t, "web")
+	other.must(t, userSystemctl+"stop nori-agent")
+	began := strings.TrimSpace(home.must(t, "date +%s"))
+	const container = `[{"name":"site","image":"nginx","state":"running","created_at":"2026-01-01T00:00:00Z"}]`
+
+	t.Run("with a time that does not exist, it does not hide the containers of others", func(t *testing.T) {
+		other.connectHostileAgent(t, home, map[string]string{
+			hostile.Machine:    hostile.HonestMachine,
+			hostile.Containers: strings.Replace(container, "00:00:00Z", "00:00:00+24:00", 1),
+		})
+		i.waitForMachine(t, other, true)
+		r := home.run(t, "nori container list")
+		if r.exitCode != 0 {
+			t.Errorf("container list exited with %d", r.exitCode)
+		}
+		if !strings.Contains(r.stdout, "web") {
+			t.Errorf("printed %q, want the container of %s", r.stdout, home.system)
+		}
+		if want := "missing the containers of " + other.system; !strings.Contains(r.stderr, want) {
+			t.Errorf("printed %q, want it to say %q", r.stderr, want)
+		}
+	})
+	t.Run("with a name of a million characters, it does not fill the log", func(t *testing.T) {
+		i.waitForMachine(t, other, false) // the agent of the subtest before
+		other.connectHostileAgent(t, home, map[string]string{
+			hostile.Machine:    hostile.HonestMachine,
+			hostile.Containers: strings.Replace(container, "site", strings.Repeat("n", 1_000_000), 1),
+		})
+		i.waitForMachine(t, other, true)
+		home.must(t, "nori container list")
+		log := "sudo journalctl --output cat --no-pager --since @" + began + " _SYSTEMD_USER_UNIT=nori-server.service"
+		if said := home.must(t, log+" | grep -c 'cannot be the name of a container' || true"); said == "0\n" {
+			t.Error("the log does not say why the containers are missing")
+		}
+		longest, err := strconv.Atoi(strings.TrimSpace(home.must(t, log+" | wc --max-line-length")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if longest > 2000 {
+			t.Errorf("a line of the log has %d characters", longest)
+		}
+	})
 }

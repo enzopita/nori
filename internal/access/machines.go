@@ -155,20 +155,20 @@ func (c *Control) RefuseJoin(ctx context.Context, joining Joining) error {
 	return c.recordDenied(ctx, joining.by, actionJoinMachine, "")
 }
 
-// AuthenticateMachine checks that a machine has the certificate with this
-// fingerprint. If none has it, or if that machine was removed, it records the
-// attempt in the audit log and returns ErrUnauthenticated.
-func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fingerprint) error {
+// AuthenticateMachine returns the name of the machine that has the certificate
+// with this fingerprint. If none has it, or if that machine was removed, it
+// records the attempt in the audit log and returns ErrUnauthenticated.
+func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fingerprint) (name string, err error) {
 	machine, err := c.store.FindMachine(ctx, fingerprint)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
+		return "", c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
 	case err != nil:
-		return err
+		return "", err
 	case machine.Removed:
-		return c.deny(ctx, nobody, actionAuthenticate, machine.Name, ErrUnauthenticated)
+		return "", c.deny(ctx, nobody, actionAuthenticate, machine.Name, ErrUnauthenticated)
 	}
-	return nil
+	return machine.Name, nil
 }
 
 // RefuseMachine records in the audit log that an agent was refused because it did
@@ -177,8 +177,8 @@ func (c *Control) RefuseMachine(ctx context.Context) error {
 	return c.recordDenied(ctx, nobody, actionAuthenticate, "")
 }
 
-// UpdateMachine keeps what a machine says of itself, which can change whenever
-// it connects.
+// UpdateMachine keeps what a machine says of itself, which can change at any
+// moment.
 func (c *Control) UpdateMachine(ctx context.Context, fingerprint trust.Fingerprint, architecture, podmanVersion string) error {
 	return c.store.UpdateMachine(ctx, fingerprint, architecture, podmanVersion)
 }

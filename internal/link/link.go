@@ -54,16 +54,17 @@ var errSilent = errors.New("the other side stopped answering")
 
 // Machine is what an agent tells the server about its machine.
 type Machine struct {
-	Description api.MachineDescription
-	// Containers reads the containers whenever the server asks for them.
+	// The server asks for both again and again, and each reads what the machine
+	// has at that moment.
+	Describe   func(ctx context.Context) (api.MachineDescription, error)
 	Containers func(ctx context.Context) ([]api.ContainerDescription, error)
 }
 
 // Serve answers the calls of the server over a connection that the agent opened,
 // until ctx is done, the connection ends, which is ErrDisconnected, or the server
-// refuses the machine, which is ErrRefused. It calls accepted once, when the
-// server asks about the machine, because it asks only an agent that it accepts.
-// It gives up if accepted fails.
+// refuses the machine, which is ErrRefused. It calls accepted once, when it first
+// answers what the server asks about the machine, because the server asks only an
+// agent that it accepts. It gives up if accepted fails.
 func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() error) error {
 	watched := watch(conn)
 	defer watched.Close()
@@ -81,22 +82,22 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 		fail(ErrRefused)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("GET "+describePath, func(w http.ResponseWriter, _ *http.Request) {
-		first.Do(func() {
-			if err := accepted(); err != nil {
-				fail(err)
+	mux.HandleFunc("GET "+describePath, func(w http.ResponseWriter, r *http.Request) {
+		answer(w, r, func(ctx context.Context) (api.MachineDescription, error) {
+			description, err := machine.Describe(ctx)
+			if err != nil {
+				return api.MachineDescription{}, err
 			}
+			first.Do(func() {
+				if err := accepted(); err != nil {
+					fail(err)
+				}
+			})
+			return description, nil
 		})
-		writeAnswer(w, machine.Description)
 	})
 	mux.HandleFunc("GET "+containersPath, func(w http.ResponseWriter, r *http.Request) {
-		containers, err := machine.Containers(r.Context())
-		if err != nil {
-			slog.Error("could not answer the server", "error", err)
-			http.Error(w, "the agent failed, and its log says why", http.StatusInternalServerError)
-			return
-		}
-		writeAnswer(w, containers)
+		answer(w, r, machine.Containers)
 	})
 	s := &http.Server{Handler: mux, Protocols: http2Only(), HTTP2: signsOfLife(), ReadHeaderTimeout: callTimeout}
 	defer s.Close()
@@ -118,9 +119,16 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	}
 }
 
-func writeAnswer(w http.ResponseWriter, answer any) {
+// answer answers a call with what read returns.
+func answer[T any](w http.ResponseWriter, r *http.Request, read func(context.Context) (T, error)) {
+	found, err := read(r.Context())
+	if err != nil {
+		slog.Error("could not answer the server", "error", err)
+		http.Error(w, "the agent failed, and its log says why", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(answer) //nolint:errcheck // it fails when the server hung up, and nobody is there to tell
+	_ = json.NewEncoder(w).Encode(found) //nolint:errcheck // it fails when the server hung up, and nobody is there to tell
 }
 
 // Agent is an agent that is connected to the server.

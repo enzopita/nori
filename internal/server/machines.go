@@ -14,9 +14,11 @@ import (
 	"github.com/enzopita/nori/internal/trust"
 )
 
-// lastSeenInterval is how often the server keeps when a connected machine was
-// last seen, for a server that then ends without warning.
-const lastSeenInterval = time.Minute
+// updateInterval is how often the server keeps what it shows of a machine that
+// stays connected: which Podman it has, because an agent runs for months and
+// Podman is updated meanwhile, and when it was last seen, for a server that then
+// ends without warning.
+const updateInterval = 30 * time.Second
 
 // machines serves the machines whose agents connect.
 type machines struct {
@@ -77,17 +79,14 @@ func (m machines) follow(ctx context.Context, fingerprint trust.Fingerprint, age
 	}()
 	// The certificate alone is not enough: the server must still know the
 	// machine. Until then, it asks nothing of the agent.
-	if err := m.control.AuthenticateMachine(ctx, fingerprint); err != nil {
+	name, err := m.control.AuthenticateMachine(ctx, fingerprint)
+	if err != nil {
 		return err
 	}
 	// The first call tells the agent that it is connected. Whoever reads that can
 	// already ask for its containers.
 	m.agents.accept(held)
-	description, err := agent.Describe(ctx)
-	if err != nil {
-		return err
-	}
-	if err := m.control.UpdateMachine(ctx, fingerprint, description.Architecture, string(description.PodmanVersion)); err != nil {
+	if err := m.update(ctx, fingerprint, agent); err != nil {
 		return err
 	}
 	for {
@@ -96,12 +95,24 @@ func (m machines) follow(ctx context.Context, fingerprint trust.Fingerprint, age
 			return nil
 		case <-ctx.Done():
 			return nil
-		case <-time.After(lastSeenInterval):
-			// The machine stays connected if this fails, because it is kept again
-			// later.
+		case <-time.After(updateInterval):
+			// The machine stays connected if one of these fails, as while its Podman
+			// is being updated, because both happen again later.
+			if err := m.update(ctx, fingerprint, agent); err != nil && ctx.Err() == nil {
+				slog.Error("could not ask a machine what it has now", "machine", name, "error", brief(err))
+			}
 			if err := m.control.SawMachine(ctx, fingerprint, agent.LastSeen()); err != nil {
 				slog.Error("could not keep when a machine was last seen", "error", err)
 			}
 		}
 	}
+}
+
+// update asks a machine what it has now, and keeps the answer.
+func (m machines) update(ctx context.Context, fingerprint trust.Fingerprint, agent *link.Agent) error {
+	description, err := agent.Describe(ctx)
+	if err != nil {
+		return err
+	}
+	return m.control.UpdateMachine(ctx, fingerprint, description.Architecture, string(description.PodmanVersion))
 }

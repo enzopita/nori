@@ -65,13 +65,17 @@ user_exists() { getent passwd "$user" >/dev/null; }
 as_user() { runuser --login "$user" --command "$1"; }
 clock_says() { timedatectl show --property="$1" --value; }
 
-# With a wrong clock, the system refuses the packages as not valid yet.
+# With a wrong clock, the system refuses the packages as not valid yet. A network
+# can block the servers that tell the time, so this gives up, and only once.
+clock_given_up=no
 wait_for_clock() {
+  [ "$clock_given_up" = no ] || return 0
   attempts=0
   while [ "$(clock_says NTPSynchronized)" != yes ]; do
     attempts=$((attempts + 1))
     if [ "$attempts" -gt 120 ]; then
       echo 'The clock is still not synchronized. If it is wrong, packages and certificates look invalid.' >&2
+      clock_given_up=yes
       return
     fi
     sleep 1
@@ -106,9 +110,12 @@ END
         apt-cache --config-file "$lists/apt.conf" policy podman | awk '$1 == "Candidate:" && $2 != "(none)" { print $2 }'
       ;;
     fedora)
+      # Before version 5, dnf also keeps a list for the completion of commands,
+      # which no setting moves.
+      case $(dnf --version) in dnf5*) set -- ;; *) set -- --disableplugin=generate_completion_cache ;; esac
       # The older versions know only the first setting, and the newer ones use the
-      # second one for root.
-      dnf --quiet --setopt=cachedir="$lists" --setopt=system_cachedir="$lists" \
+      # second one for root. The third one is where dnf counts its own uses.
+      dnf --quiet --setopt=cachedir="$lists" --setopt=system_cachedir="$lists" --setopt=persistdir="$lists" "$@" \
         repoquery --latest-limit 1 --queryformat '%{version}\n' podman | head -n 1
       ;;
     suse)

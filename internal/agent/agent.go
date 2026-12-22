@@ -94,22 +94,20 @@ func prepare(ctx context.Context, config Config) (membership, error) {
 }
 
 // connect connects to the server until ctx is done, the connection ends or
-// connected fails. It describes the machine as it is now: an agent runs for
-// months, and Podman is updated meanwhile.
+// connected fails. A machine whose Podman does not work does not connect.
 func (m membership) connect(ctx context.Context, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
 		return fmt.Errorf("%s is damaged: %w", m.path, err)
 	}
-	description, err := describe(ctx)
-	if err != nil {
+	if _, err := describe(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
 	conn, err := m.dial(ctx, certificate)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
-	err = link.Serve(ctx, conn, link.Machine{Description: description, Containers: containers}, func() error {
+	err = link.Serve(ctx, conn, link.Machine{Describe: describe, Containers: containers}, func() error {
 		return connected(m.machine())
 	})
 	if errors.Is(err, ErrRefused) {
