@@ -587,6 +587,7 @@ type auditEntry struct {
 	Action      string `json:"action"`
 	Target      string `json:"target"`
 	Result      string `json:"result"`
+	Repeats     int    `json:"repeats"`
 }
 
 func (i *installation) auditLog(t *testing.T) []auditEntry {
@@ -720,16 +721,14 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 			did("create-access-token", "assistant"),
 			{User: "admin", AccessToken: "assistant", Action: "remove-machine", Target: other.system, Result: "denied"},
 			did("remove-machine", other.system),
-			{Action: "authenticate", Target: other.system, Result: "denied"},
+			{Action: "connect-machine", Target: other.system, Result: "denied"},
 			{User: "admin", AccessToken: "first", Action: "join-machine", Result: "denied"},
-			{Action: "authenticate", Result: "denied"},
+			{Action: "connect-machine", Result: "denied"},
 			did("add-machine", ""),
-			{Action: "authenticate", Target: other.system, Result: "denied"}, // it asks whether it was removed
 			did("join-machine", other.system),
 		}
-		// Several attempts in a row to use the key of the machine count as one.
-		got := slices.Compact(i.auditLog(t))
-		if !slices.Equal(got, want) {
+		// Every other attempt to use the key of the machine is only counted by now.
+		if got := i.auditLog(t); !slices.Equal(got, want) {
 			t.Errorf("the audit log has:\n%+v\nwant:\n%+v", got, want)
 		}
 	})

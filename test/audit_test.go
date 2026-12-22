@@ -22,6 +22,7 @@ type entry struct {
 	Action          string    `json:"action"`
 	Target          string    `json:"target"`
 	Result          string    `json:"result"`
+	Repeats         int       `json:"repeats"`
 }
 
 // auditLog returns the audit log as the person signed in on the computer sees
@@ -163,6 +164,32 @@ func TestAuditLogShowsRefusalsToChangeAccessTokens(t *testing.T) {
 	}
 }
 
+func TestStrangersDoNotFillTheAuditLog(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	start := len(admin.auditLog())
+	const attempts = 3000
+	stranger := newTool(t, s)
+	for range attempts {
+		stranger.call(http.MethodGet, "/api/v1/whoami", "").Body.Close()
+	}
+
+	first := entry{Action: "authenticate", Result: "denied"}
+	checkEntries(t, admin.auditLog()[start:], []entry{first})
+	s.stop()
+	admin.startServer("--data", data, "--listen", s.address)
+	counted := first
+	counted.Repeats = attempts - 1
+	checkEntries(t, admin.auditLog()[start:], []entry{first, counted})
+
+	last := regexp.MustCompile(`\n\S+ +- +- +- +authenticate +- +denied 2999 more times within an hour\n$`)
+	if r := admin.nori("", "audit", "list"); !last.MatchString(r.stdout) {
+		t.Errorf("audit list printed\n%s\nwant it to end with %s", r.stdout, last)
+	}
+}
+
 func TestAuditLogTellsAccessTokensWithTheSameNameApart(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
@@ -223,8 +250,8 @@ func startServerWithEntries(t *testing.T, entries int) *computer {
 	admin.signIn(s)
 	s.stop()
 	changeData(t, data, `WITH RECURSIVE numbers (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
-		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, action, target, result)
-			SELECT unixepoch(), '', '', 0, 'authenticate', n, 'denied' FROM numbers`, entries)
+		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, action, target, result, repeats)
+			SELECT unixepoch(), '', '', 0, 'authenticate', n, 'denied', 0 FROM numbers`, entries)
 	admin.startServer("--data", data, "--listen", s.address)
 	return admin
 }

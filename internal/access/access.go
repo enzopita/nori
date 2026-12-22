@@ -53,12 +53,13 @@ type Control struct {
 	store     *store.Store
 	authority *trust.Authority
 	agents    Agents
+	refusals  *refusals
 }
 
 // New returns the access control of the server with this authority and these
 // agents.
 func New(s *store.Store, authority *trust.Authority, agents Agents) *Control {
-	return &Control{store: s, authority: authority, agents: agents}
+	return &Control{store: s, authority: authority, agents: agents, refusals: newRefusals(s)}
 }
 
 // Names of what the first start creates.
@@ -85,7 +86,7 @@ func (c *Control) Authenticate(ctx context.Context, token string) (Identity, err
 	found, err := c.store.FindAccessToken(ctx, hash(token))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return Identity{}, c.deny(ctx, nobody, actionAuthenticate, "", ErrUnauthenticated)
+		return Identity{}, c.refuse(ctx, nobody, actionAuthenticate)
 	case err != nil:
 		return Identity{}, err
 	}
@@ -96,7 +97,7 @@ func (c *Control) Authenticate(ctx context.Context, token string) (Identity, err
 		accessTokenID:   found.ID,
 	}
 	if found.Revoked {
-		return Identity{}, c.deny(ctx, identity, actionAuthenticate, "", ErrUnauthenticated)
+		return Identity{}, c.refuse(ctx, identity, actionAuthenticate)
 	}
 	return identity, nil
 }

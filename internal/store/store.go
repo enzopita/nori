@@ -77,7 +77,8 @@ var migrations = []string{
 		access_token_id   INTEGER NOT NULL, -- 0 without an access token
 		action            TEXT NOT NULL,
 		target            TEXT NOT NULL,
-		result            TEXT NOT NULL
+		result            TEXT NOT NULL,
+		repeats           INTEGER NOT NULL
 	) STRICT;`,
 }
 

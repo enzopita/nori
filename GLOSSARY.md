@@ -67,5 +67,5 @@ A single-use credential that lets the **Agent** of a new **Machine** connect to 
 _Avoid_: Access Token (a different credential), enrollment key
 
 **Audit Log**:
-The permanent record of who did what, and when, across all **Machines**, including attempts that were denied.
+The permanent record of who did what, and when, across all **Machines**, including attempts that were denied. The attempts of someone that the **Server** does not accept share one entry per hour after the first, which says how many there were.
 _Avoid_: Activity feed, history, application logs
