@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -92,6 +93,89 @@ func TestOperationIsReadTogetherWithItsParts(t *testing.T) {
 		}
 		if found.Reason == "" {
 			t.Errorf("the only part ended as %s, and the operation does not say why", found.Parts[0].Result)
+		}
+	})
+}
+
+// createAppWithVolume starts an operation that creates an app together with a volume of
+// its own.
+func (d data) createAppWithVolume(t *testing.T, i int) error {
+	t.Helper()
+	document := app.Document{Image: "nginx:1.29", Volumes: []app.UsedVolume{{Name: fmt.Sprintf("data-%d", i), Folder: "/data"}}}
+	_, err := d.startApp(t, fmt.Sprintf("web-%d", i), document)
+	return err
+}
+
+func TestContentsOfAProjectAreOfOneMoment(t *testing.T) {
+	t.Parallel()
+	d := newProject(t)
+	project, err := d.View(d.by).Project(t.Context(), "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readWhile(t, 100, func(i int) error { return d.createAppWithVolume(t, i) }, func() {
+		found, err := d.View(d.by).Contents(t.Context(), project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found.Apps) != len(found.Volumes) {
+			t.Errorf("the project has %d apps and %d volumes, and each app was created with a volume", len(found.Apps), len(found.Volumes))
+		}
+	})
+}
+
+func TestContentsOfAMachineAreOfOneMoment(t *testing.T) {
+	t.Parallel()
+	d := newProject(t)
+	readWhile(t, 100, func(i int) error { return d.createAppWithVolume(t, i) }, func() {
+		found, err := d.View(d.by).MachineContents(t.Context(), "primary")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found.Apps) != len(found.Volumes) {
+			t.Errorf("the machine has %d apps and %d volumes, and each app was created with a volume", len(found.Apps), len(found.Volumes))
+		}
+		if len(found.Apps) != len(found.Unfinished) {
+			t.Errorf("the machine has %d apps and %d operations, and each app is being created", len(found.Apps), len(found.Unfinished))
+		}
+	})
+}
+
+func TestRevisionIsOfOneMoment(t *testing.T) {
+	t.Parallel()
+	d := newProject(t)
+	if err := d.change(t, func(change *store.ProjectChange) error {
+		_, err := change.CreateSecret(t.Context(), "PASSWORD", "hunter2")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	document := app.Document{Image: "nginx:1.29", Volumes: []app.UsedVolume{{Name: "data", Folder: "/data"}}}
+	var created store.Operation
+	if err := d.change(t, func(change *store.ProjectChange) (err error) {
+		if created, err = change.CreateApp(t.Context(), "web", d.machine, document, nil); err != nil {
+			return err
+		}
+		_, err = change.UseSecrets(t.Context(), created.ID, []string{"PASSWORD"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress(t, d, created); err != nil {
+		t.Fatal(err)
+	}
+
+	readWhile(t, 200, func(i int) error {
+		removedAt := []string{"1", "NULL"}[i%2]
+		d.run(t, `BEGIN IMMEDIATE; UPDATE volumes SET removed_at = `+removedAt+`; UPDATE secrets SET removed_at = `+removedAt+`; COMMIT`)
+		return nil
+	}, func() {
+		found, err := d.View(d.by).Revision(t.Context(), created.App.ID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found.Volumes[0].Deleted != found.Secrets[0].Deleted {
+			t.Errorf("deleted is %t for the volume and %t for the secret, and both always change together", found.Volumes[0].Deleted, found.Secrets[0].Deleted)
 		}
 	})
 }

@@ -36,7 +36,7 @@ func (c *InstallationChange) Contents(ctx context.Context, project Project) (Con
 
 // Contents returns what a project has, which is covered.
 func (v View) Contents(ctx context.Context, project Project) (Contents, error) {
-	return contentsOf(ctx, v.db, project)
+	return atOneMoment(ctx, v.db, func(db querier) (Contents, error) { return contentsOf(ctx, db, project) })
 }
 
 func contentsOf(ctx context.Context, db querier, project Project) (Contents, error) {
@@ -196,7 +196,7 @@ func (c *InstallationChange) MachineContents(ctx context.Context, name string) (
 // MachineContents returns what projects have on the machine with a name, or ErrNotFound if
 // there is none. It is for an access token that covers every project.
 func (v View) MachineContents(ctx context.Context, name string) (MachineContents, error) {
-	return machineContentsOf(ctx, v.db, name)
+	return atOneMoment(ctx, v.db, func(db querier) (MachineContents, error) { return machineContentsOf(ctx, db, name) })
 }
 
 func machineContentsOf(ctx context.Context, db querier, name string) (MachineContents, error) {
