@@ -1,6 +1,7 @@
 package test
 
 import (
+	"crypto/rand"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +151,32 @@ func TestPodmanJobHasItsOptionsAndSecretsEachTimeThatItRuns(t *testing.T) {
 		}
 		started = readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
 	}
+}
+
+// Podman does not write to the journal about a job like this one, and its container stays
+// until Nori removes it.
+func TestPodmanJournalSaysWhyAJobWithASecretInItsCommandDoesNotRun(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	mark := rand.Text()
+	admin.createSecret("blog/CHECKED", mark)
+	// It ends well only if it receives the secret in both places.
+	job := admin.createdApp("blog/migrate", "--job", "--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}),
+		"-e", "EXPECTED="+asSecret("CHECKED"), "--", "same", asSecret("CHECKED"))
+	exposesSecrets(t, job.ID)
+	m.checkGone("migrate", job)
+	m.run("podman", append([]string{"secret", "rm"}, m.secretsOf(m.projects[0])...)...)
+
+	if r := admin.change("run", "blog/migrate"); r.exitCode != exitNotDone {
+		t.Errorf("without its secret, app run exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	waitUntil(t, "the journal says why", func() bool { return strings.Contains(m.journal(appPrefix+job.ID), "no such secret") })
+	if strings.Contains(m.journalWith(job), mark) {
+		t.Error("the journal has the secret")
+	}
+	m.checkGone("migrate", job)
+	waitUntilForgotten(t, m.data)
 }
 
 func TestPodmanJobGoesOnWithoutItsAgent(t *testing.T) {
