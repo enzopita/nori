@@ -49,6 +49,9 @@ func download(ctx context.Context, image string) (exact string, err error) {
 		return "", fmt.Errorf("the image %s keeps data in %s, and Nori has no volumes yet: the app would lose that data each time that it starts",
 			full, strings.Join(folders, ", "))
 	}
+	// An image for several architectures has a digest, and each of its versions has
+	// another. This is one of the two, as the version of Podman prefers. Neither ever
+	// means another image, but two digests can mean the same one.
 	return app.ExactImage(full, found[0].Digest)
 }
 
