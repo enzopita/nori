@@ -76,7 +76,7 @@ func (m *Manager) planImport(ctx context.Context, by access.Identity, wanted New
 	free := portSearch{isFree: map[int]bool{}, ofApps: ofApps, ask: func(ports []int) ([]app.UsedPort, error) {
 		return m.usedPorts(ctx, chosen.Machine, ports)
 	}}
-	plan := compose.Convert(wanted.Source, wanted.Choices, compose.Machine{FreePort: free.has})
+	plan := compose.Convert(wanted.Source, wanted.Choices, compose.Machine{FreePort: free.has, Architecture: chosen.Architecture})
 	if free.failed != nil {
 		return ImportPlan{}, nothing, free.failed
 	}

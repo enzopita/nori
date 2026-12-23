@@ -90,6 +90,9 @@ type Machine struct {
 	// FreePort reports whether nothing there has a port of 127.0.0.1. Without it, every
 	// port is free.
 	FreePort func(port int) bool
+	// Architecture is amd64 or arm64. Without it, the machine runs no platform that a file
+	// names.
+	Architecture string
 }
 
 // Plan is what an import would create. An import creates exactly that, so the plan has
