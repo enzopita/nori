@@ -53,16 +53,20 @@ The whole configuration of an **App** at one moment, which has a number and neve
 _Avoid_: Version (that is the one of an image), release, deployment
 
 **Operation**:
-One action of Nori on an **App**, such as creating it, or the deletion of a **Volume** or of a **Project**. It has an ID, goes on when nobody watches it, and ends with a result. The result is unknown while the server cannot ask the **Machine**, and abandoned if nobody will ever know it.
+One action of Nori on an **App**, such as creating it, the deletion of a **Volume** or of a **Project**, or an **Import**. It has an ID, goes on when nobody watches it, and ends with a result. The result is unknown while the server cannot ask the **Machine**, and abandoned if nobody will ever know it.
 _Avoid_: Task, deployment
 
 **Part**:
-What an **Operation** that covers several **Machines** does on one of them. Each one ends separately, and the result of the **Operation** combines theirs.
+What an **Operation** that covers several **Machines** does on one of them, or what an **Import** does for one **App**. The first one of an **Import** downloads every image. Each one ends separately, and the result of the **Operation** combines theirs.
 _Avoid_: Step (those follow one another on one **Machine**), subtask
 
 **Plan**:
-What importing a Compose file would create, with everything that Nori decided and everything that stops it. Making one creates nothing.
+What an **Import** would create, with everything that Nori decided and everything that stops it. Making one creates nothing.
 _Avoid_: Preview, dry run, diff
+
+**Import**:
+The **Operation** that creates a new **Project** from a Compose file, exactly as its **Plan** shows it. The Compose file has no role after it.
+_Avoid_: Deploy, stack, sync
 
 **Config File**:
 A text file that belongs to an **App**, which can read it but not change it.

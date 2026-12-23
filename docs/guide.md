@@ -449,7 +449,7 @@ The operations of the project and the audit log stay. Another project can then h
 
 ### Compose files
 
-See the project that a Compose file would create. Nori shows the plan and creates nothing, because it cannot import it yet. A plan needs `admin` over the whole installation, and the machine to be online:
+Create a project from a Compose file, with all of its apps and jobs on one machine. Nori first shows the plan, which is what it would create, and then asks. Both need `admin` over the whole installation, and the machine to be online:
 
 ```sh
 nori import ~/umami/docker-compose.yml --project umami
@@ -471,6 +471,29 @@ nori import --without traefik --folder conf=files --not-secret KEYBOARD
 - **Jobs:** a service that another one waits for until it ends well, or that has `restart: "no"`, becomes a job, which runs once. Change that with `--job` and `--not-job`.
 
 If something stops the import, the command exits with 1 after it shows the plan. With `--json`, the code is `import-stopped`, or `missing-values`.
+
+An import creates exactly the plan that you saw. In a terminal, answer yes. Elsewhere, the command creates nothing, and ends with a mark that stands for the plan. Give it back to create that project, or use `--yes` to create whatever the plan is:
+
+```sh
+nori import --plan <mark>
+nori import --yes
+```
+
+If a file, an option, a value or something on the machine changed since the plan with that mark, also something that the plan does not show, nothing is created. The command exits with 8, and the code is `plan-changed`.
+
+For private images, name each registry and your user there. `nori` asks for the passwords without showing them, and the project keeps the [credentials](#private-images). In a script, the standard input has the password, of one registry:
+
+```sh
+nori import --yes --registry ghcr.io=octocat <token.txt
+```
+
+- **One operation:** the import goes on if you close the terminal, and `nori operation show` says how each app goes. If Nori or the machine stops, it goes on when they are back.
+- **Images first:** the machine downloads every image before anything is created. If one fails, there is no project, no secret and no credential, and the error names the image. If the registry refused it, it also names the option `--registry`.
+- **In order:** each app starts after the ones that it waits for. A job ends before the apps that need it start, however long it takes.
+- **If an app does not become ready**, or a job does not end well, the others stay. The apps that need it are created without being started, and the import is `failed`. The table says what became of each app. Correct the app, and start the others yourself, or remove the project. The same is true of a job that was running when the machine went down: nobody knows how far it got, and Nori never runs it a second time by itself.
+- **To cancel it:** `nori operation cancel <id>`. While the images download, nothing stays. Later, it stops the job that runs and starts nothing else, and what was created stays for you to finish or remove. An app that is already starting goes on until it is ready.
+
+At the end, the table has the exact version of each image, and the volumes that the images declare are listed too.
 
 ### Access tokens and the audit log
 

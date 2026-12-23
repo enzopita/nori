@@ -90,6 +90,9 @@ until it begins to replace the container of the app. After that, it goes on, and
 command exits with 8. An operation that only runs a job can be cancelled until the job
 ends. It needs the permission that starting the operation needs.
 
+An import can be cancelled at any time. While it downloads the images, nothing stays.
+Later, it stops the job that runs and starts nothing else, and what it created stays.
+
 If the machine does not answer, the command stops with the exit code 10. The
 machine is told once it is back, and cancels what it did not begin meanwhile.`,
 		Args: cobra.ExactArgs(1),

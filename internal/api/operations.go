@@ -173,7 +173,7 @@ func (r routes) registerOperations() {
 		Method:        http.MethodPost,
 		Path:          OperationsPath + "/{operation}/cancel",
 		Summary:       "Cancel an operation that did not begin to replace the container",
-		Description:   "It needs the permission that starting the operation needs. The answer comes before the machine stops. The operation says whether it was cancelled, or went on because it was too late.",
+		Description:   "It needs the permission that starting the operation needs. The answer comes before the machine stops. The operation says whether it was cancelled, or went on because it was too late. An import can be cancelled until it ends: while it downloads the images, nothing of its project stays, and later the job that runs stops, nothing else starts, and what was created stays.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, operationNotFound, projectNotFound, tooLateToCancel}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Operation OperationID `path:"operation" doc:"ID of the operation"`
