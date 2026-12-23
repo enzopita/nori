@@ -98,6 +98,27 @@ func (c *converter) nameOtherJobs() {
 	}
 }
 
+// fitJobs takes from the plan what no job has, and makes the apps that need a job wait
+// until it ends well, which is the only thing that an app can wait for in a job.
+func (c *converter) fitJobs() {
+	for _, name := range c.names {
+		document := &c.apps[name].Document
+		if check := document.HealthCheck; document.Job && check != nil {
+			document.HealthCheck = nil
+			if !check.Disabled {
+				c.differ(name, "healthcheck", "it is left out, because a job runs until it ends, and nothing checks it before that")
+			}
+		}
+		for i := range document.Dependencies {
+			dependency := &document.Dependencies[i]
+			if dependency.Until == app.UntilStarted && c.apps[dependency.App].Document.Job {
+				dependency.Until = app.UntilEndedWell
+				c.differ(name, "depends_on", fmt.Sprintf("it waits until the job %s ends well, and not only until that one starts", dependency.App))
+			}
+		}
+	}
+}
+
 // checkDependencies stops the import if an app would wait for what never comes.
 func (c *converter) checkDependencies() {
 	const key = "depends_on"
@@ -107,6 +128,12 @@ func (c *converter) checkDependencies() {
 			switch {
 			case dependency.Until == app.UntilEndedWell && !other.Job:
 				c.stop(name, key, fmt.Sprintf("it waits for %s to end well, and only a job ends", dependency.App), "--job "+dependency.App)
+			case dependency.Until == app.UntilHealthy && other.Job:
+				var options []string
+				if !slices.Contains(c.choices.Jobs, dependency.App) {
+					options = append(options, "--not-job "+dependency.App)
+				}
+				c.stop(name, key, fmt.Sprintf("it waits for %s to be healthy, and %[1]s becomes a job, which never is", dependency.App), options...)
 			case dependency.Until == app.UntilHealthy && (other.HealthCheck == nil || other.HealthCheck.Disabled) && !c.isIncomplete(dependency.App, "healthcheck"):
 				c.stop(name, key, fmt.Sprintf("it waits for %s to be healthy, and that service has no healthcheck", dependency.App))
 			}

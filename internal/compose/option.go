@@ -65,6 +65,7 @@ func (c *converter) optionsOf(name string) []documentOption {
 		add(key, func(document *app.Document) { *to(document) = text.Value() })
 	}
 
+	add("", func(document *app.Document) { document.Job = d.Job })
 	if d.Image.Value() != "" { // or the plan says already why it has none
 		addText("image", d.Image, func(document *app.Document) *string { return &document.Image })
 	}

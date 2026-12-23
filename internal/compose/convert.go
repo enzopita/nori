@@ -91,6 +91,7 @@ func (c *converter) convert() {
 	}
 	c.checkChoices()
 	c.findJobs()
+	c.fitJobs()
 	c.checkDependencies()
 	c.choosePorts()
 	c.protectCopies()
