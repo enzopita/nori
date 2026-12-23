@@ -39,6 +39,7 @@ type converter struct {
 	secretFiles []secretFile
 	volumes     map[string]*Volume // by what they come from
 	ports       []*wantedPort
+	unreadPorts map[string]bool // services with a port that the plan does not have, because it has no value or is not valid
 	apps        map[string]*App
 	runsOnce    map[string]string // services that Docker never starts again, with the key that says so
 	runsAlways  map[string]bool   // services that Docker always starts again
@@ -74,7 +75,7 @@ func newConverter(source Source, choices Choices, machine Machine) *converter {
 		source: source, choices: choices, machine: machine,
 		services: map[string]map[string]any{}, left: map[string]bool{},
 		own: map[string]string{}, given: map[string]string{}, origins: map[string]Origin{}, promoted: map[string]bool{},
-		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{},
+		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{}, unreadPorts: map[string]bool{},
 		apps: map[string]*App{}, runsOnce: map[string]string{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, usedFolders: map[string]bool{},
 	}
 }

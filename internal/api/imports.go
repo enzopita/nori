@@ -92,12 +92,20 @@ type ImportCorrection struct {
 	Jobs       []string       `json:"jobs,omitempty" doc:"Names of the services that become jobs"`
 	NotJobs    []string       `json:"not_jobs,omitempty" doc:"Names of the services that do not become jobs"`
 	Folders    []FolderChoice `json:"folders,omitempty" doc:"What each folder that has something in it becomes"`
+	Ports      []PortChoice   `json:"ports,omitempty" doc:"Ports of the machine for ports that the services open. They have to be free, or the import stops"`
 }
 
 // FolderChoice says what a folder becomes.
 type FolderChoice struct {
 	Path string    `json:"path" doc:"Path of the folder, as the plan shows it"`
 	Use  FolderUse `json:"use" doc:"files makes each file in it a configuration file. volume makes a new volume, without what the folder has"`
+}
+
+// PortChoice says which port of the machine leads to one of a service.
+type PortChoice struct {
+	Service   string `json:"service" minLength:"1" doc:"Name of the service"`
+	Machine   int    `json:"machine" minimum:"80" maximum:"65535" doc:"Port of 127.0.0.1 of the machine"`
+	Container int    `json:"container" minimum:"1" maximum:"65535" doc:"Port of the container, over TCP, which has to be in ports of the service"`
 }
 
 // ImportPlan is what importing a Compose file would create.
@@ -114,7 +122,7 @@ type ImportPlan struct {
 	Stops       []Finding         `json:"stops" doc:"Everything that stops the import"`
 	Differences []Finding         `json:"differences" doc:"Everything that is different from Docker"`
 	Warnings    []Finding         `json:"warnings" doc:"What to know before the import"`
-	Choices     []Finding         `json:"choices" doc:"Everything that Nori decided. Each one has the options that change it or, if none does, a text that says what to change in the Compose file or in the .env"`
+	Choices     []Finding         `json:"choices" doc:"Everything that Nori decided. Each one has the options that change it, unless a person chose it, or its text says what to change in the Compose file"`
 }
 
 // Finding is something that the plan says about a Compose file.
@@ -372,6 +380,9 @@ func choicesOf(sent ImportCorrection) compose.Choices {
 	}
 	for _, folder := range sent.Folders {
 		choices.Folders[folder.Path] = compose.FolderUse(folder.Use)
+	}
+	for _, port := range sent.Ports {
+		choices.Ports = append(choices.Ports, compose.PortChoice(port))
 	}
 	return choices
 }

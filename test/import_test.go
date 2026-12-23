@@ -531,11 +531,10 @@ services:
 	if got["third"] < 80 {
 		t.Errorf("third has the port %d, which nori cannot open", got["third"])
 	}
-	const change = ". To choose another one, change it in ports of the Compose file"
 	for service, want := range map[string]string{
 		"first":  "",
-		"second": fmt.Sprintf("it is %d and not %d, because first has it already%s", got["second"], port, change),
-		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80%s", got["third"], change),
+		"second": fmt.Sprintf("it is %d and not %d, because first has it already", got["second"], port),
+		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80", got["third"]),
 	} {
 		if text := textAbout(plan.Choices, service, "ports"); text != want {
 			t.Errorf("the plan says about the port of %s: %q, want %q", service, text, want)

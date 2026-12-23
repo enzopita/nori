@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -182,6 +183,12 @@ func TestImportRefusesAPlanThatChanged(t *testing.T) {
 			i.replaces(".env", "DB_PASSWORD=", "DB_PASSWORD=x")
 		},
 		"because of a choice": func(i *plannedImport) { i.args = append(i.args, "--job", "db") },
+		"because of the choice of a port": func(i *plannedImport) {
+			i.args = append(i.args, "--port", fmt.Sprintf("umami=%d:3000", freePort(i.t)))
+		},
+		"because of the choice of the same port": func(i *plannedImport) { // which stays if the file changes
+			i.args = append(i.args, "--port", fmt.Sprintf("umami=%d:3000", i.port))
+		},
 		"because something took a port": func(i *plannedImport) {
 			listener, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(i.port))
 			if err != nil {

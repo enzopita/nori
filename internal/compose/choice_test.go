@@ -1,6 +1,7 @@
 package compose_test
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -29,6 +30,13 @@ func with(t *testing.T, choices compose.Choices, option string) compose.Choices 
 	case "--folder":
 		folder, use, _ := strings.Cut(value, "=")
 		choices.Folders = map[string]compose.FolderUse{folder: compose.FolderUse(use)}
+	case "--port":
+		service, ports, _ := strings.Cut(value, "=")
+		chosen := compose.PortChoice{Service: service}
+		if _, err := fmt.Sscanf(ports, "%d:%d", &chosen.Machine, &chosen.Container); err != nil {
+			t.Fatalf("%s does not say two ports: %v", option, err)
+		}
+		choices.Ports = append(slices.Clone(choices.Ports), chosen)
 	default:
 		t.Fatalf("nori import has no option %s", option)
 	}
@@ -47,7 +55,7 @@ services:
   web:
     image: nginx
     restart: always
-    ports: [80, "22:22"]
+    ports: [80, "22:22", "22:${CONSOLE}"]
     environment: {PIN: "1234", API_KEY: abc, CODE: "${CODE}", URL: "${DB_URL}", COPY: "is ${DB_PASSWORD}", DB_PASSWORD: hunter2hunter2, SAME: "a hunter2hunter2"}
     volumes: ["./conf:/conf", "./none:/none", "./empty:/empty"]
     secrets: [CERT]
@@ -55,12 +63,12 @@ secrets: {CERT: {content: certificate}}
 `,
 		Folder: "blog",
 		Found: map[string]compose.Found{
-			".env": envFile("CODE=5678\nDB_URL=postgres://blog:abc@db/blog\nDB_PASSWORD=hunter2hunter2"),
+			".env": envFile("CONSOLE=5000\nCODE=5678\nDB_URL=postgres://blog:abc@db/blog\nDB_PASSWORD=hunter2hunter2"),
 			"conf": {Kind: compose.FoundFolder}, "conf/a.conf": {Kind: compose.FoundFile},
 			"none": {Kind: compose.FoundNothing}, "empty": {Kind: compose.FoundEmptyFolder},
 		},
 	}
-	fill := strings.NewReplacer("<name>", "shop", "<variable>", "PIN") // what a person puts there
+	fill := strings.NewReplacer("<name>", "shop", "<variable>", "PIN", "<machine-port>", "9000", "<container-port>", "5000") // what a person puts there
 	isSame := func(plan compose.Plan, choice compose.Finding) bool {
 		if slices.Contains(choice.Options, "--secret <variable>") { // which is about every variable
 			return !slices.Contains(secretsOf(plan), "PIN")
@@ -71,7 +79,7 @@ secrets: {CERT: {content: certificate}}
 		"of Nori": {Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
 		"of a person": {
 			Secrets: []string{"CODE"}, NotSecrets: []string{"API_KEY"}, Jobs: []string{"migrate"}, NotJobs: []string{"init"},
-			Folders: map[string]compose.FolderUse{"conf": compose.FolderAsVolume},
+			Folders: map[string]compose.FolderUse{"conf": compose.FolderAsVolume}, Ports: []compose.PortChoice{{Service: "web", Machine: 9100, Container: 80}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

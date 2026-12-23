@@ -71,9 +71,17 @@ type Choices struct {
 	Secrets, NotSecrets []string // names of variables
 	Jobs, NotJobs       []string // names of services
 	Folders             map[string]FolderUse
+	Ports               []PortChoice
 	// Registries are the names of the users of the credentials that the import has, by the
 	// registry. Nothing here has their passwords.
 	Registries map[string]string
+}
+
+// PortChoice is the port of the machine that a person wants for one port of a service. The
+// file has to open the one of the container already.
+type PortChoice struct {
+	Service            string
+	Machine, Container int
 }
 
 // FolderUse is what a folder with something in it becomes.
@@ -108,7 +116,7 @@ type Plan struct {
 	Stops       []Finding // everything that keeps the file from being imported, besides Missing
 	Differences []Finding // everything that is not as in Docker
 	Warnings    []Finding
-	Choices     []Finding // everything that Nori decided. One without Options says in Text what to change instead
+	Choices     []Finding // everything that Nori decided. One without Options is of a person, or says in Text what to change instead
 }
 
 // Finding says something about a Compose file.
