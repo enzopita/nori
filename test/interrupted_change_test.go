@@ -37,7 +37,8 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 	case "start": // which has nothing to show yet
 		i.web.waitForRecord(i.operation, `"allowed":true`)
 	case "stop":
-		waitUntil(i.t, "the unit changes", func() bool { return !i.web.startsWithMachine(appID) })
+		// The agent asks for this right after it changed the unit. Without it, nothing reads the unit.
+		waitUntil(i.t, "the agent asks systemd to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
 	case "change": // which already started the new container
 		i.admin.waitForStep(i.operation, "starting")
 		release = i.web.holdsChecks()
