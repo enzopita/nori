@@ -535,13 +535,24 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		return app.Confidential{}, err
 	}
 	credential, found, err := credentialFor(ctx, change, registry)
-	if err != nil {
+	_, unreadable := errors.AsType[unreadableError](err)
+	switch {
+	case (found || unreadable) && mayDownloadNothing(operation):
+		return app.Confidential{Secrets: secrets, RegistryLater: true}, nil
+	case err != nil:
 		return app.Confidential{}, err
-	}
-	if found {
+	case found:
 		confidential.Registry = &credential
 	}
 	return confidential, nil
+}
+
+// mayDownloadNothing reports whether the machine of an operation can have the image already
+// that the operation gives to its app. Only the machine knows, and it says that it does not
+// when it begins to download.
+func mayDownloadNothing(operation Operation) bool {
+	hadIt := operation.GivesAgain() || operation.Action == app.GoBack || isOfImport(operation)
+	return hadIt && !slices.ContainsFunc(operation.Steps, func(begun store.BegunStep) bool { return begun.Step == app.Downloading })
 }
 
 // credentialFor returns the credential that the project of an operation has for a
@@ -596,27 +607,8 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	if operation.StopRequested && !m.insist(ctx, agent, operation, func() error { return agent.StopJob(ctx, operation.ID) }) {
 		return
 	}
-	ended := false
-	allowed := m.insist(ctx, agent, operation, func() error {
-		confidential, cancelled, err := m.confidentialFor(ctx, operation)
-		if errors.Is(err, store.ErrNotFound) {
-			ended = true // for the server, while the agent did not hear it
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("could not read what the operation needs: %w", err)
-		}
-		if cancelled { // the machine has to hear it first, or it would begin without what it needs
-			if err := agent.Cancel(ctx, operation.ID); err != nil {
-				return err
-			}
-		}
-		return agent.Allow(ctx, operation.ID, confidential)
-	})
-	if ended {
-		m.close(ctx, agent, operation)
-	}
-	if ended || !allowed {
+	goesOn, credentialLater := m.letGoOn(ctx, agent, operation)
+	if !goesOn {
 		return
 	}
 	for seen := len(operation.Steps); ; {
@@ -652,7 +644,41 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 			return
 		}
 		seen = max(seen, len(progress.Steps))
+		if credentialLater && slices.Contains(progress.Steps, app.Downloading) {
+			if goesOn, credentialLater = m.letGoOn(ctx, agent, operation); !goesOn {
+				return
+			}
+		}
 	}
+}
+
+// letGoOn tells an agent that an operation still counts, with what it needs at this
+// moment. It reports whether the operation goes on, which it does not if it ended, or if
+// the connection did. The agent can need the credential of the registry later, once it
+// downloads the image, and this tells it again then.
+func (m *Manager) letGoOn(ctx context.Context, agent Agent, operation Operation) (goesOn, credentialLater bool) {
+	ended := false
+	told := m.insist(ctx, agent, operation, func() error {
+		confidential, cancelled, err := m.confidentialFor(ctx, operation)
+		if errors.Is(err, store.ErrNotFound) {
+			ended = true // for the server, while the agent did not hear it
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("could not read what the operation needs: %w", err)
+		}
+		if cancelled { // the machine has to hear it first, or it would begin without what it needs
+			if err := agent.Cancel(ctx, operation.ID); err != nil {
+				return err
+			}
+		}
+		credentialLater = confidential.RegistryLater
+		return agent.Allow(ctx, operation.ID, confidential)
+	})
+	if ended {
+		m.close(ctx, agent, operation)
+	}
+	return told && !ended, credentialLater
 }
 
 // progressOf asks an agent how far an operation is. An operation whose result cannot be true

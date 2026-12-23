@@ -207,3 +207,58 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 		}
 	}
 }
+
+// damageCredentials changes the credentials of the server, so that it cannot read them.
+const damageCredentials = `import sqlite3
+data = sqlite3.connect("` + serverData + `/nori.db")
+data.execute("UPDATE registry_credentials SET sealed_password = zeroblob(1)")
+data.commit()
+`
+
+// An agent that downloads the image of an app again asks the server for the credential, which
+// takes only a moment. So the server cannot read it here, until each failure is over.
+func TestDownloadWaitsForItsCredentialThroughAnyFailure(t *testing.T) {
+	home, on := pair[0], pair[1]
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
+	i := interrupts(t, home, on)
+	registry := startPrivateRegistry(t, home, pair)
+	givePassword := func(t *testing.T, command string) {
+		t.Helper()
+		if r := home.runWith(t, "nori registry "+command, strings.NewReader(registry.password), nil); r.exitCode != 0 {
+			t.Fatalf("registry %s exited with %d: %s", command, r.exitCode, r.stderr)
+		}
+	}
+	givePassword(t, "add blog "+registry.host+" --user octocat")
+	home.must(t, on.create("web", registry.host+"/owner/site:1"))
+	before := on.app(t, "web")
+
+	for _, fails := range []failure{i.serverFails(), i.agentFails(), i.connectionFails()} {
+		t.Run(fails.name+" fails", func(t *testing.T) {
+			i.waitForMachine(t, on, true)
+			on.must(t, "sudo -iu nori sh -c 'podman untag $(podman image inspect --format {{.Id}} "+before.Image+")'")
+			home.must(t, userSystemctl+"stop nori-server")
+			if r := home.runWith(t, "sudo -iu nori python3 -", strings.NewReader(damageCredentials), nil); r.exitCode != 0 {
+				t.Fatal(r.stderr)
+			}
+			home.must(t, userSystemctl+"start nori-server")
+			waitUntil(t, "the server answers", func() bool { return home.run(t, "nori whoami").exitCode == 0 })
+			i.waitForMachine(t, on, true)
+
+			started := answerOf[listedOperation](t, home, "app apply blog/"+on.system+"-web --no-wait")
+			waitUntil(t, "the operation waits for the credential", func() bool { return i.operation(t, started.ID).Reason != "" })
+			fails.begin(t)
+			if fails.cuts {
+				i.waitUntilUnknown(t, started)
+			}
+			fails.end(t)
+			i.waitForMachine(t, on, true)
+			givePassword(t, "replace blog "+registry.host)
+
+			i.wantEnd(t, started, "succeeded")
+			if now := on.app(t, "web").Image; now != before.Image {
+				t.Errorf("the app has the image %s, want %s as before", now, before.Image)
+			}
+			on.checkKeepsNothing(t, registry.password)
+		})
+	}
+}

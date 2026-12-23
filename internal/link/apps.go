@@ -26,7 +26,10 @@ import (
 //     agent writes that down, and only then begins. So if the server did not record
 //     it, nothing changed on the machine, and nothing will.
 //  3. The agent finishes the operation, also without the connection and the server.
-//     Progress says how far it is.
+//     Progress says how far it is. If the machine could have the image of the app already,
+//     and the project has a credential for its registry, Allow said only that. An agent
+//     that has to download the image then waits until the server, which learns that from
+//     Progress, calls Allow again with the credential.
 //  4. The server records the result, and only then calls Close. Until then, the agent
 //     keeps the result, and gives it again. So the server also ends an operation whose
 //     result it cannot accept, without that result.
@@ -50,8 +53,9 @@ type Apps interface {
 	Accept(order app.Order) error
 	// Allow begins an order that was accepted, once the permission is written down. If
 	// the agent has the permission already, it goes on with the operation if it had
-	// stopped in the middle, and otherwise does nothing. What is confidential is for
-	// this order alone, and the agent never writes it down.
+	// stopped in the middle. If it had not, it only takes the credential for which the
+	// operation waits, if it waits for one. What is confidential is for this order alone,
+	// and the agent never writes it down.
 	Allow(operation string, confidential app.Confidential) error
 	// Cancel writes down that an operation was cancelled, and stops what it is doing. It
 	// does nothing if the operation began to replace what runs, or ended. An operation

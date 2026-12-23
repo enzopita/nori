@@ -7,6 +7,9 @@ type Confidential struct {
 	// Registry is the credential of the project for the registry of the image, if it
 	// has one and the machine still has to download the image.
 	Registry *RegistryCredential `json:"registry,omitempty"`
+	// RegistryLater says that the project has that credential, and that the machine can have
+	// the image already. The server sends the credential once the download begins.
+	RegistryLater bool `json:"registry_later,omitempty"`
 	// Registries are the credentials of the project for the images of Download, by the
 	// registry.
 	Registries map[string]RegistryCredential `json:"registries,omitempty"`
