@@ -160,9 +160,12 @@ func (c *converter) choosePorts() {
 			}
 		}
 		port.Machine = Number[int]{}
-		for number := start; number <= app.LastPort && port.Machine.Value == 0; number++ {
-			if take(wanted, number) == nil {
-				port.Machine.Value = number
+		// The ones before count too, if everything after is taken.
+		for _, from := range []int{start, firstChosen, app.FirstPort} {
+			for number := from; number <= app.LastPort && port.Machine.Value == 0; number++ {
+				if take(wanted, number) == nil {
+					port.Machine.Value = number
+				}
 			}
 		}
 		if port.Machine.Value == 0 {

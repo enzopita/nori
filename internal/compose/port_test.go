@@ -70,6 +70,33 @@ func TestPorts(t *testing.T) {
 	}
 }
 
+// Nori looks for a port after the one of the file, and there can be none after it.
+func TestPortBeforeTheOneOfTheFile(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		ports string
+		taken func(port int) bool
+		want  string
+	}{
+		"after the last one":       {"'65535:80'", func(port int) bool { return port == 65535 }, "8000:80"},
+		"after the last ones":      {"'65534:80', '65535:81'", func(port int) bool { return port >= 65534 }, "8000:80 8001:81"},
+		"before the first of Nori": {"'80'", func(port int) bool { return port >= 8000 }, "80:80"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := source(withKey("ports: ["+test.ports+"]"), nil)
+			file.Folder = "blog"
+			plan := compose.Convert(file, compose.Choices{}, compose.Machine{FreePort: func(port int) bool { return !test.taken(port) }})
+			if len(plan.Stops) != 0 {
+				t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+			}
+			if got := portsOf(t, plan, "web"); got != test.want {
+				t.Errorf("the ports are %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
 func TestAPortOfTheEnvIsHidden(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ port, wantApp, wantMachine string }{
