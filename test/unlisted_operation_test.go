@@ -33,6 +33,98 @@ func (c *computer) checkFailedOnce(r result, start int, says, reason string) app
 	return failed
 }
 
+func TestRestartThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		breaks func(web *computer)
+		reason string
+	}{
+		"because its database is damaged": {func(web *computer) { web.damagesPodman() }, endsDamaged},
+		"because nothing works anymore":   {func(web *computer) { web.breaksPodman(saysDamagedLater) }, endsDamaged},
+		"because a file is not readable":  {func(web *computer) { web.breaksPodman(saysDenied) }, endsUnlisted},
+		"because of its configuration":    {func(web *computer) { web.breaksPodman(saysBadStorage) }, endsUnlisted},
+		"because of something else":       {func(web *computer) { web.breaksPodman(saysPrivate) }, endsUnlisted},
+		"because it does not answer":      {func(web *computer) { web.breaksPodmanFor(`ps\ *`, hangs) }, endsUnlisted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			unit, start := web.unitOfApp(created.ID), len(admin.auditLog())
+			test.breaks(web)
+
+			failed := admin.checkFailedOnce(admin.change("restart", "blog/web", "--json"), start, "the app blog/web was not restarted", test.reason)
+			if steps := failed.steps(); len(steps) != 0 {
+				t.Errorf("the operation began %v, want nothing", steps)
+			}
+			if state := web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
+				t.Errorf("the service of the app is %s, want active", state.Active)
+			}
+			if got := web.containersOf(created.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+			if got := web.unitOfApp(created.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+			if now := admin.appNow(); *now.Revision != *created.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", now.Revision, created.Revision)
+			}
+		})
+	}
+}
+
+func TestRestartChecksPodmanAfterItWaited(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/db")
+	created := admin.createdApp("blog/web", "--depends-on", "db")
+	release := web.holdsStarts()
+	db := readJSON[appOperation](admin, "app", "restart", "blog/db", "--no-wait")
+	admin.waitForStep(db.ID, "starting")
+	started := readJSON[appOperation](admin, "app", "restart", "blog/web", "--no-wait")
+	admin.waitForStep(started.ID, "waiting")
+	web.breaksPodmanFor(`ps\ *`, failsWith(saysDamaged, 125))
+	release()
+
+	failed := admin.ended(started.ID)
+	if failed.Result != "failed" || failed.Reason != endsDamaged {
+		t.Errorf("the operation has %s (%s), want failed (%s)", failed.Result, failed.Reason, endsDamaged)
+	}
+	if steps := failed.steps(); !slices.Equal(steps, []string{"waiting"}) {
+		t.Errorf("the operation began %v, want only waiting", steps)
+	}
+	if got := web.containersOf(created.ID); got != 1 {
+		t.Errorf("the app had %d containers, want the one from before", got)
+	}
+}
+
+// The app is stopped or about to be, so another check would only leave it like that.
+func TestRestartThatBeganDoesNotCheckPodmanAgain(t *testing.T) {
+	t.Parallel()
+	for name, held := range map[string]string{"to stop the app": "stops-held", "to start it again": "starts-held"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web")
+			release := i.web.makesSystemd(held)
+			started := readJSON[appOperation](i.admin, "app", "restart", "blog/web", "--no-wait")
+			waitUntil(t, "systemd is asked", func() bool { return i.web.systemd().makesWait(held) })
+			i.web.breaksPodmanFor(`ps\ --all\ --quiet`, failsWith(saysDamaged, 125))
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.web.startAgent("agent")
+
+			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := i.web.containersOf(created.ID); got != 2 {
+				t.Errorf("the app had %d containers, want the one from before and one more", got)
+			}
+		})
+	}
+}
+
 func TestCreationSaysOnceWhyPodmanFailed(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {

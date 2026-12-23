@@ -107,6 +107,8 @@ type Made struct {
 	// the order are not here, so an interrupted operation could not write Next again.
 	Unit string `json:"unit,omitempty"`
 	Next string `json:"next,omitempty"`
+	// Listed says that Podman could list the containers before a restart stopped the app.
+	Listed bool `json:"listed,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Failure is why a change goes back, or why a job did not end well. It is empty if
@@ -570,7 +572,9 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 }
 
 // restart stops the container of an app, if it runs, and then does what start does. The
-// app goes on running while it waits for the ones that it depends on.
+// app goes on running while it waits for the ones that it depends on, and if Podman cannot
+// list the containers, because it could not start the app again. After an interruption, an
+// operation that found out that it can does not ask again.
 func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -579,6 +583,14 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 	if !made.Replaced {
 		if err := waitForDependencies(ctx, order, journal); err != nil {
 			return false, err
+		}
+		if !made.Listed {
+			if err := CheckListing(ctx); err != nil {
+				return false, err
+			}
+			if err := journal.Keep(func(m *Made) { m.Listed = true }); err != nil {
+				return false, err
+			}
 		}
 		if err := journal.Begin(app.Stopping); err != nil {
 			return false, err
