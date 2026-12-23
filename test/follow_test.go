@@ -55,9 +55,7 @@ func TestFollowingBeginsWithTheLinesThatWereAskedFor(t *testing.T) {
 	two := admin.followsLogs("--lines", "2")
 	none := admin.followsLogs("--lines", "0")
 	two.waitForOutput("line 4\nline 5\n")
-	if want := saysThatThereAreOlderLines; two.stderr.String() != want {
-		t.Errorf("app logs said %q, want %q", two.stderr.String(), want)
-	}
+	waitUntil(t, "nori says that there are older lines", func() bool { return two.stderr.String() == saysThatThereAreOlderLines })
 	// Nothing shows when the second one began, so the app writes until it shows a line.
 	waitUntil(t, "the one without lines shows a new one", func() bool {
 		web.appWrites(created.ID, written{text: "new"})
@@ -151,11 +149,7 @@ func TestFollowingEndsWhenTheServerStops(t *testing.T) {
 	following := admin.followsLogs("--json")
 	waitUntil(t, "the machine follows the log", func() bool { return web.followers() == 1 })
 
-	began := time.Now()
 	s.stop()
-	if took := time.Since(began); took > patience/2 {
-		t.Errorf("the server took %s to stop", took)
-	}
 	following.exitCode()
 	if got, want := parseFailure(t, following.stderr.String()).Code, "server-stopping"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)

@@ -3,6 +3,7 @@ package test
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // wrote returns the bytes that the app wrote to a stream.
@@ -24,6 +25,28 @@ func (l logs) wrote(stream string) string {
 	return text.String()
 }
 
+// checkWrote checks what the app blog/web wrote, and returns its log. The journal
+// receives each stream a moment later, and apart from the other one.
+func (c *computer) checkWrote(stdout, stderr string, args ...string) logs {
+	c.t.Helper()
+	var got logs
+	for deadline := time.Now().Add(patience); ; time.Sleep(100 * time.Millisecond) {
+		got = readJSON[logs](c, append([]string{"app", "logs", "blog/web"}, args...)...)
+		if got.wrote("stdout") == stdout && got.wrote("stderr") == stderr {
+			return got
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	for stream, want := range map[string]string{"stdout": stdout, "stderr": stderr} {
+		if wrote := got.wrote(stream); wrote != want {
+			c.t.Errorf("the log %v has %q in %s, want %q", args, wrote, stream, want)
+		}
+	}
+	return got
+}
+
 func TestPodmanLogsHaveExactlyWhatTheAppWrote(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
@@ -31,13 +54,7 @@ func TestPodmanLogsHaveExactlyWhatTheAppWrote(t *testing.T) {
 	created := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", appImage{command: []string{"write"}}))
 
 	// Without the lines of Podman and of systemd about the app.
-	got := readJSON[logs](admin, "app", "logs", "blog/web")
-	for stream, want := range map[string]string{"stdout": appOutput, "stderr": appErrors} {
-		if wrote := got.wrote(stream); wrote != want {
-			t.Errorf("the log has %q in %s, want %q", wrote, stream, want)
-		}
-	}
-	for _, line := range got.Lines {
+	for _, line := range admin.checkWrote(appOutput, appErrors).Lines {
 		if line.Operation != created.Revision.Operation {
 			t.Errorf("the line %q is of the operation %s, want %s", line.Text, line.Operation, created.Revision.Operation)
 		}
@@ -74,12 +91,8 @@ func TestPodmanLogsGoOnAfterTheAppStartsAgain(t *testing.T) {
 
 	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
 	following.waitForAnotherContainer()
-	got := readJSON[logs](admin, "app", "logs", "blog/web")
-	if want, wrote := appOutput+appLastWords+appOutput, got.wrote("stdout"); wrote != want {
-		t.Errorf("the log has %q, want %q", wrote, want)
-	}
 	containers := map[string]bool{}
-	for _, line := range got.Lines {
+	for _, line := range admin.checkWrote(appOutput+appLastWords+appOutput, appErrors+appErrors).Lines {
 		containers[line.Container] = true
 	}
 	if len(containers) != 2 {
@@ -101,15 +114,20 @@ func TestPodmanCreationThatFailedLeadsToItsLog(t *testing.T) {
 	if logs := "nori app logs blog/web --operation " + failed.ID; !strings.Contains(r.stderr, logs) {
 		t.Errorf("app create said %q, want it to lead to %q", r.stderr, logs)
 	}
-	checkSaysOnly(t, admin.logOfOperation(failed.ID), reason)
+	admin.checkSaysOnly(reason, failed.ID)
 }
 
-// checkSaysOnly checks the log of an app that says why it ends. systemd starts it more
-// than once, and each time it says the same.
-func checkSaysOnly(t *testing.T, log, reason string) {
-	t.Helper()
-	if log == "" || strings.ReplaceAll(log, reason+"\n", "") != "" {
-		t.Errorf("the log is %q, want only %q", log, reason)
+// checkSaysOnly checks the log of an operation whose app says why it ends. systemd
+// starts it more than once, and each time it says the same.
+func (c *computer) checkSaysOnly(reason, operation string) {
+	c.t.Helper()
+	var log string
+	waitUntil(c.t, "the operation has a log", func() bool {
+		log = c.logOfOperation(operation)
+		return log != ""
+	})
+	if strings.ReplaceAll(log, reason+"\n", "") != "" {
+		c.t.Errorf("the log is %q, want only %q", log, reason)
 	}
 }
 
@@ -122,20 +140,10 @@ func TestPodmanLogsSurviveAChange(t *testing.T) {
 
 	admin.changed("change", "blog/web", "--variable", "A=1")
 	following.waitForAnotherContainer()
-	for name, test := range map[string]struct {
-		args []string
-		want string
-	}{
-		"of the app":          {nil, appOutput + appLastWords + appOutput},
-		"of the revision 1":   {[]string{"--revision", "1"}, appOutput + appLastWords},
-		"of the revision 2":   {[]string{"--revision", "2"}, appOutput},
-		"of the first change": {[]string{"--operation", admin.appNow().Revision.Operation}, appOutput},
-	} {
-		got := readJSON[logs](admin, append([]string{"app", "logs", "blog/web"}, test.args...)...)
-		if wrote := got.wrote("stdout"); wrote != test.want {
-			t.Errorf("the log %s has %q, want %q", name, wrote, test.want)
-		}
-	}
+	admin.checkWrote(appOutput+appLastWords+appOutput, appErrors+appErrors)
+	admin.checkWrote(appOutput+appLastWords, appErrors, "--revision", "1")
+	admin.checkWrote(appOutput, appErrors, "--revision", "2")
+	admin.checkWrote(appOutput, appErrors, "--operation", admin.appNow().Revision.Operation)
 }
 
 func TestPodmanUndoneChangeLeadsToItsLog(t *testing.T) {
@@ -151,9 +159,7 @@ func TestPodmanUndoneChangeLeadsToItsLog(t *testing.T) {
 	if r.exitCode != exitNotDone || undone.Result != "undone" {
 		t.Fatalf("app change exited with %d, and the operation is %+v, want it undone", r.exitCode, undone)
 	}
-	checkSaysOnly(t, admin.logOfOperation(undone.ID), reason)
-	got := readJSON[logs](admin, "app", "logs", "blog/web", "--revision", "1")
-	if want, wrote := appOutput+appLastWords+appOutput, got.wrote("stdout"); wrote != want {
-		t.Errorf("the log of the revision has %q, want %q, from before the change and after it", wrote, want)
-	}
+	admin.checkSaysOnly(reason, undone.ID)
+	// The revision wrote before the change, and again after it.
+	admin.checkWrote(appOutput+appLastWords+appOutput, appErrors+appErrors, "--revision", "1")
 }
