@@ -15,10 +15,10 @@ import (
 
 // changingCommands runs each command that changes something, on a server with the
 // machine web, which is online, and the project blog. Each one prepares what its
-// command needs.
+// command needs, and returns the arguments that are only known then.
 var changingCommands = map[string]struct {
 	args    []string
-	prepare func(t *testing.T, admin *computer)
+	prepare func(t *testing.T, admin, web *computer) []string
 	// shownOnce says that the server shows once what the command prints.
 	shownOnce bool
 }{
@@ -26,15 +26,31 @@ var changingCommands = map[string]struct {
 	"app create":     {args: []string{"app", "create", "blog/web", "--image", "nginx"}},
 	"token create":   {args: []string{"token", "create", "mine", "--permission", "operate"}, shownOnce: true},
 	"token revoke": {
-		args:    []string{"token", "revoke", "mine"},
-		prepare: func(_ *testing.T, admin *computer) { admin.createToken("mine", "read") },
+		args: []string{"token", "revoke", "mine"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.createToken("mine", "read")
+			return nil
+		},
 	},
 	"machine add": {args: []string{"machine", "add"}, shownOnce: true},
 	"machine accept": {
-		args:    []string{"machine", "accept", "db", "--yes"},
-		prepare: func(t *testing.T, admin *computer) { t.Helper(); newMachine(t, "5.4.2").refuseRestoredAs(admin, "db") },
+		args: []string{"machine", "accept", "db", "--yes"},
+		prepare: func(t *testing.T, admin, _ *computer) []string {
+			t.Helper()
+			newMachine(t, "5.4.2").refuseRestoredAs(admin, "db")
+			return nil
+		},
 	},
 	"machine remove": {args: []string{"machine", "remove", "web"}},
+	"operation cancel": {
+		args: []string{"operation", "cancel"},
+		prepare: func(_ *testing.T, admin, web *computer) []string {
+			web.holdsDownloads()
+			started := admin.startsApp()
+			admin.waitForStep(started.ID, "downloading")
+			return []string{started.ID}
+		},
+	},
 }
 
 // madeChanges returns how many changes the audit log has.
@@ -50,12 +66,12 @@ func TestCommandRepeatedWithItsKeyAnswersTheSameAndChangesNothing(t *testing.T) 
 	for name, test := range changingCommands {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, admin, _ := startServerWithMachine(t)
+			_, admin, web := startServerWithMachine(t)
+			args := append(slices.Clone(test.args), "--request-key", "key-1")
 			if test.prepare != nil {
-				test.prepare(t, admin)
+				args = append(args, test.prepare(t, admin, web)...)
 			}
 			start := admin.madeChanges()
-			args := append(slices.Clone(test.args), "--request-key", "key-1")
 
 			// Nothing used the key yet, so the command does it now.
 			first := admin.nori("", args...)
