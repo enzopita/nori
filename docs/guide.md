@@ -214,7 +214,7 @@ nori registry remove blog ghcr.io
 
 The server keeps the password encrypted, and no command shows it. A machine receives it only to download an image, in memory, and keeps nothing of it. A download always asks the registry, so another project cannot use a private image just because the machine has it, and what you did with `podman login` on a machine does not count. The apps that exist go on without the credential and without the registry, also when they restart with their machine.
 
-If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer.
+If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer. If the server cannot read a credential anymore, for example because `nori.key` or the database is damaged, an operation that needs it waits, and `nori operation show` says why. It goes on once you replace or remove the credential.
 
 ### Compose files
 

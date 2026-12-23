@@ -73,7 +73,7 @@ type Operation struct {
 	Document  *app.Document   `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
 	Revision  int64           `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
 	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
-	Reason    string          `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
+	Reason    string          `json:"reason,omitempty" doc:"Why the operation did not succeed, or why it does not go on now while it runs, for a person"`
 	Steps     []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
 	CreatedAt time.Time       `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt   *time.Time      `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`

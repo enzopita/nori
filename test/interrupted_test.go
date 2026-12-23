@@ -190,44 +190,88 @@ func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
 
 func TestPrivateImageIsDownloadedAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for name, readable := range map[string]bool{"at once": true, "once the server can read the credential": false} {
+	i := startsInterruption(t)
+	i.admin.addRegistryCredential("blog", "registry.example.com", "octocat", registryPassword)
+	i.startsPrivate("downloading", i.web.holdsDownloads(), "create", "blog/web", "--image", "registry.example.com/owner/site:2")
+	i.web.hasPrivateImages("registry.example.com", "octocat", registryPassword)
+
+	i.web.startAgent("agent")
+	if r := i.admin.nori("", "operation", "watch", i.operation); r.exitCode != 0 {
+		t.Errorf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.pullsWith("") // only the stand-in for the registry can have the password
+	checkFilesHide(t, i.web.home, registryPassword)
+}
+
+// startsPrivate starts an operation, and kills the agent once it is in a step, where it
+// waits for release.
+func (i *interruption) startsPrivate(step string, release func(), args ...string) {
+	i.t.Helper()
+	defer release()
+	i.operation = readJSON[appOperation](i.admin, append(append([]string{"app"}, args...), "--no-wait")...).ID
+	i.admin.waitForStep(i.operation, step)
+	kill(i.agent.cmd)
+	<-i.agent.exited
+}
+
+// damagesCredentials makes the server start again with registry credentials that it
+// cannot read.
+func (i *interruption) damagesCredentials() {
+	i.t.Helper()
+	i.server.stop()
+	changeData(i.t, i.data, `UPDATE registry_credentials SET sealed_password = x'00'`)
+	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+}
+
+func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		repair string // what a person does to the credential
+		images func(web *computer)
+	}{
+		"until someone replaces it": {"replace", func(web *computer) { web.hasPrivateImages("ghcr.io", "octocat", registryPassword) }},
+		"until someone removes it":  {"remove", func(web *computer) { web.pullsWith("") }}, // they are public
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			admin, data := newComputer(t), t.TempDir()
-			s := admin.startServer("--data", data, "--listen", ownAddress())
-			admin.signIn(s)
-			web := newMachine(t, "5.4.2")
-			agent := web.join(admin, "web")
-			admin.createProject("blog")
-			admin.addRegistryCredential("blog", "registry.example.com", "octocat", registryPassword)
-			release := web.holdsDownloads()
-			defer release()
-			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "registry.example.com/owner/site:2", "--no-wait")
-			admin.waitForStep(started.ID, "downloading")
-			kill(agent.cmd)
-			<-agent.exited
-			web.hasPrivateImages("registry.example.com", "octocat", registryPassword)
-			if !readable {
-				s.stop()
-				changeData(t, data, `UPDATE registry_credentials SET sealed_password = x'00'`)
-				s = admin.startServer("--data", data, "--listen", s.address)
-			}
+			i := startsInterruption(t)
+			i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			i.startsPrivate("downloading", i.web.holdsDownloads(), "create", "blog/web", "--image", "ghcr.io/owner/site:2")
+			i.damagesCredentials()
+			test.images(i.web)
 
-			web.startAgent("agent")
-			if !readable {
-				s.waitForMessage("could not read what the operation needs")
-				if got := web.downloads(); got != 1 {
-					t.Errorf("without the credential, the machine downloaded the image %d times, want only the first one", got)
-				}
-				if r := admin.nori(registryPassword, "registry", "replace", "blog", "registry.example.com", "--user", "octocat"); r.exitCode != 0 {
-					t.Fatalf("registry replace exited with %d: %s", r.exitCode, r.stderr)
+			i.web.startAgent("agent")
+			waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
+			waits := i.admin.operation(i.operation)
+			if waits.Result != "running" || waits.EndedAt != "" {
+				t.Errorf("the operation is %+v, want it to be running", waits)
+			}
+			for _, want := range []string{
+				"the server cannot read the credential of the project blog for ghcr.io",
+				"nori registry replace blog ghcr.io", "nori registry remove blog ghcr.io",
+			} {
+				if !strings.Contains(waits.Reason, want) {
+					t.Errorf("the reason is %q, want it to say %q", waits.Reason, want)
 				}
 			}
-			if r := admin.nori("", "operation", "watch", started.ID); r.exitCode != 0 {
-				t.Errorf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+			if strings.Contains(waits.Reason, "octocat") {
+				t.Errorf("the reason is %q, which has the user of the credential", waits.Reason)
 			}
-			web.pullsWith("") // only the stand-in for the registry can have the password
-			checkFilesHide(t, web.home, registryPassword)
+			if got := i.web.downloads(); got != 1 {
+				t.Errorf("without the credential, the machine downloaded the image %d times, want only the first one", got)
+			}
+			watching := start(t, i.admin.command(t.Context(), "operation", "watch", i.operation))
+			watching.waitForMessage(waits.Reason)
+
+			if r := i.admin.nori(registryPassword, "registry", test.repair, "blog", "ghcr.io"); r.exitCode != 0 {
+				t.Fatalf("registry %s exited with %d: %s", test.repair, r.exitCode, r.stderr)
+			}
+			if code := watching.exitCode(); code != 0 {
+				t.Errorf("operation watch exited with %d: %s", code, watching.stderr.String())
+			}
+			if o := i.admin.operation(i.operation); o.Result != "succeeded" || o.Reason != "" {
+				t.Errorf("the operation has %s (%s), want succeeded without a reason", o.Result, o.Reason)
+			}
 		})
 	}
 }

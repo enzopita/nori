@@ -21,7 +21,7 @@ type Operation struct {
 	Revision int64         // number of the one that the operation made, or 0 if it made none
 	Steps    []BegunStep
 	Result   app.Result
-	Reason   string // why it did not succeed, if it ended like that
+	Reason   string // why it did not succeed, or why it does not go on now while it runs
 	// Allowed says that the machine may have changed something.
 	Allowed   bool
 	CreatedAt time.Time
@@ -181,6 +181,16 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 // Allow records that the machine can change something from now on.
 func (c *OperationChange) Allow(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET allowed_at = unixepoch() WHERE id = ?`, c.Operation.ID)
+	return err
+}
+
+// Explain records why the operation does not go on now, or that it does if the reason is
+// empty.
+func (c *OperationChange) Explain(ctx context.Context, reason string) error {
+	if reason == c.Operation.Reason {
+		return nil // the server asks each second
+	}
+	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET reason = ? WHERE id = ?`, reason, c.Operation.ID)
 	return err
 }
 

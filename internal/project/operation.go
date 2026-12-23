@@ -147,6 +147,9 @@ func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 			if _, err := confidentialFor(ctx, change); err != nil {
 				slog.Error("could not read what an operation needs", "operation", operation.ID, "error", err)
 				refused = "the server could not let the machine begin, and nothing changed. The log of the server says why"
+				if unreadable, ok := errors.AsType[unreadableError](err); ok {
+					refused = unreadable.what + ", so the machine did not begin, and nothing changed. Before you try again, " + unreadable.repair
+				}
 			}
 		}
 		if refused != "" {
@@ -209,20 +212,43 @@ func orderOf(operation Operation) app.Order {
 }
 
 // confidentialFor returns what the machine of an operation needs for it at this moment.
-// It returns store.ErrNotFound if the operation ended.
+// If the server cannot read that, the operation says so from now on, until this works. It
+// returns store.ErrNotFound if the operation ended.
 func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (confidential app.Confidential, err error) {
-	err = m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) (err error) {
-		confidential, err = confidentialFor(ctx, change)
-		return err
+	var unread error
+	err = m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) error {
+		confidential, unread = confidentialFor(ctx, change)
+		if unread == nil {
+			return change.Explain(ctx, "")
+		}
+		unreadable, ok := errors.AsType[unreadableError](unread)
+		if !ok {
+			return unread
+		}
+		return change.Explain(ctx, unreadable.what+", so the machine waits. To go on, "+unreadable.repair)
 	})
 	if err != nil {
 		return app.Confidential{}, err
 	}
-	return confidential, nil
+	return confidential, unread
 }
 
+// unreadableError means that the server cannot read something that an operation needs,
+// and that a person can repair that. The texts are for whoever sees the operation, so
+// they have no part of what is confidential.
+type unreadableError struct {
+	what   string // that cannot be read, as a sentence
+	repair string // what to do, as an order
+	err    error
+}
+
+func (e unreadableError) Error() string { return e.err.Error() }
+
+func (e unreadableError) Unwrap() error { return e.err }
+
 // confidentialFor returns what the machine of an operation needs for it, and nobody may
-// see. It is what the project has at this moment.
+// see. It is what the project has at this moment. It returns an unreadableError if the
+// server has that, and cannot read it.
 func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
 	if !change.Operation.Action.Downloads() {
 		return app.Confidential{}, nil
@@ -234,6 +260,14 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 	credential, err := change.RegistryCredential(ctx, registry)
 	if errors.Is(err, store.ErrNotFound) {
 		return app.Confidential{}, nil // the image can be public
+	}
+	if errors.Is(err, store.ErrUnreadable) {
+		of := change.Operation.App.Project.Name + " " + registry
+		return app.Confidential{}, unreadableError{
+			what:   fmt.Sprintf("the server cannot read the credential of the project %s for %s", change.Operation.App.Project.Name, registry),
+			repair: "replace it: nori registry replace " + of + ", or delete it: nori registry remove " + of,
+			err:    err,
+		}
 	}
 	if err != nil {
 		return app.Confidential{}, err

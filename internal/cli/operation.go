@@ -88,7 +88,7 @@ const watchInterval = 500 * time.Millisecond
 // watch shows the progress of an operation until it ends, and answers the command
 // with the result.
 func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
-	ctx, shown := command.Context(), 0
+	ctx, shown, waited := command.Context(), 0, ""
 	for {
 		for _, step := range o.Steps[min(shown, len(o.Steps)):] {
 			report(command, stepText(o, step.Step))
@@ -96,6 +96,10 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		shown = max(shown, len(o.Steps))
 		switch o.Result {
 		case api.OperationRunning:
+			if o.Reason != "" && o.Reason != waited {
+				report(command, "Waiting: "+o.Reason)
+			}
+			waited = o.Reason
 		case api.OperationSucceeded:
 			return answer(command, o, doneText(o))
 		case api.OperationUndone, api.OperationFailed:
