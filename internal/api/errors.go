@@ -91,6 +91,10 @@ var (
 	refusalChanged       = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
 	projectNameTaken     = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
 	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
+	projectChanged       = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrProjectChanged}
+	projectBeingRemoved  = failure{status: http.StatusConflict, code: "operation-running", cause: access.ErrBeingRemoved}
+	projectPartlyRemoved = failure{status: http.StatusConflict, code: "project-partly-removed", cause: access.ErrPartlyRemoved}
+	volumesNotConfirmed  = failure{status: http.StatusConflict, code: "volumes-not-confirmed", cause: project.ErrVolumesNotConfirmed}
 	appNotFound          = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
 	appNameTaken         = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
 	portInUse            = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrPortInUse, detail: project.ErrPortInUse.Error()}
@@ -154,6 +158,9 @@ func (f failure) answer(err error) *Error {
 	}
 	if busy, ok := errors.AsType[project.BusyError](err); ok {
 		answer.Operation = busy.Operation
+	}
+	if removed, ok := errors.AsType[access.BeingRemovedError](err); ok {
+		answer.Operation = removed.Operation
 	}
 	if other, ok := errors.AsType[project.OtherRevisionError](err); ok {
 		answer.Current = &SeenApp{ID: AppID(other.Current.App), Revision: other.Current.Revision}
@@ -308,7 +315,9 @@ func writeError(w http.ResponseWriter, err *Error) {
 func describe(failures []failure, registry huma.Registry) map[string]*huma.Response {
 	codes := map[int][]any{}
 	for _, f := range failures {
-		codes[f.status] = append(codes[f.status], string(f.code))
+		if !slices.Contains(codes[f.status], any(string(f.code))) { // two failures can have the same one
+			codes[f.status] = append(codes[f.status], string(f.code))
+		}
 	}
 	schema := registry.Schema(reflect.TypeFor[Error](), true, "Error")
 	responses := map[string]*huma.Response{}

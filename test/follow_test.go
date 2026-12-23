@@ -173,6 +173,42 @@ func TestFollowingEndsWhenTheMachineGoesOffline(t *testing.T) {
 	waitUntil(t, "nothing on the machine follows the log", func() bool { return web.followers() == 0 })
 }
 
+func TestFollowingEndsWhenTheAppIsRemoved(t *testing.T) {
+	t.Parallel()
+	for name, remove := range map[string][]string{
+		"by itself":        {"app", "remove", "blog/web", "--yes"},
+		"with its project": {"project", "remove", "blog", "--yes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web, created := startServerWithApp(t)
+			admin.createProject("shop")
+			other := admin.createdApp("shop/web")
+			following, ofOther := admin.followsLogs("--json"), start(t, admin.command(t.Context(), "app", "logs", "shop/web", "--follow"))
+			waitUntil(t, "the machine follows both logs", func() bool { return web.followers() == 2 })
+			web.appWrites(created.ID, written{text: "bye"})
+			waitUntil(t, "nori shows the line", func() bool { return strings.Contains(following.stdout.String(), `"text":"bye"`) })
+
+			if r := admin.operate(remove...); r.exitCode != 0 {
+				t.Fatalf("nori %v exited with %d: %s", remove, r.exitCode, r.stderr)
+			}
+			if code := following.exitCode(); code != exitFailure {
+				t.Errorf("app logs exited with %d, want %d", code, exitFailure)
+			}
+			ended := parseFailure(t, following.stderr.String())
+			if want := "app-not-found"; ended.Code != want {
+				t.Errorf("the code is %q, want %q", ended.Code, want)
+			}
+			if want := "the app was removed"; !strings.Contains(ended.Error, want) {
+				t.Errorf("app logs said %q, want it to say %q", ended.Error, want)
+			}
+			waitUntil(t, "the machine follows only the log of the other app", func() bool { return web.followers() == 1 })
+			web.appWrites(other.ID, written{text: "still here"})
+			ofOther.waitForOutput("still here\n")
+		})
+	}
+}
+
 func TestMachineStopsFollowingWhenTheCallerLeaves(t *testing.T) {
 	t.Parallel()
 	_, admin, web, _ := startServerWithApp(t)

@@ -31,8 +31,8 @@ The machine of the app keeps the log, also after the app or the machine starts
 again. The server has no copy, so nobody can read it while the machine is offline.
 
 With --follow, the command goes on with what the app writes, until you stop it with
-Ctrl+C. It also ends if the access token is revoked, if the machine goes offline, or
-if nothing reads its output for too long.
+Ctrl+C. It also ends if the app is removed, if the access token is revoked, if the
+machine goes offline, or if nothing reads its output for too long.
 
 What could control your terminal is replaced, and colors are left out. With
 --json, each line is exactly as the app wrote it. With --follow, each one is then an

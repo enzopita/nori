@@ -216,11 +216,20 @@ func check(order app.Order) error {
 	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
+	if order.Action != app.RemoveProject && (len(order.Apps) > 0 || order.DeleteVolumes) {
+		return errors.New("the server sent an order with what only the removal of a project uses")
+	}
 	if err := checkDependencies(order); err != nil {
 		return err
 	}
 	if order.Action == app.DeleteVolume { // which is about no app
 		if !app.IsID(order.Volume) {
+			return errWrongID
+		}
+		return nil
+	}
+	if order.Action == app.RemoveProject { // which is about all of them
+		if slices.ContainsFunc(order.Apps, func(id string) bool { return !app.IsID(id) }) {
 			return errWrongID
 		}
 		return nil

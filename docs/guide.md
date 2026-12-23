@@ -202,7 +202,7 @@ nori app logs blog/web --since 10m --lines 1000
 nori app logs blog/web --follow
 ```
 
-One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
+One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the app is removed, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
 
 Each configuration that an app had is a revision, and the lines remember which one wrote them. Read those of only one with `--revision`, or with `--operation` those of the operation that created the revision, also when it failed. `nori operation show` has the whole command.
 
@@ -393,6 +393,24 @@ The server keeps the password encrypted, and no command shows it. A machine rece
 
 If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer. If the server cannot read a credential anymore, for example because `nori.key` or the database is damaged, an operation that needs it waits, and `nori operation show` says why. It goes on once you replace or remove the credential.
 
+### Remove a project
+
+Removing a project removes all that it has, on each of its machines: the apps, the volumes with their data, the networks, and the secrets and the registry credentials that the server keeps. It needs `admin` over the whole installation. The command shows what the project has, and asks first:
+
+```sh
+nori project remove blog
+```
+
+Nothing brings the data back, so it asks about the volumes apart. In a script, `--yes` answers only the first question. Without `--delete-volumes` too, a project with volumes is not removed, and the code is `volumes-not-confirmed`. If the project got or lost something since you were asked, nothing is removed, and it asks again. With `--yes`, the code is `revision-changed`.
+
+All the machines of the project have to be online. If one is not, nothing is removed anywhere, the error names it, and the command exits with 9. It is also refused while something of the project has an operation that did not end. And a machine removes nothing if a container that Nori did not create uses the network of the project there.
+
+The removal is one operation, in which each machine has its own part. `nori operation show` says how each part goes. The operation succeeds once every part does. While a machine cannot answer, the result is `unknown`, and its part goes on when it is back. The other machines do not wait for it. Nobody can cancel it, because it stops the apps at once.
+
+`nori project list` has the state of each project. A project is `removing` until something keeps a machine from finishing its part. Then it is `partly-removed`, and has only what is left. Run the same command again: it follows the operation if that did not end, and otherwise goes on with the rest. Nothing can be created or changed in the project anymore, and the code is `operation-running` during the operation, and `project-partly-removed` after it.
+
+The operations of the project and the audit log stay. Another project can then have the name. It is a new one, and access tokens for the old one do not cover it.
+
 ### Compose files
 
 See the project that a Compose file would create. Nori shows the plan and creates nothing, because it cannot import it yet. A plan needs `admin` over the whole installation, and the machine to be online:
@@ -434,7 +452,7 @@ An access token covers the whole installation, unless you name the projects that
 nori token create client --permission admin --project blog --project shop
 ```
 
-It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
+It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, remove a project, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 

@@ -24,6 +24,7 @@ var changingCommands = map[string]struct {
 	shownOnce bool
 }{
 	"project create": {args: []string{"project", "create", "shop"}},
+	"project remove": {args: []string{"project", "remove", "blog", "--yes"}, prepare: createsWeb},
 	"app create":     {args: []string{"app", "create", "blog/web", "--image", "nginx", "--port", "80"}},
 	"app change":     {args: []string{"app", "change", "blog/web", "--image", "nginx:1.30", "--port", "80"}, prepare: createsWeb},
 	"app start":      {args: []string{"app", "start", "blog/web"}, prepare: createsWeb},

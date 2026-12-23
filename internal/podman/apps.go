@@ -118,6 +118,9 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.DeleteVolume:
 		applied, err := deleteVolume(ctx, order.App.Project, order.Volume, journal)
 		return outcomeOf(ctx, applied, err)
+	case app.RemoveProject:
+		applied, err := a.removeProject(ctx, order, journal)
+		return outcomeOf(ctx, applied, err)
 	default:
 		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
 	}
@@ -131,7 +134,7 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 		return a.clear(ctx, order)
 	case app.Change:
 		return clearChange(ctx, order)
-	case app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume:
+	case app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume, app.RemoveProject:
 		return nil // they change nothing before a step that is too late to cancel
 	default:
 		return errors.New("the machine does not know the action of the operation")
@@ -411,49 +414,56 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	now, err := look(ctx, of.ID)
-	if err != nil {
+	if err := a.removeApp(ctx, of.ID); err != nil {
 		return false, err
-	}
-	if now.phase != ended {
-		if err := stopUnit(ctx, of.ID); err != nil {
-			return false, err
-		}
-		if now, err = look(ctx, of.ID); err != nil {
-			return false, err
-		}
-	}
-	if now.failed {
-		// systemd would go on listing the service, even without its unit.
-		if err := forgetFailures(ctx, of.ID); err != nil {
-			return false, err
-		}
-	}
-	listed, err := listContainers(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, c := range listed {
-		if c.appID() != of.ID {
-			continue
-		}
-		// Podman removes it when it stops, unless something killed Podman first.
-		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
-			return false, fmt.Errorf("cannot remove the container of the app: %w", err)
-		}
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := removeUnit(ctx, of.ID); err != nil {
-		return false, err
-	}
-	if err := errors.Join(removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID)); err != nil {
-		return false, err
-	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// removeApp stops an app, if it runs, and removes all that Nori created only for it.
+func (a *Apps) removeApp(ctx context.Context, appID string) error {
+	now, err := look(ctx, appID)
+	if err != nil {
+		return err
+	}
+	if now.phase != ended {
+		if err := stopUnit(ctx, appID); err != nil {
+			return err
+		}
+		if now, err = look(ctx, appID); err != nil {
+			return err
+		}
+	}
+	if now.failed {
+		// systemd would go on listing the service, even without its unit.
+		if err := forgetFailures(ctx, appID); err != nil {
+			return err
+		}
+	}
+	listed, err := listContainers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range listed {
+		if c.appID() != appID {
+			continue
+		}
+		// Podman removes it when it stops, unless something killed Podman first.
+		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
+			return fmt.Errorf("cannot remove the container of the app: %w", err)
+		}
+	}
+	a.reserving.Lock()
+	defer a.reserving.Unlock()
+	if err := removeUnit(ctx, appID); err != nil {
+		return err
+	}
+	return errors.Join(removeSecrets(ctx, ofApp(appID)), removeFiles(appID))
 }
 
 // refuseContainerOfOthers fails if the machine has a container with the name of the

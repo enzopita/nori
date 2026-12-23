@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,6 +89,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerAuditLog()
 	r.registerMachines()
 	r.registerProjects()
+	r.registerProjectRemoval()
 	r.registerApps()
 	r.registerLogs()
 	r.registerFollowLogs()
@@ -171,6 +173,9 @@ func register[I, O any](api huma.API, operation huma.Operation, named []failure,
 	_, takesBody := reflect.TypeFor[I]().FieldByName("Body")
 	if !takesBody {
 		operation.Middlewares = append(operation.Middlewares, refuseBody)
+	}
+	if operation.Method != http.MethodGet && strings.Contains(operation.Path, "{project}/") {
+		named = append(slices.Clone(named), projectBeingRemoved, projectPartlyRemoved) // nothing of such a project changes
 	}
 	failures := failuresOf(named, takesBody)
 	described := describe(failures, api.OpenAPI().Components.Schemas)

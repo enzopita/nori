@@ -7,7 +7,7 @@ import (
 	"unicode"
 )
 
-// Action is what an operation does to an app or to a volume.
+// Action is what an operation does to an app, to a volume or to a project.
 type Action string
 
 // The actions. A new one is a constant here, a case in each switch over the
@@ -20,6 +20,8 @@ const (
 	Restart      Action = "restart"
 	Remove       Action = "remove"
 	DeleteVolume Action = "delete-volume"
+	// RemoveProject removes all that a project has on the machine.
+	RemoveProject Action = "remove-project"
 )
 
 // Downloads reports whether the action downloads the image of the app. Only then does
@@ -50,10 +52,16 @@ func FullName(project, name string) string { return project + "/" + name }
 type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
-	App       App       `json:"app"`                // for DeleteVolume, only its project
+	App       App       `json:"app"`                // for DeleteVolume and RemoveProject, only its project
 	Document  *Document `json:"document,omitempty"` // only for Create and Change
 	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
 	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
+	// Apps are the IDs of the apps that the server knows of the project, on the machine
+	// that removes it. The machine can have others, that the server does not know.
+	Apps []string `json:"apps,omitempty"`
+	// DeleteVolumes says that a person confirmed that RemoveProject deletes the volumes of
+	// the project. It is not done on a machine that has some otherwise.
+	DeleteVolumes bool `json:"delete_volumes,omitempty"`
 	// Image is the exact version that the app has. It is only for Change, and only if
 	// the document names the same image as before, so that the app keeps the version.
 	Image string `json:"image,omitempty"`

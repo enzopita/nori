@@ -21,6 +21,25 @@ func (e RefusedError) Error() string { return e.Reason.Error() }
 // the access token does not cover it. The caller never learns which.
 var ErrProjectNotFound = errors.New("there is no project with this name, or the access token does not cover it")
 
+// BeingRemovedError means that an operation is removing a project, so that nothing else
+// can change it.
+type BeingRemovedError struct{ Operation string } // its ID
+
+func (BeingRemovedError) Error() string {
+	return "the project is being removed, and nothing else can change it"
+}
+
+// Is reports whether target is ErrBeingRemoved.
+func (BeingRemovedError) Is(target error) bool { return target == ErrBeingRemoved }
+
+var (
+	// ErrBeingRemoved is a BeingRemovedError without the operation.
+	ErrBeingRemoved = errors.New("the project is being removed")
+	// ErrPartlyRemoved means that a machine removed something of a project, or nobody
+	// knows whether it did, and that no operation is removing the rest.
+	ErrPartlyRemoved = errors.New("the project was removed in part, so nothing can change it. Remove it again to go on with the rest")
+)
+
 // View returns what an access token covers. Every permission can read it.
 func (c *Control) View(by Identity) store.View { return c.store.View(by.accessTokenID) }
 
@@ -75,7 +94,8 @@ func (c *Control) NotFound(ctx context.Context, by Identity, action, target stri
 // comes later.
 //
 // It returns ErrProjectNotFound if there is no such project that the access token
-// covers, a DeniedError if the permission is not enough, and ErrUnauthenticated if
+// covers, a DeniedError if the permission is not enough, a BeingRemovedError or
+// ErrPartlyRemoved if the project can only be removed, and ErrUnauthenticated if
 // the access token was revoked since it was authenticated. It records these in the
 // audit log, and also a RefusedError that change returns, of which it returns the
 // reason. It does not record ErrProjectNotFound for an access token that covers the
@@ -86,7 +106,15 @@ func (c *Control) ChangeProject[T any](ctx context.Context, by Identity, needs P
 		if !by.Permission.includes(needs) {
 			return RefusedError{by.deniedOverProject(needs)}
 		}
-		result, err = once(ctx, by, open, func() (T, error) { return change(open) })
+		result, err = once(ctx, by, open, func() (T, error) {
+			if open.Project.Remover != "" {
+				return nothing, RefusedError{BeingRemovedError{open.Project.Remover}}
+			}
+			if open.Project.PartlyRemoved {
+				return nothing, RefusedError{ErrPartlyRemoved}
+			}
+			return change(open)
+		})
 		return err
 	})
 	if errors.Is(err, store.ErrProjectNotFound) {

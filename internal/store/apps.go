@@ -29,6 +29,8 @@ type App struct {
 	// Changing is the action of the operation that did not end, or empty if there is
 	// none.
 	Changing app.Action
+	// Removing says that a machine began to remove the whole project, or is about to.
+	Removing bool
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -45,15 +47,16 @@ type Revision struct {
 }
 
 // appColumns are what scanApp reads, of appTables. There is no app if they are of an
-// operation that deletes a volume.
+// operation that is not about one, and no machine if it covers several.
 const (
-	appColumns = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
-		machines.architecture, coalesce(apps.should_run, FALSE),
+	appColumns = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range,
+		coalesce(machines.name, ''), coalesce(machines.fingerprint, zeroblob(32)), coalesce(machines.architecture, ''), coalesce(apps.should_run, FALSE),
 		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1), 'null'),
 		(SELECT json_group_object(container_port, port) FROM ports WHERE app_id = apps.id AND chosen_by_nori),
 		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.image_has_check IS FALSE, revisions.operation_id, revisions.created_at,
-		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), '')`
+		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
+		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
@@ -71,7 +74,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
-		&a.Changing,
+		&a.Changing, &a.Removing,
 	}, more...)...); err != nil {
 		return App{}, err
 	}

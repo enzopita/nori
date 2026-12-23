@@ -74,12 +74,7 @@ func (m *Manager) Operation(ctx context.Context, by access.Identity, id string) 
 	if err != nil {
 		return Operation{}, err
 	}
-	if found.Allowed && found.EndedAt.IsZero() {
-		if _, err := m.agents.Of(found.App.Machine.Fingerprint); err != nil {
-			found.Result = app.Unknown
-		}
-	}
-	return found, nil
+	return m.now(found), nil
 }
 
 // ErrTooLate means that an operation cannot be cancelled anymore.
@@ -92,8 +87,8 @@ var ErrTooLate = errors.New("it is too late to cancel the operation, and nothing
 //
 // It returns ErrOperationNotFound if there is no such operation that the access token
 // covers, an access.DeniedError if the permission is not enough, and ErrTooLate if the
-// operation ended or began to replace what runs. It records in the audit log what it
-// accepted or denied.
+// operation ended, began to replace what runs or removes a project. It records in the audit
+// log what it accepted or denied.
 func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Operation, error) {
 	found, err := m.control.View(by).Operation(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -101,6 +96,9 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	}
 	if err != nil {
 		return Operation{}, err
+	}
+	if found.Action == app.RemoveProject {
+		return Operation{}, m.refuseToCancelRemoval(ctx, by, found)
 	}
 	project, tooLate := found.App.Project.Name, "it began to change the container of the app"
 	if found.Action == app.DeleteVolume {
@@ -138,6 +136,20 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	return cancelled, nil
 }
 
+// refuseToCancelRemoval returns why the removal of a project is not cancelled, as Cancel
+// does. It is never in time, and like starting it, it needs admin permission over the
+// whole installation to hear that.
+func (m *Manager) refuseToCancelRemoval(ctx context.Context, by access.Identity, removal Operation) error {
+	_, err := m.control.ChangeInstallation(ctx, by, access.ActionCancelOperation, removal.App.Project.Name,
+		func(*store.InstallationChange) (Operation, error) {
+			return Operation{}, access.RefusedError{Reason: fmt.Errorf("%w: removing a project stops its apps at once", ErrTooLate)}
+		})
+	if errors.Is(err, ErrTooLate) {
+		return m.whyTooLate(ctx, by, removal.ID, err)
+	}
+	return err
+}
+
 // whyTooLate adds to ErrTooLate how the operation ended, if it did.
 func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string, refused error) error {
 	now, err := m.control.View(by).Operation(ctx, id)
@@ -157,7 +169,7 @@ func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
 }
 
 // permissions are the ones over its project that starting each action needs, and so does
-// canceling it. Nobody can cancel an action that is missing here.
+// canceling it. Removing a project is missing, because nobody can cancel it.
 var permissions = map[app.Action]access.Permission{
 	app.Create:       access.PermissionAdmin,
 	app.Change:       access.PermissionAdmin,
@@ -176,7 +188,7 @@ func (m *Manager) Resume(ctx context.Context) error {
 		return err
 	}
 	for i := range unfinished {
-		if unfinished[i].Allowed {
+		if unfinished[i].Allowed || len(unfinished[i].Parts) > 0 {
 			continue
 		}
 		err := m.control.ChangeOperation(ctx, unfinished[i].ID, func(change *store.OperationChange) error {
@@ -293,6 +305,7 @@ func orderOf(operation Operation) app.Order {
 	order := app.Order{
 		Operation: operation.ID, Action: operation.Action, App: operation.App.App,
 		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID, Dependencies: operation.Awaited,
+		Apps: operation.Removes, DeleteVolumes: operation.DeletesVolumes,
 	}
 	if operation.Document != nil {
 		document := operation.Document.WithPorts(operation.App.ChosenPorts)
@@ -301,7 +314,7 @@ func orderOf(operation Operation) app.Order {
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
-	case app.Create, app.Stop, app.Remove, app.DeleteVolume: // no revision from before has to become ready
+	case app.Create, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject: // no revision from before has to become ready
 	}
 	if operation.Action == app.Change {
 		order.Stopped = !operation.App.ShouldRun
@@ -547,12 +560,19 @@ func wait(ctx context.Context, interval time.Duration) {
 }
 
 // record changes an operation, and tries again until it works. It reports whether it
-// did, which it cannot if the operation ended, or if the server is stopping.
+// did, which it cannot if the operation ended, or if the server is stopping. Whoever
+// follows the log of an app that the change removed hears that it is gone.
 func (m *Manager) record(ctx context.Context, operation Operation, change func(*store.OperationChange) error) bool {
 	for complained := false; ; wait(ctx, retryInterval) {
-		err := m.control.ChangeOperation(ctx, operation.ID, change)
+		var removed []string
+		err := m.control.ChangeOperation(ctx, operation.ID, func(open *store.OperationChange) error {
+			err := change(open)
+			removed = open.RemovedApps
+			return err
+		})
 		switch {
 		case err == nil:
+			m.followers.endOf(removed)
 			return true
 		case errors.Is(err, store.ErrNotFound) || ctx.Err() != nil:
 			return false
@@ -564,19 +584,22 @@ func (m *Manager) record(ctx context.Context, operation Operation, change func(*
 }
 
 // end ends an operation, and changes what the server keeps of the app to what the
-// operation left.
+// operation left. With the last part, the operation that it belongs to ends too.
 func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	if err := settle(ctx, change, outcome); err != nil {
 		return err
 	}
-	return change.End(ctx, outcome.Result, outcome.Reason)
+	if err := change.End(ctx, outcome.Result, outcome.Reason); err != nil || change.Operation.PartOf == "" {
+		return err
+	}
+	return endWhole(ctx, change)
 }
 
-// settle changes what the server keeps of the app or of the volume to what an operation
-// left. Each action decides here what its outcomes mean. Nobody knows what an abandoned
-// operation left, so its outcome says that it was applied, without an image. The server
-// then keeps what a person wanted, but it never forgets an app or a volume that a machine
-// can still have.
+// settle changes what the server keeps of the app, of the volume or of the project to what
+// an operation left. Each action decides here what its outcomes mean. Nobody knows what an
+// abandoned operation left, so its outcome says that it was applied, without an image. The
+// server then keeps what a person wanted, but it never forgets an app or a volume that a
+// machine can still have.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
@@ -626,6 +649,14 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil // it can be deleted again, also if the machine does not have it
 		}
 		return change.RemoveDeletedVolume(ctx)
+	case app.RemoveProject:
+		if outcome.Result != app.Succeeded {
+			return nil // removing it again goes on with what is left
+		}
+		if change.Operation.PartOf != "" {
+			return change.RemoveFromMachine(ctx)
+		}
+		return change.RemoveProject(ctx)
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}

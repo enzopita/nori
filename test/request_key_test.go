@@ -33,6 +33,10 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects", `{"name":"shop"}`}
 	},
+	"delete /api/v1/projects/{project}": func(_ *testing.T, admin, _ *computer) change {
+		admin.createdApp("blog/web")
+		return admin.removesProject()
+	},
 	"post /api/v1/projects/{project}/apps": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx","ports":[{"container":80}]}}`}
 	},

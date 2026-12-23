@@ -113,6 +113,16 @@ func (c *Change) CreateProject(ctx context.Context, name string) (api.Project, e
 	return send[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})
 }
 
+// RemoveProject starts the operation that removes a project with all that it has. It
+// fails with the code revision-changed if the project does not have what was seen.
+func (c *Change) RemoveProject(ctx context.Context, name string, seen api.SeenContents, deleteVolumes bool) (api.Operation, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+		return api.Operation{}, err
+	}
+	query := url.Values{"seen": {string(seen)}, "delete_volumes": {strconv.FormatBool(deleteVolumes)}}
+	return send[api.Operation](ctx, c, http.MethodDelete, api.ProjectsPath+"/"+url.PathEscape(name)+"?"+query.Encode(), nil)
+}
+
 // CreateApp starts the operation that creates an app in a project.
 func (c *Change) CreateApp(ctx context.Context, project string, app api.NewApp) (api.Operation, error) {
 	path, err := appsOf(project)

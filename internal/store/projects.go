@@ -17,18 +17,24 @@ type Project struct {
 	// Apps and Machines are the names of its apps, and of the machines where it has
 	// some, in order.
 	Apps, Machines []string
+	// Remover is the ID of the operation that is removing it, or empty.
+	Remover string
+	// PartlyRemoved says that a machine began to remove it. What is left of it can only
+	// be removed too.
+	PartlyRemoved bool
 }
 
 const projectColumns = `projects.id, projects.name, projects.id_range,
 	(SELECT json_group_array(apps.name ORDER BY apps.name) FROM apps
 		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL),
 	(SELECT json_group_array(DISTINCT machines.name ORDER BY machines.name) FROM apps JOIN machines ON machines.id = apps.machine_id
-		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL)`
+		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL),
+	coalesce(` + projectRemover + `, ''), ` + projectPartlyRemoved
 
 func scanProject(scan func(...any) error) (Project, error) {
 	var project Project
 	var apps, machines string
-	if err := scan(&project.ID, &project.Name, &project.IDRange, &apps, &machines); err != nil {
+	if err := scan(&project.ID, &project.Name, &project.IDRange, &apps, &machines, &project.Remover, &project.PartlyRemoved); err != nil {
 		return Project{}, err
 	}
 	if err := errors.Join(json.Unmarshal([]byte(apps), &project.Apps), json.Unmarshal([]byte(machines), &project.Machines)); err != nil {
