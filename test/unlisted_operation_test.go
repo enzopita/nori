@@ -13,10 +13,10 @@ const (
 	endsUnclean  = "Nori could not finish cleaning up this operation."
 )
 
-// checkFailedOnce checks that a command to change blog/web failed only for a reason, which
-// nori says after what became of the app. The audit log has the operation twice from an entry
-// on: when it was accepted, and how it ended.
-func (c *computer) checkFailedOnce(r result, start int, says, reason string) appOperation {
+// checkFailedOnce checks that a command of nori app for blog/web failed only for a reason,
+// which nori says after what became of the app. The audit log has the command twice from an
+// entry on: when it was accepted, and how it ended.
+func (c *computer) checkFailedOnce(command string, r result, start int, says, reason string) appOperation {
 	c.t.Helper()
 	refused := checkFailure(c.t, r, "failed")
 	if want := says + ": " + reason; refused.Error != want {
@@ -26,7 +26,7 @@ func (c *computer) checkFailedOnce(r result, start int, says, reason string) app
 	if failed.Reason != reason {
 		c.t.Errorf("the operation failed because %q, want %q", failed.Reason, reason)
 	}
-	accepted := entry{User: "admin", AccessTokenName: "first", Action: failed.Action + "-app", Target: "blog/web", Operation: failed.ID, Result: "accepted"}
+	accepted := entry{User: "admin", AccessTokenName: "first", Action: command + "-app", Target: "blog/web", Operation: failed.ID, Result: "accepted"}
 	ended := accepted
 	ended.Result = "failed"
 	checkEntries(c.t, c.auditLog()[start:], []entry{accepted, ended})
@@ -53,7 +53,7 @@ func TestRestartThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
 			unit, start := web.unitOfApp(created.ID), len(admin.auditLog())
 			test.breaks(web)
 
-			failed := admin.checkFailedOnce(admin.change("restart", "blog/web", "--json"), start, "the app blog/web was not restarted", test.reason)
+			failed := admin.checkFailedOnce("restart", admin.change("restart", "blog/web", "--json"), start, "the app blog/web was not restarted", test.reason)
 			if steps := failed.steps(); len(steps) != 0 {
 				t.Errorf("the operation began %v, want nothing", steps)
 			}
@@ -99,17 +99,24 @@ func TestRestartChecksPodmanAfterItWaited(t *testing.T) {
 }
 
 // The app is stopped or about to be, so another check would only leave it like that.
-func TestRestartThatBeganDoesNotCheckPodmanAgain(t *testing.T) {
+func TestStartThatBeganDoesNotCheckPodmanAgain(t *testing.T) {
 	t.Parallel()
-	for name, held := range map[string]string{"to stop the app": "stops-held", "to start it again": "starts-held"} {
+	for name, test := range map[string]struct{ action, held string }{
+		"a restart that stops the app": {"restart", "stops-held"},
+		"a restart that starts it":     {"restart", "starts-held"},
+		"a start":                      {"start", "starts-held"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
 			created := i.admin.createdApp("blog/web")
-			release := i.web.makesSystemd(held)
-			started := readJSON[appOperation](i.admin, "app", "restart", "blog/web", "--no-wait")
-			waitUntil(t, "systemd is asked", func() bool { return i.web.systemd().makesWait(held) })
-			i.web.breaksPodmanFor(`ps\ --all\ --quiet`, failsWith(saysDamaged, 125))
+			if test.action == "start" {
+				i.admin.changed("stop", "blog/web")
+			}
+			release := i.web.makesSystemd(test.held)
+			started := readJSON[appOperation](i.admin, "app", test.action, "blog/web", "--no-wait")
+			waitUntil(t, "systemd is asked", func() bool { return i.web.systemd().makesWait(test.held) })
+			i.web.breaksPodmanFor(`ps\ --all\ --quiet|image\ inspect\ *`, failsWith(saysDamaged, 125))
 			kill(i.agent.cmd)
 			<-i.agent.exited
 			release()
@@ -200,7 +207,7 @@ func TestCreationSaysOnceWhyPodmanFailed(t *testing.T) {
 			test.breaks(web)
 
 			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--variable", "A=x\uffff", "--volume", "data:/data", "--json")
-			admin.checkFailedOnce(r, start, "the app blog/web was not created", test.reason)
+			admin.checkFailedOnce("create", r, start, "the app blog/web was not created", test.reason)
 			if apps := admin.apps(); len(apps) != 0 {
 				t.Errorf("the server has the apps %+v, want none", apps)
 			}
@@ -226,7 +233,7 @@ func TestReplacementThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
 			web.damagesPodman()
 
 			r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
-			failed := admin.checkFailedOnce(r, start, says, endsDamaged)
+			failed := admin.checkFailedOnce(action, r, start, says, endsDamaged)
 			if steps := failed.steps(); slices.Contains(steps, "stopping") {
 				t.Errorf("the operation began %v, want it not to stop the app", steps)
 			}
@@ -248,7 +255,7 @@ func TestChangeThatPodmanCannotDoIsCleanedUp(t *testing.T) {
 	web.breaksPodmanFor(`volume\ create\ *`, failsWith(saysDamaged, 125))
 
 	r := admin.change("change", "blog/web", "--variable", "A=y\uffff", "--volume", "data:/data", "--json")
-	admin.checkFailedOnce(r, start, "the app blog/web was not changed, and is as it was", endsDamaged)
+	admin.checkFailedOnce("change", r, start, "the app blog/web was not changed, and is as it was", endsDamaged)
 	if got := web.traces(); !slices.Equal(got, traces) {
 		t.Errorf("the machine has %v, want %v", got, traces)
 	}
@@ -291,7 +298,7 @@ func TestFailedCleanupIsBesideAnotherReason(t *testing.T) {
 			web.breaksPodmanFor(`secret\ ls\ *|volume\ ls\ *`, failsWith(test.said, 125))
 
 			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--json")
-			admin.checkFailedOnce(r, start, "the app blog/web was not created", test.reason)
+			admin.checkFailedOnce("create", r, start, "the app blog/web was not created", test.reason)
 		})
 	}
 }

@@ -124,7 +124,7 @@ var shortTimes = map[string]string{
 	"podman.readyTime":    "200ms", // instead of 10 seconds
 	"podman.readyLimit":   "3s",    // instead of 2 minutes
 	"podman.stableTime":   "2s",    // instead of 10 minutes
-	"podman.listingLimit": "4s",    // instead of 10 seconds
+	"podman.checkLimit":   "4s",    // instead of 10 seconds
 	"link.admissionLimit": admissionLimit.String(),
 }
 

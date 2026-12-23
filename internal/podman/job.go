@@ -88,6 +88,9 @@ func prepareRun(ctx context.Context, order app.Order, journal Journal) error {
 	if err := waitForDependencies(ctx, order, journal); err != nil {
 		return err
 	}
+	if err := checkOnce(ctx, order.App, journal, checkImage); err != nil {
+		return err
+	}
 	if err := journal.Begin(app.Starting); err != nil {
 		return err
 	}

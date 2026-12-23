@@ -9,9 +9,9 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// listingLimit is how long Podman has to list the containers when Nori only checks that it
-// can. The tests set a shorter one when they build nori.
-var listingLimit = "10s"
+// checkLimit is how long Podman has to list the containers, or to read an image, when Nori
+// only checks that it can. The tests set a shorter one when they build nori.
+var checkLimit = "10s"
 
 // ListingCause is why Podman cannot list the containers.
 type ListingCause int
@@ -40,7 +40,7 @@ func (e ListingError) Unwrap() error { return e.err }
 // CheckListing returns a ListingError if Podman cannot list the containers of the user who
 // runs nori. It opens no file of Podman itself. Podman creates its storage if there is none.
 func CheckListing(ctx context.Context) error {
-	limit, err := time.ParseDuration(listingLimit)
+	limit, err := time.ParseDuration(checkLimit)
 	if err != nil {
 		return err
 	}

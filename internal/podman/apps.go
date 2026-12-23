@@ -107,8 +107,9 @@ type Made struct {
 	// the order are not here, so an interrupted operation could not write Next again.
 	Unit string `json:"unit,omitempty"`
 	Next string `json:"next,omitempty"`
-	// Listed says that Podman could list the containers before a restart stopped the app.
-	Listed bool `json:"listed,omitempty"`
+	// CanStart says that Podman could do what a start, a restart or a run needs, before the
+	// operation changed anything. From then on, it goes on without another check.
+	CanStart bool `json:"can_start,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Failure is why a change goes back, or why a job did not end well. It is empty if
@@ -530,6 +531,11 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 			return false, err
 		}
 	}
+	if now.phase != running {
+		if err := checkOnce(ctx, order.App, journal, checkImage); err != nil {
+			return false, err
+		}
+	}
 	step := app.Starting
 	if now.phase == running {
 		step = app.Checking
@@ -577,8 +583,7 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 
 // restart stops the container of an app, if it runs, and then does what start does. The
 // app goes on running while it waits for the ones that it depends on, and if Podman cannot
-// list the containers, because it could not start the app again. After an interruption, an
-// operation that found out that it can does not ask again.
+// list the containers or read its image, because it could not start the app again.
 func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -588,13 +593,8 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 		if err := waitForDependencies(ctx, order, journal); err != nil {
 			return false, err
 		}
-		if !made.Listed {
-			if err := CheckListing(ctx); err != nil {
-				return false, err
-			}
-			if err := journal.Keep(func(m *Made) { m.Listed = true }); err != nil {
-				return false, err
-			}
+		if err := checkOnce(ctx, order.App, journal, checkListingAndImage); err != nil {
+			return false, err
 		}
 		if err := journal.Begin(app.Stopping); err != nil {
 			return false, err
@@ -607,6 +607,26 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 		}
 	}
 	return start(ctx, order, journal)
+}
+
+// checkOnce checks an app before its operation changes anything, unless the operation did
+// that before an interruption. What it began since would only stay half done.
+func checkOnce(ctx context.Context, of app.App, journal Journal, check func(context.Context, app.App) error) error {
+	made, err := journal.Made()
+	if err != nil || made.CanStart {
+		return err
+	}
+	if err := check(ctx, of); err != nil {
+		return err
+	}
+	return journal.Keep(func(m *Made) { m.CanStart = true })
+}
+
+func checkListingAndImage(ctx context.Context, of app.App) error {
+	if err := CheckListing(ctx); err != nil {
+		return err
+	}
+	return checkImage(ctx, of)
 }
 
 // remove removes an app with all that Nori created for it, and the network of its

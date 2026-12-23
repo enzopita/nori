@@ -117,6 +117,65 @@ func TestPodmanGoingBackToAnImageThatIsGoneIsRefused(t *testing.T) {
 	}
 }
 
+// losesNameOfImage takes every name from the image of an app. Podman then does not find it
+// for another container, and the one that runs goes on.
+func (m *podmanMachine) losesNameOfImage(of app) {
+	m.t.Helper()
+	id := strings.TrimSpace(m.run("podman", "image", "inspect", "--format", "{{.Id}}", of.Image))
+	m.run("podman", "untag", id)
+}
+
+func TestPodmanAppWhoseImageIsGoneIsNotDisturbed(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	image := registry.push("1", serving("first"))
+	web, stopped := admin.createdApp("blog/web", "--image", image), admin.createdApp("blog/stopped", "--image", image)
+	admin.changed("stop", "blog/stopped")
+	job := admin.createdApp("blog/migrate", "--job", "--image", registry.push("job", appImage{command: []string{"end", "0", "0s"}}))
+	container, starts := m.container(web), map[string]int{}
+	registry.push("1", serving("second"))
+	m.losesNameOfImage(web)
+	m.losesNameOfImage(job)
+
+	apps := map[string]struct {
+		command string
+		of      app
+		state   string
+	}{"blog/web": {"restart", web, "running"}, "blog/stopped": {"start", stopped, "stopped"}, "blog/migrate": {"run", job, "finished"}}
+	for name, test := range apps {
+		starts[name] = m.starts(test.of)
+		checkFailure(t, admin.change(test.command, name, "--json"), "failed", "Podman could not read the image of "+name+". ")
+		if now := readJSON[app](admin, "app", "show", name); now.State != test.state {
+			t.Errorf("the app %s is %s, want %s", name, now.State, test.state)
+		}
+		if got := m.starts(test.of); got != starts[name] {
+			t.Errorf("systemd started the app %s %d times, want %d", name, got, starts[name])
+		}
+	}
+	if now := m.container(web); now != container {
+		t.Errorf("the app has the container %q, want %q, which never stopped", now, container)
+	}
+
+	for name, test := range apps {
+		admin.changed("apply", name)
+		now := readJSON[app](admin, "app", "show", name)
+		if now.State != test.state || now.Image != test.of.Image || *now.Revision != *test.of.Revision {
+			t.Errorf("the repaired app %s is %+v, want it %s as %+v", name, now, test.state, test.of)
+		}
+		if got := m.starts(test.of); test.state != "running" && got != starts[name] {
+			t.Errorf("applying the app %s started it", name)
+		}
+		admin.changed(test.command, name)
+	}
+	for _, host := range []string{"web", "stopped"} {
+		if got, err := m.fetch(web, "http://"+host+":8080"); err != nil || got != "first" {
+			t.Errorf("the app %s answers %q (%v), want first", host, got, err)
+		}
+	}
+}
+
 func TestPodmanImageOfSomeoneElseStays(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
