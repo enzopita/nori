@@ -107,7 +107,6 @@ func (i *installation) checkDamaged(t *testing.T, m *machine) {
 	if found := m.problems(t, "nori"); !slices.Equal(found, []problem{want}) {
 		t.Errorf("nori doctor found %+v, want only %+v", found, want)
 	}
-	const notReady = 6
 	if r := m.nori(t, "doctor"); r.exitCode != notReady {
 		t.Errorf("nori doctor exited with %d, want %d: %s", r.exitCode, notReady, r.stderr)
 	}

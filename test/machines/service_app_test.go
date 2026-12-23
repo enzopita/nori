@@ -40,14 +40,19 @@ type listedOperation struct {
 	EndedAt string `json:"ended_at"`
 }
 
-// How nori exits when an operation did not work, when something is in the way or it is
-// too late to cancel, when a machine is offline, and when nobody knows how an operation
-// goes.
+// How nori exits when it does not accept what it was asked, when it does not know who asks,
+// when they may not do it, when the machine is not ready, when an operation did not work,
+// when something is in the way or it is too late to cancel, when a machine is offline, and
+// when nobody knows how an operation goes.
 const (
-	notDone  = 7
-	conflict = 8
-	offline  = 9
-	notKnown = 10
+	notAccepted         = 1
+	exitUnauthenticated = 3
+	exitDenied          = 5
+	notReady            = 6
+	notDone             = 7
+	conflict            = 8
+	offline             = 9
+	notKnown            = 10
 )
 
 // appsOf is what a test creates on one machine.
@@ -323,7 +328,6 @@ func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
 			t.Errorf("following it exited with %d, want %d", watched.exitCode, notKnown)
 		}
 		refused := home.run(t, other.create("late", webImage))
-		const offline = 9 // how nori exits when a machine is offline
 		if refused.exitCode != offline {
 			t.Errorf("creating an app on a machine that is offline exited with %d, want %d: %s", refused.exitCode, offline, refused.stderr)
 		}
