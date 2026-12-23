@@ -423,6 +423,11 @@ func (o *operations) Close(id string) error {
 	}
 	kept.Closed = true
 	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
+	// An agent that something killed while it wrote the record left a part of it. If this
+	// fails, the operation is not closed yet, so the server asks again.
+	if err := private.RemoveUnfinished(filepath.Join(o.folder(id), recordName)); err != nil {
+		return err
+	}
 	if err := o.write(kept); err != nil {
 		return err
 	}
