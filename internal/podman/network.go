@@ -201,7 +201,7 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 		return nil
 	}
 	// Without the option, the apps of another network can reach these by address.
-	_, err = run(ctx, "network", "create", "--opt", "isolate=strict", "--label", projectLabel+"="+a.Project.ID,
+	err = act(ctx, nil, "network", "create", "--opt", "isolate=strict", "--label", projectLabel+"="+a.Project.ID,
 		"--label", rangeLabel+"="+strconv.Itoa(a.Project.IDRange), name)
 	return err
 }
@@ -238,6 +238,6 @@ func removeNetwork(ctx context.Context, project app.Project) error {
 	if !slices.ContainsFunc(connected, func(n thing) bool { return n.name == name && n.labels[projectLabel] == project.ID }) {
 		return nil
 	}
-	_, err = run(ctx, "network", "rm", name)
+	err = act(ctx, nil, "network", "rm", name)
 	return err
 }

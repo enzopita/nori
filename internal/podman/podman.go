@@ -95,21 +95,54 @@ func Containers(ctx context.Context) ([]api.ContainerDescription, error) {
 	return found, nil
 }
 
-// run runs a command of Podman and returns what it printed. If ctx ends
+const (
+	// endingTime is how long Podman has to end after ctx, with all that keeps its output open.
+	endingTime = time.Second
+	// outputTime is how long the end of an answer can come after the one of Podman, which is
+	// at once, unless the machine is very busy.
+	outputTime = 10 * time.Second
+)
+
+// errOpenAnswer means that Podman ended well, and that nobody knows whether it said more than
+// what came until then.
+var errOpenAnswer = fmt.Errorf("%w: it ended, and something still keeps its output open", errNoAnswer)
+
+// run runs a command of Podman and returns all that it printed. If ctx ends
 // first, it stops the command. Podman without root runs in a second process,
 // which ends only if the first one can pass the signal on, and which would
 // otherwise keep the output open.
-func run(ctx context.Context, args ...string) ([]byte, error) { return runWith(ctx, nil, nil, args...) }
+func run(ctx context.Context, args ...string) ([]byte, error) {
+	return runWith(ctx, outputTime, nil, nil, args...)
+}
 
-// runWith does what run does, and gives something to read to Podman, which may be a
-// secret, and some open files, as the descriptors from 3 on.
-func runWith(ctx context.Context, input io.Reader, files []*os.File, args ...string) ([]byte, error) {
+// act runs a command of which nobody reads what it prints, as run does, and gives it
+// something to read, which may be a secret. If it ended well, it did all that it had to.
+func act(ctx context.Context, input io.Reader, args ...string) error {
+	_, err := runWith(ctx, endingTime, input, nil, args...)
+	if errors.Is(err, errOpenAnswer) {
+		return nil
+	}
+	return err
+}
+
+// runWith does what run does, if the end of the output comes in some time. It gives something
+// to read to Podman, and some open files, as the descriptors from 3 on.
+func runWith(ctx context.Context, patience time.Duration, input io.Reader, files []*os.File, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "podman", args...) //nolint:gosec // G204: only this package chooses the arguments
 	command.Stdin = input
-	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
-	command.WaitDelay = time.Second
+	command.WaitDelay = patience
+	if end, ok := ctx.Deadline(); ok { // which nothing looks at anymore once Podman ended
+		command.WaitDelay = min(patience, max(time.Until(end), endingTime))
+	}
+	command.Cancel = func() error {
+		command.WaitDelay = endingTime // it counts from now on, also for the output
+		return command.Process.Signal(syscall.SIGTERM)
+	}
 	command.ExtraFiles = files
 	output, err := command.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil, errOpenAnswer
+	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && len(exit.Stderr) > 0 {
 		return nil, commandError{exit, string(bytes.TrimSpace(exit.Stderr))}
 	}

@@ -65,7 +65,7 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 }
 
 func createVolume(ctx context.Context, project app.Project, creator, name string) error {
-	_, err := run(ctx, "volume", "create", "--label", projectLabel+"="+project.ID,
+	err := act(ctx, nil, "volume", "create", "--label", projectLabel+"="+project.ID,
 		"--label", rangeLabel+"="+strconv.Itoa(project.IDRange), "--label", operationLabel+"="+creator, name)
 	return err
 }
@@ -195,7 +195,7 @@ var deletingVolumes sync.Map
 func deleteData(ctx context.Context, name string) error {
 	deletingVolumes.Store(name, true)
 	defer deletingVolumes.Delete(name)
-	_, err := run(ctx, "volume", "rm", name)
+	err := act(ctx, nil, "volume", "rm", name)
 	return err
 }
 

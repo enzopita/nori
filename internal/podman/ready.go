@@ -158,7 +158,7 @@ func (c *appCheck) passes(ctx context.Context) bool {
 	}
 	ctx, cancel := context.WithDeadline(ctx, c.until(c.next.IsZero())) // the check can take longer than that
 	defer cancel()
-	_, err := run(ctx, "healthcheck", "run", containerName(c.app))
+	err := act(ctx, nil, "healthcheck", "run", containerName(c.app))
 	c.next = time.Now().Add(max(checkInterval, time.Since(c.begun)/5))
 	return err == nil
 }

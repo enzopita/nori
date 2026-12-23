@@ -80,7 +80,7 @@ const statesLimit = 3 * time.Second
 func checkListingWithin(ctx context.Context, limit time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	if _, err := run(ctx, "ps", "--all", "--quiet"); err != nil {
+	if err := act(ctx, nil, "ps", "--all", "--quiet"); err != nil {
 		return ListingError{CauseOf(ctx, err), err}
 	}
 	return nil

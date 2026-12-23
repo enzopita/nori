@@ -371,7 +371,7 @@ func (i inspected) dataFolders() ([]string, error) {
 // an app cannot run it here.
 func usable(ctx context.Context, id, full string) (image, error) {
 	found, err := inspect(ctx, id)
-	if causeIn(err) == Damaged { // the database, which has no image
+	if causeIn(err) == Damaged || errors.Is(err, errNoAnswer) { // which says nothing of the image
 		return image{}, err
 	}
 	if err != nil {
@@ -401,7 +401,7 @@ func pull(ctx context.Context, from source) (id string, err error) {
 	const inherited = "/proc/self/fd/3" // the first file that runWith gives
 	// Without the option about events, Podman writes in the journal why a download
 	// failed, with what the registry answered.
-	output, err := runWith(ctx, nil, []*os.File{credential}, "--events-backend", "none", "pull", "--quiet", "--authfile", inherited, from.image)
+	output, err := runWith(ctx, outputTime, nil, []*os.File{credential}, "--events-backend", "none", "pull", "--quiet", "--authfile", inherited, from.image)
 	if err != nil {
 		why := from.whyNotDownloaded(err)
 		// What Podman said can be the words of the registry, so only another question tells

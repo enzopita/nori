@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -41,6 +42,10 @@ func (s systemd) entries() string { return s.state("entries") }
 
 // journalLost is a file that exists while the user cannot read the journal.
 func (s systemd) journalLost() string { return s.state("journal-lost") }
+
+// journalHeld is a file that exists while something keeps the errors of journalctl open for a
+// while after it ended.
+func (s systemd) journalHeld() string { return s.state("journal-held") }
 
 func (s systemd) addToJournal(entries ...journalEntry) error {
 	if err := os.MkdirAll(filepath.Dir(s.entries()), 0o700); err != nil {
@@ -115,6 +120,11 @@ func standInForSystemdCat() int {
 func standInForJournalctl(args []string) int {
 	asked := journalQuery{systemd: systemd{home: os.Getenv("HOME")}, matches: map[string][]string{}}
 	err := asked.parse(args)
+	if _, notHeld := os.Stat(asked.systemd.journalHeld()); err == nil && notHeld == nil {
+		holder := exec.Command("/bin/sleep", "3")
+		holder.Stderr = os.Stderr
+		err = holder.Start()
+	}
 	if err == nil {
 		err = asked.answer()
 	}
