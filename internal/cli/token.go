@@ -44,17 +44,17 @@ health check prints counts as a log too, so it is in no error and not in the aud
 	}
 	command.Flags().StringVar(&permission, "permission", "read", "what the access token allows: read, operate or admin")
 	command.Flags().StringSliceVar(&projects, "project", nil, "cover only the project with this name. Repeat it to cover more")
-	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.CreatedAccessToken, error) {
+	return changes(command, func(r changeRun, args []string) (api.CreatedAccessToken, error) {
 		scope := api.NewScope{Kind: api.ScopeInstallation}
 		// An empty list, as from a variable of a script that has nothing, never
 		// means the whole installation.
-		if command.Flags().Changed("project") {
+		if r.command.Flags().Changed("project") {
 			scope = api.NewScope{Kind: api.ScopeProjects, Projects: make([]api.ProjectName, 0, len(projects))}
 			for _, project := range projects {
 				scope.Projects = append(scope.Projects, api.ProjectName(project))
 			}
 		}
-		return with.CreateToken(command.Context(),
+		return r.change.CreateToken(r.command.Context(),
 			api.NewAccessToken{Name: api.AccessTokenName(args[0]), Permission: api.Permission(permission), Scope: scope})
 	}, showCreatedToken)
 }
@@ -120,8 +120,8 @@ func newTokenRevokeCommand() *cobra.Command {
 		Use:   "revoke <name>",
 		Short: "Revoke an access token, which stops working at once",
 		Args:  cobra.ExactArgs(1),
-	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (struct{}, error) {
-		return struct{}{}, with.RevokeToken(command.Context(), args[0])
+	}, func(r changeRun, args []string) (struct{}, error) {
+		return struct{}{}, r.change.RevokeToken(r.command.Context(), args[0])
 	}, func(command *cobra.Command, _ *client.Client, args []string, _ struct{}) error {
 		return answer(command, struct {
 			Name string `json:"name"`
