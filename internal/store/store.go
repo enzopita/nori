@@ -172,6 +172,19 @@ var migrations = []string{
 		sealed_password BLOB NOT NULL,
 		PRIMARY KEY (project_id, registry)
 	) STRICT, WITHOUT ROWID;`,
+
+	// A secret that was deleted keeps its row without its value, so that an old
+	// revision never takes another one with the same name for it.
+	`CREATE TABLE secrets (
+		id           TEXT PRIMARY KEY,
+		project_id   TEXT NOT NULL REFERENCES projects (id),
+		name         TEXT NOT NULL,
+		version      INTEGER NOT NULL,
+		sealed_value BLOB,
+		changed_at   INTEGER NOT NULL,
+		removed_at   INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX secret_names ON secrets (project_id, name) WHERE removed_at IS NULL;`,
 }
 
 // Store is an open database.

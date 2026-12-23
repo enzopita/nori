@@ -5,6 +5,8 @@ import (
 	"regexp"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // textRule is what a text needs to be for the API to accept it. The text ends up
@@ -31,6 +33,8 @@ const (
 	registryMaxLength = 259
 	// userMaxLength is more than the names that registries give to users and robots.
 	userMaxLength = 255
+	// secretMaxLength is as long as the name of a variable can be.
+	secretMaxLength = 255
 )
 
 func (r textRule) schema() *huma.Schema {
@@ -76,6 +80,10 @@ var (
 		"a registry",
 		regexp.MustCompile(`^[a-z0-9.\[][a-z0-9.:\]-]*$`), // app.CheckRegistry knows the rest
 		"a host name in lowercase or an IP address, with a port if it needs one", registryMaxLength,
+	}
+	secretNameRule = textRule{
+		"the name of a secret",
+		app.SecretNamePattern, "made of letters, digits and underscores, and to start with a letter or an underscore", secretMaxLength,
 	}
 	registryUserRule = textRule{
 		"the user of a registry",

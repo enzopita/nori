@@ -427,6 +427,8 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/registry-credentials":              {forProject, `{"registry":"ghcr.io","user":"octocat","password":"x"}`},
 	"put /api/v1/projects/{project}/registry-credentials/{registry}":    {forProject, `{"password":"x"}`},
 	"delete /api/v1/projects/{project}/registry-credentials/{registry}": {forProject, ""},
+	"get /api/v1/projects/{project}/secrets":                            {forProject, ""},
+	"post /api/v1/projects/{project}/secrets":                           {forProject, `{"name":"PASSWORD","value":"x"}`},
 	"post /api/v1/projects":                                             {forInstallation, `{"name":"mine"}`},
 	"post /api/v1/machines/{name}/accept":                               {forInstallation, `{"refusal":"x"}`},
 	"delete /api/v1/machines/{name}":                                    {forInstallation, ""},

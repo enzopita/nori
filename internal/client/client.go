@@ -335,6 +335,32 @@ func registryCredentialsOf(project string) (string, error) {
 	return api.ProjectsPath + "/" + url.PathEscape(project) + "/registry-credentials", nil
 }
 
+// Secrets lists the secrets of a project, without their values.
+func (c *Client) Secrets(ctx context.Context, project string) (api.Secrets, error) {
+	path, err := secretsOf(project)
+	if err != nil {
+		return api.Secrets{}, err
+	}
+	return fetch[api.Secrets](ctx, c, http.MethodGet, path, nil)
+}
+
+// CreateSecret stores a new secret of a project.
+func (c *Client) CreateSecret(ctx context.Context, project string, secret api.NewSecret) (api.CreatedSecret, error) {
+	path, err := secretsOf(project)
+	if err != nil {
+		return api.CreatedSecret{}, err
+	}
+	return fetch[api.CreatedSecret](ctx, c, http.MethodPost, path, secret)
+}
+
+// secretsOf returns the path of the secrets of a project.
+func secretsOf(project string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(project) + "/secrets", nil
+}
+
 // appsOf returns the path of the apps of a project.
 func appsOf(project string) (string, error) {
 	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {

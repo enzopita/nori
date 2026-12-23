@@ -76,6 +76,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerProjects()
 	r.registerApps()
 	r.registerRegistryCredentials()
+	r.registerSecrets()
 	r.registerOperations()
 	r.registerContainers()
 	r.registerCertificateAuthority()

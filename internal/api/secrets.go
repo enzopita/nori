@@ -1,0 +1,125 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/project"
+)
+
+// SecretName is the name of a secret.
+type SecretName string
+
+// Schema describes the names that the API accepts.
+func (SecretName) Schema(huma.Registry) *huma.Schema { return secretNameRule.schema() }
+
+// Check returns why the API would refuse the name, if it would. A client checks a name
+// before it asks for the value, and before it puts the name in a path.
+func (n SecretName) Check() error { return secretNameRule.check(string(n)) }
+
+// Secret describes a secret, without its value.
+type Secret struct {
+	ID        string      `json:"id" doc:"Text that no other secret ever has, not even one that gets the name of this one once it is deleted"`
+	Project   ProjectName `json:"project" doc:"Name of the project of the secret"`
+	Name      SecretName  `json:"name" doc:"Name of the secret, which no other secret of the project has"`
+	ChangedAt time.Time   `json:"changed_at" doc:"When the secret got the value that it has"`
+}
+
+func secretOf(project ProjectName, s project.Secret) Secret {
+	return Secret{ID: s.ID, Project: project, Name: SecretName(s.Name), ChangedAt: s.ChangedAt}
+}
+
+// NewSecret is what a caller chooses when creating a secret.
+type NewSecret struct {
+	Name     SecretName `json:"name" doc:"Name of the secret, which the apps of the project use to refer to it"`
+	Value    app.Hidden `json:"value,omitempty" minLength:"1" maxLength:"262144" doc:"Value of the secret, which is a text of at most 256 KiB in UTF-8. The server encrypts it, and never shows it again. It is needed unless the server generates it"`
+	Generate bool       `json:"generate,omitempty" doc:"Whether the server generates the value, of 32 letters and digits, instead of receiving one"`
+	Show     bool       `json:"show,omitempty" doc:"Whether the answer has the value that the server generated. Nothing shows it again"`
+}
+
+func (s NewSecret) check() error {
+	switch {
+	case s.Generate && s.Value != "":
+		return InvalidField("body.value", errors.New("the secret has either this value or one that the server generates"))
+	case s.Show && !s.Generate:
+		return InvalidField("body.show", errors.New("only a value that the server generates can be shown"))
+	case s.Generate:
+		return nil
+	default:
+		return InvalidField("body.value", app.CheckSecret(s.Value))
+	}
+}
+
+// CreatedSecret describes a secret that was created.
+type CreatedSecret struct {
+	Secret
+	// Value is not app.Hidden, because someone asked to see it.
+	Value string `json:"value,omitempty" doc:"Value that the server generated, only if the request asked to show it"`
+}
+
+// newSecretMaxBody is more than the longest value takes in JSON, which writes some
+// characters in six bytes.
+const newSecretMaxBody = 6*app.MaxSecret + 64<<10
+
+// Secrets lists secrets.
+type Secrets struct {
+	Secrets []Secret `json:"secrets" doc:"Secrets, by name"`
+}
+
+func (r routes) registerSecrets() {
+	const path = ProjectsPath + "/{project}/secrets"
+
+	type listResponse struct{ Body Secrets }
+	register(r.api, huma.Operation{
+		OperationID: "list-secrets",
+		Method:      http.MethodGet,
+		Path:        path,
+		Summary:     "List the secrets of a project, without their values",
+	}, []failure{projectNotFound}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+	},
+	) (*listResponse, error) {
+		found, err := r.projects.Secrets(ctx, identityFrom(ctx), string(request.Project))
+		if err != nil {
+			return nil, err
+		}
+		return &listResponse{Body: Secrets{Secrets: each(found, func(s project.Secret) Secret { return secretOf(request.Project, s) })}}, nil
+	})
+
+	type createResponse struct{ Body CreatedSecret }
+	register(r.api, huma.Operation{
+		OperationID:   "create-secret",
+		Method:        http.MethodPost,
+		Path:          path,
+		Summary:       "Store a secret that the apps of a project can use",
+		Description:   "It never changes a secret that exists.",
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  newSecretMaxBody,
+	}, []failure{permissionDenied, projectNotFound, secretNameTaken}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		Body    NewSecret
+	},
+	) (*createResponse, error) {
+		if err := request.Body.check(); err != nil {
+			return nil, err
+		}
+		value := request.Body.Value
+		if request.Body.Generate {
+			value = project.NewSecretValue()
+		}
+		created, err := r.projects.CreateSecret(ctx, identityFrom(ctx), string(request.Project), string(request.Body.Name), value)
+		if err != nil {
+			return nil, err
+		}
+		answer := CreatedSecret{Secret: secretOf(request.Project, created)}
+		if request.Body.Show {
+			answer.Value = string(value)
+		}
+		return &createResponse{Body: answer}, nil
+	})
+}

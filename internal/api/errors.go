@@ -94,6 +94,7 @@ var (
 	appChanged                 = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherApp}
 	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
+	secretNameTaken            = failure{status: http.StatusConflict, code: "secret-name-taken", cause: project.ErrSecretNameTaken}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
 	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
