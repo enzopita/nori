@@ -88,6 +88,7 @@ func (s systemd) run(args []string) error {
 		return os.Remove(s.state(unit))
 	case "":
 		if unit == "daemon-reload" {
+			s.waitWhile("reloads-held")
 			return s.reload()
 		}
 	}
