@@ -243,7 +243,7 @@ nori app logs blog/web --since 10m --lines 1000
 nori app logs blog/web --follow
 ```
 
-One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the app is removed, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
+One answer has at most 1,000 lines and 256 KiB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the app is removed, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
 
 Each configuration that an app had is a revision, and the lines remember which one wrote them. Read those of only one with `--revision`. A change that did not work and went back made no revision, so read what the app wrote with it by the ID of the operation, with `--operation`. The error of the change and `nori operation show` have the whole command.
 
