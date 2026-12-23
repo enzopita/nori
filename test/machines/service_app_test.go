@@ -95,7 +95,15 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 	if r := fetch(apps.web, address); r.exitCode != 0 {
 		t.Errorf("an app does not reach another one of its project at %s: %s", address, r.stderr)
 	}
-	for _, host := range []string{m.system + "-db", address} {
+	hosts := []string{m.system + "-db", address}
+	gateway := strings.TrimSpace(m.must(t, "sudo -iu nori podman container inspect"+
+		" --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' nori-app-"+outsider.ID))
+	// The port of an app is open on the machine, which each version of Podman lets its
+	// containers reach in its own way.
+	for _, host := range []string{"127.0.0.1", "host.containers.internal", gateway, m.private} {
+		hosts = append(hosts, fmt.Sprintf("%s:%d", host, apps.web.Ports[0].Machine))
+	}
+	for _, host := range hosts {
 		if r := fetch(outsider, host); r.exitCode == 0 {
 			t.Errorf("an app reaches one of another project at %s", host)
 		}
