@@ -23,9 +23,8 @@ const (
 	// shortMaxLength is enough for a name that a person chooses, and for what
 	// Podman says in a word, such as its version.
 	shortMaxLength = 64
-	// projectMaxLength is how long a part of a host name can be. The name of an app
-	// is one, and the names of projects and apps follow the same rule.
-	projectMaxLength = 63
+	// projectMaxLength is the one of an app. Their names follow the same rule.
+	projectMaxLength = app.MaxName
 	// podmanMaxLength is far more than the name or the image of a container takes.
 	// Podman itself does not limit the name.
 	podmanMaxLength = 1024
@@ -58,11 +57,6 @@ var namePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 const nameDescription = "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit"
 
-// The name of a project and the one of an app follow the same rule.
-var projectPattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$")
-
-const projectDescription = "made of lowercase letters, digits, hyphens and underscores, and to start with a letter or a digit"
-
 var idPattern = regexp.MustCompile("^[a-z0-9]+$")
 
 const idDescription = "made of lowercase letters and digits"
@@ -70,8 +64,8 @@ const idDescription = "made of lowercase letters and digits"
 var (
 	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription, shortMaxLength}
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
-	projectNameRule     = textRule{"the name of a project", projectPattern, projectDescription, projectMaxLength}
-	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
+	projectNameRule     = textRule{"the name of a project", app.NamePattern, app.NameDescription, projectMaxLength}
+	appNameRule         = textRule{"the name of an app", app.NamePattern, app.NameDescription, projectMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
 	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
 	secretIDRule        = textRule{"the ID of a secret", idPattern, idDescription, shortMaxLength}

@@ -21,7 +21,8 @@ func TestAppWithAHealthCheckIsReadyOnceItPasses(t *testing.T) {
 			_, admin, web := startServerWithMachine(t)
 			test.image(web)
 			web.checksAppsWith("exit 1")
-			started := readJSON[appOperation](admin, append([]string{"app", "create", "blog/web", "--image", "nginx:1.29", "--no-wait"}, test.args...)...)
+			// The commands below take longer than the 3 seconds that this nori gives by itself.
+			started := readJSON[appOperation](admin, append([]string{"app", "create", "blog/web", "--image", "nginx:1.29", "--ready-timeout", "1m", "--no-wait"}, test.args...)...)
 			waitUntil(t, "the check fails twice", func() bool { return web.checks() > 1 })
 			if o := admin.operation(started.ID); o.Result != "running" {
 				t.Errorf("before the check passed, the operation is %s (%s), want running", o.Result, o.Reason)

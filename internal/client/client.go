@@ -483,6 +483,11 @@ func (c *Client) Operation(ctx context.Context, id string) (api.Operation, error
 	return fetch[api.Operation](ctx, c, http.MethodGet, api.OperationsPath+"/"+url.PathEscape(id), nil)
 }
 
+// PlanImport returns what importing a Compose file would create, and creates nothing.
+func (c *Client) PlanImport(ctx context.Context, source api.ImportSource) (api.ImportPlan, error) {
+	return fetch[api.ImportPlan](ctx, c, http.MethodPost, api.ImportPlansPath, source)
+}
+
 // Containers lists the containers of the machine with a name, or of every machine
 // if the name is empty.
 func (c *Client) Containers(ctx context.Context, machine string) (api.Containers, error) {
@@ -525,7 +530,9 @@ func fetch[T any](ctx context.Context, c *Client, method, path string, body any)
 func (c *Client) call(ctx context.Context, method, path string, body, answer any) error {
 	var content bytes.Buffer
 	if body != nil {
-		if err := json.NewEncoder(&content).Encode(body); err != nil {
+		encoder := json.NewEncoder(&content)
+		encoder.SetEscapeHTML(false) // nobody shows the request in a page, and each < of a file would take 6 bytes
+		if err := encoder.Encode(body); err != nil {
 			return err
 		}
 	}
@@ -540,7 +547,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
-	changes := method != http.MethodGet
+	changes := method != http.MethodGet && path != api.ImportPlansPath
 	response, err := c.http.Do(request)
 	if err != nil {
 		return c.disconnected(changes && connected.Load(), withoutURL(err))

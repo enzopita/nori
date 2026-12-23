@@ -569,6 +569,7 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	release()
+	i.web.leavesUnitUnfinished(started.AppID)
 	i.web.pullsWith("echo 'Error: manifest unknown: the registry is gone' >&2; exit 125")
 	i.web.startAgent("agent")
 

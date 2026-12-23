@@ -103,6 +103,13 @@ func (c *Control) ChangeInstallation(ctx context.Context, by Identity, action, t
 	return c.recordRefusal(ctx, by, action, target, err)
 }
 
+// AskInstallation returns a DeniedError, and records it in the audit log, unless the
+// access token has admin permission over the whole installation. It is for what needs
+// that and changes nothing.
+func (c *Control) AskInstallation(ctx context.Context, by Identity, action, target string) error {
+	return c.requireAdmin(ctx, by, action, target)
+}
+
 // recordRefusal records in the audit log that a change was refused, if that is why
 // it failed. It returns what the caller of the change receives.
 func (c *Control) recordRefusal(ctx context.Context, by Identity, action, target string, err error) error {
