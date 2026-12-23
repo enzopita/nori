@@ -66,7 +66,7 @@ func TestHostileMachineDoesNotFillTheLog(t *testing.T) {
 			hostile.HonestMachine, strings.Replace(container, "site", long, 1), "cannot be the name of a container",
 		},
 		"with the time of a container": {
-			hostile.HonestMachine, strings.Replace(container, "2026-01-01T00:00:00Z", long, 1), "parsing time",
+			hostile.HonestMachine, strings.Replace(container, "2026-01-01T00:00:00Z", long, 1), "cannot read",
 		},
 		"with its architecture": {
 			strings.Replace(hostile.HonestMachine, "amd64", long, 1), container, "is not an architecture",
@@ -84,6 +84,33 @@ func TestHostileMachineDoesNotFillTheLog(t *testing.T) {
 			line, _, _ := strings.Cut(s.stderr.String(), "\n")
 			if len(line) > 2000 {
 				t.Errorf("a line of the log has %d characters, and starts with %s", len(line), line[:200])
+			}
+		})
+	}
+}
+
+func TestLogDoesNotRepeatWhatAMachineSaysWrongly(t *testing.T) {
+	t.Parallel()
+	const said = "48151623420815162342" // too large for a number of Go
+	for name, machine := range map[string]hostile.Machine{
+		"instead of a time": {Answers: map[string]string{
+			hostile.Description: hostile.HonestMachine,
+			hostile.Containers:  `[{"name":"site","image":"nginx","state":"running","created_at":"` + said + `"}]`,
+		}},
+		"instead of the number of its last connection": {LastConnection: `{"number":` + said + `}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			machine.Certificate = admin.joinByHand(s, "db")
+			t.Cleanup(connectHostile(t, s, &machine))
+			waitUntil(t, "the log has an error", func() bool {
+				admin.containers()
+				return strings.Contains(s.stderr.String(), "ERROR")
+			})
+
+			if log := s.stderr.String(); strings.Contains(log, said) {
+				t.Errorf("the log repeats what the machine said:\n%s", log)
 			}
 		})
 	}
