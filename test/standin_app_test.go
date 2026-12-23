@@ -75,7 +75,7 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 		memory=$(cat "$HOME/memory-of-$name" 2>/dev/null || echo 0)
 		list="$list,{\"Name\":\"$name\",\"Image\":\"6829467b9c16\",\"HostConfig\":{\"Memory\":$memory},\"Config\":{\"Healthcheck\":$check,$(cat "$HOME/config-of-$name")}}"
 	done
-	echo "[${list#,}]"
+	printf '%s\n' "[${list#,}]" # the echo of some shells would change a backslash
 	if [ -n "$missing" ]; then
 		echo "Error: no such container $missing" >&2
 		exit 125
