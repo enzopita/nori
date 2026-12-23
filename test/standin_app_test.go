@@ -46,6 +46,7 @@ const podmanForApps = `"volume ls --format json")
 	shift 9
 	cat >"$HOME/secret-$1" ;;
 "secret ls --format {{.Name}}")
+	while [ -e "$HOME/ls-secret-held" ]; do touch "$HOME/ls-secret-waits"; sleep 0.02; done
 	for secret in "$HOME"/secret-*; do
 		[ ! -e "$secret" ] || echo "${secret##*/secret-}"
 	done ;;

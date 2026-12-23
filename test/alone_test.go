@@ -94,15 +94,19 @@ func (i *interruption) leavesAChangeOfARemovedApp() appOperation {
 	return started
 }
 
+// leavesACancelledDownload stops the agent once it wrote down that the operation is cancelled,
+// and before the operation ends: the agent lists the secrets first to undo a change.
 func (i *interruption) leavesACancelledDownload() appOperation {
 	i.t.Helper()
 	release := i.web.holdsDownloads()
 	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--no-wait")
 	i.admin.waitForStep(started.ID, "downloading")
-	if r := i.admin.cancel(started.ID); r.exitCode != 0 {
+	i.web.keepsFile("ls-secret-held", "")
+	if r := i.admin.cancel(started.ID, "--no-wait"); r.exitCode != 0 {
 		i.t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
-	i.stopsBothSides()
+	i.killsAgentWaitingFor("ls-secret")
+	i.server.stop()
 	release()
 	return started
 }
