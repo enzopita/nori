@@ -23,6 +23,9 @@ type images struct {
 	deleting sync.Mutex
 	// writing is held from when the file is read until it is written again.
 	writing sync.Mutex
+	// pulling is held for reading while Podman downloads an image, and for writing while
+	// Nori deletes what can be damaged, which has layers that the download could be using.
+	pulling sync.RWMutex
 }
 
 // downloaded is what Nori did to an image.
@@ -32,6 +35,21 @@ type downloaded struct {
 	// Names are the ones that Nori gave to the image. It can have lost some since,
 	// because a name is of one image at a time.
 	Names []string `json:"names"`
+}
+
+// whyKept says what someone else did with an image, as it is now, that keeps Nori from
+// deleting it. It is empty if there is nothing.
+func (d downloaded) whyKept(now listedImage) string {
+	switch i := slices.IndexFunc(now.Names, func(name string) bool { return !slices.Contains(d.Names, name) }); {
+	case !d.New:
+		return "Nori did not download it"
+	case now.Containers > 0:
+		return "a container uses it"
+	case i >= 0:
+		return "someone also named it " + now.Names[i]
+	default:
+		return ""
+	}
 }
 
 // kept returns what Nori did to the images of the machine, by their IDs. The caller
@@ -144,9 +162,7 @@ func (a *Apps) DeleteUnusedImages(ctx context.Context, unfinished func() ([]Made
 			delete(kept, id)
 			continue
 		}
-		ofOthers := !image.New || now.Containers > 0 ||
-			slices.ContainsFunc(now.Names, func(name string) bool { return !slices.Contains(image.Names, name) })
-		if needed[id] || ofOthers {
+		if needed[id] || image.whyKept(now) != "" {
 			continue
 		}
 		if err := deleteImage(ctx, now); err != nil {

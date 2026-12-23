@@ -26,12 +26,8 @@ type image struct {
 	hasCheck bool     // whether the image has a health check of its own
 }
 
-// download downloads the image of an order. It fails if an app cannot run it here. If
-// the order names an exact version, it downloads that one, except to find out whether
-// there is a newer one.
-//
-// It asks the registry even if the machine has the image already, because another
-// project can have downloaded it with a credential that this one does not have.
+// download downloads the image of an order. If the order names an exact version, it
+// downloads that one, except to find out whether there is a newer one.
 func (a *Apps) download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (image, error) {
 	keeps := order.Image
 	if order.Action == app.UpdateImage {
@@ -41,27 +37,53 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	if err != nil {
 		return image{}, err
 	}
+	from := source{image: full, project: order.App.Project.Name, credential: credential}
+	return a.downloadFrom(ctx, from, keeps != "")
+}
+
+// downloadFrom downloads an image, and returns once the machine has it. It fails if an app
+// cannot run it here. If the app keeps the version that it has, that is the name of the
+// image.
+//
+// It asks the registry even if the machine has the image already, because another
+// project can have downloaded it with a credential that this one does not have.
+func (a *Apps) downloadFrom(ctx context.Context, from source, keeps bool) (image, error) {
+	got, err := a.getImage(ctx, from, keeps)
+	if damaged, isDamaged := errors.AsType[damagedError](err); isDamaged && ctx.Err() == nil {
+		if err := a.deleteDamaged(ctx, damaged); err != nil {
+			return image{}, err
+		}
+		return a.getImage(ctx, from, keeps)
+	}
+	return got, err
+}
+
+// getImage does what downloadFrom does, but fails if what the machine had of the image
+// already is damaged, because Podman takes that as it is.
+func (a *Apps) getImage(ctx context.Context, from source, keeps bool) (image, error) {
+	a.images.pulling.RLock()
+	defer a.images.pulling.RUnlock()
 	before, err := listImages(ctx)
 	if err != nil {
 		return image{}, err
 	}
-	id, err := pull(ctx, source{image: full, project: order.App.Project.Name, credential: credential})
+	id, err := pull(ctx, from)
 	if err != nil {
 		return image{}, err
 	}
-	had, existed := before[id]
-	if err := a.images.add(id, full, !existed); err != nil {
+	had, exists := before[id]
+	if err := a.images.add(id, from.image, !exists); err != nil {
 		return image{}, err
 	}
-	got, err := usable(ctx, id, full)
+	got, err := usable(ctx, id, from.image)
 	if err != nil {
 		return image{}, err
 	}
-	if keeps != "" { // which can have another digest
-		got.exact = keeps
+	if keeps { // the image can have another digest
+		got.exact = from.image
 		return got, nil
 	}
-	if got.exact == full || slices.Contains(had.Names, got.exact) {
+	if got.exact == from.image || slices.Contains(had.Names, got.exact) {
 		return got, nil
 	}
 	// Podman finds an image by its digest only while the image has a name, and the next
@@ -71,7 +93,8 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	if err := a.images.add(id, got.exact, false); err != nil {
 		return image{}, err
 	}
-	if _, err := pull(ctx, source{image: got.exact, project: order.App.Project.Name, credential: credential}); err != nil {
+	from.image = got.exact
+	if _, err := pull(ctx, from); err != nil {
 		return image{}, err
 	}
 	return got, nil
@@ -165,7 +188,7 @@ func (i inspected) dataFolders() ([]string, error) {
 func usable(ctx context.Context, id, full string) (image, error) {
 	found, err := inspect(ctx, id)
 	if err != nil {
-		return image{}, fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
+		return image{}, damagedError{id, full, "Podman cannot read it: " + err.Error()}
 	}
 	// Podman downloads an image that has only one version whatever that one is for.
 	if found.OS != runtime.GOOS || found.Architecture != runtime.GOARCH {
