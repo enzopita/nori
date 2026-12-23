@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -251,9 +252,23 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownReadiness(found.Document)+shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownRun(&found)+shownReadiness(found.Document)+shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables))
 		}),
 	}
+}
+
+// shownRun is how a person reads how a job ended the last time that it ran, and where to
+// see what it wrote.
+func shownRun(a *api.App) string {
+	run := a.LastRun
+	if run == nil {
+		return ""
+	}
+	ended := ""
+	if run.EndedAt != nil {
+		ended = " at " + run.EndedAt.UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("Last run: %s%s\nLog:      %s\n", run.Result, ended, logOfOperation(fullName(a.Project, a.Name), run.Operation))
 }
 
 func newAppStartCommand() *cobra.Command {

@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -70,8 +71,8 @@ object of its own.`,
 	}
 	command.Flags().IntVar(&lines, "lines", 100, "how many lines to show, counted from the newest one")
 	command.Flags().Var(&since, "since", "show nothing older than this `time`, such as 10m, 2d or 2026-12-23T10:00:00Z")
-	command.Flags().Int64Var(&source.Revision, "revision", 0, "show only what the app wrote with this `number` of revision")
-	command.Flags().StringVar(&source.Operation, "operation", "", "show only what the app wrote with the configuration of the operation with this `ID`")
+	command.Flags().Int64Var(&source.Revision, "revision", 0, "show only what the app wrote with this `number` of revision, each time that it ran if it is a job")
+	command.Flags().StringVar(&source.Operation, "operation", "", "show only what the app wrote with the configuration of the operation with this `ID`, or when it ran the job")
 	command.Flags().BoolVarP(&follow, "follow", "f", false, "go on with what the app writes from now on")
 	command.MarkFlagsMutuallyExclusive("revision", "operation")
 	return command
@@ -207,16 +208,21 @@ func (w *waitingWriter) Write(text []byte) (int, error) {
 // logCommand is how a person reads what an app wrote with the configuration of an
 // operation. It is empty if the operation did not run the app. An operation without a
 // configuration, such as one that starts an app again, has no lines of its own, so it
-// leads to all of them.
+// leads to all of them. One that runs a job does.
 func logCommand(o api.Operation) string {
 	if !ranApp(o) {
 		return ""
 	}
-	command := "nori app logs " + fullName(o.Project, o.App)
-	if o.Document == nil {
-		return command
+	name := fullName(o.Project, o.App)
+	if o.Document == nil && app.Action(o.Action) != app.Run {
+		return "nori app logs " + name
 	}
-	return command + " --operation " + o.ID
+	return logOfOperation(name, o.ID)
+}
+
+// logOfOperation is how a person reads what an app wrote because of one operation.
+func logOfOperation(name, operation string) string {
+	return "nori app logs " + name + " --operation " + operation
 }
 
 // sinceFlag is a moment that a person gives as itself, or as how long ago it was.

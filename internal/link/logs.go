@@ -26,7 +26,7 @@ const (
 
 // The parameters of a query.
 const (
-	operationParameter = "operation"
+	operationParameter = "operation" // once for each one
 	sinceParameter     = "since"
 	beforeParameter    = "before"
 	afterParameter     = "after"
@@ -50,7 +50,7 @@ func offerLogs(mux *http.ServeMux, apps Apps) {
 	})
 	mux.HandleFunc("GET "+followPath, func(w http.ResponseWriter, r *http.Request) {
 		parameters := r.URL.Query()
-		source := app.LogSource{App: r.PathValue("app"), Operation: parameters.Get(operationParameter)}
+		source := app.LogSource{App: r.PathValue("app"), Operations: parameters[operationParameter]}
 		began, controller, lines := false, http.NewResponseController(w), json.NewEncoder(w)
 		// A server that takes no more makes this wait, and then nothing reads the journal.
 		err := apps.FollowLogs(r.Context(), source, app.LogPosition(parameters.Get(afterParameter)),
@@ -95,7 +95,7 @@ func pathOfLogs(source app.LogSource) string {
 // parametersOf writes a query, and logQueryOf reads it.
 func parametersOf(query app.LogQuery) string {
 	parameters := url.Values{
-		operationParameter: {query.Operation},
+		operationParameter: query.Operations,
 		beforeParameter:    {string(query.Before)},
 		linesParameter:     {strconv.Itoa(query.Lines)},
 	}
@@ -108,7 +108,7 @@ func parametersOf(query app.LogQuery) string {
 func logQueryOf(r *http.Request) (app.LogQuery, error) {
 	parameters := r.URL.Query()
 	query := app.LogQuery{
-		App: r.PathValue("app"), Operation: parameters.Get(operationParameter),
+		App: r.PathValue("app"), Operations: parameters[operationParameter],
 		Before: app.LogPosition(parameters.Get(beforeParameter)),
 	}
 	var err error
@@ -155,7 +155,7 @@ const maxRecord = 2 * app.MaxLineText
 func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition) (*LogStream, error) {
 	ctx, stop := context.WithCancel(ctx)
 	late := time.AfterFunc(logsTimeout, stop) // only the beginning has a limit
-	parameters := url.Values{operationParameter: {source.Operation}, afterParameter: {string(after)}}
+	parameters := url.Values{operationParameter: source.Operations, afterParameter: {string(after)}}
 	response, err := a.call(ctx, http.MethodGet, pathOfLogs(source)+"/new?"+parameters.Encode(), http.NoBody) //nolint:bodyclose // Close of the stream does it
 	if err != nil {
 		stop()

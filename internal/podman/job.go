@@ -46,7 +46,8 @@ func runJob(ctx context.Context, appID string, journal Journal) error {
 	return nil
 }
 
-// runAgain runs a job as it is.
+// runAgain runs a job as it is. What the job writes has the mark of this operation, so that
+// each time that it ran can be read apart.
 func runAgain(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -57,6 +58,17 @@ func runAgain(ctx context.Context, order app.Order, journal Journal) (applied bo
 			return false, err
 		}
 		if err := waitForDependencies(ctx, order, journal); err != nil {
+			return false, err
+		}
+		unit, err := readUnit(order.App.ID)
+		if err != nil {
+			return false, err
+		}
+		content, err := marked(unit, order.Operation)
+		if err != nil {
+			return false, err
+		}
+		if err := writeUnit(ctx, order.App.ID, content); err != nil {
 			return false, err
 		}
 	}

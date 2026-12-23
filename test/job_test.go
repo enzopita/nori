@@ -317,3 +317,57 @@ func TestJobHasNoTimeLimit(t *testing.T) {
 		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 }
+
+func TestLogsOfEachTimeThatAJobRanAreReadApart(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.holdsJobs()
+	created := admin.startsJob()
+	ran := map[string]string{}
+	runs := func(o appOperation, text string) {
+		admin.waitForStep(o.ID, "running")
+		web.appWrites(created.AppID, written{text: text})
+		web.endsJob(created.AppID, 0)
+		admin.ended(o.ID)
+		ran[o.ID] = text + "\n"
+	}
+	runs(created, "of the creation")
+	runs(readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait"), "of the second time")
+	runs(readJSON[appOperation](admin, "app", "change", "blog/migrate", "--variable", "TO=2", "--run", "--no-wait"), "of the change")
+	runs(readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait"), "after the change")
+
+	for operation, want := range ran {
+		if got := admin.logsOf("blog/migrate", "--operation", operation).stdout; got != want {
+			t.Errorf("app logs printed %q of one time, want %q", got, want)
+		}
+	}
+	for revision, want := range map[string]string{"1": "of the creation\nof the second time\n", "2": "of the change\nafter the change\n"} {
+		if got := admin.logsOf("blog/migrate", "--revision", revision).stdout; got != want {
+			t.Errorf("app logs printed %q of the revision %s, want %q", got, revision, want)
+		}
+	}
+}
+
+func TestJobLeadsToTheLogOfTheLastTimeThatItRan(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/migrate", "--job")
+	web.failsToRunApps()
+
+	failed := admin.change("run", "blog/migrate")
+	last := admin.jobNow().LastRun
+	if last == nil || last.Result != "failed" || last.EndedAt == "" {
+		t.Fatalf("the last run is %+v, want one that failed and ended", last)
+	}
+	logs := "nori app logs blog/migrate --operation " + last.Operation + "\n"
+	if want := "To see what the app wrote: " + logs; !strings.HasSuffix(failed.stderr, want) {
+		t.Errorf("app run printed %q, want %q at the end", failed.stderr, want)
+	}
+	if text, want := admin.nori("", "app", "show", "blog/migrate").stdout, "Last run: failed at "+last.EndedAt+"\nLog:      "+logs; !strings.Contains(text, want) {
+		t.Errorf("app show printed %q, want it to say %q", text, want)
+	}
+	admin.changed("change", "blog/migrate", "--variable", "TO=2")
+	if now := admin.jobNow(); now.LastRun == nil || *now.LastRun != *last || now.State != "failed" {
+		t.Errorf("after a change that did not run it, the job is %s with the last run %+v, want failed with still %+v", now.State, now.LastRun, last)
+	}
+}

@@ -56,6 +56,14 @@ type App struct {
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
+	LastRun  *JobRun      `json:"last_run,omitempty" doc:"Last time that the job ran, or the one that is running, whichever revision it had. It is missing if the app is not a job, or if it never ran"`
+}
+
+// JobRun describes a time that a job ran.
+type JobRun struct {
+	Operation string          `json:"operation" doc:"ID of the operation that ran the job. It says why the job did not end well, and the log has only its lines if it is asked for"`
+	Result    OperationResult `json:"result" doc:"How the operation ended, which is succeeded if the job ended well, or running while it did not end"`
+	EndedAt   *time.Time      `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
 
 // Revision describes a revision of an app.
@@ -76,6 +84,12 @@ func appOf(a project.App) App {
 		described.Image = a.Revision.Image
 		described.Revision = &Revision{
 			Number: a.Revision.Number, Tried: a.Revision.Tried, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
+		}
+	}
+	if run := a.LastRun; run != nil {
+		described.LastRun = &JobRun{Operation: run.Operation, Result: OperationResult(run.Result)}
+		if !run.EndedAt.IsZero() {
+			described.LastRun.EndedAt = &run.EndedAt
 		}
 	}
 	return described

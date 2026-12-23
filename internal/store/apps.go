@@ -134,21 +134,38 @@ func findApp(ctx context.Context, db querier, condition string, args ...any) (Ap
 	return found[0], nil
 }
 
-// OperationOfRevision returns the ID of the operation that made a revision of the app
-// with an ID. It returns ErrNotFound if the app has no such revision, or if its
-// project is not covered.
-func (v View) OperationOfRevision(ctx context.Context, appID string, number int64) (string, error) {
-	var operation string
+// OperationsOfRevision returns the IDs of the operations with which an app ran a revision:
+// the one that made it, and the ones that ran a job with it again, the newest first. The
+// limit is of the second ones. It returns ErrNotFound if the app with the ID has no such
+// revision, or if its project is not covered.
+func (v View) OperationsOfRevision(ctx context.Context, appID string, number int64, limit int) ([]string, error) {
+	var maker string
 	err := v.db.QueryRowContext(ctx, `SELECT revisions.operation_id FROM revisions
 		JOIN apps ON apps.id = revisions.app_id JOIN projects ON projects.id = apps.project_id
-		WHERE revisions.app_id = ?2 AND revisions.number = ?3 AND `+coveredByToken, v.by, appID, number).Scan(&operation)
+		WHERE revisions.app_id = ?2 AND revisions.number = ?3 AND `+coveredByToken, v.by, appID, number).Scan(&maker)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return operation, nil
+	rows, err := v.db.QueryContext(ctx, `SELECT operation_id FROM job_runs WHERE app_id = ? AND revision = ? ORDER BY id DESC LIMIT ?`, appID, number, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := []string{maker}
+	for rows.Next() {
+		var operation string
+		if err := rows.Scan(&operation); err != nil {
+			return nil, err
+		}
+		found = append(found, operation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 func apps(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {

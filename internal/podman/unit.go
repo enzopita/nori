@@ -195,7 +195,7 @@ func (c configuration) unit() ([]byte, error) {
 	// What the app writes goes to the journal of the machine, with the name of the
 	// container and this mark in each line. Podman may have another default.
 	u.set("LogDriver", "journald")
-	u.set("LogOpt", "tag="+c.operation)
+	u.set(logMark, c.operation)
 
 	u.section("Service")
 	// %E is the folder of the configuration of the user.
@@ -218,6 +218,25 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
 	return u.content()
+}
+
+// logMark is how the line of a unit begins that says which mark the log has.
+const logMark = "LogOpt=tag"
+
+// marked returns the unit of an app with another mark for its log, and all the rest as it
+// is.
+func marked(unit, operation string) ([]byte, error) {
+	lines, found := strings.SplitAfter(unit, "\n"), 0
+	for i, line := range lines {
+		// No text that a person wrote begins a line, because a unit has it between quotes.
+		if strings.HasPrefix(line, logMark+"=") {
+			lines[i], found = logMark+"="+operation+"\n", found+1
+		}
+	}
+	if found != 1 {
+		return nil, errors.New("someone changed how its log is marked in the unit of the app, which Nori does not replace")
+	}
+	return []byte(strings.Join(lines, "")), nil
 }
 
 // writeHealthCheck gives the unit the health check that a person chose, if they did.
