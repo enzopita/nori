@@ -155,6 +155,14 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+	// A credential is deleted for good, because nothing that is left could use it.
+	`CREATE TABLE registry_credentials (
+		project_id      TEXT NOT NULL REFERENCES projects (id),
+		registry        TEXT NOT NULL,
+		user_name       TEXT NOT NULL,
+		sealed_password BLOB NOT NULL,
+		PRIMARY KEY (project_id, registry)
+	) STRICT, WITHOUT ROWID;`,
 }
 
 // Store is an open database.

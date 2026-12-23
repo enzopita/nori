@@ -79,23 +79,25 @@ type failure struct {
 
 // The failures that the operations find.
 var (
-	permissionDenied     = failure{status: http.StatusForbidden, code: "permission-denied", cause: access.ErrDenied}
-	accessTokenNotFound  = failure{status: http.StatusNotFound, code: "access-token-not-found", cause: access.ErrTokenNotFound}
-	accessTokenNameTaken = failure{status: http.StatusConflict, code: "access-token-name-taken", cause: access.ErrTokenNameTaken}
-	lastAdminToken       = failure{status: http.StatusConflict, code: "last-admin-token", cause: access.ErrLastAdminToken}
-	machineNotFound      = failure{status: http.StatusNotFound, code: "machine-not-found", cause: access.ErrMachineNotFound}
-	projectNotFound      = failure{status: http.StatusNotFound, code: "project-not-found", cause: access.ErrProjectNotFound}
-	refusalChanged       = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
-	projectNameTaken     = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
-	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
-	appNotFound          = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
-	appNameTaken         = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
-	revisionNotFound     = failure{status: http.StatusNotFound, code: "revision-not-found", cause: project.ErrRevisionNotFound}
-	operationNotFound    = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
-	machineRequired      = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
-	machineOffline       = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
-	logsUnreadable       = failure{status: http.StatusServiceUnavailable, code: "logs-unreadable", cause: app.ErrLogsUnreadable}
-	machineNameTaken     = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
+	permissionDenied           = failure{status: http.StatusForbidden, code: "permission-denied", cause: access.ErrDenied}
+	accessTokenNotFound        = failure{status: http.StatusNotFound, code: "access-token-not-found", cause: access.ErrTokenNotFound}
+	accessTokenNameTaken       = failure{status: http.StatusConflict, code: "access-token-name-taken", cause: access.ErrTokenNameTaken}
+	lastAdminToken             = failure{status: http.StatusConflict, code: "last-admin-token", cause: access.ErrLastAdminToken}
+	machineNotFound            = failure{status: http.StatusNotFound, code: "machine-not-found", cause: access.ErrMachineNotFound}
+	projectNotFound            = failure{status: http.StatusNotFound, code: "project-not-found", cause: access.ErrProjectNotFound}
+	refusalChanged             = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
+	projectNameTaken           = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
+	tooManyProjects            = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
+	appNotFound                = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
+	appNameTaken               = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
+	revisionNotFound           = failure{status: http.StatusNotFound, code: "revision-not-found", cause: project.ErrRevisionNotFound}
+	logsUnreadable             = failure{status: http.StatusServiceUnavailable, code: "logs-unreadable", cause: app.ErrLogsUnreadable}
+	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
+	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
+	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
+	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
+	machineOffline             = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
+	machineNameTaken           = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
 )
 
 // The failures of every operation, which none has to name.

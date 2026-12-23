@@ -1,6 +1,7 @@
 package test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,8 +21,9 @@ import (
 const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
 // podmanForApps is the part of the stand-in for Podman that creates apps. A test
-// changes what a download does with pull.sh.
-const podmanForApps = `"pull --quiet "*)
+// changes what a download does with pull.sh, which has the file with the credentials
+// in $4 and the image in $5.
+const podmanForApps = `"pull --quiet --authfile "*)
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
@@ -142,6 +144,27 @@ func (c *computer) pullsWith(script string) {
 	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// authFile is what Podman reads the credential of a user of a registry from, as
+// containers-auth.json(5) describes it.
+func authFile(registry, user, password string) string {
+	return `{"auths":{"` + registry + `":{"auth":"` + base64.StdEncoding.EncodeToString([]byte(user+":"+password)) + `"}}}`
+}
+
+// hasPrivateImages makes the images of a registry private: only a user of it can
+// download them. The images of the others are public, and Podman fails if it gets a
+// credential for them.
+func (c *computer) hasPrivateImages(registry, user, password string) {
+	c.t.Helper()
+	c.pullsWith(`case "$5" in
+"` + registry + `"/*)
+	if [ "$(cat "$4")" != '` + authFile(registry, user, password) + `' ]; then
+		echo 'Error: unable to copy from source: reading manifest 1 in site: unauthorized' >&2; exit 125
+	fi ;;
+*)
+	if grep -q '"auth":' "$4"; then echo "Error: a credential was given for another registry" >&2; exit 125; fi ;;
+esac`)
 }
 
 // traces returns what Nori created on the computer for its apps: units and

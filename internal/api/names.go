@@ -29,6 +29,10 @@ const (
 	// podmanMaxLength is far more than the name or the image of a container takes.
 	// Podman itself does not limit the name.
 	podmanMaxLength = 1024
+	// registryMaxLength is for the longest host name, with a port.
+	registryMaxLength = 259
+	// userMaxLength is more than the names that registries give to users and robots.
+	userMaxLength = 255
 )
 
 func (r textRule) schema() *huma.Schema {
@@ -66,7 +70,16 @@ var (
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", regexp.MustCompile("^[a-z0-9]+$"), "made of lowercase letters and digits", shortMaxLength}
 	logPositionRule     = textRule{"a position in a log", app.LogPositionPattern, "one that the answer to a request for a log has", 256}
-	podmanVersionRule   = textRule{
+	registryNameRule    = textRule{
+		"a registry",
+		regexp.MustCompile(`^[a-z0-9.\[][a-z0-9.:\]-]*$`), // app.CheckRegistry knows the rest
+		"a host name in lowercase or an IP address, with a port if it needs one", registryMaxLength,
+	}
+	registryUserRule = textRule{
+		"the user of a registry",
+		regexp.MustCompile(`^[\x21-\x39\x3b-\x7e]+$`), "made of ASCII characters that can be printed, without spaces and colons", userMaxLength,
+	}
+	podmanVersionRule = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
 		"made of letters, digits, dots, hyphens, + and ~, and to start with a digit",
