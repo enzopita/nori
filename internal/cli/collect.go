@@ -34,7 +34,10 @@ func collectSource(args []string, source api.ImportSource) (api.ImportSource, er
 	}
 	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
 	source.Beside, err = besideOf(source, folder)
-	return source, err
+	if err != nil {
+		return api.ImportSource{}, err
+	}
+	return source, nil
 }
 
 // besideOf collects what the Compose file names in its folder. The module that converts

@@ -180,7 +180,10 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 		}
 		source = complete
 		if !plan.Importable || !asks && !f.yes {
-			return imported{onlyPlan: true}, showOnlyPlan(command, plan)
+			if err := showOnlyPlan(command, plan); err != nil {
+				return imported{}, err
+			}
+			return imported{onlyPlan: true}, nil
 		}
 		if f.yes {
 			report(command, shownPlan(plan))
@@ -207,7 +210,10 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 
 func startImport(command *cobra.Command, with *client.Change, source api.ImportSource, plan string) (imported, error) {
 	started, err := with.Import(command.Context(), api.NewImport{ImportSource: source, Plan: plan})
-	return imported{Operation: started}, err
+	if err != nil {
+		return imported{}, err
+	}
+	return imported{Operation: started}, nil
 }
 
 // showOnlyPlan answers with a plan that nothing is created from, and returns why that is
