@@ -55,14 +55,18 @@ const placedVolumes = `SELECT json_group_array(json_object('id', volumes.id, 'na
 
 // volumeUses are the times that an app used a volume, until a moment that is NULL if
 // it still does. An app uses the volumes of its current revision, and an operation
-// that did not end uses the ones that it gives to its app.
-const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.name AS app, iif(operations.ended_at IS NULL, NULL,
-		coalesce((SELECT min(later.created_at) FROM revisions AS later WHERE later.app_id = apps.id AND later.number > revisions.number), apps.removed_at)) AS until
+// that did not end uses the ones that it gives to its app. A change that did not stay
+// made no revision, and its app had the volumes only until it ended.
+const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.name AS app, CASE
+			WHEN operations.ended_at IS NULL THEN NULL
+			WHEN revisions.number IS NULL THEN operations.ended_at
+			ELSE coalesce((SELECT min(later.created_at) FROM revisions AS later WHERE later.app_id = apps.id AND later.number > revisions.number), apps.removed_at)
+		END AS until
 	FROM operation_volumes
 	JOIN operations ON operations.id = operation_volumes.operation_id
 	JOIN apps ON apps.id = operations.app_id
 	LEFT JOIN revisions ON revisions.operation_id = operations.id
-	WHERE operations.ended_at IS NULL OR revisions.number IS NOT NULL`
+	WHERE operations.ended_at IS NULL OR revisions.number IS NOT NULL OR operations.result = 'undone' OR operation_volumes.created`
 
 const (
 	volumeColumns = `volumes.id, volumes.name, projects.id, projects.name, projects.id_range,

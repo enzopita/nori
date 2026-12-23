@@ -116,8 +116,12 @@ type Outcome struct {
 	// still holds.
 	Applied bool   `json:"applied"`
 	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
+	// KeepsVolumes says that the volumes that the operation created are on the machine
+	// although it was not applied, because the app had them for a while. They can have
+	// data. If it was applied, they are always there.
+	KeepsVolumes bool `json:"keeps_volumes,omitempty"`
 	// DataFolders are the ones where the image keeps data, and where the order had no
-	// volume. The agent created the DataVolume of each one, if Create was applied.
+	// volume. The agent created the DataVolume of each one, if the volumes are there.
 	DataFolders []string `json:"data_folders,omitempty"`
 }
 

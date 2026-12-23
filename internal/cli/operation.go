@@ -103,7 +103,7 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		case api.OperationSucceeded:
 			return answer(command, o, doneText(o))
 		case api.OperationUndone, api.OperationFailed:
-			if ranApp(o) {
+			if ranApp(o) || began(o, api.StepGoingBack) { // otherwise, the machine removed them again
 				report(command, strings.TrimSuffix(createdVolumesText(o), "\n"))
 			}
 			text := fmt.Sprintf("%s: %s", failedText(o), o.Reason)

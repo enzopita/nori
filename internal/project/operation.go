@@ -405,11 +405,17 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		}
 		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded))
 	case app.Change:
-		if !outcome.Applied || outcome.Result == app.Abandoned {
-			return nil // of an abandoned one, only the revision from before is known
+		if outcome.Result == app.Abandoned {
+			return nil // only the revision from before is known
+		}
+		if !outcome.Applied && !outcome.KeepsVolumes {
+			return change.RemoveCreatedVolumes(ctx)
+		}
+		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
+			return err
 		}
 		tried := change.Operation.App.ShouldRun
-		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded))
+		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil

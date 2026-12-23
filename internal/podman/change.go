@@ -17,7 +17,8 @@ import (
 //
 // Until its container is replaced, a failure leaves the app as it was. If the app does
 // not become ready after that, it gets its unit from before again, once. The journal
-// has that unit, so that the machine can go on or go back after an interruption.
+// has that unit, so that the machine can go on or go back after an interruption. The
+// volumes that the change created then stay, because the app can have written in them.
 func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -59,10 +60,16 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 		return app.Outcome{}, ErrInterrupted
 	}
 	cleanAfter(ctx, order, ofOperation(order))
+	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
-		return outcomeOf(ctx, false, fmt.Errorf("%s. Going back did not work either: %w", made.Failure, err))
+		var interruption error
+		outcome, interruption = outcomeOf(ctx, false, fmt.Errorf("%s. Going back did not work either: %w", made.Failure, err))
+		if interruption != nil {
+			return app.Outcome{}, interruption
+		}
 	}
-	return app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}, nil
+	outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+	return outcome, nil
 }
 
 // prepareChange does all that comes before the container of an app is replaced. It

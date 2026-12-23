@@ -1,6 +1,8 @@
 package test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +152,113 @@ func TestFolderWhoseVolumeWasDeletedGetsAnotherOne(t *testing.T) {
 	}
 	if now.Volumes[0].ID == first.ID {
 		t.Error("the app has the volume that was deleted")
+	}
+	web.checkMounts(now)
+}
+
+// The app that did not become ready may have written something in them.
+func TestChangeThatDoesNotWorkKeepsItsNewVolumes(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		fails  func(web *computer)
+		result string
+	}{
+		"and goes back":      {func(web *computer) { web.failsToRunAppsWith("BAD=1") }, "undone"},
+		"and cannot go back": {(*computer).failsToRunApps, "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.keepsDataIn("/data")
+			before := admin.createdApp("blog/web", "--volume", "files:/files")
+			web.keepsDataIn("/data", "/config")
+			test.fails(web)
+
+			r := admin.change("change", "blog/web", "--image", "caddy", "--variable", "BAD=1", "--volume", "more:/more")
+			if r.exitCode != exitNotDone {
+				t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+			}
+			for _, want := range []string{"Created the volume web-config for /config, where the image keeps data\n", "Created the volume more for /more\n"} {
+				if !strings.Contains(r.stderr, want) {
+					t.Errorf("printed %q, want it to say %q", r.stderr, want)
+				}
+			}
+			now := admin.appNow()
+			if got, want := placed(now.Volumes), []string{"/data web-data", "/files files"}; !slices.Equal(got, want) || !slices.Equal(now.Volumes, before.Volumes) {
+				t.Errorf("the app has the volumes %q, want the ones from before, %q", got, want)
+			}
+			web.checkMounts(now)
+			for _, name := range []string{"more", "web-config"} {
+				unused := admin.volumeNamed("blog/" + name)
+				if len(unused.Apps) != 0 || unused.LastUse == nil || unused.LastUse.App != "web" {
+					t.Errorf("the volume %s is %+v, want it without an app, and used by web last", name, unused)
+				}
+				if !slices.Contains(web.keptVolumes(), volumePrefix+unused.ID) {
+					t.Errorf("the machine has the volumes %v, and not %s", web.keptVolumes(), name)
+				}
+				if r := admin.deleteVolume("blog/"+name, "--yes"); r.exitCode != 0 {
+					t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+				}
+			}
+			if kept := web.keptVolumes(); len(kept) != 2 {
+				t.Errorf("the machine has the volumes %v, want only the ones of the app", kept)
+			}
+		})
+	}
+}
+
+func TestChangeThatFailsBeforeItStopsTheAppLeavesNoVolume(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]func(web *computer, lost volume){
+		"because the image does not exist": func(web *computer, _ volume) { web.pullsWith("echo 'Error: manifest unknown' >&2; exit 125") },
+		"because the machine lost a volume": func(web *computer, lost volume) {
+			if err := os.Remove(filepath.Join(web.home, "volume-"+volumePrefix+lost.ID)); err != nil {
+				web.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web, _ := startServerWithUnusedVolume(t)
+			before := admin.appNow()
+			web.keepsDataIn("/config")
+			breaks(web, admin.volumeNamed("blog/data"))
+			kept := web.keptVolumes()
+
+			r := admin.change("change", "blog/web", "--image", "caddy", "--volume", "more:/a", "--volume", "data:/b", "--json")
+			checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was")
+			if got := web.keptVolumes(); !slices.Equal(got, kept) {
+				t.Errorf("the machine has the volumes %v, want only the ones from before, %v", got, kept)
+			}
+			if left := admin.volumes(); len(left) != 2 {
+				t.Errorf("the server has the volumes %+v, want only data and pages", left)
+			}
+			if unused := admin.volumeNamed("blog/data"); unused.LastUse == nil || unused.LastUse.App != "db" {
+				t.Errorf("the volume data is %+v, want db as the last app that used it", unused)
+			}
+			now := admin.appNow()
+			if !slices.Equal(now.Volumes, before.Volumes) {
+				t.Errorf("the app has the volumes %+v, want %+v", now.Volumes, before.Volumes)
+			}
+			web.checkMounts(now)
+		})
+	}
+}
+
+func TestAppThatStaysAtARevisionThatFailedHasItsVolumes(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	web.keepsDataIn("/config")
+	web.failsToRunAppsWith("BAD=1")
+
+	r := admin.change("change", "blog/web", "--variable", "BAD=1", "--volume", "more:/more", "--stay-after-failure")
+	if want := "Created the volume web-config for /config, where the image keeps data\nCreated the volume more for /more\n"; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	now := admin.appNow()
+	if got, want := placed(now.Volumes), []string{"/config web-config", "/more more"}; !slices.Equal(got, want) {
+		t.Errorf("the app has the volumes %q, want %q", got, want)
 	}
 	web.checkMounts(now)
 }
