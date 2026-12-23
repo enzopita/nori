@@ -167,7 +167,7 @@ func (c *converter) convertService(name string) {
 	isFirst := func(key string) bool { return slices.Contains(firstKeys, key) }
 	for _, key := range append(slices.Clone(firstKeys), slices.DeleteFunc(keys, isFirst)...) {
 		value := configuration[key]
-		if value == nil || strings.HasPrefix(key, "x-") {
+		if _, isThere := configuration[key]; !isThere || strings.HasPrefix(key, "x-") {
 			continue
 		}
 		rule, isKnown := serviceKeys[key]
@@ -176,6 +176,7 @@ func (c *converter) convertService(name string) {
 			c.stop(name, key, unknownKey)
 		case rule.stops != "":
 			c.stop(name, key, rule.stops)
+		case value == nil: // the service has nothing there
 		case rule.differs != "":
 			c.differ(name, key, rule.differs)
 		default:

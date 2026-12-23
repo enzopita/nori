@@ -316,6 +316,64 @@ services:
 	}
 }
 
+// A key without a value says that a service has nothing there, so it changes nothing if Nori
+// knows it. It is still a key that Nori does not know, or one that no app can have.
+func TestKeysWithoutAValue(t *testing.T) {
+	t.Parallel()
+	for key, test := range map[string]struct{ value, stop string }{
+		"mystery":     {"null", "Nori does not know this option"},
+		"hostname":    {"null", "Nori cannot set the host name"},
+		"devices":     {"", "an app has no device of the machine"},
+		"pid":         {"~", "an app does not share this with the machine"},
+		"environment": {"null", ""},
+		"ports":       {"", ""},
+		"x-note":      {"null", ""},
+		"labels":      {"null", ""},
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source(withKey(key+": "+test.value), nil), compose.Choices{})
+			if test.stop == "" {
+				if len(plan.Stops) != 0 {
+					t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+				}
+				return
+			}
+			if want := (finding{"web", key, test.stop, ""}); !want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		})
+	}
+}
+
+func TestKeysWithoutAValueOutsideOfAService(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		service, rest string
+		stop          finding // or none
+	}{
+		"a volume, unknown": {"volumes: ['data:/data']", "volumes: {data: {mystery: null}}", finding{key: "volumes.data.mystery", text: "has no options"}},
+		"a volume":          {"volumes: ['data:/data']", "volumes: {data: {driver: null, driver_opts: null, external: null, labels: null, name: null}}", finding{}},
+		"a config, unknown": {"configs: [a]", "configs: {a: {content: b, mystery: null}}", finding{service: "web", key: "configs.a.mystery", text: "does not know"}},
+		"a config":          {"configs: [a]", "configs: {a: {content: b, file: null, environment: null, external: null, labels: null, name: null}}", finding{}},
+		"a secret, unknown": {"secrets: [a]", "secrets: {a: {content: b, mystery: null}}", finding{service: "web", key: "secrets.a.mystery", text: "does not know"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source("{services: {web: {image: nginx, "+test.service+"}}, "+test.rest+"}", nil), compose.Choices{})
+			if test.stop == (finding{}) {
+				if len(plan.Stops) != 0 {
+					t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+				}
+				return
+			}
+			if !test.stop.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, test.stop)
+			}
+		})
+	}
+}
+
 func TestServicesThatExtendEachOther(t *testing.T) {
 	t.Parallel()
 	const file = "services: {a: {image: nginx, extends: b}, b: {image: nginx, extends: a}, c: {image: nginx, extends: a}}"

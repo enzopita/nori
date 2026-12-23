@@ -164,7 +164,8 @@ func (s *service) checkVolume(name Text, value any) {
 	for _, option := range slices.Sorted(maps.Keys(configuration)) {
 		key, content := say("volumes.%s.%s", name, written(option)), configuration[option]
 		switch {
-		case content == nil, option == "name", strings.HasPrefix(option, "x-"):
+		case option == "name", strings.HasPrefix(option, "x-"):
+		case content == nil && slices.Contains([]string{"driver", "driver_opts", "external", "labels"}, option):
 		case option == "labels":
 			s.differ("", key, noLabels)
 		case option == "external":
@@ -397,7 +398,9 @@ func (s *service) sharedFile(section said, name string) (shared, bool) {
 		at := say("%s.%s.%s", section, written(name), written(option))
 		content, isText := configuration[option].(string)
 		switch {
-		case configuration[option] == nil, option == "name", option == "labels", strings.HasPrefix(option, "x-"):
+		case option == "name", option == "labels", strings.HasPrefix(option, "x-"):
+			continue
+		case configuration[option] == nil && slices.Contains([]string{"file", "environment", "content", "external"}, option):
 			continue
 		case option == "file" && isText:
 			from, isWhole := s.expandPlain(at, content)
