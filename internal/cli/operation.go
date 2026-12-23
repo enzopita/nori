@@ -171,7 +171,8 @@ func answerWithResult(command *cobra.Command, o api.Operation) error {
 // waitForEnd shows the progress of an operation until it ends, or until nobody can say
 // how it goes, and returns it then.
 func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.Operation, error) {
-	ctx, shown := command.Context(), map[string]int{} // how many steps of the operation and of each part, by ID
+	ctx, waited := command.Context(), ""
+	shown := map[string]int{} // how many steps of the operation and of each part, by ID
 	for {
 		for _, step := range newSteps(shown, o.ID, o.Steps) {
 			report(command, stepText(o, step.Step))
@@ -183,6 +184,10 @@ func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.
 		}
 		switch o.Result {
 		case api.OperationRunning:
+			if o.Reason != "" && o.Reason != waited {
+				report(command, "Waiting: "+o.Reason)
+			}
+			waited = o.Reason
 		case api.OperationSucceeded, api.OperationUndone, api.OperationFailed, api.OperationCancelled, api.OperationUnknown, api.OperationAbandoned:
 			return o, nil
 		default:

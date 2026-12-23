@@ -25,16 +25,18 @@ func TestPorts(t *testing.T) {
 	}{
 		"a free port stays":                {ports: "'8080:80'", want: "8080:80"},
 		"with its protocol":                {ports: "'8080:80/tcp'", want: "8080:80"},
-		"one that nori cannot open":        {ports: "'22:22'", want: "8022:22", choice: "22 is not free on 127.0.0.1, so it is 8022"},
 		"a range":                          {ports: "'3000-3001:4000-4001'", want: "3000:4000 3001:4001"},
 		"the long way":                     {ports: "{target: 80, published: '8080', host_ip: 127.0.0.1}", want: "8080:80"},
-		"another one, if it is not free":   {ports: "'5432:5432'", taken: []int{5432, 5433}, want: "5434:5432", choice: "5432 is not free on 127.0.0.1, so it is 5434"},
-		"8080, if 80 is not free":          {ports: "'80:80'", taken: []int{80}, want: "8080:80", choice: "so it is 8080"},
-		"one that Nori chooses":            {ports: "'80'", want: "8000:80", choice: "it is 8000"},
-		"the same one twice":               {ports: "'8080:80', '8080:81'", want: "8080:80 8081:81", choice: "so it is 8081"},
+		"another one, if it is not free":   {ports: "'5432:5432'", taken: []int{5432, 5433}, want: "5434:5432", choice: "it is 5434 and not 5432, because something on the machine has it already. To choose another one, change it in ports of the Compose file"},
+		"one that nori cannot open":        {ports: "'22:22'", want: "8022:22", choice: "it is 8022 and not 22, because the user nori cannot open a port below 80"},
+		"8080, if 80 is not free":          {ports: "'80:80'", taken: []int{80}, want: "8080:80", choice: "it is 8080 and not 80, because something on the machine has it already"},
+		"one that Nori chooses":            {ports: "'80'", want: "8000:80", choice: "the file does not say which port of the machine to use, so it is 8000. To choose another one, write it in ports of the Compose file, as in 8080:80"},
+		"the same one twice":               {ports: "'8080:80', '8080:81'", want: "8080:80 8081:81", choice: "it is 8081 and not 8080, because web has it already"},
 		"asked for by the next service":    {ports: "'8000:80', '81'", want: "8000:80 8001:81", choice: "it is 8001"},
 		"one of a range":                   {ports: "'3000-3005:80'", taken: []int{3000}, want: "3001:80"},
-		"of the .env, if it is not free":   {ports: "'${PORT}:80'", env: "PORT=5432", taken: []int{5432}, want: "8000:80", choice: "that PORT gives is not free on 127.0.0.1, so it is 8000"},
+		"of the .env, if it is not free":   {ports: "'${PORT}:80'", env: "PORT=5432", taken: []int{5432}, want: "8000:80", choice: "it is 8000, because the machine cannot open the port that PORT gives, or something has it already. To choose another one, give PORT another value"},
+		"a range without a free port":      {ports: "'3000-3001:80'", taken: []int{3000, 3001}, want: "3002:80", choice: "it is 3002 and not 3000-3001, because something on the machine has it already"},
+		"a port that the .env has taken":   {ports: "'${PORT}:80', '5432:81'", env: "PORT=5432", want: "5432:80 5433:81", choice: "it is 5433 and not 5432, because something has it already"},
 		"what the file wants has priority": {ports: "'80', '8000:81'", want: "8001:80 8000:81", choice: "it is 8001"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -53,8 +55,8 @@ func TestPorts(t *testing.T) {
 			if want := (finding{"web", "ports", test.choice, ""}); test.choice != "" && !want.isIn(plan.Choices) {
 				t.Errorf("the choices are %+v, want %q", plan.Choices, test.choice)
 			}
-			if test.choice == "" && len(plan.Choices) != 0 {
-				t.Errorf("the choices are %+v, want none", plan.Choices)
+			if choices := aboutKey(plan.Choices, "ports"); test.choice == "" && len(choices) != 0 {
+				t.Errorf("the choices about ports are %+v, want none", choices)
 			}
 		})
 	}

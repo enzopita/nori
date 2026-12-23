@@ -40,6 +40,9 @@ func (c Contents) Seen() string {
 	for i := range c.Volumes {
 		things = append(things, "volume "+c.Volumes[i].ID)
 	}
+	for i := range c.Secrets {
+		things = append(things, "secret "+c.Secrets[i].ID)
+	}
 	for _, registry := range c.Registries {
 		things = append(things, "registry "+registry)
 	}

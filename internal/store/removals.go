@@ -22,6 +22,7 @@ const (
 type Contents struct {
 	Apps       []App    // by name
 	Volumes    []Volume // by name
+	Secrets    []Secret // by name
 	Registries []string // the ones that it has a credential for, in order
 	// Machines are the ones that have something of the project, or can have it, by name.
 	Machines []Machine
@@ -44,6 +45,9 @@ func contentsOf(ctx context.Context, db querier, project Project) (Contents, err
 		return Contents{}, err
 	}
 	if found.Volumes, err = volumes(ctx, db, `projects.id = ?`, project.ID); err != nil {
+		return Contents{}, err
+	}
+	if found.Secrets, err = secrets(ctx, db, `projects.id = ?`, project.ID); err != nil {
 		return Contents{}, err
 	}
 	if found.Registries, err = registriesOf(ctx, db, project.ID); err != nil {
@@ -154,8 +158,12 @@ func (c *OperationChange) RemoveProject(ctx context.Context) error {
 	return forgetProject(ctx, c.tx, c.Operation.App.Project.ID)
 }
 
-// forgetProject keeps only the history of a project that has nothing on any machine.
+// forgetProject keeps only the history of a project that has nothing on any machine. Its
+// old revisions still say which secrets they used, without the values.
 func forgetProject(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE secrets SET sealed_value = NULL, removed_at = unixepoch() WHERE removed_at IS NULL AND project_id = ?`, id); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM registry_credentials WHERE project_id = ?`, id); err != nil {
 		return err
 	}

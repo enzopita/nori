@@ -40,7 +40,7 @@ func TestJobs(t *testing.T) {
 			finding{"init", "", "deploy.restart_policy says", "--not-job init"},
 		},
 		"a service that a person chose": {
-			"services: {init: {image: init}}", compose.Choices{Jobs: []string{"init"}}, []string{"init"}, finding{"init", "", "--job", "--not-job init"},
+			"services: {init: {image: init}}", compose.Choices{Jobs: []string{"init"}}, []string{"init"}, finding{"init", "", "--job says so", ""},
 		},
 		"not one that a person corrected": {`services: {init: {image: init, restart: "no"}}`, compose.Choices{NotJobs: []string{"init"}}, nil, finding{}},
 		"not one that starts again":       {"services: {web: {image: web, restart: always}}", compose.Choices{}, nil, finding{}},
@@ -54,6 +54,10 @@ func TestJobs(t *testing.T) {
 			if test.choice.text != "" && !test.choice.isIn(plan.Choices) {
 				t.Errorf("the choices are %+v, want %+v", plan.Choices, test.choice)
 			}
+			// It would still be a job, because --job says so too.
+			if works := len(test.choices.Jobs) == 0; !works && (finding{"init", "", "", "--not-job init"}).isIn(plan.Choices) {
+				t.Errorf("the plan names --not-job init, which would do nothing")
+			}
 		})
 	}
 	t.Run("not one that others wait for", func(t *testing.T) {
@@ -63,6 +67,44 @@ func TestJobs(t *testing.T) {
 			t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
 		}
 	})
+}
+
+func TestThePlanNamesTheOptionThatMakesAJob(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  always: {image: web, restart: always}
+  chosen: {image: web, restart: "no"}
+  init: {image: init}
+  retried: {image: init, restart: on-failure}
+  swarm: {image: web, deploy: {restart_policy: {condition: any}}}
+  unless: {image: web, restart: unless-stopped}
+`
+	const text = "the file does not say whether these end by themselves, so each becomes an app, which runs all the time: init, retried. If one ends, make it a job"
+	plan := planOf(t, source(file, nil), compose.Choices{NotJobs: []string{"chosen"}})
+	for _, option := range []string{"--job init", "--job retried"} {
+		if want := (finding{"", "restart", text, option}); !want.isIn(plan.Choices) {
+			t.Errorf("the choices are %+v, want %+v", plan.Choices, want)
+		}
+	}
+	t.Run("only if there is one", func(t *testing.T) {
+		t.Parallel()
+		plan := planOf(t, source(file, nil), compose.Choices{Jobs: []string{"init", "retried"}})
+		if places := aboutKey(plan.Choices, "restart"); len(places) != 0 {
+			t.Errorf("the plan says %+v, want nothing about it", places)
+		}
+	})
+}
+
+// aboutKey returns the findings about an option.
+func aboutKey(findings []compose.Finding, key string) []compose.Finding {
+	var found []compose.Finding
+	for _, one := range findings {
+		if one.Key == key {
+			found = append(found, one)
+		}
+	}
+	return found
 }
 
 func TestDependencies(t *testing.T) {

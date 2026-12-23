@@ -78,11 +78,12 @@ func removeProject(command *cobra.Command, c *client.Client, with *client.Change
 func confirmRemoval(command *cobra.Command, name string, found api.ProjectContents, deleteVolumes bool) (deletesVolumes bool, err error) {
 	apps := each(found.Apps, func(a api.ContentApp) string { return fmt.Sprintf("%s on %s", a.Name, a.Machine) })
 	volumes := each(found.Volumes, func(v api.ContentVolume) string { return fmt.Sprintf("%s on %s", v.Name, v.Machine) })
+	secrets := each(found.Secrets, func(s api.ContentSecret) string { return string(s.Name) })
 	machines := each(found.Machines, func(m api.ContentMachine) string { return string(m.Name) })
 	registries := each(found.Registries, func(r api.RegistryName) string { return string(r) })
 	questions := []string{fmt.Sprintf("This removes the project %s with all that it has. Nothing brings it back.\n"+
-		"  Machines:             %s\n  Apps:                 %s\n  Volumes:              %s\n  Registry credentials: %s\nRemove it?",
-		name, shownList(machines), shownList(apps), shownList(volumes), shownList(registries))}
+		"  Machines:             %s\n  Apps:                 %s\n  Volumes:              %s\n  Secrets:              %s\n  Registry credentials: %s\nRemove it?",
+		name, shownList(machines), shownList(apps), shownList(volumes), shownList(secrets), shownList(registries))}
 	if len(volumes) > 0 && !deleteVolumes {
 		questions = append(questions, fmt.Sprintf("Its volumes go with all their data: %s.\nDelete that data too?", shownList(volumes)))
 	}

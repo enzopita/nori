@@ -45,7 +45,8 @@ func (c *computer) removesProject() change {
 func TestRemovedProjectLeavesNothing(t *testing.T) {
 	t.Parallel()
 	admin, db, web := startServerWithTwoMachines(t)
-	admin.createdApp("blog/web", "--machine", "web", "--variable", "A=\uffff") // which needs a secret of Podman
+	admin.createSecret("blog/PASSWORD", secretValue)
+	admin.createdApp("blog/web", "--machine", "web", "--variable", "PASSWORD=${PASSWORD}")
 	admin.createdApp("blog/api", "--machine", "web")
 	admin.changed("stop", "blog/api")
 	admin.createdApp("blog/db", "--machine", "db")
@@ -99,14 +100,15 @@ func TestProjectWithoutAppsIsRemovedAtOnce(t *testing.T) {
 	})
 }
 
-// Nothing that nori prints tells a credential that was deleted from one that no project has.
-func TestServerForgetsTheCredentialsOfARemovedProject(t *testing.T) {
+// Nothing that nori prints tells what was deleted from what no project has.
+func TestServerForgetsWhatNobodyMaySeeOfARemovedProject(t *testing.T) {
 	t.Parallel()
 	admin, data := newComputer(t), t.TempDir()
 	admin.signIn(admin.startServer("--data", data))
 	for _, name := range []string{"blog", "shop"} {
 		admin.createProject(name)
 		admin.addRegistryCredential(name, "ghcr.io", "octocat", "secret")
+		admin.createSecret(name+"/PASSWORD", secretValue)
 	}
 
 	if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
@@ -114,6 +116,9 @@ func TestServerForgetsTheCredentialsOfARemovedProject(t *testing.T) {
 	}
 	if got := countInData(t, data, `SELECT count(*) FROM registry_credentials`); got != 1 {
 		t.Errorf("the server has %d credentials, want only the one of the other project", got)
+	}
+	if got := countInData(t, data, `SELECT count(*) FROM secrets WHERE sealed_value IS NOT NULL`); got != 1 {
+		t.Errorf("the server has the values of %d secrets, want only the one of the other project", got)
 	}
 }
 
@@ -208,11 +213,14 @@ func TestRemovingAProjectShowsWhatItHas(t *testing.T) {
 	if r := admin.nori("secret", "registry", "add", "blog", "ghcr.io", "--user", "octocat"); r.exitCode != 0 {
 		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
 	}
+	admin.createSecret("blog/TOKEN", secretValue)
+	admin.createSecret("blog/PASSWORD", secretValue)
 
 	term := admin.openTerminal("project", "remove", "blog")
 	term.waitFor("[y/N] ")
 	checkLines(t, strings.ReplaceAll(term.screen.String(), "\r", ""),
 		`^This removes the project blog `, `^  Machines: +db, web$`, `^  Apps: +db on db, web on web$`, `^  Volumes: +data on db$`,
+		`^  Secrets: +PASSWORD, TOKEN$`,
 		`^  Registry credentials: +ghcr\.io$`, `^Remove it\? \[y/N\] $`)
 	term.typeKeys("yes\n")
 	term.waitFor("Its volumes go with all their data: data on db.")
@@ -300,6 +308,7 @@ func TestRemovingAProjectAsksAgainWhenItGotSomething(t *testing.T) {
 	}{
 		"like an app":                {[]string{"app", "create", "blog/api", "--image", "nginx"}, `Apps: +api on web, web on web`},
 		"like a volume":              {[]string{"app", "change", "blog/web", "--volume", "data:/data"}, `Volumes: +data on web`},
+		"like a secret":              {[]string{"secret", "create", "blog/TOKEN"}, `Secrets: +TOKEN`},
 		"like a registry credential": {[]string{"registry", "add", "blog", "ghcr.io", "--user", "octocat"}, `Registry credentials: +ghcr\.io`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -327,7 +336,7 @@ func TestRemovingAProjectAsksAgainWhenItGotSomething(t *testing.T) {
 }
 
 // changesToAProject are commands that would change the project blog, which has the app web,
-// the volume data without an app and a credential for ghcr.io.
+// the volume data without an app, the secret PASSWORD and a credential for ghcr.io.
 var changesToAProject = map[string][]string{
 	"creating an app":        {"app", "create", "blog/api", "--image", "nginx"},
 	"changing an app":        {"app", "change", "blog/web", "--image", "nginx:2"},
@@ -336,6 +345,8 @@ var changesToAProject = map[string][]string{
 	"restarting an app":      {"app", "restart", "blog/web"},
 	"removing an app":        {"app", "remove", "blog/web", "--yes"},
 	"deleting a volume":      {"volume", "delete", "blog/data", "--yes"},
+	"creating a secret":      {"secret", "create", "blog/TOKEN"},
+	"deleting a secret":      {"secret", "delete", "blog/PASSWORD", "--yes"},
 	"adding a credential":    {"registry", "add", "blog", "quay.io", "--user", "octocat"},
 	"replacing a credential": {"registry", "replace", "blog", "ghcr.io"},
 	"removing a credential":  {"registry", "remove", "blog", "ghcr.io"},
@@ -365,6 +376,7 @@ func startServerWithFullProject(t *testing.T) (admin, web *computer) {
 	if r := admin.nori("secret", "registry", "add", "blog", "ghcr.io", "--user", "octocat"); r.exitCode != 0 {
 		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
 	}
+	admin.createSecret("blog/PASSWORD", secretValue)
 	return admin, web
 }
 
@@ -659,6 +671,7 @@ func TestProjectIsEitherRemovedOrChanged(t *testing.T) {
 		"by a new app":    {"app", "create", "blog/api", "--image", "nginx", "--volume", "data:/data", "--json"},
 		"by a change":     {"app", "change", "blog/web", "--volume", "data:/data", "--json"},
 		"by a credential": {"registry", "add", "blog", "ghcr.io", "--user", "octocat", "--json"},
+		"by a secret":     {"secret", "create", "blog/PASSWORD", "--json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

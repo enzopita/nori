@@ -191,45 +191,194 @@ func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
 
 func TestPrivateImageIsDownloadedAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for name, readable := range map[string]bool{"at once": true, "once the server can read the credential": false} {
+	i := startsInterruption(t)
+	i.admin.addRegistryCredential("blog", "registry.example.com", "octocat", registryPassword)
+	i.startsPrivate("downloading", i.web.holdsDownloads(), "create", "blog/web", "--image", "registry.example.com/owner/site:2")
+	i.web.hasPrivateImages("registry.example.com", "octocat", registryPassword)
+
+	i.web.startAgent("agent")
+	if r := i.admin.nori("", "operation", "watch", i.operation); r.exitCode != 0 {
+		t.Errorf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.pullsWith("") // only the stand-in for the registry can have the password
+	checkFilesHide(t, i.web.home, registryPassword)
+}
+
+// startsPrivate starts an operation, and kills the agent once it is in a step, where it
+// waits for release.
+func (i *interruption) startsPrivate(step string, release func(), args ...string) {
+	i.t.Helper()
+	defer release()
+	i.operation = readJSON[appOperation](i.admin, append(append([]string{"app"}, args...), "--no-wait")...).ID
+	i.admin.waitForStep(i.operation, step)
+	kill(i.agent.cmd)
+	<-i.agent.exited
+}
+
+const (
+	damagedCredentials = `UPDATE registry_credentials SET sealed_password = x'00'`
+	damagedSecrets     = `UPDATE secrets SET sealed_value = x'00'`
+)
+
+// damages makes the server start again with something that it cannot read.
+func (i *interruption) damages(damaged string) {
+	i.t.Helper()
+	i.server.stop()
+	changeData(i.t, i.data, damaged)
+	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+}
+
+func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		repair string // what a person does to the credential
+		images func(web *computer)
+	}{
+		"until someone replaces it": {"replace", func(web *computer) { web.hasPrivateImages("ghcr.io", "octocat", registryPassword) }},
+		"until someone removes it":  {"remove", func(web *computer) { web.pullsWith("") }}, // they are public
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			admin, data := newComputer(t), t.TempDir()
-			s := admin.startServer("--data", data, "--listen", ownAddress())
-			admin.signIn(s)
-			web := newMachine(t, "5.4.2")
-			agent := web.join(admin, "web")
-			admin.createProject("blog")
-			admin.addRegistryCredential("blog", "registry.example.com", "octocat", registryPassword)
-			release := web.holdsDownloads()
-			defer release()
-			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "registry.example.com/owner/site:2", "--no-wait")
-			admin.waitForStep(started.ID, "downloading")
-			kill(agent.cmd)
-			<-agent.exited
-			web.hasPrivateImages("registry.example.com", "octocat", registryPassword)
-			if !readable {
-				s.stop()
-				changeData(t, data, `UPDATE registry_credentials SET sealed_password = x'00'`)
-				s = admin.startServer("--data", data, "--listen", s.address)
-			}
+			i := startsInterruption(t)
+			i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			i.startsPrivate("downloading", i.web.holdsDownloads(), "create", "blog/web", "--image", "ghcr.io/owner/site:2")
+			i.damages(damagedCredentials)
+			test.images(i.web)
 
-			web.startAgent("agent")
-			if !readable {
-				s.waitForMessage("could not read what the operation needs")
-				if got := web.downloads(); got != 1 {
-					t.Errorf("without the credential, the machine downloaded the image %d times, want only the first one", got)
-				}
-				if r := admin.nori(registryPassword, "registry", "replace", "blog", "registry.example.com", "--user", "octocat"); r.exitCode != 0 {
-					t.Fatalf("registry replace exited with %d: %s", r.exitCode, r.stderr)
+			i.web.startAgent("agent")
+			waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
+			waits := i.admin.operation(i.operation)
+			if waits.Result != "running" || waits.EndedAt != "" {
+				t.Errorf("the operation is %+v, want it to be running", waits)
+			}
+			for _, want := range []string{
+				"the server cannot read the credential of the project blog for ghcr.io",
+				"nori registry replace blog ghcr.io", "nori registry remove blog ghcr.io",
+			} {
+				if !strings.Contains(waits.Reason, want) {
+					t.Errorf("the reason is %q, want it to say %q", waits.Reason, want)
 				}
 			}
-			if r := admin.nori("", "operation", "watch", started.ID); r.exitCode != 0 {
-				t.Errorf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+			if strings.Contains(waits.Reason, "octocat") {
+				t.Errorf("the reason is %q, which has the user of the credential", waits.Reason)
 			}
-			web.pullsWith("") // only the stand-in for the registry can have the password
-			checkFilesHide(t, web.home, registryPassword)
+			if got := i.web.downloads(); got != 1 {
+				t.Errorf("without the credential, the machine downloaded the image %d times, want only the first one", got)
+			}
+			watching := start(t, i.admin.command(t.Context(), "operation", "watch", i.operation))
+			watching.waitForMessage(waits.Reason)
+
+			i.admin.changeCredential(test.repair, "blog", "ghcr.io", registryPassword)
+			if code := watching.exitCode(); code != 0 {
+				t.Errorf("operation watch exited with %d: %s", code, watching.stderr.String())
+			}
+			if o := i.admin.operation(i.operation); o.Result != "succeeded" || o.Reason != "" {
+				t.Errorf("the operation has %s (%s), want succeeded without a reason", o.Result, o.Reason)
+			}
 		})
+	}
+}
+
+func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"to create": {"create", "blog/web", "--image", "ghcr.io/owner/site:2", "-e", "A=" + asSecret("PASSWORD")},
+		"to change": {"change", "blog/web", "-e", "A=" + asSecret("PASSWORD")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			i.admin.createSecret("blog/PASSWORD", secretValue)
+			i.web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+			if args[0] == "change" {
+				i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+			}
+			i.startsPrivate("starting", i.web.holdsStarts(), args...)
+			i.damages(damagedCredentials + "; " + damagedSecrets)
+			downloads := i.web.downloads()
+
+			i.web.startAgent("agent")
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+			if o := i.admin.operation(i.operation); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := i.web.downloads(); got != downloads {
+				t.Errorf("the machine downloaded the image %d times, want %d", got, downloads)
+			}
+		})
+	}
+}
+
+func TestOperationSaysThatTheServerCannotReadItsSecret(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.admin.createSecret("blog/PASSWORD", secretValue)
+	create := []string{"create", "blog/web", "--image", "nginx:1.29", "-e", "A=" + asSecret("PASSWORD")}
+	i.startsPrivate("downloading", i.web.holdsDownloads(), create...)
+	i.damages(damagedSecrets)
+
+	i.web.startAgent("agent")
+	waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
+	want := "the server cannot read the secret PASSWORD of the project blog, so the machine waits, and cannot go on. " +
+		"Cancel the operation: nori operation cancel " + i.operation +
+		". Then delete the secret: nori secret delete blog/PASSWORD, and store it again: nori secret create blog/PASSWORD"
+	if o := i.admin.operation(i.operation); o.Result != "running" || o.Reason != want {
+		t.Errorf("the operation is %s with the reason %q, want running with %q", o.Result, o.Reason, want)
+	}
+
+	if r := i.admin.cancel(i.operation); r.exitCode != 0 {
+		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if r := i.admin.nori("", "secret", "delete", "blog/PASSWORD", "--yes"); r.exitCode != 0 {
+		t.Fatalf("secret delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.admin.createSecret("blog/PASSWORD", secretValue)
+	if r := i.admin.operate(append([]string{"app"}, create...)...); r.exitCode != 0 {
+		t.Errorf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+// The machine needs nothing to undo what it did.
+func TestOperationThatCannotGoOnIsCancelled(t *testing.T) {
+	t.Parallel()
+	for name, damaged := range map[string]string{"without its credential": damagedCredentials, "without its secret": damagedSecrets} {
+		for moment, isAway := range map[string]bool{"while it waits": false, "while its machine is away": true} {
+			for _, action := range []string{"create", "change"} {
+				t.Run(action+" "+name+" "+moment, func(t *testing.T) {
+					t.Parallel()
+					i := startsInterruption(t)
+					i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+					i.admin.createSecret("blog/PASSWORD", secretValue)
+					if action == "change" {
+						i.admin.createdApp("blog/web")
+					}
+					traces := i.web.traces()
+					i.startsPrivate("downloading", i.web.holdsDownloads(), action, "blog/web", "--image", "ghcr.io/owner/site:2", "-e", "A="+asSecret("PASSWORD"))
+					i.damages(damaged)
+					if isAway {
+						i.admin.waitForMachine("web", false)
+					} else {
+						i.web.startAgent("agent")
+						waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
+					}
+
+					if r := i.admin.cancel(i.operation, "--no-wait"); r.exitCode != 0 {
+						t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+					}
+					if isAway {
+						i.web.startAgent("agent")
+					}
+					waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+					if o := i.admin.operation(i.operation); o.Result != "cancelled" || o.Reason != "" {
+						t.Errorf("the operation has %s (%s), want cancelled without a reason", o.Result, o.Reason)
+					}
+					if got := i.web.traces(); !slices.Equal(got, traces) {
+						t.Errorf("the machine has %v, want %v", got, traces)
+					}
+				})
+			}
+		}
 	}
 }
 

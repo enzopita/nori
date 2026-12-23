@@ -72,7 +72,6 @@ func (r *removal) checkIsPartlyRemoved(t *testing.T) {
 	if want := []string{r.on.system + "-db"}; left.State != "partly-removed" || !slices.Equal(left.Apps, want) {
 		t.Errorf("the project is %s and has the apps %v, want partly-removed and %v", left.State, left.Apps, want)
 	}
-	const conflict = 8 // how nori exits when something else has to end or to be seen first
 	if refused := r.home.run(t, r.home.create("late", webImage)); refused.exitCode != conflict {
 		t.Errorf("creating an app in it exited with %d, want %d: %s", refused.exitCode, conflict, refused.stderr)
 	}

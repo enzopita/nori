@@ -251,6 +251,29 @@ var migrations = []string{
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
 	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
+
+	// A secret that was deleted keeps its row without its value, so that an old
+	// revision never takes another one with the same name for it.
+	`CREATE TABLE secrets (
+		id           TEXT PRIMARY KEY,
+		project_id   TEXT NOT NULL REFERENCES projects (id),
+		name         TEXT NOT NULL,
+		version      INTEGER NOT NULL,
+		sealed_value BLOB,
+		changed_at   INTEGER NOT NULL,
+		removed_at   INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX secret_names ON secrets (project_id, name) WHERE removed_at IS NULL;
+
+	-- The secrets that the document of an operation uses, and which version of each one.
+	-- They belong to the revision that the operation makes, if it makes one.
+	CREATE TABLE operation_secrets (
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		secret_id    TEXT NOT NULL REFERENCES secrets (id),
+		version      INTEGER NOT NULL,
+		PRIMARY KEY (operation_id, secret_id)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
 }
 
 // Store is an open database.

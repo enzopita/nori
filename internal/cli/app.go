@@ -70,6 +70,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err := options.change(&document); err != nil {
 			return api.Operation{}, err
 		}
+		warn(command, exposedSecretsWarning(document))
 		return with.CreateApp(command.Context(), project, api.NewApp{
 			Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
 		})
@@ -83,6 +84,7 @@ type documentFlags struct {
 	image     string
 	variables []string
 	ports     []string
+	files     []string
 	volumes   []string
 	health    healthFlags
 	needs     []string
@@ -95,6 +97,7 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	f.flags.StringArrayVarP(&f.ports, "port", "p", nil, "port of the app to open on its machine, such as 80, or 8080:80 to choose the one of the machine (repeat it for each one)")
+	f.flags.StringArrayVar(&f.files, "secret-file", nil, "file of the app with the value of a secret, as NAME:/path or NAME:/path:user=999,group=999,mode=0400 (repeat it for each one)")
 	f.flags.StringArrayVar(&f.volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data (repeat it for each one)")
 	f.health.addTo(command)
 	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy (repeat it for each one)")
@@ -119,6 +122,11 @@ func (f *documentFlags) change(document *app.Document) error {
 		return err
 	}
 	document.Ports = withPorts(document.Ports, ports)
+	files, err := readSecretFiles(f.files)
+	if err != nil {
+		return err
+	}
+	document.SecretFiles = placeSecretFiles(document.SecretFiles, files)
 	volumes, err := readVolumes(f.volumes)
 	if err != nil {
 		return err
@@ -140,7 +148,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed, closed, emptied, unneeded []string
+	var removed, removedFiles, closed, emptied, unneeded []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -168,6 +176,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
 	command.Flags().StringArrayVar(&closed, "remove-port", nil, "port of the app that does not open on its machine anymore, such as 80 (repeat it for each one)")
+	command.Flags().StringArrayVar(&removedFiles, "remove-secret-file", nil, "path of a file with a secret that the app does not have anymore (repeat it for each one)")
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
 	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	following.addTo(command)
@@ -187,6 +196,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			}
 			delete(change.Document.Variables, variable)
 		}
+		if err := removeSecretFiles(&change.Document, removedFiles); err != nil {
+			return api.Operation{}, err
+		}
 		if change.Document.Ports, err = withoutPorts(change.Document.Ports, closed); err != nil {
 			return api.Operation{}, err
 		}
@@ -199,6 +211,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err := options.change(&change.Document); err != nil {
 			return api.Operation{}, err
 		}
+		warn(command, exposedSecretsWarning(change.Document))
 		return with.ChangeApp(command.Context(), project, name, change)
 	}, following.follow)
 }
@@ -260,7 +273,7 @@ func newAppShowCommand() *cobra.Command {
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
 			return answer(command, found, text+portLines(found)+shownReadiness(found.Document)+
-				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables))
+				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables)+shownSecretFiles(found.Document.SecretFiles))
 		}),
 	}
 }
@@ -390,6 +403,17 @@ func stateText(a *api.App) string {
 	default:
 		return fmt.Sprintf("%s (failed %d times)", a.State, a.Failures)
 	}
+}
+
+// exposedSecretsWarning is empty unless a document puts secrets where every user of the
+// machine can see them. The names come from the document, so they are only letters,
+// digits and _.
+func exposedSecretsWarning(document app.Document) string {
+	exposed := document.ExposedSecrets()
+	if len(exposed) == 0 {
+		return ""
+	}
+	return "every user of the machine can see the value of these secrets, because the health check has them: " + strings.Join(exposed, ", ")
 }
 
 // readVariables reads the variables of a command, each one as NAME=value. A mistake

@@ -271,6 +271,7 @@ func (s *service) pathMount(key string, loaded option, mount types.ServiceVolume
 		s.addVolume(key, "folder "+clean, name, loaded, mount, from)
 		s.choose(s.name, key, text, options...)
 	}
+	const correctPath = "correct the path in volumes of the Compose file" // no option changes these
 	use, hasUse := s.folderUse(from)
 	switch {
 	case found.Kind == FoundFile:
@@ -279,9 +280,9 @@ func (s *service) pathMount(key string, loaded option, mount types.ServiceVolume
 		}
 		s.addFile(key, File{Path: target, Content: found.Content, From: from, Executable: found.Executable})
 	case found.Kind == FoundNothing:
-		asVolume(fmt.Sprintf("%s does not exist, so it becomes a volume, as a folder. If it is a typing mistake, correct it in the file", from))
+		asVolume(fmt.Sprintf("%s does not exist, so it becomes a volume, as a folder. If the app needs a file or a folder of yours there, put it at that path, or %s", from, correctPath))
 	case found.Kind == FoundEmptyFolder:
-		asVolume(fmt.Sprintf("%s is an empty folder, so it becomes a volume", from))
+		asVolume(fmt.Sprintf("%s is an empty folder, so it becomes a volume. If the app needs files from it, put them there, or %s", from, correctPath))
 	case found.Kind == FoundFolder && !hasUse:
 		option := "--folder " + path.Clean(from.Shown())
 		s.stopAt(key, fmt.Sprintf(
@@ -450,7 +451,7 @@ func (s *service) configs(key string, value any) {
 		if one.text.has(secretPart) {
 			names := one.text.names(secretPart)
 			s.stopAt(key+"."+one.Source, refusesIt+": a configuration file is text that everyone who reads the app sees. It has "+strings.Join(names, ", "),
-				"--not-secret "+names[0])
+				s.notSecret(names[0])...)
 			continue
 		}
 		target := one.Target
@@ -491,6 +492,7 @@ func (s *service) secretFilesOf(key string, value any) {
 			made.Mode = number(one.loaded, int64(*one.Mode))
 		}
 		use := s.keep(one.Source, one.text.Value(), one.origin, becauseOfFile)
+		use.why = becauseOfFile // also if a variable has it, because no option takes the file away
 		s.secretFiles = append(s.secretFiles, secretFile{s.name, len(s.document.SecretFiles), use})
 		s.document.SecretFiles = append(s.document.SecretFiles, made)
 	}

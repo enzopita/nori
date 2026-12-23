@@ -27,6 +27,7 @@ func (SeenContents) Schema(huma.Registry) *huma.Schema { return seenContentsRule
 type ProjectContents struct {
 	Apps       []ContentApp     `json:"apps" doc:"Apps of the project, by name"`
 	Volumes    []ContentVolume  `json:"volumes" doc:"Volumes of the project, by name. Their data goes with them"`
+	Secrets    []ContentSecret  `json:"secrets" doc:"Secrets of the project, by name"`
 	Registries []RegistryName   `json:"registries" doc:"Registries that the project has a credential for"`
 	Machines   []ContentMachine `json:"machines" doc:"Machines that have something of the project, by name. Each one has to be online for the project to be removed"`
 	Seen       SeenContents     `json:"seen" doc:"What removing the project takes, so that only what was seen here is removed. It changes whenever the project gets or loses something"`
@@ -47,6 +48,12 @@ type ContentVolume struct {
 	Machine MachineName `json:"machine" doc:"Name of the machine where the volume is"`
 }
 
+// ContentSecret is a secret that goes with its project.
+type ContentSecret struct {
+	ID   SecretID   `json:"id" doc:"ID of the secret"`
+	Name SecretName `json:"name" doc:"Name of the secret"`
+}
+
 // ContentMachine is a machine that has something of a project.
 type ContentMachine struct {
 	Name   MachineName `json:"name" doc:"Name of the machine"`
@@ -61,6 +68,7 @@ func projectContentsOf(c project.Contents) ProjectContents {
 		Volumes: each(c.Volumes, func(v store.Volume) ContentVolume {
 			return ContentVolume{ID: VolumeID(v.ID), Name: VolumeName(v.Name), Machine: MachineName(v.Machine.Name)}
 		}),
+		Secrets:    each(c.Secrets, func(s store.Secret) ContentSecret { return ContentSecret{ID: SecretID(s.ID), Name: SecretName(s.Name)} }),
 		Registries: each(c.Registries, func(registry string) RegistryName { return RegistryName(registry) }),
 		Machines: each(c.Machines, func(m store.Machine) ContentMachine {
 			return ContentMachine{Name: MachineName(m.Name), Online: !slices.Contains(c.Offline, m.Name)}

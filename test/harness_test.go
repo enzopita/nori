@@ -158,6 +158,7 @@ type computer struct {
 func newComputer(t *testing.T) *computer {
 	t.Helper()
 	c := &computer{t: t, home: t.TempDir(), path: standIns + ":" + os.Getenv("PATH")}
+	t.Cleanup(func() { checkNoSecretIn(t, c.home) }) // after everything on it stopped
 	t.Cleanup(c.stopServices)
 	return c
 }
@@ -198,9 +199,12 @@ func (c *computer) nori(stdin string, args ...string) result {
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
 	defer cancel()
 
+	searchForNewSecret(c.t, stdin, args)
 	cmd := c.command(ctx, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	return runToEnd(ctx, c.t, cmd)
+	r := runToEnd(ctx, c.t, cmd)
+	checkPrinted(c.t, args, r)
+	return r
 }
 
 // runToEnd runs a command that was created with ctx, and fails the test if it
@@ -276,7 +280,14 @@ func start(t *testing.T, cmd *exec.Cmd) *process {
 		defer close(p.exited)
 		cmd.Wait() //nolint:errcheck // how the process ended is for stop to check
 	}()
-	t.Cleanup(func() { kill(cmd); <-p.exited })
+	t.Cleanup(func() {
+		kill(cmd)
+		<-p.exited
+		checkNoSecret(t, "what "+cmd.String()+" printed", []byte(p.stdout.String()), []byte(p.stderr.String()))
+		if data, given := dataOf(cmd.Args); given {
+			checkNoSecretIn(t, data)
+		}
+	})
 	return p
 }
 
