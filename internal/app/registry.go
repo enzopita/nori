@@ -10,11 +10,11 @@ import (
 // RegistryOf returns the registry that has an image, as the name of the image says
 // it: nginx is in docker.io, and ghcr.io/owner/site in ghcr.io.
 func RegistryOf(image string) (string, error) {
-	named, err := reference.ParseDockerRef(image)
+	named, err := parseImage(image)
 	if err != nil {
-		return "", errNotImage
+		return "", err
 	}
-	return strings.ToLower(reference.Domain(named)), nil // as every host name
+	return strings.ToLower(reference.Domain(named)), nil
 }
 
 // CheckRegistry returns why a text does not name a registry as RegistryOf does, if
