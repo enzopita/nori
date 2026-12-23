@@ -31,11 +31,12 @@ jobs:
         # again in dev, nor when only documents change. Code that failed never
         # matches, and if the comparison itself fails, everything runs.
         # Take brand out of the list once a build uses it. A document that is not in the
-        # root, in docs or in brand is in the program, as what nori skill prints.
+        # list is code: the program has it, as what nori skill prints, or a test reads it,
+        # as the guide.
         run: |
           code=true
           for passed in $(gh run list --workflow ci.yml --status success --limit 50 --json headSha --jq '.[].headSha'); do
-            if files=$(git diff --name-only --no-renames "$passed" HEAD -- . ':(exclude,glob)*.md' ':!docs' ':!brand' ':!LICENSE') && [ -z "$files" ]; then
+            if files=$(git diff --name-only --no-renames "$passed" HEAD -- . ':(exclude,glob)*.md' ':!docs/adr' ':!docs/agents' ':!brand' ':!LICENSE') && [ -z "$files" ]; then
               echo "The code is the same as in $passed, which passed"
               code=false
               break
