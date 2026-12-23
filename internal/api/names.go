@@ -61,12 +61,17 @@ var projectPattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$")
 
 const projectDescription = "made of lowercase letters, digits, hyphens and underscores, and to start with a letter or a digit"
 
+var idPattern = regexp.MustCompile("^[a-z0-9]+$")
+
+const idDescription = "made of lowercase letters and digits"
+
 var (
 	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription, shortMaxLength}
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
 	projectNameRule     = textRule{"the name of a project", projectPattern, projectDescription, projectMaxLength}
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
-	operationIDRule     = textRule{"the ID of an operation", regexp.MustCompile("^[a-z0-9]+$"), "made of lowercase letters and digits", shortMaxLength}
+	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
+	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
 	registryNameRule    = textRule{
 		"a registry",
 		regexp.MustCompile(`^[a-z0-9.\[][a-z0-9.:\]-]*$`), // app.CheckRegistry knows the rest

@@ -66,6 +66,13 @@ func (s systemd) run(args []string) error {
 	case "show --property=ActiveState --value":
 		fmt.Println(s.activeState(unit))
 		return nil
+	case "show --property=SystemState": // about no unit, and --value is the last one
+		state := "running"
+		if _, err := os.Stat(s.state("stopping")); err == nil {
+			state = "stopping"
+		}
+		fmt.Println(state)
+		return nil
 	case "stop":
 		return s.stop(unit)
 	case "enable --now":
@@ -81,6 +88,7 @@ func (s systemd) run(args []string) error {
 		return os.Remove(s.state(unit))
 	case "":
 		if unit == "daemon-reload" {
+			s.waitWhile("reloads-held")
 			return s.reload()
 		}
 	}

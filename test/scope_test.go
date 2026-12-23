@@ -405,7 +405,8 @@ const (
 
 // operationUsers says who can use each operation of the API. A new operation needs
 // a line here, and a new one about a project has {project} in its path. The body is
-// one that the operation takes, if it takes any.
+// one that the operation takes, if it takes any. After a question mark, it is what the
+// operation takes in the query.
 var operationUsers = map[string]struct{ who, body string }{
 	"get /api/v1/whoami":                                                {forAnyone, ""},
 	"get /api/v1/certificate-authority":                                 {forAnyone, ""},
@@ -417,6 +418,10 @@ var operationUsers = map[string]struct{ who, body string }{
 	"get /api/v1/projects/{project}/apps":                               {forProject, ""},
 	"post /api/v1/projects/{project}/apps":                              {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
 	"get /api/v1/projects/{project}/apps/{app}":                         {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/start":                  {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/stop":                   {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/restart":                {forProject, ""},
+	"delete /api/v1/projects/{project}/apps/{app}":                      {forProject, "?id=aaaaaaaaaaaa"},
 	"get /api/v1/operations/{operation}":                                {forOperation, ""},
 	"get /api/v1/projects/{project}/registry-credentials":               {forProject, ""},
 	"post /api/v1/projects/{project}/registry-credentials":              {forProject, `{"registry":"ghcr.io","user":"octocat","password":"x"}`},
@@ -466,7 +471,11 @@ func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
 				}[operation.who]
 				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io").Replace(path)
 				url = regexp.MustCompile(`{\w+}`).ReplaceAllString(url, "nothing")
-				response := newTool(t, s).send(strings.ToUpper(method), url, client, strings.NewReader(operation.body))
+				body := operation.body
+				if strings.HasPrefix(body, "?") {
+					url, body = url+body, ""
+				}
+				response := newTool(t, s).send(strings.ToUpper(method), url, client, strings.NewReader(body))
 				if response.StatusCode != want.status {
 					t.Errorf("the server answered %s, want %d", response.Status, want.status)
 				}

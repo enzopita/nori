@@ -56,19 +56,23 @@ type Machine struct {
 // trying, and can be accepted.
 type Refusal struct {
 	ID     string        `json:"id" doc:"Identifies the agent and the reason, to accept that agent"`
-	Reason RefusalReason `json:"reason" doc:"With old-number, the agent does not have the number that the server gave on the last connection of the machine. It is a copy, or the machine or the server was restored from a backup"`
+	Reason RefusalReason `json:"reason" doc:"With old-number, the agent does not have the number that the server gave on the last connection of the machine. With missing-operation, it has no record of an operation that the server let it begin. Either way, it is a copy, or the machine or the server was restored from a backup, or the connection failed at the wrong moment"`
+	// Operations is empty for most agents with an old number.
+	Operations []string `json:"operations" doc:"IDs of the operations that the server let the machine begin, and that the agent has no record of. Accepting the agent ends them as abandoned"`
 }
 
 // RefusalReason is why the server refused an agent.
 type RefusalReason string
 
-// ReasonOldNumber means that an agent does not have the number of the last
-// connection of its machine.
-const ReasonOldNumber RefusalReason = access.ReasonOldNumber
+// The reasons.
+const (
+	ReasonOldNumber        RefusalReason = access.ReasonOldNumber
+	ReasonMissingOperation RefusalReason = access.ReasonMissingOperation
+)
 
 // Schema lists the reasons.
 func (RefusalReason) Schema(huma.Registry) *huma.Schema {
-	return &huma.Schema{Type: huma.TypeString, Enum: []any{string(ReasonOldNumber)}}
+	return enumOf(ReasonOldNumber, ReasonMissingOperation)
 }
 
 // Acceptance is what a caller says to accept an agent that the server refused.
@@ -79,7 +83,7 @@ type Acceptance struct {
 func machineOf(machine access.Machine) Machine {
 	var refusal *Refusal
 	if machine.Refusal != nil {
-		refusal = &Refusal{ID: machine.Refusal.ID, Reason: RefusalReason(machine.Refusal.Reason)}
+		refusal = &Refusal{ID: machine.Refusal.ID, Reason: RefusalReason(machine.Refusal.Reason), Operations: machine.Refusal.Without}
 	}
 	return Machine{
 		Refusal:       refusal,
@@ -140,7 +144,7 @@ func (r routes) registerMachines() {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
 	) (*struct{}, error) {
-		if err := r.control.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
+		if err := r.projects.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
 			return nil, err
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content
@@ -157,7 +161,7 @@ func (r routes) registerMachines() {
 		Body Acceptance
 	},
 	) (*struct{}, error) {
-		if err := r.control.AcceptAgent(ctx, identityFrom(ctx), string(request.Name), request.Body.Refusal); err != nil {
+		if err := r.projects.AcceptMachine(ctx, identityFrom(ctx), string(request.Name), request.Body.Refusal); err != nil {
 			return nil, err
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content

@@ -37,6 +37,7 @@ func readySystem() system {
 		firstPort: "80",
 		programs: map[string]string{
 			"podman":      "podman version 5.4.0",
+			"systemctl":   "systemd 254 (254.26-1)\n+PAM +AUDIT -SELINUX",
 			"newuidmap":   "",
 			"newgidmap":   "",
 			"timedatectl": "CanNTP=yes\nNTP=yes\nNTPSynchronized=yes",
@@ -260,6 +261,32 @@ func TestDoctorSaysHowToGetANewerPodman(t *testing.T) {
 	}
 }
 
+func TestDoctorSaysHowToGetANewerSystemd(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ release, fix string }{
+		"on Fedora":     {"ID=fedora\n", "sudo dnf upgrade --assumeyes systemd"},
+		"on openSUSE":   {"ID=opensuse-leap\nID_LIKE=suse\n", "sudo zypper --non-interactive install systemd"},
+		"on Arch Linux": {"ID=arch\n", "sudo pacman -Syu --needed systemd"},
+		"on a system that Nori does not know": {
+			"ID=nixos\n", "Update systemd to 254 or later with the package manager of this system",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			s.files["/etc/os-release"] = test.release
+			s.programs["systemctl"] = "systemd 253 (253.17)"
+			problems := parseProblems(t, newComputer(t).doctor(s, "--json").stdout)
+			if len(problems) != 1 {
+				t.Fatalf("found %d problems, want 1: %+v", len(problems), problems)
+			}
+			if problems[0].Fix != test.fix {
+				t.Errorf("the fix is %q, want %q", problems[0].Fix, test.fix)
+			}
+		})
+	}
+}
+
 func TestDoctorStartsTheMessageBusThatOtherSystemsAlreadyHave(t *testing.T) {
 	t.Parallel()
 	s := readySystem()
@@ -300,6 +327,22 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		"Podman cannot use the user IDs": {
 			change: func(s *system) { delete(s.programs, "newuidmap") },
 			check:  "podman", reason: "newuidmap", fix: installPodman,
+		},
+		"systemd is too old": { // with a Podman that Nori works with, as in AlmaLinux 9
+			change: func(s *system) { s.programs["systemctl"] = "systemd 252 (252-55.el9)\n+PAM +AUDIT +SELINUX" },
+			check:  "systemd",
+			reason: "systemd 252 is too old: Nori needs 254 or later, to start an app that fails again less and less often. " +
+				"If updating it does not bring one, this system needs a newer release",
+			fix: "sudo apt-get update && sudo apt-get install --yes systemd",
+		},
+		"systemd is not installed": {
+			change: func(s *system) { delete(s.programs, "systemctl") },
+			check:  "systemd", reason: "systemd, which runs the apps, is not installed",
+			fix: "sudo apt-get update && sudo apt-get install --yes systemd",
+		},
+		"systemd does not say its version": {
+			change: func(s *system) { s.programs["systemctl"] = "something else" },
+			check:  "systemd", reason: "is not a version", fix: "sudo apt-get update && sudo apt-get install --yes systemd",
 		},
 		"the user has the range of IDs that systems give by default": {
 			change: func(s *system) {

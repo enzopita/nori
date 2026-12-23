@@ -13,7 +13,11 @@ type Action string
 // The actions. A new one is a constant here, a case in each switch over the
 // actions, and a method of the project package that starts it.
 const (
-	Create Action = "create"
+	Create  Action = "create"
+	Start   Action = "start"
+	Stop    Action = "stop"
+	Restart Action = "restart"
+	Remove  Action = "remove"
 )
 
 // Downloads reports whether the action downloads the image of the app. Only then does
@@ -42,10 +46,10 @@ func FullName(project, name string) string { return project + "/" + name }
 
 // Order is what the server asks of an agent in an operation.
 type Order struct {
-	Operation string   `json:"operation"` // its ID
-	Action    Action   `json:"action"`
-	App       App      `json:"app"`
-	Document  Document `json:"document"`
+	Operation string    `json:"operation"` // its ID
+	Action    Action    `json:"action"`
+	App       App       `json:"app"`
+	Document  *Document `json:"document,omitempty"` // only for Create
 }
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
@@ -60,6 +64,7 @@ type Step string
 // The steps.
 const (
 	Downloading Step = "downloading"
+	Stopping    Step = "stopping"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
 )
@@ -67,27 +72,50 @@ const (
 // Result is how an operation ended, or that it did not.
 type Result string
 
-// The results.
+// The results. An agent says only Succeeded or Failed. The server finds the others.
 const (
 	Running   Result = "running"
 	Succeeded Result = "succeeded"
 	Failed    Result = "failed"
+	// Unknown is while the server let the machine begin, and cannot ask it how the
+	// operation goes. It is not an end, and the server never keeps it.
+	Unknown Result = "unknown"
+	// Abandoned means that nobody will ever know what the machine did.
+	Abandoned Result = "abandoned"
 )
 
 // Outcome is how the part of an agent in an operation ended.
 type Outcome struct {
 	Result Result `json:"result"`           // Succeeded or Failed
 	Reason string `json:"reason,omitempty"` // for a person, if it failed
-	// Applied says that the app has the configuration of the order from now on, also
-	// if it does not work with it. Otherwise, the machine is as it was before.
+	// Applied says that the app is as the order says from now on, also if it does not
+	// work like that. Otherwise, what a person wanted of it before still holds.
 	Applied bool   `json:"applied"`
-	Image   string `json:"image,omitempty"` // exact version that the app has, if it was applied
+	Image   string `json:"image,omitempty"` // exact version that the app has, if Create was applied
 }
 
 // Progress is how far an agent is with an operation.
 type Progress struct {
 	Steps   []Step   `json:"steps"`             // the ones that began, in order
 	Outcome *Outcome `json:"outcome,omitempty"` // nil while the operation runs
+}
+
+// ErrUnknownOperation means that an agent has no record of an operation, or that the
+// operation was closed without a result. It never proves that nothing happened.
+var ErrUnknownOperation = errors.New("the agent has no record of this operation")
+
+// Kept are the operations that an agent has, by their ID, without the ones that the
+// server closed. Each one says whether the agent wrote down that it can begin.
+type Kept map[string]bool
+
+// Check returns why the operations are not safe to use, if they are not.
+func (k Kept) Check() error {
+	for id := range k {
+		if !IsID(id) {
+			return errors.New("the machine has an operation with an ID that no server creates")
+		}
+	}
+	return nil
 }
 
 // maxSteps is far more than any operation has.
@@ -101,7 +129,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Starting, Checking:
+		case Downloading, Stopping, Starting, Checking:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -118,11 +146,11 @@ func (p Progress) Check() error {
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
 	}
-	if !p.Outcome.Applied {
+	if p.Outcome.Image == "" {
 		return nil
 	}
 	if full, err := FullImage(p.Outcome.Image); err != nil || full != p.Outcome.Image {
-		return errors.New("the operation ended without the exact version of the image")
+		return errors.New("the operation ended with an image that is not an exact version")
 	}
 	return nil
 }
@@ -155,22 +183,37 @@ type State string
 // The states. Only a machine knows whether an app runs, so the server asks it each
 // time that someone wants to know.
 const (
-	StateStarting State = "starting"
-	StateRunning  State = "running"
-	StateStopped  State = "stopped"
-	StateFailed   State = "failed"
-	StateUnknown  State = "unknown"
+	StateStarting   State = "starting"
+	StateRunning    State = "running"
+	StateRestarting State = "restarting"
+	StateStopped    State = "stopped"
+	StateFailed     State = "failed"
+	StateUnknown    State = "unknown"
 )
 
-// States says which apps of a machine are StateStarting or StateRunning, by their
-// ID. The others ended, and the server knows whether someone wanted that.
-type States map[string]State
+// Status is what a machine says of an app: StateStarting, StateRunning or
+// StateRestarting.
+type Status struct {
+	State State `json:"state"`
+	// Failures is how many times the app ended by itself since someone started it, or
+	// since it ran for long enough for the machine to forget the ones before.
+	Failures int `json:"failures,omitempty"`
+}
 
-// Check returns why the states are not safe to show, if they are not.
-func (s States) Check() error {
-	for id, state := range s {
-		if !IsID(id) || state != StateStarting && state != StateRunning {
+// Statuses says what happens to each app of a machine that did not end for good, by
+// its ID. The server knows whether someone wanted that of the others.
+type Statuses map[string]Status
+
+// Check returns why the statuses are not safe to show, if they are not.
+func (s Statuses) Check() error {
+	for id, status := range s {
+		switch status.State {
+		case StateStarting, StateRunning, StateRestarting:
+		default:
 			return errors.New("the machine has an app in a state that nobody knows")
+		}
+		if !IsID(id) || status.Failures < 0 {
+			return errors.New("the machine says something of an app that cannot be")
 		}
 	}
 	return nil

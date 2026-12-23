@@ -155,6 +155,15 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+
+	// An app has at most one operation that did not end.
+	`DROP INDEX unfinished_operations;
+	CREATE UNIQUE INDEX unfinished_operations ON operations (app_id) WHERE ended_at IS NULL;`,
+
+	// The operations that the agent that was refused last had no permission for, as a
+	// list of IDs in JSON.
+	`ALTER TABLE machines ADD COLUMN refused_without TEXT;`,
+
 	// A credential is deleted for good, because nothing that is left could use it.
 	`CREATE TABLE registry_credentials (
 		project_id      TEXT NOT NULL REFERENCES projects (id),

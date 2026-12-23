@@ -5,6 +5,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -55,6 +57,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	config.CreateHooks = nil // they only link responses to SchemasPath
+	config.Formats = map[string]huma.Format{"application/json": exactJSON, "json": exactJSON}
 	config.Transformers = append(config.Transformers, withCode)
 	config.RejectUnknownQueryParameters = true
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
@@ -85,6 +88,18 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 	})
 	return authenticate(control, keepDeadlines(withCodes(mux))), nil
+}
+
+// exactJSON is JSON that can only mean one thing. The package json changes a text that
+// is not Unicode, so an app would receive another one than the person wrote.
+var exactJSON = huma.Format{
+	Marshal: huma.DefaultJSONFormat.Marshal,
+	Unmarshal: func(data []byte, into any) error {
+		if !jsontext.Value(data).IsValid() {
+			return errors.New("it is not valid JSON")
+		}
+		return huma.DefaultJSONFormat.Unmarshal(data, into)
+	},
 }
 
 // keepDeadlines hides from a handler how to change the deadlines of a request.
