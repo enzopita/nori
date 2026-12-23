@@ -40,12 +40,21 @@ func (m *machine) connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	hostKey, err := os.ReadFile(filepath.Join(m.files, hostFile))
+	if err != nil {
+		return err
+	}
+	host, err := ssh.ParsePrivateKey(hostKey)
+	if err != nil {
+		return err
+	}
 	config := &ssh.ClientConfig{
 		User: "ubuntu", // Multipass gives this user to every system
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		// The machine is new, on a network inside this computer, and gets no secret.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
+		// The machine got this key from the run. It can have others, of its own.
+		HostKeyCallback:   ssh.FixedHostKey(host.PublicKey()),
+		HostKeyAlgorithms: []string{host.PublicKey().Type()},
+		Timeout:           5 * time.Second,
 	}
 	for {
 		address, err := m.address(ctx)

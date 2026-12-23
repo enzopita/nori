@@ -48,6 +48,7 @@ const (
 const (
 	noriFile  = "nori"      // built for the machines
 	keyFile   = "key"       // of a user who can sign in to the machines
+	hostFile  = "host-key"  // of the machines, which each one proves to have
 	relayFile = "relay.exe" // reaches the machines from WSL
 )
 
@@ -79,7 +80,7 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(files)) }()
-	publicKey, err := prepareFiles(ctx, files)
+	keys, err := prepareFiles(ctx, files)
 	if err != nil {
 		return err
 	}
@@ -92,7 +93,7 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 	id := newRun()
 	built := make(chan error, 1)
 	go func() { built <- buildNori(ctx, filepath.Join(files, noriFile)) }()
-	created, err := createMachines(ctx, run, id, publicKey)
+	created, err := createMachines(ctx, run, id, keys)
 	defer func() { err = errors.Join(err, deleteMachines(ctx, created)) }()
 	if err := errors.Join(err, <-built); err != nil {
 		return err
@@ -113,19 +114,34 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 // machines as they like.
 func newRun() string { return strings.ToLower(rand.Text()[:10]) }
 
-// prepareFiles creates what a run needs to reach its machines, and returns the
-// key that lets it sign in to them.
+// prepareFiles creates what a run needs to reach its machines, and returns the part of
+// their configuration that has the keys: the one of who can sign in, and the one that
+// each machine proves to have.
 func prepareFiles(ctx context.Context, files string) (string, error) {
 	if onWSL() {
 		if err := buildRelay(ctx, filepath.Join(files, relayFile)); err != nil {
 			return "", err
 		}
 	}
-	return createKey(filepath.Join(files, keyFile))
+	user, err := createKey(filepath.Join(files, keyFile))
+	if err != nil {
+		return "", err
+	}
+	host, err := createKey(filepath.Join(files, hostFile))
+	if err != nil {
+		return "", err
+	}
+	private, err := os.ReadFile(filepath.Join(files, hostFile))
+	if err != nil {
+		return "", err
+	}
+	return "ssh_authorized_keys:\n  - " + user +
+		"ssh_keys:\n  ed25519_public: " + host +
+		"  ed25519_private: |\n    " + strings.ReplaceAll(strings.TrimSpace(string(private)), "\n", "\n    ") + "\n", nil
 }
 
-// createKey creates a key to sign in to the machines, keeps its private half in
-// a file, and returns the public one.
+// createKey creates a key for SSH, keeps its private half in a file, and returns the
+// public one.
 func createKey(path string) (string, error) {
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -170,12 +186,12 @@ func machineName(id, system string) string {
 
 // createMachines creates a machine of each system, the next one as soon as the one before has
 // its address. It returns the ones that this run has to delete, also after a failure.
-func createMachines(ctx context.Context, run *addresses.Run, id, publicKey string) ([]string, error) {
+func createMachines(ctx context.Context, run *addresses.Run, id, keys string) ([]string, error) {
 	var created []string
 	var errs []error
 	var creations []*creation
 	for _, system := range slices.Sorted(maps.Keys(images)) {
-		b := blueprint{machineName(id, system), images[system], run.Zone(), publicKey, 1}
+		b := blueprint{machineName(id, system), images[system], run.Zone(), keys, 1}
 		c, err := createMachine(ctx, run, b)
 		if c != nil {
 			created = append(created, b.name)
@@ -197,11 +213,11 @@ func createMachines(ctx context.Context, run *addresses.Run, id, publicKey strin
 
 // blueprint is what a machine is created from.
 type blueprint struct {
-	name      string
-	image     string
-	zone      string // nothing if Multipass chooses it
-	publicKey string // of who can sign in
-	size      int    // how many processors it has, and how many GB of memory
+	name  string
+	image string
+	zone  string // nothing if Multipass chooses it
+	keys  string // as prepareFiles returns them
+	size  int    // how many processors it has, and how many GB of memory
 }
 
 // creation is a machine that Multipass creates.
@@ -252,10 +268,10 @@ func (b blueprint) cloudConfig() string {
 	if onHyperV() {
 		config += keepAddress
 	}
-	return config + everyConfig + b.publicKey
+	return config + everyConfig + b.keys
 }
 
-// everyConfig is for every machine. The key of who can sign in comes at its end.
+// everyConfig is for every machine.
 //
 // Debian and Ubuntu update themselves each day, as soon as the clock of a new
 // machine is right. That can restart systemd-networkd, which takes away the address
@@ -263,8 +279,7 @@ func (b blueprint) cloudConfig() string {
 const everyConfig = `write_files:
   - path: /etc/apt/apt.conf.d/99-no-daily-updates
     content: APT::Periodic::Enable "0";
-ssh_authorized_keys:
-  - `
+`
 
 // keepAddress makes a machine keep its first address as a fixed one. Otherwise it would ask
 // Windows for it again, together with all the others of its zone, whenever Windows cuts that.
