@@ -57,6 +57,33 @@ func (c *computer) podmanAnswersWith(script string) {
 	}
 }
 
+// breaksPodmanFor makes the stand-in for Podman run a script instead of the commands that
+// match these patterns of sh, until the test calls undo.
+func (c *computer) breaksPodmanFor(commands, script string) (undo func()) {
+	c.t.Helper()
+	c.keepsFile("podman.sh", "case \"$*\" in\n"+commands+")\n"+script+"\n;;\nesac\n")
+	return func() {
+		c.t.Helper()
+		if err := os.Remove(filepath.Join(c.home, "podman.sh")); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+}
+
+// damagesPodman damages the database of Podman while its containers run, as a loss of
+// power can: Podman cannot read the containers, and still lists everything else.
+func (c *computer) damagesPodman() (undo func()) {
+	c.t.Helper()
+	return c.breaksPodmanFor(`ps\ *|info\ *|container\ inspect\ *|network\ rm\ *|rm\ --force\ *|healthcheck\ run\ *`, failsWith(saysDamaged, 125))
+}
+
+// breaksPodman makes every command of Podman fail with a line of error, but the one that
+// says its version. That is how a damaged one is too, once the machine started again.
+func (c *computer) breaksPodman(said string) {
+	c.t.Helper()
+	c.breaksPodmanFor("--version) ;;\n*", failsWith(said, 125))
+}
+
 // askedOfPodman returns the arguments of each command that the stand-in for
 // Podman received.
 func (c *computer) askedOfPodman() []string {
@@ -66,6 +93,19 @@ func (c *computer) askedOfPodman() []string {
 		c.t.Fatal(err)
 	}
 	return strings.Split(strings.TrimSuffix(string(asked), "\n"), "\n")
+}
+
+// forgetsAsked makes askedOfPodman begin again.
+func (c *computer) forgetsAsked() {
+	c.t.Helper()
+	c.keepsFile("asked-of-podman", "")
+}
+
+// listings returns the commands that the stand-in for Podman received and that list
+// containers.
+func (c *computer) listings() []string {
+	c.t.Helper()
+	return slices.DeleteFunc(c.askedOfPodman(), func(asked string) bool { return !strings.HasPrefix(asked, "ps ") })
 }
 
 // container is what "nori container list" says about one container.
@@ -476,7 +516,7 @@ func TestAgentAsksPodmanOnlyToRead(t *testing.T) {
 	web.join(admin, "web")
 	admin.containers()
 
-	want := []string{"--version", "ps --all --format json", "volume ls --format json"}
+	want := []string{"--version", "info --format {{.Store.VolumePath}}", "ps --all --format json", "volume ls --format json"}
 	asked := web.askedOfPodman() // each one more than once
 	slices.Sort(asked)
 	if got := slices.Compact(asked); !slices.Equal(got, want) {

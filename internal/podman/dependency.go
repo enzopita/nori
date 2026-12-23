@@ -258,18 +258,25 @@ func (a *awaited) whyStopped(journal Journal) error {
 
 // whyNotThere says why an app did not get there in time. It ended by itself some times.
 func (a *awaited) whyNotThere(failures int) error {
+	if a.check.isDamaged() {
+		return a.check.err
+	}
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "it depends on %s, ", a.fullName)
 	switch {
 	case a.Until == app.UntilStarted:
 		fmt.Fprintf(&reason, "which did not start within %s.", a.check.timeout)
 	case a.check.err != nil && !a.check.isKnown && failures == 0: // otherwise its container was only gone between two attempts
-		fmt.Fprintf(&reason, "which was not healthy within %s: %s.", a.check.timeout, a.check.err)
+		return fmt.Errorf("it depends on %s, which was not healthy within %s: %w. %s", a.fullName, a.check.timeout, a.check.err, a.whereToLook())
 	default:
 		fmt.Fprintf(&reason, "whose health check did not pass within %s.", a.check.timeout)
 	}
 	if a.exitCode != "" {
 		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), a.exitCode)
 	}
-	return fmt.Errorf("%s To see what that app wrote: nori app logs %s", reason.String(), a.fullName)
+	return fmt.Errorf("%s %s", reason.String(), a.whereToLook())
+}
+
+func (a *awaited) whereToLook() string {
+	return "To see what that app wrote: nori app logs " + a.fullName
 }

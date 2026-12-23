@@ -238,7 +238,13 @@ func (i inspected) dataFolders() ([]string, error) {
 // it here.
 func usable(ctx context.Context, id, full string) (image, error) {
 	found, err := inspect(ctx, id)
+	if causeIn(err) == Damaged { // the database, which has no image
+		return image{}, err
+	}
 	if err != nil {
+		if err := CheckListing(ctx); err != nil { // Podman itself fails, and not only with the image
+			return image{}, err
+		}
 		return image{}, damagedError{id, full, "Podman cannot read it: " + err.Error()}
 	}
 	// Podman downloads an image that has only one version whatever that one is for.
@@ -271,10 +277,23 @@ func pull(ctx context.Context, from source) (id string, err error) {
 	// failed, with what the registry answered.
 	output, err := runWith(ctx, nil, []*os.File{credential}, "--events-backend", "none", "pull", "--quiet", "--authfile", inherited, from.image)
 	if err != nil {
-		return "", from.whyNotDownloaded(err)
+		why := from.whyNotDownloaded(err)
+		// What Podman said can be the words of the registry, so only another question tells
+		// whether Podman itself is what failed.
+		if _, isUnexplained := errors.AsType[unexplainedError](why); isUnexplained {
+			if err := CheckListing(ctx); err != nil {
+				return "", err
+			}
+		}
+		return "", why
 	}
 	return strings.TrimSpace(string(output)), nil
 }
+
+// unexplainedError is why Podman did not download an image, if Nori does not know what it said.
+type unexplainedError struct{ error }
+
+func (e unexplainedError) Unwrap() error { return e.error }
 
 func noVersion(image string) error {
 	return fmt.Errorf("the image %s has no version for %s, which is the architecture of the machine", image, runtime.GOARCH)
@@ -331,7 +350,7 @@ func (s source) whyNotDownloaded(err error) error {
 	case silent != "":
 		return notDownloaded("the registry " + s.registry() + " does not answer (" + silent + ")")
 	default:
-		return fmt.Errorf("the image %s was not downloaded, and Nori does not know why (%w). %s", s.image, exit, s.howToSeeWhy())
+		return unexplainedError{fmt.Errorf("the image %s was not downloaded, and Nori does not know why (%w). %s", s.image, exit, s.howToSeeWhy())}
 	}
 }
 

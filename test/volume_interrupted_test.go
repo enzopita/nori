@@ -130,16 +130,33 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	}
 }
 
+// forgetsVolume is the first half of how Podman deletes a volume, for deletesVolumesWith. The
+// data goes in the second one.
+const forgetsVolume = `rm "$HOME/volume-$3"; `
+
+// waitForDeletion waits until Podman is deleting a volume and lists only so many.
+func (c *computer) waitForDeletion(listed int) {
+	c.t.Helper()
+	waitUntil(c.t, "Podman deletes a volume", func() bool {
+		isAsked := slices.ContainsFunc(c.askedOfPodman(), func(asked string) bool { return strings.HasPrefix(asked, "volume rm ") })
+		return isAsked && len(c.listedVolumes()) == listed
+	})
+}
+
 func TestDeletingAVolumeGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for name, script := range map[string]string{
-		"before Podman deleted it": waitsToGoOn,
-		"after Podman deleted it":  `rm "$HOME/volume-$3"; ` + waitsToGoOn,
+	for name, test := range map[string]struct {
+		script string
+		listed int // how many volumes Podman still lists
+	}{
+		"before Podman deleted it":              {waitsToGoOn, 1},
+		"after Podman forgot it, with its data": {forgetsVolume + waitsToGoOn, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
-			i.startsDeletion(script)
+			i.startsDeletion(test.script)
+			i.web.waitForDeletion(test.listed)
 			kill(i.agent.cmd)
 			<-i.agent.exited
 			i.admin.waitForMachine("web", false)

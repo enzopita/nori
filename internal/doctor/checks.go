@@ -30,6 +30,12 @@ func (m machine) checkPodman(ctx context.Context) *api.Problem {
 	if errors.Is(err, exec.ErrNotFound) {
 		return problem("Podman, which runs the containers, is not installed", install)
 	}
+	if failed, ok := errors.AsType[podman.VersionError](err); ok {
+		if failed.Cause == podman.UnknownCause {
+			return problem("Podman is installed, but podman --version fails", install)
+		}
+		return m.unlisted(failed.Cause) // installing it again does not change its files
+	}
 	if err != nil {
 		return problem(err.Error(), install)
 	}
@@ -47,7 +53,37 @@ func (m machine) checkPodman(ctx context.Context) *api.Problem {
 			return problem(fmt.Sprintf("Podman cannot give containers IDs of their own without %s, which is not installed", helper), install)
 		}
 	}
+	err = podman.CheckListing(ctx)
+	if failed, ok := errors.AsType[podman.ListingError](err); ok {
+		return m.unlisted(failed.Cause)
+	}
+	if err != nil {
+		return m.unlisted(podman.UnknownCause)
+	}
 	return nil
+}
+
+// unlisted describes why Podman cannot list the containers, without a word of Podman.
+func (m machine) unlisted(cause podman.ListingCause) *api.Problem {
+	problem := problemOf("podman")
+	list := "Run podman ps --all --quiet as " + m.user.Username
+	switch cause {
+	case podman.Damaged:
+		return problem("Podman reports that its database is damaged (database disk image is malformed).",
+			"Do not move db.sql or recreate volumes. See “If Podman reports database damage” in the Nori guide before restarting apps.")
+	case podman.Denied:
+		return problem("Podman cannot access its files (permission denied).",
+			list+" to find the denied path. Check its permissions before changing anything.")
+	case podman.Misconfigured:
+		return problem("Podman cannot read its configuration.",
+			list+" and correct the configuration it names. Then run nori doctor again.")
+	case podman.TimedOut:
+		return problem("Podman did not list containers within 10 seconds.",
+			"Check storage and system load on this machine. "+list+", then run nori doctor again.")
+	default:
+		return problem("Podman could not list containers.",
+			list+" to see the error. Fix the reported problem, then run nori doctor again.")
+	}
 }
 
 // oldestSystemd is the first one that waits longer each time that an app fails.

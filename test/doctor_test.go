@@ -20,8 +20,12 @@ type system struct {
 	files     map[string]string // content by path
 	firstPort string            // the first port that does not need root
 	programs  map[string]string // what each one prints
+	podman    map[string]string // what Podman does instead, by its arguments, as a script of sh
 	inMemory  bool              // whether its journal is only in memory, where nori cannot read it
 }
+
+// listing is how nori doctor asks Podman whether it can list the containers.
+const listing = "ps --all --quiet"
 
 const controllers = "/sys/fs/cgroup/user.slice/user-" + ordinaryUser + ".slice/user@" + ordinaryUser + ".service/cgroup.controllers"
 
@@ -45,6 +49,7 @@ func readySystem() system {
 			"newgidmap":   "",
 			"timedatectl": "CanNTP=yes\nNTP=yes\nNTPSynchronized=yes",
 		},
+		podman: map[string]string{listing: ""}, // it has no container
 	}
 }
 
@@ -80,7 +85,14 @@ func (c *computer) noriOn(s system, args ...string) result {
 		c.write(c.systemd().journalLost(), "", 0o600)
 	}
 	for name, output := range s.programs {
-		c.write(filepath.Join(bin, name), "#!/bin/sh\nprintf '%s\\n' '"+output+"'\n", 0o700)
+		script := "#!/bin/sh\n"
+		if name == "podman" {
+			script += "printf '%s\\n' \"$*\" >>'" + filepath.Join(c.home, "asked-of-podman") + "'\n"
+			for args, does := range s.podman {
+				script += "if [ \"$*\" = '" + args + "' ]; then\n:\n" + does + "\nexit\nfi\n"
+			}
+		}
+		c.write(filepath.Join(bin, name), script+"printf '%s\\n' '"+output+"'\n", 0o700)
 	}
 
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)

@@ -1,8 +1,6 @@
 package test
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -42,9 +40,7 @@ func TestApplyingAgainDoesNotReplaceAVolumeThatIsGone(t *testing.T) {
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--volume", "files:/files")
 	volume, containers, unit := volumePrefix+created.Volumes[0].ID, web.containersOf(created.ID), web.unitOfApp(created.ID)
-	if err := os.Remove(filepath.Join(web.home, "volume-"+volume)); err != nil {
-		t.Fatal(err)
-	}
+	web.losesVolume(created.Volumes[0].ID)
 	r := admin.change("apply", "blog/web")
 	if want := "the machine does not have the volume " + volume; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
 		t.Errorf("app apply exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)

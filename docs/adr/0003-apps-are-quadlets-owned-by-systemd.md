@@ -4,7 +4,7 @@ The agent writes each app as a Quadlet file and lets the user's systemd run it, 
 
 Only the agent knows about Quadlet and Podman. The server speaks in terms of apps. There is no abstraction over runtimes, because Podman is the only one (ADR 0010).
 
-The API still shows two things in the words of Podman, because they are what a person looks for: the version of Podman on a machine, and the state of a container, such as `exited`. The server only passes them on, and decides nothing from them.
+The API still shows two things in the words of Podman, because they are what a person looks for: the version of Podman on a machine, and the state of a container, such as `exited`. It also shows that Podman cannot list the containers of a machine, which the agent reports. The server only passes these facts on, and decides nothing from them.
 
 ## Considered Options
 

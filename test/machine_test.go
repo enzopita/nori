@@ -41,8 +41,10 @@ func (c *computer) installPodman(version string) {
 	}
 	script := `#!/bin/sh
 echo "$*" >>"$HOME/asked-of-podman"
+[ ! -e "$HOME/podman.sh" ] || . "$HOME/podman.sh"
 case "$*" in
 --version) echo "podman version ` + version + `" ;;
+"ps --all --quiet") ;;
 "ps --all --format json")
 	[ -e "$HOME/containers.sh" ] && . "$HOME/containers.sh"
 	cat "$HOME/containers.json" 2>/dev/null || echo "[]" ;;

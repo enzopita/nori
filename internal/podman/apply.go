@@ -28,7 +28,7 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, clearAgain(ctx, order)))
+			return outcomeOf(ctx, false, withCleanup(err, clearAgain(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err

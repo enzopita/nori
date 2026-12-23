@@ -41,6 +41,14 @@ func (AppState) Schema(huma.Registry) *huma.Schema {
 		app.StateStopped, app.StateFinished, app.StateFailed, app.StateUnknown)
 }
 
+// StateReason is why the machine of an app cannot tell or change how the app is.
+type StateReason string
+
+// Schema lists the reasons.
+func (StateReason) Schema(huma.Registry) *huma.Schema {
+	return enumOf(app.PodmanDamaged, app.PodmanUnavailable)
+}
+
 // enumOf is a text that is one of these values.
 func enumOf[T ~string](values ...T) *huma.Schema {
 	return &huma.Schema{Type: huma.TypeString, Enum: each(values, func(value T) any { return string(value) })}
@@ -52,7 +60,8 @@ type App struct {
 	Project  ProjectName  `json:"project" doc:"Name of the project of the app"`
 	Name     AppName      `json:"name" doc:"Name of the app, which no other app of the project has. The other apps of the project on the same machine reach it by this name"`
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
-	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer. A job that does not run is finished if it ended well the last time that it ran, failed if it did not, and unknown if nobody will ever know"`
+	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer, or if Podman there cannot list the containers. A job that does not run is finished if it ended well the last time that it ran, failed if it did not, and unknown if nobody will ever know"`
+	Reason   StateReason  `json:"state_reason,omitempty" doc:"Why the machine cannot tell or change how the app is, although it answers. With podman-database-damaged, Podman there reports that its database is damaged. With podman-unavailable, it cannot list the containers for another reason. It is missing if Podman answers, if the machine does not, and for an app that is stopped or a job of which the server knows how it ended"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Drift    []Drift      `json:"drift,omitempty" doc:"What is not as Nori recorded it, because someone changed it outside Nori, or because of an operation that was abandoned. It is missing if nothing is, or if the machine does not answer. Until someone applies the app again, Nori only does that or removes it"`
 	Outdated []SecretName `json:"outdated,omitempty" doc:"Names of the secrets of which the app has the value from before, because it did not get the new one when someone replaced them. It is missing if there is none. Applying the app again gives it the values of now"`
@@ -108,7 +117,7 @@ func revisionOf(r store.Revision) Revision {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Failures: a.Failures, Drift: driftOf(a.Drift), Outdated: outdatedOf(a.Outdated), Document: a.Document, Ports: openPorts(a.Document, a.App),
+		State: AppState(a.State), Reason: StateReason(a.Reason), Failures: a.Failures, Drift: driftOf(a.Drift), Outdated: outdatedOf(a.Outdated), Document: a.Document, Ports: openPorts(a.Document, a.App),
 		Volumes: each(a.Volumes, appVolumeOf),
 	}
 	if a.Revision != nil {

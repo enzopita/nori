@@ -23,7 +23,9 @@ import (
 // for the tests with the real Podman.
 
 // podmanForApps is the part of the stand-in for Podman that creates and removes apps, with
-// their volumes. A test changes what deleting a volume does with rm-volume.sh.
+// their volumes. What it lists of a volume is in a file, and the data in a folder of
+// volumes/, as Podman has them apart. A test changes what deleting a volume does with
+// rm-volume.sh.
 const podmanForApps = `"volume ls --format json")
 	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -33,11 +35,12 @@ const podmanForApps = `"volume ls --format json")
 		labels="$labels,\"${4%%=*}\":\"${4#*=}\""
 		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
 	done
+	mkdir -p "$HOME/volumes/$3/_data"
 	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3"
 	while [ -e "$HOME/volumes-held" ]; do sleep 0.02; done ;;
 "volume rm nori-volume-"*)
 	[ -e "$HOME/rm-volume.sh" ] && . "$HOME/rm-volume.sh"
-	rm "$HOME/volume-$3" ;;
+	rm "$HOME/volume-$3" && rm -r "$HOME/volumes/$3" ;;
 "secret create --replace --label "*)
 	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
 	shift 9
@@ -51,6 +54,7 @@ const podmanForApps = `"volume ls --format json")
 	for name; do rm -f "$HOME/secret-$name"; done ;;
 "info --format json")
 	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
+"info --format {{.Store.VolumePath}}") echo "$HOME/volumes" ;;
 "info --format {{.Store.GraphRoot}}/{{.Store.GraphDriverName}}")
 	[ -e "$HOME/flush.sh" ] && . "$HOME/flush.sh"
 	echo "$HOME/overlay" ;;
@@ -587,6 +591,15 @@ func (c *computer) endsApp(id string, times int) {
 	}
 }
 
+// givesUpApp makes the app with an ID end by itself for the last time: systemd does not
+// start it again.
+func (c *computer) givesUpApp(id string) {
+	c.t.Helper()
+	if err := c.systemd().keepAppState(appPrefix+id, appState{Active: "failed", Sub: "failed", ExitCode: 125}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // startsAppAgain is when systemd starts the app with an ID again, after it ended by
 // itself for the nth time.
 func (c *computer) startsAppAgain(id string, times int) {
@@ -719,6 +732,50 @@ func (c *computer) deletesVolumesWith(script string) {
 	if err := os.WriteFile(filepath.Join(c.home, "rm-volume.sh"), []byte(script), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// losesVolume makes the computer lose the volume with an ID, with its data.
+func (c *computer) losesVolume(id string) {
+	c.t.Helper()
+	if err := os.Remove(filepath.Join(c.home, "volume-"+volumePrefix+id)); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(c.home, "volumes", volumePrefix+id)); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// forgetsVolumes makes Podman begin with a new database, as if someone had put the damaged
+// one away: it lists no volume, and the data of each one is still there. The test can put
+// the database from before back.
+func (c *computer) forgetsVolumes() (remembers func()) {
+	c.t.Helper()
+	before := map[string]string{}
+	for _, name := range c.listedVolumes() {
+		file := "volume-" + name
+		content, err := os.ReadFile(filepath.Join(c.home, file))
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		before[file] = string(content)
+		if err := os.Remove(filepath.Join(c.home, file)); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	return func() {
+		c.t.Helper()
+		for file, content := range before {
+			c.keepsFile(file, content)
+		}
+	}
+}
+
+// bringsBackVolume makes Podman list a volume with nothing that Nori said of it, as the
+// unit of an app does when it starts with a new database.
+func (c *computer) bringsBackVolume(id string) {
+	c.t.Helper()
+	name := volumePrefix + id
+	c.keepsFile("volume-"+name, `{"Name":"`+name+`","Labels":{}}`+"\n")
 }
 
 // keepsSecretsWith runs a script each time that Podman creates a secret.

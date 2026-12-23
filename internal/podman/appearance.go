@@ -53,6 +53,24 @@ func (a appearance) status(ready time.Duration, found health) app.Status {
 	return app.Status{State: state, Failures: a.failures}
 }
 
+// statusBecause is what the server is told of an app while Podman cannot list the
+// containers, for a reason. What systemd says is still true, but it does not know whether
+// what runs is ready, nor how a job ended.
+func (a appearance) statusBecause(reason app.StateReason) app.Status {
+	status := app.Status{State: app.StateStarting, Failures: a.failures, Reason: reason}
+	switch {
+	case a.phase == running:
+		status.State = app.StateUnknown
+	case a.phase == endedWell:
+		status.State = app.StateFinished
+	case a.phase == waiting, a.failures > 0:
+		status.State = app.StateRestarting
+	case a.failed:
+		status.State = app.StateFailed
+	}
+	return status
+}
+
 // propertiesOfApps are the ones that appearanceOf reads.
 const propertiesOfApps = "--property=Id,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus,Restart,FragmentPath,DropInPaths"
 

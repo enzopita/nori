@@ -1,0 +1,402 @@
+package test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Why an operation failed, if it is Podman itself.
+const (
+	endsDamaged  = "Podman reports database damage. See “If Podman reports database damage” in the Nori guide."
+	endsUnlisted = "Podman could not list containers. Run nori doctor as nori on the machine that runs the app."
+	endsUnclean  = "Nori could not finish cleaning up this operation."
+)
+
+// checkFailedOnce checks that a command to change blog/web failed only for a reason, which
+// nori says after what became of the app. The audit log has the operation twice from an entry
+// on: when it was accepted, and how it ended.
+func (c *computer) checkFailedOnce(r result, start int, says, reason string) appOperation {
+	c.t.Helper()
+	refused := checkFailure(c.t, r, "failed")
+	if want := says + ": " + reason; refused.Error != want {
+		c.t.Errorf("printed %q, want %q", refused.Error, want)
+	}
+	failed := c.operation(refused.Operation)
+	if failed.Reason != reason {
+		c.t.Errorf("the operation failed because %q, want %q", failed.Reason, reason)
+	}
+	accepted := entry{User: "admin", AccessTokenName: "first", Action: failed.Action + "-app", Target: "blog/web", Operation: failed.ID, Result: "accepted"}
+	ended := accepted
+	ended.Result = "failed"
+	checkEntries(c.t, c.auditLog()[start:], []entry{accepted, ended})
+	return failed
+}
+
+func TestRestartThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		breaks func(web *computer)
+		reason string
+	}{
+		"because its database is damaged": {func(web *computer) { web.damagesPodman() }, endsDamaged},
+		"because nothing works anymore":   {func(web *computer) { web.breaksPodman(saysDamagedLater) }, endsDamaged},
+		"because a file is not readable":  {func(web *computer) { web.breaksPodman(saysDenied) }, endsUnlisted},
+		"because of its configuration":    {func(web *computer) { web.breaksPodman(saysBadStorage) }, endsUnlisted},
+		"because of something else":       {func(web *computer) { web.breaksPodman(saysPrivate) }, endsUnlisted},
+		"because it does not answer":      {func(web *computer) { web.breaksPodmanFor(`ps\ *`, hangs) }, endsUnlisted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			unit, start := web.unitOfApp(created.ID), len(admin.auditLog())
+			test.breaks(web)
+
+			failed := admin.checkFailedOnce(admin.change("restart", "blog/web", "--json"), start, "the app blog/web was not restarted", test.reason)
+			if steps := failed.steps(); len(steps) != 0 {
+				t.Errorf("the operation began %v, want nothing", steps)
+			}
+			if state := web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
+				t.Errorf("the service of the app is %s, want active", state.Active)
+			}
+			if got := web.containersOf(created.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+			if got := web.unitOfApp(created.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+			if now := admin.appNow(); *now.Revision != *created.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", now.Revision, created.Revision)
+			}
+		})
+	}
+}
+
+func TestRestartChecksPodmanAfterItWaited(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/db")
+	created := admin.createdApp("blog/web", "--depends-on", "db")
+	release := web.holdsStarts()
+	db := readJSON[appOperation](admin, "app", "restart", "blog/db", "--no-wait")
+	admin.waitForStep(db.ID, "starting")
+	started := readJSON[appOperation](admin, "app", "restart", "blog/web", "--no-wait")
+	admin.waitForStep(started.ID, "waiting")
+	web.breaksPodmanFor(`ps\ *`, failsWith(saysDamaged, 125))
+	release()
+
+	failed := admin.ended(started.ID)
+	if failed.Result != "failed" || failed.Reason != endsDamaged {
+		t.Errorf("the operation has %s (%s), want failed (%s)", failed.Result, failed.Reason, endsDamaged)
+	}
+	if steps := failed.steps(); !slices.Equal(steps, []string{"waiting"}) {
+		t.Errorf("the operation began %v, want only waiting", steps)
+	}
+	if got := web.containersOf(created.ID); got != 1 {
+		t.Errorf("the app had %d containers, want the one from before", got)
+	}
+}
+
+// The app is stopped or about to be, so another check would only leave it like that.
+func TestRestartThatBeganDoesNotCheckPodmanAgain(t *testing.T) {
+	t.Parallel()
+	for name, held := range map[string]string{"to stop the app": "stops-held", "to start it again": "starts-held"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web")
+			release := i.web.makesSystemd(held)
+			started := readJSON[appOperation](i.admin, "app", "restart", "blog/web", "--no-wait")
+			waitUntil(t, "systemd is asked", func() bool { return i.web.systemd().makesWait(held) })
+			i.web.breaksPodmanFor(`ps\ --all\ --quiet`, failsWith(saysDamaged, 125))
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.web.startAgent("agent")
+
+			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := i.web.containersOf(created.ID); got != 2 {
+				t.Errorf("the app had %d containers, want the one from before and one more", got)
+			}
+		})
+	}
+}
+
+func TestAppIsStoppedWhilePodmanCannotListContainers(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]func(web *computer){
+		"because its database is damaged": func(web *computer) { web.damagesPodman() },
+		"because nothing works anymore":   func(web *computer) { web.breaksPodman(saysDamagedLater) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			breaks(web)
+
+			admin.changed("stop", "blog/web")
+			if state := web.systemd().appState(appPrefix + created.ID); state != stoppedApp {
+				t.Errorf("the service of the app is %+v, want it stopped", state)
+			}
+			if web.startsWithMachine(created.ID) {
+				t.Error("the app starts with the machine")
+			}
+			if now := admin.appNow(); now.State != "stopped" || now.Reason != "" {
+				t.Errorf("the app is %s because of %q, want stopped and no reason", now.State, now.Reason)
+			}
+		})
+	}
+}
+
+func TestJobIsStoppedWhilePodmanCannotListContainers(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	started, _ := admin.startsJobWith(web, "run")
+	web.damagesPodman()
+
+	admin.changed("stop", "blog/migrate")
+	if o := admin.operation(started.ID); o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if state := web.systemd().appState(appPrefix + started.AppID); state != stoppedApp {
+		t.Errorf("the service of the job is %+v, want it stopped", state)
+	}
+}
+
+func TestCreationSaysOnceWhyPodmanFailed(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		breaks func(web *computer)
+		reason string
+	}{
+		"while other apps run": {func(web *computer) { web.damagesPodman() }, endsDamaged},
+		"once the machine started again": {
+			func(web *computer) { web.breaksPodman(saysDamagedLater) }, endsDamaged + " " + endsUnclean,
+		},
+		"because a file is not readable": {func(web *computer) { web.breaksPodman(saysDenied) }, endsUnlisted + " " + endsUnclean},
+		"because a folder is not there":  {func(web *computer) { web.breaksPodman(saysNoFolder) }, endsUnlisted + " " + endsUnclean},
+		"because of its configuration":   {func(web *computer) { web.breaksPodman(saysBadStorage) }, endsUnlisted + " " + endsUnclean},
+		"because of something else":      {func(web *computer) { web.breaksPodman(saysPrivate) }, endsUnlisted + " " + endsUnclean},
+		"during the download": {
+			func(web *computer) { web.breaksPodmanFor(`*\ pull\ *|ps\ *`, failsWith(saysDamaged, 125)) }, endsDamaged,
+		},
+		"during the download, because of a file": {
+			func(web *computer) { web.breaksPodmanFor(`*\ pull\ *|ps\ *`, failsWith(saysDenied, 125)) }, endsUnlisted,
+		},
+		"as it reads the image": {
+			func(web *computer) { web.breaksPodmanFor(`image\ inspect\ *`, failsWith(saysDamaged, 125)) }, endsDamaged,
+		},
+		"as it gets a volume": {
+			func(web *computer) { web.breaksPodmanFor(`volume\ create\ *`, failsWith(saysDamaged, 125)) }, endsDamaged,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			start := len(admin.auditLog())
+			test.breaks(web)
+
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--variable", "A=x\uffff", "--volume", "data:/data", "--json")
+			admin.checkFailedOnce(r, start, "the app blog/web was not created", test.reason)
+			if apps := admin.apps(); len(apps) != 0 {
+				t.Errorf("the server has the apps %+v, want none", apps)
+			}
+			if left := append(web.traces(), web.keptVolumes()...); len(left) != 0 {
+				t.Errorf("the machine has %v, want nothing", left)
+			}
+		})
+	}
+}
+
+func TestReplacementThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
+	t.Parallel()
+	for action, says := range map[string]string{
+		"change":       "the app blog/web was not changed, and is as it was",
+		"update-image": "the app blog/web was not changed, and is as it was",
+		"apply":        "the app blog/web was not applied again",
+	} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			unit, start := web.unitOfApp(created.ID), len(admin.auditLog())
+			web.damagesPodman()
+
+			r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
+			failed := admin.checkFailedOnce(r, start, says, endsDamaged)
+			if steps := failed.steps(); slices.Contains(steps, "stopping") {
+				t.Errorf("the operation began %v, want it not to stop the app", steps)
+			}
+			if got := web.containersOf(created.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+			if got := web.unitOfApp(created.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+		})
+	}
+}
+
+func TestChangeThatPodmanCannotDoIsCleanedUp(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--variable", "A=x\uffff")
+	traces, start := web.traces(), len(admin.auditLog())
+	web.breaksPodmanFor(`volume\ create\ *`, failsWith(saysDamaged, 125))
+
+	r := admin.change("change", "blog/web", "--variable", "A=y\uffff", "--volume", "data:/data", "--json")
+	admin.checkFailedOnce(r, start, "the app blog/web was not changed, and is as it was", endsDamaged)
+	if got := web.traces(); !slices.Equal(got, traces) {
+		t.Errorf("the machine has %v, want %v", got, traces)
+	}
+	if got := web.containersOf(created.ID); got != 1 {
+		t.Errorf("the app had %d containers, want the one from before", got)
+	}
+}
+
+func TestChangeAndItsUndoingSayOnceWhyPodmanFailed(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	release := web.holdsStarts()
+	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--variable", "A=1", "--no-wait")
+	waitUntil(t, "systemd is asked", func() bool { return web.systemd().makesWait("starts-held") })
+	web.damagesPodman()
+	release()
+
+	failed := admin.ended(started.ID)
+	if want := endsDamaged + " Going back did not work either."; failed.Result != "failed" || failed.Reason != want {
+		t.Errorf("the operation has %s (%s), want failed (%s)", failed.Result, failed.Reason, want)
+	}
+	if steps := failed.steps(); !slices.Contains(steps, "going-back") {
+		t.Errorf("the operation began %v, want it to go back too", steps)
+	}
+}
+
+func TestFailedCleanupIsBesideAnotherReason(t *testing.T) {
+	t.Parallel()
+	const missing = "the image docker.io/library/nginx:1.29 does not exist. "
+	for name, test := range map[string]struct{ said, reason string }{
+		"because the database is damaged": {saysDamaged, missing + endsDamaged + " " + endsUnclean},
+		"because of something else":       {saysOther, missing + "exit status 125: " + saysOther + ". " + endsUnclean},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			start := len(admin.auditLog())
+			web.pullsWith(failsWith("Error: manifest unknown", 125))
+			web.breaksPodmanFor(`secret\ ls\ *|volume\ ls\ *`, failsWith(test.said, 125))
+
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--json")
+			admin.checkFailedOnce(r, start, "the app blog/web was not created", test.reason)
+		})
+	}
+}
+
+func TestRegistryThatSpeaksOfDamageIsNotBelieved(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.pullsWith(failsWith(saysDamaged, 125))
+
+	refused := checkFailure(t, admin.createApp("blog/web", "--image", "nginx:1.29", "--json"), "failed", "Nori does not know why")
+	if strings.Contains(refused.Error, "database") {
+		t.Errorf("printed %q, which says that something is damaged", refused.Error)
+	}
+}
+
+// Any command can be the first one that fails, also one that only this operation needs.
+func TestNoFirstCommandOfACreationRepeatsWhatPodmanSays(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]string{
+		"to read what the machine can limit":  `info\ --format\ json`,
+		"to list the images":                  `image\ ls\ *`,
+		"to read the image":                   `image\ inspect\ *`,
+		"to create a secret":                  `secret\ create\ *`,
+		"to list the networks":                `network\ ls\ *`,
+		"to create the network":               `network\ create\ *`,
+		"to find out where the volumes are":   `info\ --format\ \{\{.Store.VolumePath\}\}`,
+		"to list the volumes":                 `volume\ ls\ *`,
+		"to create a volume":                  `volume\ create\ *`,
+		"to read the check of the container":  `container\ inspect\ *`,
+		"to list the containers of this user": `ps\ --all\ --format\ json`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.breaksPodmanFor(first+`|ps\ --all\ --quiet`, failsWith(saysPrivate, 125))
+
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--variable", "A=x\uffff", "--volume", "data:/data", "--memory", "64m", "--ready-timeout", "10s", "--json")
+			if refused := checkFailure(t, r, "failed", ": "+endsUnlisted); strings.Contains(refused.Error, privateName) || strings.Contains(refused.Error, "exit status") {
+				t.Errorf("printed %q, which has what Podman said", refused.Error)
+			}
+		})
+	}
+}
+
+func TestWaitDoesNotRepeatWhatPodmanSays(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("true")
+	admin.createdApp("blog/db", "--health-cmd", "true")
+	web.breaksPodmanFor(`container\ inspect\ *|ps\ --all\ --quiet`, failsWith(saysPrivate, 125))
+
+	r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", "db=healthy", "--json")
+	refused := checkFailure(t, r, "failed")
+	if want := "the app blog/web was not created: " + endsUnlisted; refused.Error != want {
+		t.Errorf("printed %q, want %q", refused.Error, want)
+	}
+}
+
+func TestNoOperationRepeatsWhatPodmanSays(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	admin.createdApp("blog/web", "--variable", "A="+asSecret("PASSWORD"))
+	admin.changed("change", "blog/web", "--variable", "B=1")
+	admin.createdApp("blog/old")
+	admin.changed("stop", "blog/old")
+	admin.createdApp("blog/migrate", "--job")
+	admin.createdApp("blog/db", "--volume", "data:/data")
+	admin.changed("remove", "blog/db")
+	web.breaksPodman(saysPrivate)
+	for _, args := range [][]string{
+		{"app", "restart", "blog/web"},
+		{"app", "change", "blog/web", "--variable", "C=1"},
+		{"app", "update-image", "blog/web"},
+		{"app", "go-back", "blog/web", "1"},
+		{"app", "apply", "blog/web"},
+		{"app", "start", "blog/old"},
+		{"app", "run", "blog/migrate"},
+		{"app", "change", "blog/migrate", "--variable", "A=1", "--run"},
+		{"volume", "delete", "blog/data", "--yes"},
+		{"secret", "replace", "blog/PASSWORD", "--yes"},
+		{"app", "remove", "blog/old", "--yes"},
+		{"project", "remove", "blog", "--yes", "--delete-volumes"},
+	} {
+		r := admin.operateWith(newSecretValue, args...)
+		if r.exitCode != exitNotDone || !strings.Contains(r.stdout+r.stderr, endsUnlisted) {
+			t.Errorf("nori %v exited with %d, want %d because %q: %s%s", args, r.exitCode, exitNotDone, endsUnlisted, r.stdout, r.stderr)
+		}
+		if strings.Contains(r.stdout+r.stderr, privateName) {
+			t.Errorf("nori %v printed what Podman said: %s%s", args, r.stdout, r.stderr)
+		}
+	}
+}
+
+func TestOperationOnTwoMachinesSaysWhyPodmanFailedOnEach(t *testing.T) {
+	t.Parallel()
+	admin, db, web := startServerWithTwoMachines(t)
+	admin.createdApp("blog/web", "--machine", "web")
+	admin.createdApp("blog/db", "--machine", "db")
+	db.breaksPodman(saysDamagedLater)
+	web.breaksPodman(saysDenied)
+
+	refused := checkFailure(t, admin.removeProject("blog", "--yes", "--json"), "failed")
+	want := "on db, " + strings.TrimSuffix(endsDamaged, ".") + "; on web, " + endsUnlisted
+	if got := admin.operation(refused.Operation).Reason; got != want {
+		t.Errorf("the operation failed because %q, want %q", got, want)
+	}
+}

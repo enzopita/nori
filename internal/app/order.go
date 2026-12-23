@@ -342,11 +342,25 @@ const (
 	StateUnknown    State = "unknown"
 )
 
+// StateReason is why a machine cannot tell or change how an app is.
+type StateReason string
+
+// The reasons. The machine has the words of Podman, which never leave it.
+const (
+	PodmanDamaged     StateReason = "podman-database-damaged"
+	PodmanUnavailable StateReason = "podman-unavailable" // it cannot list the containers, for any other reason
+)
+
 // Status is what a machine says of an app: StateStarting, StateRunning, StateHealthy,
-// StateUnhealthy or StateRestarting. It is StateStopped or StateFailed only for an app
-// with drift.
+// StateUnhealthy or StateRestarting. It is StateStopped only for an app with drift,
+// StateFailed only for one with drift or with a reason, and StateUnknown only for one with
+// a reason. StateFinished, also only with a reason, is a job of which nobody can tell yet
+// how it ended.
 type Status struct {
 	State State `json:"state"`
+	// Reason is empty if Podman on the machine can list the containers, or if that says
+	// nothing about the app.
+	Reason StateReason `json:"state_reason,omitempty"`
 	// Failures is how many times the app ended by itself since someone started it, or
 	// since it ran for long enough for the machine to forget the ones before.
 	Failures int `json:"failures,omitempty"`
@@ -354,17 +368,39 @@ type Status struct {
 	Drift []Drift `json:"drift,omitempty"`
 }
 
-// Statuses says what happens to each app of a machine that did not end for good or that
-// has drift, by its ID. The server knows whether someone wanted that of the others.
+// Statuses says what happens to each app of a machine that did not end for good, or that
+// has drift or a reason, by its ID. The server knows whether someone wanted that of the
+// others.
 type Statuses map[string]Status
 
 // Check returns why the statuses are not safe to show, if they are not.
 func (s Statuses) Check() error {
 	for id, status := range s {
+		switch status.Reason {
+		case "", PodmanDamaged, PodmanUnavailable:
+		default:
+			return errors.New("the machine has a reason for the state of an app that nobody knows")
+		}
+		hasReason := status.Reason != ""
 		switch status.State {
-		case StateStarting, StateRunning, StateHealthy, StateUnhealthy, StateRestarting:
-		case StateStopped, StateFailed:
+		case StateStarting, StateRestarting:
+		case StateRunning, StateHealthy, StateUnhealthy:
+			if hasReason {
+				return errors.New("the machine says how an app is, and also why it cannot know that")
+			}
+		case StateUnknown, StateFinished:
+			if !hasReason {
+				return errors.New("the machine does not say why it cannot know how an app is")
+			}
+		case StateStopped:
+			if hasReason {
+				return errors.New("the machine has a reason for the state of an app that is stopped")
+			}
 			if len(status.Drift) == 0 {
+				return errors.New("the machine says that an app is stopped without saying what is different")
+			}
+		case StateFailed:
+			if len(status.Drift) == 0 && !hasReason {
 				return errors.New("the machine says that an app ended without saying what is different")
 			}
 		default:

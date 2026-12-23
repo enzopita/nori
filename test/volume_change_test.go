@@ -1,8 +1,6 @@
 package test
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -219,9 +217,7 @@ func TestChangeThatFailsBeforeItStopsTheAppLeavesNoVolume(t *testing.T) {
 	for name, breaks := range map[string]func(web *computer, lost volume){
 		"because the image does not exist": func(web *computer, _ volume) { web.pullsWith("echo 'Error: manifest unknown' >&2; exit 125") },
 		"because the machine lost a volume": func(web *computer, lost volume) {
-			if err := os.Remove(filepath.Join(web.home, "volume-"+volumePrefix+lost.ID)); err != nil {
-				web.t.Fatal(err)
-			}
+			web.losesVolume(lost.ID)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

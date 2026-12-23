@@ -19,6 +19,7 @@ type app struct {
 	Name     string  `json:"name"`
 	Machine  string  `json:"machine"`
 	State    string  `json:"state"`
+	Reason   string  `json:"state_reason"`
 	Failures int     `json:"failures"`
 	Drift    []drift `json:"drift"`
 	Document struct {

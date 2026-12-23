@@ -106,6 +106,10 @@ func (c *appCheck) find(ctx context.Context) {
 	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
 }
 
+// isDamaged reports whether nobody knows if the app has a health check because the database
+// of Podman is damaged.
+func (c *appCheck) isDamaged() bool { return !c.isKnown && causeIn(c.err) == Damaged }
+
 // healthcheck is what Podman says of the health check of an image or of a container.
 type healthcheck struct {
 	Test []string `json:"Test"`
@@ -138,6 +142,9 @@ func (c *appCheck) passes(ctx context.Context) bool {
 // whyNotReady says why the app did not become ready in time. It ended by itself some
 // times, the last one with an exit code, or never.
 func (c *appCheck) whyNotReady(failures int, exitCode string) error {
+	if c.isDamaged() {
+		return c.err
+	}
 	var reason strings.Builder
 	switch {
 	case c.exists:
@@ -145,7 +152,7 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	case c.isKnown || c.err == nil || failures > 0: // its container was only gone between two attempts
 		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, c.timeout)
 	default:
-		fmt.Fprintf(&reason, "%s.", c.err)
+		return fmt.Errorf("%w. %s", c.err, whereToLook(c.app))
 	}
 	if exitCode != "" {
 		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), exitCode)
@@ -169,13 +176,17 @@ func lastExitCode(before, now string) string {
 
 // healthOfApps returns what Podman found the last times that it checked each app which
 // runs and has a health check, by the ID of the app.
+//
+// It returns a ListingError if Podman cannot say it.
 func healthOfApps(ctx context.Context) (map[string]health, error) {
+	ctx, cancel := context.WithTimeout(ctx, statesLimit)
+	defer cancel()
 	var listed []struct {
 		Labels map[string]string `json:"Labels"`
 		Status string            `json:"Status"` // such as Up 3 seconds (healthy)
 	}
 	if err := list(ctx, &listed, "ps", "--filter", "label="+appLabel, "--format", "json"); err != nil {
-		return nil, fmt.Errorf("cannot list the containers of the apps: %w", err)
+		return nil, ListingError{CauseOf(ctx, err), err}
 	}
 	found := map[string]health{}
 	for _, container := range listed {

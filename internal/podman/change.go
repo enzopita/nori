@@ -37,7 +37,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, clearChange(ctx, order)))
+			return outcomeOf(ctx, false, withCleanup(err, clearChange(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -55,7 +55,8 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
 		}
-		if err := journal.Keep(func(m *Made) { m.Failure = err.Error() }); err != nil {
+		failure := reasonOf(ctx, err)
+		if err := journal.Keep(func(m *Made) { m.Failure = failure }); err != nil {
 			return app.Outcome{}, err
 		}
 		if made, err = journal.Made(); err != nil {
@@ -77,13 +78,23 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
 		var interruption error
-		outcome, interruption = outcomeOf(ctx, false, fmt.Errorf("%s. Going back did not work either: %w", made.Failure, err))
+		outcome, interruption = outcomeOf(ctx, false, whyNeither(ctx, made.Failure, err))
 		if interruption != nil {
 			return app.Outcome{}, interruption
 		}
 	}
 	outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
 	return outcome, nil
+}
+
+// whyNeither says why an app did not become ready with a change, and then not with what it
+// had before it either.
+func whyNeither(ctx context.Context, failure string, back error) error {
+	const neither = "Going back did not work either"
+	if why := reasonOf(ctx, back); why != failure {
+		return errors.New(sentences(failure, neither+": "+why))
+	}
+	return errors.New(sentences(failure, neither+"."))
 }
 
 // prepareChange does all that comes before the container of an app is replaced. It

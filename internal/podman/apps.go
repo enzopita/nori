@@ -107,6 +107,8 @@ type Made struct {
 	// the order are not here, so an interrupted operation could not write Next again.
 	Unit string `json:"unit,omitempty"`
 	Next string `json:"next,omitempty"`
+	// Listed says that Podman could list the containers before a restart stopped the app.
+	Listed bool `json:"listed,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Failure is why a change goes back, or why a job did not end well. It is empty if
@@ -127,6 +129,9 @@ type Made struct {
 	// because someone stopped it.
 	Ended   bool `json:"ended,omitempty"`
 	Stopped bool `json:"stopped,omitempty"`
+	// Doomed are the names of the volumes that the operation began to delete, after it found
+	// out that it can. Podman forgets a volume before it deletes its files.
+	Doomed []string `json:"doomed,omitempty"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -196,7 +201,7 @@ func refuseDrift(ctx context.Context, order app.Order) error {
 	if err != nil {
 		return err
 	}
-	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now})
+	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now}, true)
 	if err != nil {
 		return err
 	}
@@ -235,7 +240,7 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.DeleteVolume:
-		applied, err := deleteVolume(ctx, order.App.Project, order.Volume, journal)
+		applied, err := deleteVolume(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.RemoveProject:
 		applied, err := a.removeProject(ctx, order, journal)
@@ -272,7 +277,7 @@ func outcomeOf(ctx context.Context, applied bool, err error) (app.Outcome, error
 	if interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
-	return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error()), Applied: applied}, nil
+	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(ctx, err)), Applied: applied}, nil
 }
 
 // interrupted reports whether Nori or the machine is stopping. systemd stops the apps
@@ -305,7 +310,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 				return app.Outcome{}, ErrInterrupted
 			}
 			a.letGoImage(order)
-			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order)))
+			return outcomeOf(ctx, false, withCleanup(err, a.clear(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -436,7 +441,7 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 		if order.Import == "" || interrupted(ctx) {
 			return configuration{}, err
 		}
-		c.unmet = err.Error()
+		c.unmet = reasonOf(ctx, err)
 	}
 	// The secrets come after the wait, which can take minutes and end without the app.
 	if err := c.createSecrets(ctx); err != nil {
@@ -563,7 +568,7 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 	if err := stopUnit(ctx, appID); err != nil {
 		if changed && !interrupted(ctx) {
 			_, undoErr := startWithMachine(ctx, appID, true)
-			err = errors.Join(err, undoErr)
+			err = withCleanup(err, undoErr)
 		}
 		return false, err
 	}
@@ -571,7 +576,9 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 }
 
 // restart stops the container of an app, if it runs, and then does what start does. The
-// app goes on running while it waits for the ones that it depends on.
+// app goes on running while it waits for the ones that it depends on, and if Podman cannot
+// list the containers, because it could not start the app again. After an interruption, an
+// operation that found out that it can does not ask again.
 func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -580,6 +587,14 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 	if !made.Replaced {
 		if err := waitForDependencies(ctx, order, journal); err != nil {
 			return false, err
+		}
+		if !made.Listed {
+			if err := CheckListing(ctx); err != nil {
+				return false, err
+			}
+			if err := journal.Keep(func(m *Made) { m.Listed = true }); err != nil {
+				return false, err
+			}
 		}
 		if err := journal.Begin(app.Stopping); err != nil {
 			return false, err
@@ -763,7 +778,10 @@ func wait(ctx context.Context, interval time.Duration) error {
 
 // States returns the status of each app of this machine that did not end for good, or
 // that is not as the server recorded it. systemd forgets the others, or says that they
-// failed.
+// failed. While Podman cannot list the containers, the ones that failed and the jobs that
+// ended are there too, and each one has the reason.
+//
+// It asks Podman for the containers once at most, and not at all if no app needs one.
 func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
@@ -773,29 +791,30 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	if err != nil {
 		return nil, err
 	}
-	var found map[string]health
-	for _, now := range seen {
-		if now.phase == running {
-			if found, err = healthOfApps(ctx); err != nil {
-				return nil, err
-			}
-			break
-		}
+	found, err := healthOf(ctx, seen)
+	unlisted, isUnlisted := errors.AsType[ListingError](err)
+	if err != nil && !isUnlisted {
+		return nil, err
 	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
-		if now.phase != ended && now.phase != endedWell {
+		goesOn := now.phase != ended && now.phase != endedWell
+		switch {
+		case isUnlisted && (goesOn || now.failed || now.phase == endedWell):
+			statuses[id] = now.statusBecause(unlisted.Cause.stateReason())
+		case goesOn:
 			statuses[id] = now.status(ready, found[id])
 		}
 	}
-	drift, err := findDrift(ctx, recorded, seen)
+	// Podman would not say how the containers are either, and that is no drift.
+	drift, err := findDrift(ctx, recorded, seen, !isUnlisted)
 	if err != nil {
 		return nil, err
 	}
 	for id, differences := range drift {
-		status, goesOn := statuses[id]
+		status, isThere := statuses[id]
 		switch {
-		case goesOn:
+		case isThere:
 		case seen[id].failed:
 			status.State = app.StateFailed
 		default:
@@ -805,6 +824,26 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 		statuses[id] = status
 	}
 	return statuses, nil
+}
+
+// healthOf is healthOfApps for the apps of a machine as systemd sees them. If none runs, it
+// only finds out whether Podman can list the containers, for the ones that systemd starts
+// or gave up on: that can be why they do not run. A job that ended needs it too, because
+// Podman has to say how.
+func healthOf(ctx context.Context, seen map[string]appearance) (map[string]health, error) {
+	runs, isTried := false, false
+	for _, now := range seen {
+		runs = runs || now.phase == running
+		isTried = isTried || now.phase != ended || now.failed
+	}
+	switch {
+	case runs:
+		return healthOfApps(ctx)
+	case isTried:
+		return nil, checkListingWithin(ctx, statesLimit)
+	default:
+		return nil, nil //nolint:nilnil // no app runs, so none has a health
+	}
 }
 
 // ForgetFailures makes systemd forget how many times an app failed, once it ran for

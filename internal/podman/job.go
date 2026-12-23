@@ -68,7 +68,7 @@ func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.C
 		if order.GivesAgain() {
 			err = a.prepareRunAnew(ctx, order, confidential, journal)
 			if err != nil && !interrupted(ctx) {
-				err = errors.Join(err, clearAgain(ctx, order))
+				err = withCleanup(err, clearAgain(ctx, order))
 			}
 		} else {
 			err = prepareRun(ctx, order, journal)
@@ -131,7 +131,7 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		if !interrupted(ctx) {
-			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(before)))
+			err = withCleanup(err, writeUnit(ctx, order.App.ID, []byte(before)))
 		}
 		return err
 	}
@@ -167,7 +167,7 @@ func configureJob(ctx context.Context, order app.Order, made Made, journal Journ
 	}
 	if err := writeUnit(ctx, order.App.ID, []byte(made.Next)); err != nil {
 		if !interrupted(ctx) {
-			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(made.Unit)), clearChange(ctx, order))
+			err = withCleanup(err, errors.Join(writeUnit(ctx, order.App.ID, []byte(made.Unit)), clearChange(ctx, order)))
 		}
 		return err
 	}
@@ -215,7 +215,9 @@ func waitForJob(ctx context.Context, appID string, made Made, stop <-chan struct
 		now, err := look(ctx, appID)
 		end := jobEnd{}
 		if err == nil && now.phase == endedWell {
-			end, err = readJobEnd(ctx, appID)
+			if end, err = readJobEnd(ctx, appID); err != nil && stopped {
+				err = nil // to stop it needs nothing from Podman
+			}
 		}
 		switch {
 		case err != nil: // the job goes on without anyone who looks at it
