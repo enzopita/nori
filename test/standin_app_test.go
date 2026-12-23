@@ -40,8 +40,10 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 "image exists "*) [ ! -e "$HOME/images-gone" ] ;;
 "image inspect "*)
 	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
+	check=
+	[ -e "$HOME/image-has-check" ] && check=',"Healthcheck":{"Test":["CMD-SHELL","/of-the-image"]}'
 	cat "$HOME/image.json" 2>/dev/null ||
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}}]' ;;
+	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}'"$check"'}]' ;;
 "volume ls --format json")
 	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -83,7 +85,7 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 		fi
 		if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
 			check='{"Test":["CMD","/of-the-app"]}'
-		elif [ -e "$HOME/image-has-check" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
+		elif [ -e "$HOME/image-check-in-$name" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
 			check='{"Test":["CMD-SHELL","/of-the-image"]}'
 		fi
 		memory=$(cat "$HOME/memory-of-$name" 2>/dev/null || echo 0)
@@ -149,6 +151,7 @@ type appState struct {
 	Sub      string `json:"sub"`
 	Restarts int    `json:"restarts"`
 	Since    int64  `json:"since"` // when it became active, in microseconds of the monotonic clock
+	Job      string `json:"job"`   // number of what systemd still has to do with it, if anything
 	ExitCode int    `json:"exit_code"`
 }
 
@@ -229,8 +232,16 @@ func (s systemd) createContainer(unit string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.removeContainer(unit); err != nil {
+		return err
+	}
+	// The container keeps the check of the image from which it was created.
+	if _, err := os.Stat(filepath.Join(s.home, "image-has-check")); err == nil {
+		if err := os.WriteFile(filepath.Join(s.home, "image-check-in-"+unit), nil, 0o600); err != nil {
+			return err
+		}
+	}
 	return errors.Join(
-		s.removeContainer(unit),
 		os.WriteFile(filepath.Join(s.home, "config-of-"+unit), bytes.TrimSuffix(bytes.TrimPrefix(config, []byte("{")), []byte("}")), 0o600),
 		os.WriteFile(filepath.Join(s.home, "unit-in-container-"+unit), service, 0o600),
 	)
@@ -241,6 +252,7 @@ func (s systemd) removeContainer(unit string) error {
 	return errors.Join(
 		os.RemoveAll(filepath.Join(s.home, "unit-in-container-"+unit)),
 		os.RemoveAll(filepath.Join(s.home, "config-of-"+unit)),
+		os.RemoveAll(filepath.Join(s.home, "image-check-in-"+unit)),
 		os.RemoveAll(filepath.Join(s.home, "memory-of-"+unit)),
 	)
 }
@@ -336,7 +348,7 @@ func (s systemd) showApps(properties []string, units ...string) error {
 		}
 		for _, file := range files {
 			state := s.appState(filepath.Base(file))
-			if isPattern && state.Active == "inactive" {
+			if isPattern && state.Active == "inactive" && state.Job == "" {
 				continue
 			}
 			text, err := s.propertiesOf(filepath.Base(file), state, properties)
@@ -366,7 +378,7 @@ func (s systemd) propertiesOf(unit string, state appState, properties []string) 
 	var text strings.Builder
 	for _, property := range properties {
 		value, known := map[string]string{
-			"Id": unit + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": "",
+			"Id": unit + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
 			"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
 			"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
 			"FragmentPath":                  fragment, "DropInPaths": strings.Join(append(additions, found...), " "),
@@ -458,6 +470,17 @@ func (c *computer) startsAppAgain(id string, times int) {
 func (c *computer) losesApp(id string) {
 	c.t.Helper()
 	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// queuesApp leaves the app with an ID as it is while its machine starts, and systemd
+// first starts the ones that come before it.
+func (c *computer) queuesApp(id string) {
+	c.t.Helper()
+	state := stoppedApp
+	state.Job = "42"
+	if err := c.systemd().keepAppState(appPrefix+id, state); err != nil {
 		c.t.Fatal(err)
 	}
 }

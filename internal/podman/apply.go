@@ -43,7 +43,7 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	outcome.Image, outcome.DataFolders = made.Image, made.DataFolders
+	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = made.Image, made.DataFolders, made.ImageHasCheck
 	cleanBefore(ctx, order)
 	return outcome, nil
 }
@@ -61,7 +61,14 @@ func prepareAgain(ctx context.Context, order app.Order, confidential app.Confide
 	if err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) { m.Image, m.DataFolders = prepared.image, prepared.dataFolders })
+	if !order.Stopped { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
+	}
+	return journal.Keep(func(m *Made) {
+		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
+	})
 }
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has.

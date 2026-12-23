@@ -67,6 +67,10 @@ type Order struct {
 	// its document has it. It is only for Start and Restart, and for Change, which can go
 	// back to that revision.
 	ReadyTimeout string `json:"ready_timeout,omitempty"`
+	// Dependencies are the apps for which this one waits before it starts, in the order
+	// of the document that it gets or has. It is only for the actions that start an app
+	// or give it a document.
+	Dependencies []Awaited `json:"dependencies,omitempty"`
 	// Revision is the ID of the operation that made the revision that the app has. It is
 	// only for Apply, so that what the app writes goes on being of that revision.
 	Revision string `json:"revision,omitempty"`
@@ -99,12 +103,17 @@ type Step string
 // The steps.
 const (
 	Downloading Step = "downloading"
+	Waiting     Step = "waiting" // for the apps that this one depends on
 	Stopping    Step = "stopping"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
 	GoingBack   Step = "going-back"
 	Deleting    Step = "deleting"
 )
+
+// Replaces reports whether an operation that begins the step changes what runs. Until
+// then, the app is as it was. A step that is not known counts as one that does.
+func (s Step) Replaces() bool { return s != Downloading && s != Waiting }
 
 // Result is how an operation ended, or that it did not.
 type Result string
@@ -144,6 +153,9 @@ type Outcome struct {
 	// DataFolders are the ones where the image keeps data, and where the order had no
 	// volume. The agent created the DataVolume of each one, if the volumes are there.
 	DataFolders []string `json:"data_folders,omitempty"`
+	// ImageHasCheck says whether the image has a health check, if Create or Change was
+	// applied, or Apply without the Image of the order.
+	ImageHasCheck bool `json:"image_has_check,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.
@@ -181,7 +193,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Stopping, Starting, Checking, GoingBack, Deleting:
+		case Downloading, Waiting, Stopping, Starting, Checking, GoingBack, Deleting:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}

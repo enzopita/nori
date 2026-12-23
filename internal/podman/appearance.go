@@ -96,10 +96,6 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 	}
 	seen := appearance{failures: restarts, exitCode: properties["ExecMainStatus"], changes: changesOf(properties)}
 	switch properties["ActiveState"] {
-	case "inactive":
-		if properties["Job"] != "" {
-			seen.phase = starting // it waits for another service, as when the machine starts
-		}
 	case "active", "reloading", "refreshing":
 		seen.phase = running
 		since, err := strconv.ParseInt(properties["ActiveEnterTimestampMonotonic"], 10, 64)
@@ -124,6 +120,10 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 		}
 		seen.phase = waiting
 		seen.failures++
+	case "inactive":
+		if properties["Job"] != "" {
+			seen.phase = starting // once the ones that come before it did
+		}
 	case "failed":
 		seen.failed = true
 	}

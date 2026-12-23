@@ -94,6 +94,7 @@ var (
 	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
 	appNotFound          = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
 	appNameTaken         = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
+	portInUse            = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrPortInUse, detail: project.ErrPortInUse.Error()}
 
 	revisionNotFound           = failure{status: http.StatusNotFound, code: "revision-not-found", cause: project.ErrRevisionNotFound}
 	logsUnreadable             = failure{status: http.StatusServiceUnavailable, code: "logs-unreadable", cause: app.ErrLogsUnreadable}
@@ -102,6 +103,8 @@ var (
 	revisionChanged            = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
 	drift                      = failure{status: http.StatusConflict, code: "drift", cause: project.ErrDrift}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
+	appInUse                   = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrAppInUse}
+	dependencyGone             = failure{status: http.StatusConflict, code: "dependency-gone", cause: project.ErrDependencyGone}
 	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
 	machineOffline             = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
@@ -186,9 +189,15 @@ func InvalidField(location string, reason error) error {
 	if reason == nil {
 		return nil
 	}
-	refused := invalidRequest.answer(reason)
-	refused.Errors = []FieldError{{Location: location, Message: reason.Error()}}
-	return refused
+	return invalidRequest.inField(location, reason)
+}
+
+// inField is how the API says that an operation failed because of what one field asks
+// for, and why, without the value of the field.
+func (f failure) inField(location string, why error) *Error {
+	answer := f.answer(why)
+	answer.Errors = []FieldError{{Location: location, Message: why.Error()}}
+	return answer
 }
 
 // withCode gives an error that Huma found the format of the others, without the

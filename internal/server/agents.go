@@ -184,6 +184,11 @@ func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) e
 	return briefly(a.Agent.CloseOperation(ctx, operation))
 }
 
+func (a *connectedAgent) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
+	used, err := a.Agent.UsedPorts(ctx, ports)
+	return used, briefly(err)
+}
+
 func (a *connectedAgent) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	statuses, err := a.Agent.States(ctx, recorded)
 	return statuses, briefly(err)

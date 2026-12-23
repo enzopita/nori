@@ -469,6 +469,12 @@ func (c *converter) checkVariables() {
 // has the value of one.
 func cannotReceive(variables map[string]string) error {
 	_, err := app.Document{Variables: variables}.Environment()
+	return whyInvalid(err)
+}
+
+// whyInvalid returns what is wrong with the option that an error of a document of an app
+// names. The plan names it as the Compose file does.
+func whyInvalid(err error) error {
 	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
 		return invalid.Reason
 	}

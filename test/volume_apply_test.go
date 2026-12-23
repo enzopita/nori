@@ -66,14 +66,7 @@ func TestAppWhoseCreationWasAbandonedKeepsItsDataOnceItIsAppliedAgain(t *testing
 	t.Parallel()
 	i := startsInterruption(t)
 	i.web.keepsDataIn("/data")
-	backup := i.web.backUpAgent()
-	release := i.web.holdsChecks()
-	i.operation = i.admin.startsApp().ID
-	i.admin.waitForStep(i.operation, "checking")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	release()
-	i.abandons(backup)
+	i.abandonsCreation()
 	kept := i.web.keptVolumes()
 	if len(kept) != 1 {
 		t.Fatalf("the machine has the volumes %v, want the one for the image", kept)

@@ -145,6 +145,20 @@ func (i *interruption) abandons(backup string) {
 	i.admin.waitForMachine("web", true)
 }
 
+// abandonsCreation starts to create the app blog/web, and abandons that operation once the
+// container of the app runs.
+func (i *interruption) abandonsCreation() {
+	i.t.Helper()
+	backup := i.web.backUpAgent()
+	release := i.web.holdsChecks()
+	i.operation = i.admin.startsApp().ID
+	i.admin.waitForStep(i.operation, "checking")
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	release()
+	i.abandons(backup)
+}
+
 // abandonsChange starts to change the app blog/web, which has an ID, and abandons that
 // operation. If it ended on the machine, the server never hears of it.
 func (i *interruption) abandonsChange(action, appID string, ended bool) {

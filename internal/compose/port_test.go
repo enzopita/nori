@@ -10,33 +10,32 @@ import (
 
 // convertWithPorts returns the plan of a Compose file for a machine where these ports
 // are not free.
-func convertWithPorts(source compose.Source, taken ...string) compose.Plan {
+func convertWithPorts(source compose.Source, taken ...int) compose.Plan {
 	source.Folder = "blog"
-	return compose.Convert(source, compose.Choices{}, compose.Machine{FreePort: func(port int, protocol string) bool {
-		return !slices.Contains(taken, fmt.Sprintf("%d/%s", port, protocol))
-	}})
+	return compose.Convert(source, compose.Choices{}, compose.Machine{FreePort: func(port int) bool { return !slices.Contains(taken, port) }})
 }
 
 func TestPorts(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		ports, env string
-		taken      []string
-		want       string // the port of the machine, of the app and the protocol of each
+		taken      []int
+		want       string // the port of the machine and of the container of each
 		choice     string
 	}{
-		"a free port stays":                {ports: "'8080:80'", want: "8080:80/tcp"},
-		"a port of UDP":                    {ports: "'53:53/udp'", taken: []string{"53/tcp"}, want: "53:53/udp"},
-		"a range":                          {ports: "'3000-3001:4000-4001'", want: "3000:4000/tcp 3001:4001/tcp"},
-		"the long way":                     {ports: "{target: 80, published: '8080', host_ip: 127.0.0.1}", want: "8080:80/tcp"},
-		"another one, if it is not free":   {ports: "'5432:5432'", taken: []string{"5432/tcp", "5433/tcp"}, want: "5434:5432/tcp", choice: "5432 is not free on 127.0.0.1, so it is 5434"},
-		"8080, if 80 is not free":          {ports: "'80:80'", taken: []string{"80/tcp"}, want: "8080:80/tcp", choice: "so it is 8080"},
-		"one that Nori chooses":            {ports: "'80'", want: "8000:80/tcp", choice: "it is 8000"},
-		"the same one twice":               {ports: "'8080:80', '8080:81'", want: "8080:80/tcp 8081:81/tcp", choice: "so it is 8081"},
-		"asked for by the next service":    {ports: "'8000:80', '81'", want: "8000:80/tcp 8001:81/tcp", choice: "it is 8001"},
-		"one of a range":                   {ports: "'3000-3005:80'", taken: []string{"3000/tcp"}, want: "3001:80/tcp"},
-		"of the .env, if it is not free":   {ports: "'${PORT}:80'", env: "PORT=5432", taken: []string{"5432/tcp"}, want: "8000:80/tcp", choice: "that PORT gives is not free on 127.0.0.1, so it is 8000"},
-		"what the file wants has priority": {ports: "'80', '8000:81'", want: "8001:80/tcp 8000:81/tcp", choice: "it is 8001"},
+		"a free port stays":                {ports: "'8080:80'", want: "8080:80"},
+		"with its protocol":                {ports: "'8080:80/tcp'", want: "8080:80"},
+		"one that nori cannot open":        {ports: "'22:22'", want: "8022:22", choice: "22 is not free on 127.0.0.1, so it is 8022"},
+		"a range":                          {ports: "'3000-3001:4000-4001'", want: "3000:4000 3001:4001"},
+		"the long way":                     {ports: "{target: 80, published: '8080', host_ip: 127.0.0.1}", want: "8080:80"},
+		"another one, if it is not free":   {ports: "'5432:5432'", taken: []int{5432, 5433}, want: "5434:5432", choice: "5432 is not free on 127.0.0.1, so it is 5434"},
+		"8080, if 80 is not free":          {ports: "'80:80'", taken: []int{80}, want: "8080:80", choice: "so it is 8080"},
+		"one that Nori chooses":            {ports: "'80'", want: "8000:80", choice: "it is 8000"},
+		"the same one twice":               {ports: "'8080:80', '8080:81'", want: "8080:80 8081:81", choice: "so it is 8081"},
+		"asked for by the next service":    {ports: "'8000:80', '81'", want: "8000:80 8001:81", choice: "it is 8001"},
+		"one of a range":                   {ports: "'3000-3005:80'", taken: []int{3000}, want: "3001:80"},
+		"of the .env, if it is not free":   {ports: "'${PORT}:80'", env: "PORT=5432", taken: []int{5432}, want: "8000:80", choice: "that PORT gives is not free on 127.0.0.1, so it is 8000"},
+		"what the file wants has priority": {ports: "'80', '8000:81'", want: "8001:80 8000:81", choice: "it is 8001"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -46,7 +45,7 @@ func TestPorts(t *testing.T) {
 				if i > 0 {
 					got += " "
 				}
-				got += fmt.Sprintf("%d:%d/%s", port.Machine.Value, port.App.Value, port.Protocol)
+				got += fmt.Sprintf("%d:%d", port.Machine.Value, port.Container.Value)
 			}
 			if got != test.want {
 				t.Errorf("the ports are %s, want %s", got, test.want)
@@ -75,7 +74,7 @@ func TestAPortOfTheEnvIsHidden(t *testing.T) {
 			t.Parallel()
 			source := compose.Source{File: "services: {web: {image: nginx, ports: [" + test.port + "]}}", Found: env("PORT=5432")}
 			port := appOf(t, planOf(t, source, compose.Choices{}), "web").Document.Ports[0]
-			if got := fmt.Sprint(port.App.Given); got != test.wantApp {
+			if got := fmt.Sprint(port.Container.Given); got != test.wantApp {
 				t.Errorf("the port of the app is given by %s, want %s", got, test.wantApp)
 			}
 			// Nori chose the one of the machine if the file does not say it.
@@ -86,10 +85,20 @@ func TestAPortOfTheEnvIsHidden(t *testing.T) {
 	}
 }
 
-func TestAPortOfAnotherProtocolStopsTheImport(t *testing.T) {
+func TestPortsThatNoAppCanHaveStopTheImport(t *testing.T) {
 	t.Parallel()
-	plan := convert(t, source("services: {web: {image: nginx, ports: ['80:80/sctp']}}", nil), compose.Choices{})
-	if want := (finding{"web", "ports", "of TCP or of UDP", ""}); !want.isIn(plan.Stops) {
-		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+	for name, test := range map[string]struct{ ports, want string }{
+		"over UDP":                  {"'53:53/udp'", "only over TCP"},
+		"over UDP, the long way":    {"{target: 53, published: '53', protocol: udp}", "only over TCP"},
+		"the same one of the app":   {"'8080:80', '8081:80'", "twice"},
+		"more than an app can have": {"'8000-8100:8000-8100'", "at most 100 ports"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source("services: {web: {image: nginx, ports: ["+test.ports+"]}}", nil), compose.Choices{})
+			if want := (finding{"web", "ports", test.want, ""}); !want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		})
 	}
 }

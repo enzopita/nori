@@ -36,6 +36,9 @@ type Agent interface {
 	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
+	// UsedPorts returns which of these ports of app.Loopback something of the machine
+	// has now.
+	UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error)
 	States(ctx context.Context, recorded app.Recorded) (app.Statuses, error)
 	// Logs returns lines of the log of an app of the machine. It returns
 	// app.ErrLogsUnreadable if the machine cannot read them.
@@ -191,18 +194,24 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 }
 
 // orderOf is what the machine of an operation is asked to do. The app is still as it
-// was when the operation was accepted, because it has only one at a time.
+// was when the operation was accepted, because it has only one at a time. The document
+// has the ports that Nori chose too, because the machine chooses none.
 func orderOf(operation Operation) app.Order {
 	order := app.Order{
-		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document,
-		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID,
+		Operation: operation.ID, Action: operation.Action, App: operation.App.App,
+		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID, Dependencies: operation.Awaited,
+	}
+	if operation.Document != nil {
+		document := operation.Document.WithPorts(operation.App.ChosenPorts)
+		order.Document = &document
 	}
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
 	case app.Apply:
 		of := operation.App
-		order.Document, order.Volumes = &of.Document, mountsAgain(of.Volumes)
+		document := of.Document.WithPorts(of.ChosenPorts)
+		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
 		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
 		order.Stopped = !of.ShouldRun
 	case app.Create, app.Stop, app.Remove, app.DeleteVolume: // no revision from before has to become ready
@@ -427,10 +436,15 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
 			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
-		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded))
+		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), addRevision(ctx, change, outcome, true))
 	case app.Change:
 		if outcome.Result == app.Abandoned {
-			return nil // only the revision from before is known
+			return nil // only the revision from before is known, and the machine can have the ports of both
+		}
+		if !outcome.Applied {
+			if err := change.ReturnPorts(ctx); err != nil {
+				return err
+			}
 		}
 		if !outcome.Applied && !outcome.KeepsVolumes {
 			return change.RemoveCreatedVolumes(ctx)
@@ -438,8 +452,10 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
 			return err
 		}
-		tried := change.Operation.App.ShouldRun
-		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
+		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun); err != nil {
+			return err
+		}
+		return change.KeepPorts(ctx)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
@@ -457,7 +473,7 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // the machine shows whether the app is as it was recorded
 		}
-		if err := errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image)); err != nil {
+		if err := errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck), change.KeepPorts(ctx)); err != nil {
 			return err
 		}
 		if !change.Operation.App.ShouldRun {
@@ -477,4 +493,16 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}
+}
+
+// addRevision makes a revision of what an operation gave to its app, which was started
+// with it or not.
+func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
+	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+		return err
+	}
+	if outcome.Image == "" {
+		return nil // nobody knows what the image has
+	}
+	return change.SetImageHasCheck(ctx, outcome.ImageHasCheck)
 }

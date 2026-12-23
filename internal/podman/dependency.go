@@ -1,0 +1,225 @@
+package podman
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// arrivalTime is how long the machine waits to hear of an operation that an app already
+// had when the server accepted the one that waits for it. The server sends the two at the
+// same time, so any of them can come first.
+const arrivalTime = time.Minute
+
+// waitForDependencies waits until each app that an order depends on got where the order
+// says, or returns why one of them will not. It starts none of them. An operation that
+// goes on after an interruption does not wait again once it did, because what comes next
+// can have stopped its app already.
+func waitForDependencies(ctx context.Context, order app.Order, journal Journal) error {
+	made, err := journal.Made()
+	if err != nil || made.Waited || order.Stopped {
+		return err
+	}
+	ready, err := time.ParseDuration(readyTime)
+	if err != nil {
+		return err
+	}
+	missing := make([]*awaited, 0, len(order.Dependencies))
+	for _, d := range order.Dependencies {
+		a := &awaited{Awaited: d, fullName: app.FullName(order.App.Project.Name, d.Name), ready: ready, arrival: time.Now().Add(arrivalTime)}
+		// The time starts over after an interruption, because the machine can have started
+		// again, and the other app with it.
+		if err := a.begin(cmp.Or(d.ReadyTimeout, readyLimit)); err != nil {
+			return err
+		}
+		missing = append(missing, a)
+	}
+	for {
+		if missing, err = stillMissing(ctx, missing, journal); err != nil {
+			return err
+		}
+		if len(missing) == 0 {
+			break
+		}
+		if err := journal.Begin(app.Waiting); err != nil {
+			return err
+		}
+		if err := wait(ctx, checkInterval); err != nil {
+			return err
+		}
+	}
+	// That can take minutes, and what comes next would lose what someone did meanwhile.
+	if len(order.Dependencies) > 0 && order.Recorded != nil {
+		if err := refuseDrift(ctx, order); err != nil {
+			return err
+		}
+	}
+	return journal.Keep(func(m *Made) { m.Waited = true })
+}
+
+// awaited is an app for which another one waits.
+type awaited struct {
+	app.Awaited
+	fullName string
+	ready    time.Duration // for how long it runs in a row before its failures do not count
+	arrived  bool          // whether the machine heard of the operation that the app had
+	arrival  time.Time     // until when it can still hear of it
+	check    appCheck      // which also has the time that the app has to get there
+	exitCode string        // of the last time that it ended by itself
+}
+
+// begin gives the app its time from now on.
+func (a *awaited) begin(timeout string) error {
+	limit, err := time.ParseDuration(timeout)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	a.check = appCheck{app: a.ID, timeout: timeout, begun: now, deadline: now.Add(limit)}
+	return nil
+}
+
+// stillMissing looks once at the apps for which an operation waits, and returns the ones
+// that are not there yet, or why one of them will not be.
+func stillMissing(ctx context.Context, apps []*awaited, journal Journal) ([]*awaited, error) {
+	// First what is being done, and then what that left: the other way around, an app
+	// could be seen as stopped by an operation that already started it again.
+	for _, a := range apps {
+		if err := a.hear(journal); err != nil {
+			return nil, err
+		}
+	}
+	doing, err := journal.Others()
+	if err != nil {
+		return nil, err
+	}
+	seen, err := lookAtAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var missing []*awaited
+	for _, a := range apps {
+		steps, busy := doing[a.ID]
+		there, err := a.isThere(ctx, seen[a.ID], steps, busy, journal)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			missing = append(missing, a)
+		}
+	}
+	return missing, nil
+}
+
+// hear finds out whether the machine heard of the operation that the app had.
+func (a *awaited) hear(journal Journal) (err error) {
+	if a.arrived {
+		return nil
+	}
+	if a.Operation == "" || time.Now().After(a.arrival) {
+		a.arrived = true
+		return nil
+	}
+	a.arrived, err = journal.Arrived(a.Operation)
+	return err
+}
+
+// isThere reports whether the app got where the other one needs it, or returns why it
+// will not. Its own operation, if it has one, began these steps.
+func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step, busy bool, journal Journal) (bool, error) {
+	if !a.arrived {
+		return false, nil
+	}
+	if busy && (len(steps) == 0 || slices.ContainsFunc(steps, app.Step.Replaces)) {
+		// The operation gives the app all its time to become ready, so there is only a little
+		// more after it. The app can have another container by then, with another check.
+		now, deadline := time.Now(), a.check.deadline
+		if last := now.Add(firstCheckTime); last.After(deadline) {
+			deadline = last
+		}
+		a.check = appCheck{app: a.ID, timeout: a.check.timeout, begun: now, deadline: deadline}
+		return false, nil
+	}
+	if now.phase == waiting {
+		a.exitCode = now.exitCode
+	}
+	if there, err := a.gotThere(ctx, now); there || err != nil && !busy {
+		return there, err
+	}
+	switch {
+	case busy: // the app is as it was before its operation, which goes on
+		return false, nil
+	case now.phase == ended:
+		return false, a.whyStopped(journal)
+	case time.Now().After(a.check.deadline):
+		return false, a.whyNotThere(now.failures)
+	default:
+		return false, nil
+	}
+}
+
+// gotThere looks whether an app is where the other one needs it. Each condition decides
+// that here.
+func (a *awaited) gotThere(ctx context.Context, now appearance) (bool, error) {
+	if now.phase != running {
+		return false, nil
+	}
+	switch a.Until {
+	case app.UntilStarted:
+		return now.failures == 0 || now.ran >= a.ready, nil
+	case app.UntilHealthy:
+		a.check.find(ctx)
+		if a.check.isKnown && !a.check.exists {
+			return false, fmt.Errorf("it waits until %s is healthy, and that app has no health check. Give it one, or wait only until it started", a.fullName)
+		}
+		return a.check.exists && a.check.passes(ctx), nil
+	default:
+		return false, fmt.Errorf("the machine does not know when %s is %s", a.fullName, a.Until)
+	}
+}
+
+// whyStopped says why an app that does not run will not get there. It returns nil if an
+// operation began since, which can have stopped the app only for a moment.
+func (a *awaited) whyStopped(journal Journal) error {
+	doing, err := journal.Others()
+	if err != nil {
+		return err
+	}
+	if _, busy := doing[a.ID]; busy {
+		return nil
+	}
+	_, err = readUnit(a.ID)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("it depends on %s, which was not created", a.fullName)
+	case err != nil:
+		return err
+	default:
+		return fmt.Errorf("it depends on %s, which does not run, and nothing starts it. To start it: nori app start %[1]s", a.fullName)
+	}
+}
+
+// whyNotThere says why an app did not get there in time. It ended by itself some times.
+func (a *awaited) whyNotThere(failures int) error {
+	var reason strings.Builder
+	fmt.Fprintf(&reason, "it depends on %s, ", a.fullName)
+	switch {
+	case a.Until == app.UntilStarted:
+		fmt.Fprintf(&reason, "which did not start within %s.", a.check.timeout)
+	case a.check.err != nil && !a.check.isKnown:
+		fmt.Fprintf(&reason, "which was not healthy within %s: %s.", a.check.timeout, a.check.err)
+	default:
+		fmt.Fprintf(&reason, "whose health check did not pass within %s.", a.check.timeout)
+	}
+	if a.exitCode != "" {
+		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), a.exitCode)
+	}
+	return fmt.Errorf("%s To see what that app wrote: nori app logs %s", reason.String(), a.fullName)
+}

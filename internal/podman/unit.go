@@ -138,11 +138,15 @@ type configuration struct {
 	app       app.App
 	operation string // ID of the one that first gave the app this configuration
 	image     string // exact version
-	variables []variable
-	mounts    []app.Mount
+	// imageHasCheck is for the server. The unit does not say it.
+	imageHasCheck bool
+	variables     []variable
+	mounts        []app.Mount
 	// dataFolders are the ones whose mounts are there only because of the image.
 	dataFolders []string
 	document    app.Document // for the options that need nothing else
+	// dependencies are the apps for which this one waits.
+	dependencies []app.Awaited
 }
 
 // configurationOf is what an order gives to an app, with the version of the image and
@@ -156,7 +160,7 @@ func configurationOf(order app.Order, image string, dataFolders []string, variab
 	slices.SortFunc(mounts, func(a, b app.Mount) int { return strings.Compare(a.Folder, b.Folder) })
 	return configuration{
 		app: order.App, operation: madeRevision(order), image: image, variables: variables,
-		mounts: mounts, dataFolders: dataFolders, document: *order.Document,
+		mounts: mounts, dataFolders: dataFolders, document: *order.Document, dependencies: order.Dependencies,
 	}
 }
 
@@ -175,6 +179,12 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("StartLimitIntervalSec", "0")                              // systemd would give up on an app that keeps failing
 	u.set("Wants", sharedNetworkUnit)
 	u.set("After", sharedNetworkUnit)
+	// When the machine starts, systemd starts the apps in this order. It does not wait
+	// until one is healthy, starts none because of another, and starts this one whatever
+	// happened to the others.
+	for _, d := range c.dependencies {
+		u.set("After", service(d.ID))
+	}
 
 	u.section("Container")
 	u.set("ContainerName", name)
@@ -199,6 +209,9 @@ func (c configuration) unit() ([]byte, error) {
 			continue
 		}
 		u.setText("Environment", v.name+"="+v.value)
+	}
+	for _, port := range c.document.Ports {
+		u.set("PublishPort", fmt.Sprintf("%s:%d", port.Address(), port.Container))
 	}
 	if err := c.writeHealthCheck(&u); err != nil {
 		return nil, err
