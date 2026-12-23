@@ -120,7 +120,7 @@ The name of an app follows the rule of the names of projects, but it cannot be `
 
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
 
-An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container or its network by hand. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container or its network by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
 
 ### Open an app from your computer
 
