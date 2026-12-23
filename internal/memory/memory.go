@@ -48,7 +48,7 @@ func GiveBackAfterLarge(next http.Handler) http.Handler {
 		counted := &counter{ResponseWriter: w}
 		defer func() {
 			// A request does not always say how large it is.
-			if r.ContentLength < 0 || r.ContentLength > large || counted.written > large {
+			if r.ContentLength < 0 || r.ContentLength > large || counted.isLarge {
 				GiveBackSoon()
 			}
 		}()
@@ -59,12 +59,18 @@ func GiveBackAfterLarge(next http.Handler) http.Handler {
 // counter counts what a handler answers with.
 type counter struct {
 	http.ResponseWriter
-	written int64
+	written int64 // since it last gave memory back
+	isLarge bool
 }
 
 func (c *counter) Write(p []byte) (int, error) {
 	n, err := c.ResponseWriter.Write(p)
 	c.written += int64(n)
+	if c.written > large {
+		// The log of an app that someone follows has no end, but it can pause for hours.
+		c.written, c.isLarge = 0, true
+		GiveBackSoon()
+	}
 	return n, err
 }
 
