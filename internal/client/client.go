@@ -194,6 +194,16 @@ func (c *Client) RemoveMachine(ctx context.Context, name string) error {
 	return c.call(ctx, http.MethodDelete, api.MachinesPath+"/"+url.PathEscape(name), nil, nil)
 }
 
+// CreateProject creates a project.
+func (c *Client) CreateProject(ctx context.Context, name string) (api.Project, error) {
+	return fetch[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})
+}
+
+// Projects lists the projects.
+func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
+	return fetch[api.Projects](ctx, c, http.MethodGet, api.ProjectsPath, nil)
+}
+
 // Containers lists the containers of the machine with a name, or of every machine
 // if the name is empty.
 func (c *Client) Containers(ctx context.Context, machine string) (api.Containers, error) {

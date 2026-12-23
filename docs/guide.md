@@ -77,6 +77,15 @@ The list of machines shows which ones are online, and when the others were last 
 
 The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. Nori did not create any of them, so it marks them all as unmanaged, and never changes them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
 
+A project is for apps that belong together, such as a site and its database. Nori does not create apps yet, so a project is empty for now. An administrator creates one, and everyone with an access token can list them:
+
+```sh
+nori project create blog
+nori project list
+```
+
+The name of a project has up to 63 characters: lowercase letters, digits, `-` and `_`, starting with a letter or a digit. Each project has its own range of 65,536 user IDs, the same on every machine, which will keep its apps apart from the ones of other projects. That is why there can be at most 256 projects.
+
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 
 ```sh

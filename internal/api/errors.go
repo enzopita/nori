@@ -17,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/project"
 )
 
 // Code tells an error apart from the others, for a tool. It never changes, which
@@ -83,6 +84,8 @@ var (
 	lastAdminToken       = failure{status: http.StatusConflict, code: "last-admin-token", cause: access.ErrLastAdminToken}
 	machineNotFound      = failure{status: http.StatusNotFound, code: "machine-not-found", cause: access.ErrMachineNotFound}
 	refusalChanged       = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
+	projectNameTaken     = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
+	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
 	machineNameTaken     = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
 )
 

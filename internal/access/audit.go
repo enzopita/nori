@@ -19,6 +19,9 @@ const (
 	actionAcceptMachine  = "accept-machine"
 	actionRemoveMachine  = "remove-machine"
 
+	// ActionCreateProject is for the module that decides about projects.
+	ActionCreateProject = "create-project"
+
 	actionListenOnPublicAddress = "listen-on-public-address"
 )
 

@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/trust"
 )
 
@@ -26,6 +27,8 @@ const (
 	AuditLogPath = "/api/v1/audit-log"
 	// MachinesPath is where machines are listed, accepted and removed.
 	MachinesPath = "/api/v1/machines"
+	// ProjectsPath is where projects are created and listed.
+	ProjectsPath = "/api/v1/projects"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
 	// JoinTokensPath is where join tokens are created.
@@ -42,7 +45,7 @@ const (
 // which listens on an address. It answers nothing, not even which paths exist, to
 // a caller without a valid access token. A valid join token lets a machine join,
 // and nothing else.
-func NewHandler(control *access.Control, agents Agents, authority *trust.Authority, listensOn string) (http.Handler, error) {
+func NewHandler(control *access.Control, projects *project.Manager, agents Agents, authority *trust.Authority, listensOn string) (http.Handler, error) {
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
@@ -57,11 +60,12 @@ func NewHandler(control *access.Control, agents Agents, authority *trust.Authori
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
-	r := routes{api: api, control: control, agents: agents, authority: authority, listensOn: listensOn}
+	r := routes{api: api, control: control, projects: projects, agents: agents, authority: authority, listensOn: listensOn}
 	r.registerWhoAmI()
 	r.registerAccessTokens()
 	r.registerAuditLog()
 	r.registerMachines()
+	r.registerProjects()
 	r.registerContainers()
 	r.registerCertificateAuthority()
 	document, err := json.Marshal(api.OpenAPI())
@@ -88,6 +92,7 @@ func keepDeadlines(next http.Handler) http.Handler {
 type routes struct {
 	api       huma.API
 	control   *access.Control
+	projects  *project.Manager
 	agents    Agents
 	authority *trust.Authority
 	listensOn string // address of the server

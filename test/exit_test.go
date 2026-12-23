@@ -38,6 +38,7 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 	s, admin := startServerAndSignIn(t)
 	reader := newComputer(t)
 	reader.signInWith(admin.createToken("reader", "read"), s)
+	admin.createProject("blog")
 	const tokens, machines = "/api/v1/access-tokens", "/api/v1/machines"
 	unclear := url.PathEscape(secret)
 
@@ -67,6 +68,12 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 		},
 		"containers of a machine without a name": {
 			admin, []string{"container", "list", "--machine", secret}, "GET", "/api/v1/containers?machine=" + unclear, "", exitFailure,
+		},
+		"a project that exists": {
+			admin, []string{"project", "create", "blog"}, "POST", "/api/v1/projects", `{"name":"blog"}`, exitFailure,
+		},
+		"a project without a name": {
+			admin, []string{"project", "create", secret}, "POST", "/api/v1/projects", `{"name":"` + secret + `"}`, exitFailure,
 		},
 		"a limit that is not valid": {admin, []string{"audit", "list", "--limit", "0"}, "GET", "/api/v1/audit-log?limit=0", "", exitFailure},
 	} {
@@ -277,6 +284,7 @@ func TestCommandDoesNotRepeatAValueThatItRefuses(t *testing.T) {
 		"in the name of a new access token": {"token", "create", secret},
 		"in the name of an access token":    {"token", "revoke", secret},
 		"in a permission":                   {"token", "create", "x", "--permission", secret},
+		"in the name of a new project":      {"project", "create", secret},
 		"in the name of a machine":          {"machine", "remove", secret},
 		"in the machine of containers":      {"container", "list", "--machine", secret},
 		"in a number":                       {"audit", "list", "--limit", secret},

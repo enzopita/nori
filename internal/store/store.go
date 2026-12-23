@@ -82,6 +82,16 @@ var migrations = []string{
 		result            TEXT NOT NULL,
 		repeats           INTEGER NOT NULL
 	) STRICT;`,
+	// A project that was removed is kept, so that its ID never goes to another one.
+	// Its name and its range of user IDs can.
+	`CREATE TABLE projects (
+		id         INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL,
+		id_range   INTEGER NOT NULL CHECK (id_range BETWEEN 0 AND 255),
+		removed_at INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX project_names ON projects (name) WHERE removed_at IS NULL;
+	CREATE UNIQUE INDEX project_id_ranges ON projects (id_range) WHERE removed_at IS NULL;`,
 	// The last connection of a machine gave its agent a number, and the next one
 	// has to show it. The offered number is one that the agent may have or not,
 	// because the connection broke before it said so. Both are NULL until there is
