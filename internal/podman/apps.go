@@ -198,7 +198,7 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 		applied, err := deleteVolume(ctx, o.order, o.notes)
 		return outcomeOf(ctx, applied, err)
 	case app.RemoveProject:
-		applied, err := o.apps.removeProject(ctx, o.order, o.notes)
+		applied, err := o.removeProject(ctx)
 		return outcomeOf(ctx, applied, err)
 	default:
 		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))

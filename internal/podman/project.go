@@ -14,17 +14,17 @@ import (
 // volumes and its network. It looks for them by itself, because the server does not know what an
 // operation left whose end nobody knows. What it finds out before the first step keeps it
 // from changing anything. Doing it again after it failed removes what is left.
-func (a *Apps) removeProject(ctx context.Context, order app.Order, notes Notes) (applied bool, err error) {
-	project := order.App.Project
-	made, err := notes.Made()
+func (o *operation) removeProject(ctx context.Context) (applied bool, err error) {
+	project := o.order.App.Project
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
-	kept, lost, err := a.volumesOfProject(ctx, project)
+	kept, lost, err := o.apps.volumesOfProject(ctx, project)
 	if err != nil {
 		return false, err
 	}
-	if len(kept) > 0 && !order.DeleteVolumes {
+	if len(kept) > 0 && !o.order.DeleteVolumes {
 		return false, fmt.Errorf("the machine has volumes that the server did not know, and nobody confirmed that their data goes too, so nothing was removed there. "+
 			"Removing the project with --delete-volumes deletes them: %s", strings.Join(kept, ", "))
 	}
@@ -32,29 +32,29 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, notes Notes) 
 	if unknown := slices.DeleteFunc(slices.Clone(lost), isDoomed); len(unknown) > 0 {
 		return false, lostVolumesError{unknown} // some of them can be of the project
 	}
-	if err := a.refuseOthersInNetwork(ctx, project); err != nil {
+	if err := o.apps.refuseOthersInNetwork(ctx, project); err != nil {
 		return false, err
 	}
-	apps, err := a.appsOfProject(ctx, order)
+	apps, err := o.apps.appsOfProject(ctx, o.order)
 	if err != nil {
 		return false, err
 	}
-	if err := notes.Begin(app.Stopping); err != nil {
+	if err := o.notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
 	if err := stopUnits(ctx, apps); err != nil {
 		return false, err
 	}
 	for _, id := range apps {
-		if err := a.removeApp(ctx, id); err != nil {
+		if err := o.apps.removeApp(ctx, id); err != nil {
 			return false, err
 		}
 	}
 	if len(kept)+len(lost) > 0 {
-		if err := notes.Begin(app.Deleting); err != nil {
+		if err := o.notes.Begin(app.Deleting); err != nil {
 			return false, err
 		}
-		if err := doom(notes, kept...); err != nil {
+		if err := doom(o.notes, kept...); err != nil {
 			return false, err
 		}
 		for _, volume := range kept {
@@ -63,13 +63,13 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, notes Notes) 
 			}
 		}
 		for _, volume := range lost { // which this operation doomed before something interrupted it
-			if err := finishDeleting(ctx, order, volume); err != nil {
+			if err := finishDeleting(ctx, o.order, volume); err != nil {
 				return false, err
 			}
 		}
 	}
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
+	o.apps.reserving.Lock()
+	defer o.apps.reserving.Unlock()
 	if err := removeNetwork(ctx, project); err != nil {
 		return false, err
 	}
