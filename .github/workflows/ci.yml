@@ -95,20 +95,6 @@ jobs:
           grep '^| server ' "$GITHUB_STEP_SUMMARY" # fails if the check did not measure
           grep '^| agent ' "$GITHUB_STEP_SUMMARY"
 
-  # Temporary: more samples, of several builds.
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [readings-1, readings-2, readings-3, inside]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-      - run: scripts/zz-probe/run.sh ${{ matrix.mode }}
-
   # Everything that creates or changes an app is tested here, also in parts.
   podman:
     needs: changes
