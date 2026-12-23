@@ -252,26 +252,38 @@ func TestStops(t *testing.T) {
 
 func TestAnOptionThatChangesNothingStops(t *testing.T) {
 	t.Parallel()
-	for want, choices := range map[string]compose.Choices{
-		"--without wed: the file has no service with this name":                    {Without: []string{"wed"}},
-		"--job wed: the plan has no service with this name":                        {Jobs: []string{"wed"}},
-		"--not-job wed: the plan has no service with this name":                    {NotJobs: []string{"wed"}},
-		"--not-job web: it would not become a job, so there is nothing to correct": {NotJobs: []string{"web"}},
-		"--secret DB_PAS: no service has or uses this variable":                    {Secrets: []string{"DB_PAS"}},
-		"--not-secret DB_PAS: no service has or uses this variable":                {NotSecrets: []string{"DB_PAS"}},
-		"--folder conf=files: no service has this folder, or it has nothing in it": {Folders: []compose.FolderChoice{{Path: "conf", Use: compose.FolderAsFiles}}},
+	const wrong = "hunter2" // which a person can put in the wrong place
+	folder := []compose.FolderChoice{{Path: "conf", Use: compose.FolderAsFiles}}
+	for name, test := range map[string]struct {
+		choices compose.Choices
+		want    finding
+	}{
+		"--without":                 {compose.Choices{Without: []string{wrong, wrong + "2"}}, finding{text: "--without names a service that the file does not have"}},
+		"--job":                     {compose.Choices{Jobs: []string{wrong}}, finding{text: "--job names a service that the plan does not have"}},
+		"--not-job":                 {compose.Choices{NotJobs: []string{wrong}}, finding{text: "--not-job names a service that the plan does not have"}},
+		"--not-job of an app":       {compose.Choices{NotJobs: []string{"web"}}, finding{service: "web", text: "--not-job changes nothing, because it would not become a job"}},
+		"--secret":                  {compose.Choices{Secrets: []string{wrong, wrong + "2"}}, finding{text: "--secret names a variable that no service has or uses"}},
+		"--not-secret":              {compose.Choices{NotSecrets: []string{wrong}}, finding{text: "--not-secret names a variable that no service has or uses"}},
+		"--folder":                  {compose.Choices{Folders: []compose.FolderChoice{{Path: wrong, Use: compose.FolderAsFiles}}}, finding{text: "--folder names a folder that no service has"}},
+		"--folder of a file":        {compose.Choices{Folders: folder}, finding{"web", "volumes", "--folder changes nothing, because ./conf is not a folder with something in it", ""}},
+		"--port":                    {compose.Choices{Ports: []compose.PortChoice{{Service: wrong, Machine: 9000, Container: 80}}}, finding{key: "ports", text: "--port must match one TCP port of a service in the plan"}},
+		"--port twice for the same": {compose.Choices{Ports: []compose.PortChoice{{Service: wrong, Machine: 9000, Container: 80}, {Service: wrong, Machine: 9000, Container: 80}}}, finding{key: "ports", text: "--port sets this container port more than once"}},
+		"--registry":                {compose.Choices{Registries: map[string]string{"quay.io": wrong, "ghcr.io": wrong}}, finding{text: "--registry names a registry that no image is from"}},
 	} {
-		t.Run(want, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			stops := convert(t, source("services: {web: {image: nginx}}", nil), choices).Stops
-			if len(stops) != 1 {
-				t.Fatalf("the import is stopped by %+v, want one reason", stops)
+			plan := convert(t, source("services: {web: {image: nginx, volumes: ['./conf:/conf']}}", map[string]string{"conf": "text"}), test.choices)
+			if len(plan.Stops) != 1 {
+				t.Fatalf("the import is stopped by %+v, want one reason", plan.Stops)
 			}
-			if stops[0].Text != want {
-				t.Errorf("the reason is %q, want %q", stops[0].Text, want)
+			if !test.want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, test.want)
 			}
-			if len(stops[0].Options) != 0 {
-				t.Errorf("the plan names %q, which changes nothing", stops[0].Options)
+			if len(plan.Stops[0].Options) != 0 {
+				t.Errorf("the plan names %q, which changes nothing", plan.Stops[0].Options)
+			}
+			if shown := fmt.Sprintf("%+v", plan); strings.Contains(shown, wrong) {
+				t.Errorf("the plan repeats what the option got: %s", shown)
 			}
 		})
 	}

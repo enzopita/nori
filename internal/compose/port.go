@@ -195,6 +195,9 @@ func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
 	for _, choice := range c.choices.Ports {
 		at := opened{choice.Service, choice.Container}
 		stop := func(text said) { c.stop(choice.Service, "ports", text) }
+		if c.apps[choice.Service] == nil && !c.left[choice.Service] {
+			stop = func(text said) { c.stopOnce("ports", text) }
+		}
 		switch found := inFile[at]; {
 		case chosen[at] > 1:
 			if !isSaid[at] {

@@ -427,7 +427,7 @@ func TestPlanNamesTheRegistriesWithACredential(t *testing.T) {
 	}
 
 	other := admin.nori(registryPassword, "import", path, "--registry", "quay.io=octocat")
-	if want := "--registry quay.io=octocat: no image is of this registry"; other.exitCode != exitFailure || !strings.Contains(other.stdout, want) {
+	if want := "--registry names a registry that no image is from"; other.exitCode != exitFailure || !strings.Contains(other.stdout, want) {
 		t.Errorf("import exited with %d and printed:\n%s\nwant %d and %q", other.exitCode, other.stdout, exitFailure, want)
 	}
 }

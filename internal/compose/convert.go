@@ -113,6 +113,17 @@ func (c *converter) stop(service string, key, text said, options ...said) {
 	c.plan.Stops = append(c.plan.Stops, findingOf(service, key, text, options...))
 }
 
+// stopOnce is stop for an option of nori import that names nothing in the file. The plan does
+// not repeat what the person gave it, which can be a password in the wrong place, so two of
+// those would be the same text.
+func (c *converter) stopOnce(key, text said) {
+	wanted := findingOf("", key, text)
+	isSaid := func(f Finding) bool { return f.Service == "" && f.Key == wanted.Key && f.Text == wanted.Text }
+	if !slices.ContainsFunc(c.plan.Stops, isSaid) {
+		c.plan.Stops = append(c.plan.Stops, wanted)
+	}
+}
+
 func (c *converter) differ(service string, key, text said) {
 	c.plan.Differences = append(c.plan.Differences, findingOf(service, key, text))
 }
@@ -283,7 +294,7 @@ func copyOfValue(value any) any {
 func (c *converter) leaveOut() {
 	for _, name := range c.choices.Without {
 		if _, exists := c.services[name]; !exists && !c.left[name] {
-			c.stop("", "", say("--without %s: the file has no service with this name", written(name)))
+			c.stopOnce("", "--without names a service that the file does not have")
 			continue
 		}
 		c.left[name] = true

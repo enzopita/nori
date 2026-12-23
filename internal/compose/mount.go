@@ -246,6 +246,13 @@ func (s *service) pathMount(key said, loaded option, mount types.ServiceVolumeCo
 		}
 		s.addVolume(key, "folder "+clean, name, loaded, mount, from)
 	}
+	switch found.Kind {
+	case FoundFile, FoundNothing, FoundEmptyFolder:
+		if len(uses) != 0 {
+			s.stopAt(key, say("--folder changes nothing, because %s is not a folder with something in it", from))
+		}
+	default:
+	}
 	// There are no files that a folder like this could become, so it is no choice.
 	const correctPath said = "correct the path in volumes of the Compose file"
 	switch {

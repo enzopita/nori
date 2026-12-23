@@ -108,7 +108,7 @@ services:
 	}{
 		"of a service that the file does not have": {
 			chosen: []compose.PortChoice{{Service: "wed", Machine: 9000, Container: 80}},
-			want:   []finding{{"wed", "ports", noMatch, ""}}, shown: "8080:80 8443:443",
+			want:   []finding{{"", "ports", noMatch, ""}}, shown: "8080:80 8443:443",
 		},
 		"of a service that is left out": {
 			chosen: []compose.PortChoice{{Service: "dns", Machine: 9000, Container: 53}},
@@ -146,7 +146,7 @@ services:
 		"several of these, at once": {
 			chosen: []compose.PortChoice{{Service: "api", Machine: 9000, Container: 80}, {Service: "wed", Machine: 9001, Container: 80}, {Service: "web", Machine: 9000, Container: 443}},
 			taken:  []int{9000},
-			want:   []finding{{"api", "ports", inUse, ""}, {"wed", "ports", noMatch, ""}, {"web", "ports", same, ""}}, shown: "8080:80 0:443",
+			want:   []finding{{"api", "ports", inUse, ""}, {"", "ports", noMatch, ""}, {"web", "ports", same, ""}}, shown: "8080:80 0:443",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

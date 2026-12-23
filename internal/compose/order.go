@@ -61,7 +61,7 @@ func (c *converter) findJobs() {
 	}
 	for _, name := range c.choices.NotJobs {
 		if because[name] == "" && c.apps[name] != nil {
-			c.stop("", "", say("--not-job %s: it would not become a job, so there is nothing to correct", written(name)))
+			c.stop(name, "", "--not-job changes nothing, because it would not become a job")
 		}
 		delete(because, name)
 	}
@@ -175,7 +175,7 @@ func (c *converter) checkChoices() {
 	}{{"--secret", c.choices.Secrets}, {"--not-secret", c.choices.NotSecrets}} {
 		for _, name := range group.names {
 			if !c.used[name] {
-				c.stop("", "", say("%s %s: no service has or uses this variable", group.option, written(name)))
+				c.stopOnce("", group.option+" names a variable that no service has or uses")
 			}
 		}
 	}
@@ -185,7 +185,7 @@ func (c *converter) checkChoices() {
 	}{{"--job", c.choices.Jobs}, {"--not-job", c.choices.NotJobs}} {
 		for _, name := range group.names {
 			if c.services[name] == nil {
-				c.stop("", "", say("%s %s: the plan has no service with this name", group.option, written(name)))
+				c.stopOnce("", group.option+" names a service that the plan does not have")
 			}
 		}
 	}
@@ -197,14 +197,14 @@ func (c *converter) checkChoices() {
 			}
 		}
 		if len(registry.Apps) == 0 {
-			c.stop("", "", say("--registry %s=%s: no image is of this registry", written(name), written(registry.User)))
+			c.stopOnce("", "--registry names a registry that no image is from")
 			continue
 		}
 		c.plan.Registries = append(c.plan.Registries, registry)
 	}
 	for _, choice := range c.choices.Folders {
 		if !c.usedFolders[choice.Path] {
-			c.stop("", "", say("--folder %s=%s: no service has this folder, or it has nothing in it", written(choice.Path), said(choice.Use)))
+			c.stopOnce("", "--folder names a folder that no service has")
 		}
 	}
 }
