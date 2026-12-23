@@ -63,7 +63,7 @@ type App struct {
 
 // Drift is one way in which an app is not as Nori recorded it.
 type Drift struct {
-	Kind    app.DriftKind `json:"kind" enum:"unit-missing,unit-changed,container-changed,stopped,started" doc:"What is different. With unit-missing, the file from which systemd runs the app is gone. With unit-changed, a file changes how systemd runs it. With container-changed, the container is not as the revision says. With stopped, the app is stopped and should run. With started, it runs and should be stopped"`
+	Kind    app.DriftKind `json:"kind" enum:"unit-missing,unit-changed,container-changed,stopped,started,file-missing,file-changed" doc:"What is different. With unit-missing, the file from which systemd runs the app is gone. With unit-changed, a file changes how systemd runs it. With container-changed, the container is not as the revision says. With stopped, the app is stopped and should run. With started, it runs and should be stopped. With file-missing or file-changed, a config file is gone or is another one"`
 	File    string        `json:"file,omitempty" doc:"Path of the file on the machine, if the difference is in one"`
 	Options []string      `json:"options,omitempty" doc:"Names of what is different, as systemd or Podman calls them. It never has a value, which can be a password. It is missing if nobody knows"`
 }
@@ -111,6 +111,15 @@ type NewApp struct {
 	Document app.Document `json:"document" doc:"What the app is"`
 }
 
+const (
+	// maxWithDocument is how many bytes a request with the document of an app can have:
+	// a whole document, and room for what is beside it.
+	maxWithDocument = app.MaxDocument + 16<<10
+	// documentTimeout is how long a document can take to arrive. The server ends the
+	// connection 30 seconds after the request began, and has to answer before that.
+	documentTimeout = 20 * time.Second
+)
+
 // SeenApp says which revision of an app someone knows.
 type SeenApp struct {
 	ID       AppID `json:"id" doc:"ID of the app"`
@@ -138,7 +147,7 @@ func whyNotStarted(err error) error {
 	if inUse, ok := errors.AsType[project.PortInUseError](err); ok {
 		return portInUse.inField("body.document."+inUse.Option, inUse.Reason)
 	}
-	return invalidDocument(err)
+	return InvalidDocument(err)
 }
 
 func (r routes) registerApps() {
@@ -197,7 +206,8 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that creates an app",
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
-		MaxBodyBytes:  app.MaxDocument,
+		MaxBodyBytes:  maxWithDocument,
+		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
 	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, secretNotFound, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
@@ -206,7 +216,7 @@ func (r routes) registerApps() {
 		if err := InvalidField("body.name", request.Body.Name.Check()); err != nil {
 			return project.Operation{}, err
 		}
-		if err := invalidDocument(request.Body.Document.Check()); err != nil {
+		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
 			return project.Operation{}, err
 		}
 		started, err := r.projects.CreateApp(ctx, by, string(request.Project), project.NewApp{
@@ -227,14 +237,15 @@ func (r routes) registerApps() {
 			"Any other change of an app like that is refused, until someone applies it again. " +
 			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
 		DefaultStatus: http.StatusAccepted,
-		MaxBodyBytes:  app.MaxDocument,
+		MaxBodyBytes:  maxWithDocument,
+		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
 	},
 	) (project.StartedChange, error) {
-		if err := invalidDocument(request.Body.Document.Check()); err != nil {
+		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
 			return project.StartedChange{}, err
 		}
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
@@ -292,8 +303,9 @@ func (r routes) registerAppChange(action, summary string, also []failure, descri
 	})
 }
 
-// invalidDocument is how the API refuses a document, if that is what the error is about.
-func invalidDocument(err error) error {
+// InvalidDocument is how the API refuses a document, if that is what the error is about.
+// A client that checks a document itself fails in the same way.
+func InvalidDocument(err error) error {
 	invalid, ok := errors.AsType[app.InvalidError](err)
 	if !ok {
 		return err

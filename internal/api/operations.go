@@ -77,7 +77,7 @@ type Operation struct {
 	VolumeID        string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
 	Machine         MachineName       `json:"machine,omitempty" doc:"Name of the machine where the operation happens. It is missing if the operation covers several, and then each one has a part"`
 	Document        *app.Document     `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
-	Exposed         []string          `json:"exposed_secrets,omitempty" doc:"Names of the secrets that every user of the machine can see, because the operation puts them in the health check of the app"`
+	Exposed         []string          `json:"exposed_secrets,omitempty" doc:"Names of the secrets that every user of the machine can see, because the operation puts them in the entrypoint, the command or the health check of the app"`
 	Ports           []OpenPort        `json:"ports" doc:"Ports that the document opens on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
 	Volumes         []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
 	Revision        int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // assignment is a variable of a service as the file has it. If it has no value, its
@@ -356,21 +358,46 @@ func (s *service) healthTest(value any) ([]Text, bool) {
 
 // tmpfs gives the app folders in memory.
 func (s *service) tmpfs(key string, value any) {
-	loaded, ok := s.load(key, value)
-	if !ok {
+	items, isList := value.([]any)
+	if !isList {
+		items = []any{value}
+	}
+	for _, item := range items { // one at a time, so that what one has to hide hides nothing of the others
+		if loaded, ok := s.load(key, item); ok {
+			for _, folder := range loaded.Tmpfs {
+				s.folderInMemory(key, loaded, folder)
+			}
+		}
+	}
+}
+
+// folderInMemory converts a folder with its options after it, such as /run:size=64m.
+func (s *service) folderInMemory(key string, loaded option, text string) {
+	folder, options, _ := strings.Cut(text, ":")
+	if !s.claim(key, folder) {
 		return
 	}
-	for _, item := range loaded.Tmpfs {
-		folder, options, _ := strings.Cut(item, ":")
-		if !s.claim(key, folder) {
-			continue
+	made := Tmpfs{Folder: loaded.cleaned(folder)}
+	for option := range strings.SplitSeq(options, ",") {
+		name, value, _ := strings.Cut(option, "=")
+		switch name {
+		case "size":
+			size, err := app.ParseSize(value)
+			if err != nil {
+				s.stopAt(key, err.Error())
+			}
+			made.Size = number(loaded, size)
+		case "mode":
+			if len(value) > len("1777") {
+				value = strings.TrimPrefix(value, "0")
+			}
+			made.Mode = loaded.text(value)
+		case "", "rw", "noexec", "nosuid", "nodev": // as Podman makes all of them
+		default:
+			s.stopAt(key, "of the options of a folder in memory, Nori has only size and mode")
 		}
-		made := Tmpfs{Folder: loaded.text(folder)}
-		if options != "" {
-			made.Options = loaded.textsOf(strings.Split(options, ","))
-		}
-		s.document.Tmpfs = append(s.document.Tmpfs, made)
 	}
+	s.document.Tmpfs = append(s.document.Tmpfs, made)
 }
 
 // claim reports whether nothing else is at a path of the app yet.

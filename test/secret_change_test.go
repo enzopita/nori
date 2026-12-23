@@ -71,11 +71,13 @@ func TestChangeWithASecretThatDoesNotExistChangesNothing(t *testing.T) {
 		"in a variable":       {[]string{"-e", "A=" + asSecret("NOBODY")}, "body.document.variables.A"},
 		"in a file":           {[]string{"--secret-file", "NOBODY:/run/a"}, "body.document.secret_files[0].secret"},
 		"in the health check": {[]string{"--health-cmd", "check " + asSecret("NOBODY")}, "body.document.health_check.test"},
+		"in the entrypoint":   {[]string{"--entrypoint", "run", "--entrypoint", asSecret("NOBODY")}, "body.document.entrypoint[1]"},
+		"in the command":      {[]string{"--", asSecret("NOBODY")}, "body.document.command[0]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			admin := admin.in(t)
-			refused := parseFailure(t, admin.change("change", "blog/web", append(test.arguments, "--json")...).stderr)
+			refused := parseFailure(t, admin.change("change", "blog/web", append([]string{"--json"}, test.arguments...)...).stderr)
 			if want := "secret-not-found"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)
 			}

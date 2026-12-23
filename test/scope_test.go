@@ -33,7 +33,11 @@ func scopeOver(projects ...project) scope {
 // readJSON reads the output of a command in JSON.
 func readJSON[T any](c *computer, args ...string) T {
 	c.t.Helper()
-	r := c.nori("", append(args, "--json")...)
+	end := slices.Index(args, "--") // what follows is for an app
+	if end < 0 {
+		end = len(args)
+	}
+	r := c.nori("", slices.Insert(slices.Clone(args), end, "--json")...)
 	if r.exitCode != 0 {
 		c.t.Fatalf("%v exited with %d: %s", args, r.exitCode, r.stderr)
 	}

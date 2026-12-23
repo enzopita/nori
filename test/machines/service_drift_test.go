@@ -44,7 +44,7 @@ func TestDriftIsShownAndUndoneOnEverySystem(t *testing.T) {
 	}
 	machines[0].must(t, "nori project create blog")
 	step(t, "create an app", func(t *testing.T, m *machine) {
-		m.must(t, m.create("web", webImage)+" -e LEVEL=info")
+		m.must(t, "echo level=1 >drift.conf && "+m.create("web", webImage)+" -e LEVEL=info --file drift.conf:/etc/drift.conf")
 		m.checkDrift(t, "once it is created", "web")
 	})
 
@@ -62,6 +62,9 @@ func TestDriftIsShownAndUndoneOnEverySystem(t *testing.T) {
 		{"delete the unit", func(app listedApp) string {
 			return "sudo rm " + unitOf(app) + " && " + userSystemctl + "daemon-reload"
 		}, "unit-missing"},
+		{"change a config file", func(app listedApp) string {
+			return "sudo sh -c 'sed -i s/1/2/ /home/nori/.local/share/nori-apps/" + app.ID + "/*/1'"
+		}, "file-changed"},
 		{"use systemctl set-property", func(app listedApp) string {
 			return userSystemctl + "set-property nori-app-" + app.ID + ".service MemoryMax=512M"
 		}, "unit-changed"},
@@ -80,6 +83,9 @@ func TestDriftIsShownAndUndoneOnEverySystem(t *testing.T) {
 			m.checkDrift(t, "once it is applied again", "web")
 			if got := m.variable(t, m.app(t, "web"), "LEVEL"); got != "info" {
 				t.Errorf("the app received %q, want info", got)
+			}
+			if got := strings.TrimSpace(m.must(t, "sudo -iu nori podman exec nori-app-"+m.app(t, "web").ID+" cat /etc/drift.conf")); got != "level=1" {
+				t.Errorf("the app reads %q in its config file, want level=1", got)
 			}
 		})
 	}

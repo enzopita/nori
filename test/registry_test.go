@@ -92,8 +92,35 @@ func runAsApp(args []string) int {
 		}
 		fmt.Println("ended")
 		return 3
-	case "environment": // prints the variables that the first program of the container received
-		content, err := os.ReadFile("/proc/1/environ")
+	case "signal": // ends some time after any signal, with an exit code that says which one
+		after, err := time.ParseDuration(args[1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		received := make(chan os.Signal, 1)
+		signal.Notify(received, syscall.SIGINT, syscall.SIGTERM, syscall.Signal(37)) // SIGRTMIN+3
+		got := <-received
+		time.Sleep(after)
+		return 100 + int(got.(syscall.Signal)) //nolint:forcetypeassert // Linux has no others
+	case "overwrite", "open": // changes the content of a file that exists, or its permissions
+		file, err := os.OpenFile(args[1], os.O_WRONLY, 0)
+		if args[0] == "open" {
+			err = os.Chmod(args[1], 0o666)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if file == nil {
+			return 0
+		}
+		if _, err := file.WriteString("changed"); err != nil {
+			return 1
+		}
+		return 0
+	case "read": // prints a file, such as what Linux says of the first program of the container
+		content, err := os.ReadFile(args[1])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -279,7 +306,8 @@ func (r *registry) allows(w http.ResponseWriter, request *http.Request) bool {
 type appImage struct {
 	architecture string // the one of this computer, if it is empty
 	command      []string
-	entrypoint   string // appProgram, if it is empty
+	entrypoint   string   // appProgram, if it is empty
+	arguments    []string // of the entrypoint, before the command
 	volume       string
 	variables    []string // each one as name=value
 	inIndex      bool     // whether an index lists the image, with its architecture
@@ -386,7 +414,7 @@ func (r *registry) push(tag string, image appImage) string {
 	}
 	config := map[string]any{
 		// The label gives each test an image of its own, which it can remove.
-		"Entrypoint": []string{"/" + image.entrypoint}, "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
+		"Entrypoint": append([]string{"/" + image.entrypoint}, image.arguments...), "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
 	}
 	if image.variables != nil {
 		config["Env"] = image.variables

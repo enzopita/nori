@@ -134,6 +134,39 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	}
 }
 
+func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	web := admin.createdApp("blog/web", "--image", image, "--file", admin.personFile("x.conf", "level=1", 0o600)+":/etc/x.conf")
+	m.checkDrift(admin)
+	m.run("systemctl", "--user", "restart", appPrefix+web.ID)
+	m.checkDrift(admin)
+
+	files, err := filepath.Glob(filepath.Join(m.filesOf(appPrefix+web.ID), "*", "1"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the machine has the files %q (%v), want one", files, err)
+	}
+	for kind, command := range map[string][]string{
+		"file-changed": {"sed", "--in-place", "s/1/2/"},
+		"file-missing": {"rm", "--force"},
+	} {
+		m.run(command[0], append(command[1:], files...)...)
+		drift := m.checkDrift(admin, kind)
+		if want := []string{"/etc/x.conf"}; !slices.Equal(drift[0].Options, want) {
+			t.Errorf("the drift names %v, want %v", drift[0].Options, want)
+		}
+		m.repairs(admin, web)
+		if got := m.read(web, "/etc/x.conf"); got != "level=1" {
+			t.Errorf("the app reads %q, want level=1", got)
+		}
+		if files, err = filepath.Glob(filepath.Join(m.filesOf(appPrefix+web.ID), "*", "1")); err != nil || len(files) != 1 {
+			t.Fatalf("the machine has the files %q (%v), want one", files, err)
+		}
+	}
+}
+
 // withoutSecrets returns a unit without the lines that name a secret of Podman, which
 // has another name each time that the app is applied.
 func withoutSecrets(unit string) string {

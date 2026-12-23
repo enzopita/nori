@@ -106,9 +106,9 @@ func showUsed[T any](
 // newRequestKey returns a key that no other change has.
 func newRequestKey() string { return strings.ToLower(rand.Text()[:16]) }
 
-// intentOf says what a person wanted: the command, its arguments, its flags, whatever
-// their order, and what it read. It can have a password, and the client sends only what
-// stands for it.
+// intentOf says what a person wanted: the command, its arguments, where a -- is among
+// them, its flags, whatever their order, and what it read. It can have a password, and the
+// client sends only what stands for it.
 func intentOf(command *cobra.Command, args []string, input any) ([]byte, error) {
 	flags := map[string]string{}
 	command.Flags().Visit(func(flag *pflag.Flag) {
@@ -116,7 +116,7 @@ func intentOf(command *cobra.Command, args []string, input any) ([]byte, error) 
 			flags[flag.Name] = flag.Value.String()
 		}
 	})
-	return json.Marshal([]any{command.CommandPath(), args, flags, input})
+	return json.Marshal([]any{command.CommandPath(), args, command.ArgsLenAtDash(), flags, input})
 }
 
 // lostAnswerError says that the answer to a change was lost, and how to find out what

@@ -47,8 +47,9 @@ var (
 	errTooManyVolumes = fmt.Errorf("an app can have at most %d volumes", maxVolumes)
 )
 
-// CheckVolumes returns an InvalidError if no app can have these volumes together.
-func CheckVolumes(volumes []UsedVolume) error {
+// checkVolumes returns an InvalidError if no app can have these volumes together,
+// whatever else it has.
+func checkVolumes(volumes []UsedVolume) error {
 	if len(volumes) > maxVolumes {
 		return InvalidError{"volumes", errTooManyVolumes}
 	}

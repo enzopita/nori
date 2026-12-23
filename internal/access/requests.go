@@ -12,9 +12,9 @@ import (
 // change twice. The key belongs to the access token.
 type Request struct {
 	store.KeyedRequest
-	// Answer returns what the caller receives for what the change returned. It is kept
-	// with the key, so it never has an access token or anything else that is shown only
-	// once.
+	// Answer returns what is kept with the key of what the caller receives for what the
+	// change returned. It never has an access token or anything else that is shown only
+	// once, and it has no document, which the operation keeps already.
 	Answer func(result any) ([]byte, error)
 }
 
@@ -26,9 +26,9 @@ func (i Identity) Asking(request Request) Identity {
 }
 
 // RepeatedError means that a request with the same key made the change already, and
-// that nothing changed now. It has the answer of that time. Whoever asks for a change
-// returns it as any other error, so that nothing that follows a change happens twice.
-type RepeatedError struct{ Answer []byte }
+// that nothing changed now. It has what that one did. Whoever asks for a change returns
+// it as any other error, so that nothing that follows a change happens twice.
+type RepeatedError struct{ Used UsedKey }
 
 func (RepeatedError) Error() string { return "the request was made already" }
 
@@ -80,7 +80,7 @@ func once[T any](ctx context.Context, by Identity, open keys, change func() (T, 
 	case errors.Is(err, store.ErrKeyReused):
 		return nothing, RefusedError{ErrRequestKeyReused}
 	case err == nil:
-		return nothing, RepeatedError{used.Answer}
+		return nothing, RepeatedError{used}
 	case !errors.Is(err, store.ErrKeyNotUsed):
 		return nothing, err
 	}

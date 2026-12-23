@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -311,13 +312,13 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 // obtain downloads the image of an order, if it has to, waits for the apps that it depends
 // on, and gives Podman what the unit of the app needs besides the image. It changes nothing
 // that runs, and can run again after an interruption. If it fails, what is left are the
-// image, secrets and volumes of the operation.
+// image, and the config files, secrets and volumes of the operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order, confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
-	files, err := deliverFiles(order, confidential.Secrets)
+	secretFiles, err := deliverFiles(order, confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
@@ -327,19 +328,40 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 			return configuration{}, err
 		}
 	}
-	image, err := imageFor(ctx, order, confidential.Registry, journal)
+	if err := checkLimits(ctx, *order.Document); err != nil {
+		return configuration{}, err
+	}
+	got, err := imageFor(ctx, order, confidential.Registry, journal)
+	if err != nil {
+		return configuration{}, err
+	}
+	arguments, err := order.Document.Arguments(got.program, confidential.Secrets)
+	if err != nil {
+		return configuration{}, err
+	}
+	files, err := writeFiles(order)
 	if err != nil {
 		return configuration{}, err
 	}
 	// The app would lose what it keeps in a folder of the image each time that it
-	// starts, so each one of them has a volume.
-	dataFolders := slices.DeleteFunc(image.folders, func(folder string) bool {
-		return slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+	// starts, so each one of them has a volume, unless a person put something else there.
+	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
+		return order.Document.Fills(folder) || slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
 	})
-	// The registry was asked whether the project can still have the version that the
-	// app keeps, which can have two digests.
-	c := configurationOf(order, cmp.Or(order.Image, image.exact), dataFolders)
-	c.imageHasCheck, c.variables, c.files, c.check = image.hasCheck, variables, files, check
+	mounts := slices.Clone(order.Volumes)
+	for _, folder := range dataFolders {
+		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(order), folder), Folder: folder, New: true})
+	}
+	// So the unit is the same once the server knows the volumes of the image too.
+	slices.SortFunc(mounts, func(a, b app.Mount) int { return strings.Compare(a.Folder, b.Folder) })
+	c := configuration{
+		app: order.App, operation: madeRevision(order), document: *order.Document,
+		// The registry was asked whether the project can still have the version that the
+		// app keeps, which can have two digests.
+		image: cmp.Or(order.Image, got.exact), imageHasCheck: got.hasCheck,
+		arguments: arguments, check: check, variables: variables, files: files, secretFiles: secretFiles,
+		mounts: mounts, dataFolders: dataFolders, dependencies: order.Dependencies,
+	}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
@@ -356,15 +378,19 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 // imageFor returns the image of an order, which it downloads if it has to.
 func imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (downloaded, error) {
 	// An app that is applied again had this version in this project before, so nobody has
-	// to ask the registry whether the project can have it. The server knows what is in it.
+	// to ask the registry whether the project can have it.
 	if order.Action == app.Apply && hasImage(ctx, order.Image) {
-		return downloaded{exact: order.Image}, nil
+		return inspectImage(ctx, order.Image, order.Image)
 	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return downloaded{}, err
 	}
 	return download(ctx, order, credential)
 }
+
+// madeRevision returns the ID of the operation that made the revision that an order gives
+// to its app. It is another one than the operation of the order only for Apply.
+func madeRevision(order app.Order) string { return cmp.Or(order.Revision, order.Operation) }
 
 // clear removes what prepare left of the app of an order, which will not exist, except
 // for the image. It goes on after a failure, so that as little as possible stays.
@@ -380,7 +406,8 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
-	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeVolumesOf(ctx, order.Operation), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID), removeVolumesOf(ctx, order.Operation),
+		removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -519,7 +546,7 @@ func (a *Apps) removeApp(ctx context.Context, appID string) error {
 	if err := removeUnit(ctx, appID); err != nil {
 		return err
 	}
-	return removeSecrets(ctx, ofApp(appID))
+	return errors.Join(removeSecrets(ctx, ofApp(appID)), removeFiles(appID))
 }
 
 // removeContainers removes what is left of the containers of an app that is stopped.

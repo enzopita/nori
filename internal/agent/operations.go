@@ -17,6 +17,7 @@ import (
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/background"
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/podman"
 	"github.com/enzopita/nori/internal/private"
 )
@@ -434,6 +435,7 @@ func (o *operations) Cancel(id string) error {
 // finish carries an order out until it ends or is cancelled, and keeps how it ends. If
 // the agent stops first, the operation goes on when the server allows it again.
 func (o *operations) finish(ctx context.Context, order app.Order, confidential app.Confidential) {
+	defer memory.GiveBackSoon() // an order can have megabytes
 	var outcome app.Outcome
 	ended := insist(ctx, order.Operation, func() (err error) {
 		outcome, err = o.carryOutOrUndo(ctx, order, confidential)
@@ -571,6 +573,7 @@ func (o *operations) Close(id string) error {
 	if !app.IsID(id) {
 		return app.ErrUnknownOperation
 	}
+	defer memory.GiveBackSoon() // the record still has the whole order
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if _, works := o.working[id]; !works {
