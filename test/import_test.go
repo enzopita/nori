@@ -2,6 +2,7 @@ package test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -419,6 +420,44 @@ services:
 	}
 }
 
+func TestPlanKeepsThePortsThatAreFree(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	// The user nori cannot open 22, and only one app can have 8080.
+	path := admin.writeCompose(`
+services:
+  first: {image: nginx, ports: ["8080:80"]}
+  second: {image: nginx, ports: ["8080:80"]}
+  third: {image: gitea/gitea, ports: ["22:22"]}
+`, nil)
+
+	plan := admin.planOf(path)
+	if !plan.Importable {
+		t.Fatalf("the stops are %+v, want none", plan.Stops)
+	}
+	got := map[string]int{}
+	for i := range plan.Apps {
+		if len(plan.Apps[i].Ports) != 1 {
+			t.Fatalf("%s has the ports %+v, want one", plan.Apps[i].Name, plan.Apps[i].Ports)
+		}
+		got[plan.Apps[i].Name] = plan.Apps[i].Ports[0].Machine
+	}
+	if want := 8080; got["first"] != want {
+		t.Errorf("first has the port %d, want %d", got["first"], want)
+	}
+	if got["second"] == got["first"] {
+		t.Errorf("two apps have the port %d", got["first"])
+	}
+	if got["third"] < 80 {
+		t.Errorf("third has the port %d, which nori cannot open", got["third"])
+	}
+	places := placesOf(plan.Choices)
+	slices.Sort(places)
+	if want := []string{"second ports", "third ports"}; !slices.Equal(places, want) {
+		t.Errorf("the choices are about %q, want %q", places, want)
+	}
+}
+
 func TestImportRefusesAnOptionThatSaysNothing(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
@@ -789,6 +828,25 @@ func TestImportSendsAtMost4MiB(t *testing.T) {
 			t.Errorf("the plan says %q, want %q", plan.Stops[0].Text, want)
 		}
 	})
+}
+
+func TestImportSendsAtMost1000Files(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	sent := c.importTrap()
+	path := c.writeCompose("services: {web: {image: nginx, volumes: ['./conf:/conf']}}", nil)
+	for i := range 1100 {
+		c.write(filepath.Join(filepath.Dir(path), "conf", fmt.Sprintf("%04d", i)), "a", 0o600)
+	}
+
+	c.nori("", "import", path, "--folder", "conf=files")
+	files := sent()
+	if len(files) > 1001 {
+		t.Errorf("nori sent %d files, want at most 1000 and the one that is too many", len(files))
+	}
+	if got, want := files[len(files)-1].Kind, "too-large"; got != want {
+		t.Errorf("nori sent the last file as %q, want %q", got, want)
+	}
 }
 
 // planRequest asks the API for a plan, as a tool that is not nori does.

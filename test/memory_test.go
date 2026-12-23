@@ -51,6 +51,11 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		waitAtMost(t, creationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
 	}
 
+	// The library of Compose takes memory when it is first used.
+	if plan := admin.planOf(admin.writeCompose(umami, besideUmami)); !plan.Importable {
+		t.Fatalf("the stops of the plan are %+v, want none", plan.Stops)
+	}
+
 	// Nothing tells that memory will not grow any more, so this waits only to
 	// catch what grows while nobody asks for anything. The highest value counts.
 	var serverUse, agentUse int
@@ -66,7 +71,7 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		{"server", serverUse, serverBudget},
 		{"agent", agentUse, agentBudget},
 	}
-	summary := "### Memory of an idle server with one connected agent that has 5 apps\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
+	summary := "### Memory of an idle server that made a plan, with one connected agent that has 5 apps\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
 	for _, m := range memories {
 		summary += fmt.Sprintf("| %s | %s | %s |\n", m.process, megabytes(m.use), megabytes(m.budget))
 	}
