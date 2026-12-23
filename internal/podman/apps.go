@@ -89,7 +89,8 @@ func interrupted(ctx context.Context) bool {
 }
 
 // prepare does all that comes before the container, and returns the exact version of
-// the image. It can run again after an interruption.
+// the image. It can run again after an interruption. If it fails, what is left goes
+// with clear, except for the image and the settings that all apps share.
 func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (image string, err error) {
 	if err := journal.Begin(app.Downloading); err != nil {
 		return "", err

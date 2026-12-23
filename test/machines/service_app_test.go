@@ -98,6 +98,10 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 	t.Helper()
 	m.must(t, strings.Replace(m.create("web", webImage), "blog/", "shop/", 1))
 	outsider := answerOf[listedApp](t, m, "app show shop/"+m.system+"-web")
+	// The network of a third project comes and goes with an app that ends at once.
+	if r := m.run(t, strings.Replace(m.create("ended", "busybox:1.37"), "blog/", "docs/", 1)); r.exitCode != notDone {
+		t.Errorf("creating an app that ends at once exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
+	}
 	address := strings.TrimSpace(m.must(t, "sudo -iu nori podman container inspect"+
 		" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nori-app-"+apps.db.ID))
 	fetch := func(from listedApp, host string) result {
@@ -122,14 +126,20 @@ func TestAppsComeBack(t *testing.T) {
 			t.FailNow()
 		}
 	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
+	step(t, "prepare", func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		// People who also have Docker are told to do this, and it must not open the projects.
+		m.must(t, `sudo mkdir -p /etc/containers/containers.conf.d &&
+printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/containers.conf.d/99-fix-firewall.conf`)
+	})
 	i := install(t, home, machines...)
 	apps := map[*machine]*appsOf{}
 	for _, m := range machines {
 		i.join(t, m)
 		apps[m] = &appsOf{}
 	}
-	home.must(t, "nori project create blog && nori project create shop")
+	home.must(t, "nori project create blog && nori project create shop && nori project create docs")
 	step(t, "create", func(t *testing.T, m *machine) {
 		*apps[m] = m.createApps(t)
 		m.checkApps(t, *apps[m])
