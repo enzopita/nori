@@ -284,9 +284,10 @@ func (s *machineStates) of(a store.App) app.Status {
 // that was chosen, ErrMachineRequired if none was chosen and the server has not
 // exactly one, ErrMachineOffline if the machine is not connected, a PortInUseError if
 // something there has a port that the app needs, ErrVolumeElsewhere if a volume of the
-// document is on another machine, and a BusyError if another operation is creating or
-// deleting one. The operation creates the volumes that the project does not have. The
-// audit log has what was accepted or denied.
+// document is on another machine, a BusyError if another operation is creating or
+// deleting one, and an app.InvalidError if the document uses a secret that the project
+// does not have, or that is too large for it. The operation creates the volumes that the
+// project does not have. The audit log has what was accepted or denied.
 func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project string, wanted NewApp) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
@@ -311,6 +312,9 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 				return Operation{}, access.ErrMachineNotFound
 			case err != nil:
 				return Operation{}, volumeRefusal(err)
+			}
+			if err := useSecrets(ctx, change, started); err != nil {
+				return Operation{}, err
 			}
 			// An app of Nori has its port here too, so this comes after the store named it.
 			if refusal := ports.check(by, wanted.Document, started.App.ChosenPorts); refusal != nil {
@@ -360,7 +364,14 @@ func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, n
 // does. It loses what is not as Nori recorded it, and is the only way out of drift
 // besides removing the app. One that should be stopped stays stopped.
 func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
-	return m.changeApp(ctx, by, app.Apply, access.ActionApplyApp, project, name, plainly(app.Apply))
+	return m.changeApp(ctx, by, app.Apply, access.ActionApplyApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			started, err := change.StartOperation(ctx, found.ID, app.Apply, nil)
+			if err != nil {
+				return Operation{}, err
+			}
+			return started, change.UseSecretsAgain(ctx, started)
+		})
 }
 
 // RemoveApp starts the operation that removes an app, as StartApp does. It needs
@@ -384,9 +395,10 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // It needs admin permission over the project, and the revision from which whoever asks
 // made the document. If the app is not at that one, it returns an OtherRevisionError.
 // If something of the machine has a port that the document adds, it returns a
-// PortInUseError. If the app has that document already, the operation ended when it
-// returns, and did nothing. The answer then says what is not as Nori recorded it, which
-// stays like that.
+// PortInUseError, and an app.InvalidError if the document uses a secret that the project
+// does not have, or if the values of its secrets are too large. If the app has that
+// document already, the operation ended when it returns, and did nothing. The answer then
+// says what is not as Nori recorded it, which stays like that.
 func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (StartedChange, error) {
 	// As in CreateApp, the caller learns what this found only if they can change the app.
 	ports, unusable := m.portsForChange(ctx, by, project, name, document)
@@ -404,6 +416,9 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 			}
 			if unusable != nil {
 				return Operation{}, unusable
+			}
+			if err := useSecrets(ctx, change, started); err != nil {
+				return Operation{}, err
 			}
 			if started, err = change.PlaceVolumes(ctx, started); err != nil {
 				return Operation{}, err

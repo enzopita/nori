@@ -101,7 +101,8 @@ var (
 	// of a value, so nobody sees it.
 	optionPattern   = regexp.MustCompile("^[A-Z][A-Za-z0-9-]{0,63}$")
 	variablePattern = regexp.MustCompile(`^"?([A-Za-z_][A-Za-z0-9_]{0,127})=`)
-	targetPattern   = regexp.MustCompile("(?:^|,)target=([A-Za-z_][A-Za-z0-9_]{0,127})(?:,|$)")
+	// targetPattern takes the name of a variable or the path of a file.
+	targetPattern = regexp.MustCompile("(?:^|,)target=([A-Za-z_][A-Za-z0-9_]{0,127}|/[A-Za-z0-9_./-]{1,127})(?:,|$)")
 )
 
 // linesOf returns the options that a unit sets, in order.
@@ -119,7 +120,7 @@ func linesOf(content string) []option {
 }
 
 // nameOf returns what a person can read of an option of a unit: its name and, for what
-// the app receives as a variable, the one of the variable.
+// the app receives as a variable or as a file with a secret, where it receives it.
 func nameOf(name, value string) string {
 	if !optionPattern.MatchString(name) {
 		return ""

@@ -16,6 +16,7 @@ import (
 // that the container starts, and passes on every byte of it.
 type variable struct {
 	name, value string
+	hidden      bool   // whether the value has a secret of the project
 	secret      string // empty if the unit has the value
 }
 
@@ -24,16 +25,18 @@ type variable struct {
 // repeats that line in every answer about the app.
 const maxInUnit = 64 << 10
 
-// deliver decides how each variable of an order reaches the app. The smallest ones
-// have the unit first, so that as few as possible need a secret.
-func deliver(order app.Order) ([]variable, error) {
-	received, err := order.Document.Environment()
+// deliver decides how each variable of an order reaches the app, with the values of the
+// secrets of the project that the order uses. No unit has one of these, because it would
+// also be in what podman inspect shows. The smallest of the others have the unit first,
+// so that as few as possible need a secret of Podman.
+func deliver(order app.Order, secrets map[string]app.Hidden) ([]variable, error) {
+	received, err := order.Document.Environment(secrets)
 	if err != nil {
 		return nil, err
 	}
 	variables := make([]variable, 0, len(received))
 	for name, value := range received {
-		variables = append(variables, variable{name: name, value: value})
+		variables = append(variables, variable{name: name, value: string(value.Text), hidden: value.HasSecret})
 	}
 	slices.SortFunc(variables, func(a, b variable) int {
 		return cmp.Or(cmp.Compare(a.sizeInUnit(), b.sizeInUnit()), strings.Compare(a.name, b.name))
@@ -44,7 +47,7 @@ func deliver(order app.Order) ([]variable, error) {
 		size := v.sizeInUnit()
 		switch {
 		case v.value == "": // Podman has no empty secret, and all of these fit
-		case holds(v.value) && envKeeps(v.value) && size <= left:
+		case !v.hidden && holds(v.value) && envKeeps(v.value) && size <= left:
 			left -= size
 		default:
 			// Nobody uses the ID of the operation again, so the secrets of a new
@@ -67,22 +70,53 @@ func (v variable) sizeInUnit() int {
 	return len(quoted) + 3*strings.Count(quoted, " ")
 }
 
+// secretFile is a file that an app receives, and the secret of Podman that has its
+// content.
+type secretFile struct {
+	app.File
+	secret string
+}
+
+// deliverFiles names the secret of Podman for each file of an order. Podman gives one
+// secret a single owner and mode in a container, so two files never share one.
+func deliverFiles(order app.Order, secrets map[string]app.Hidden) ([]secretFile, error) {
+	received, err := order.Document.Files(secrets)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]secretFile, 0, len(received))
+	for i, file := range received {
+		files = append(files, secretFile{file, fmt.Sprintf("%s%s-file-%d", secretsOf(order.App.ID), order.Operation, i+1)})
+	}
+	return files, nil
+}
+
 // createSecrets gives Podman the values that the unit of an app cannot have.
-func createSecrets(ctx context.Context, of app.App, variables []variable) error {
-	for _, v := range variables {
+func (c configuration) createSecrets(ctx context.Context) error {
+	for _, v := range c.variables {
 		if v.secret == "" {
 			continue
 		}
-		// An agent that stopped in the middle of this operation can have left one. The
-		// value is not an argument, because every user of the machine can read those.
-		_, err := runWith(ctx, strings.NewReader(v.value), nil, "secret", "create", "--replace",
-			"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
-			"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), v.secret, "-")
-		if err != nil {
+		if err := createSecret(ctx, c.app, v.secret, v.value); err != nil {
 			return fmt.Errorf("cannot keep the variable %s: %w", v.name, err)
 		}
 	}
+	for _, file := range c.files {
+		if err := createSecret(ctx, c.app, file.secret, string(file.Content)); err != nil {
+			return fmt.Errorf("cannot keep the file %s: %w", file.Path, err)
+		}
+	}
 	return nil
+}
+
+// createSecret gives Podman a secret for an app. The value is not an argument, because
+// every user of the machine can read those.
+func createSecret(ctx context.Context, of app.App, name, value string) error {
+	// An agent that stopped in the middle of this operation can have left one.
+	_, err := runWith(ctx, strings.NewReader(value), nil, "secret", "create", "--replace",
+		"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
+		"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), name, "-")
+	return err
 }
 
 // secretsOf is how the names of the secrets of an app begin.

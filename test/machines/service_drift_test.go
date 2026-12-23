@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// conflict is how nori exits when something is in the way of a change.
-const conflict = 8
-
 // drift returns the kinds of what is not as Nori recorded it in an app of a machine.
 func (m *machine) drift(t *testing.T, name string) []string {
 	t.Helper()

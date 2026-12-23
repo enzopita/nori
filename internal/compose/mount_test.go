@@ -149,7 +149,10 @@ func volumesOf(plan compose.Plan) []string {
 func TestFolderWithoutAnythingBecomesAVolume(t *testing.T) {
 	t.Parallel()
 	for kind, text := range map[compose.FoundKind]string{
-		compose.FoundNothing: "typing mistake", compose.FoundEmptyFolder: "empty folder",
+		compose.FoundNothing: "./data/db does not exist, so it becomes a volume, as a folder. " +
+			"If the app needs a file or a folder of yours there, put it at that path, or correct the path in volumes of the Compose file",
+		compose.FoundEmptyFolder: "./data/db is an empty folder, so it becomes a volume. " +
+			"If the app needs files from it, put them there, or correct the path in volumes of the Compose file",
 	} {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()

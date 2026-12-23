@@ -431,11 +431,26 @@ func failed(response *http.Response) error {
 	return answeredError{response.StatusCode}
 }
 
+// errUnreadable takes the place of what the decoder says, which can repeat what the
+// other side sent. The log gets this error, and nobody knows what an agent that
+// someone else controls sends: it also has the secrets of its apps.
+var errUnreadable = errors.New("the other side sent something that this version of Nori cannot read")
+
 // read reads what the other side sent, or returns only an error.
 func read[T any](body io.Reader) (T, error) {
-	var value, nothing T
-	if err := json.NewDecoder(io.LimitReader(body, maxAnswer)).Decode(&value); err != nil {
+	content, err := io.ReadAll(io.LimitReader(body, maxAnswer))
+	if err != nil {
+		var nothing T
 		return nothing, err
+	}
+	return decode[T](content)
+}
+
+// decode returns what the other side sent, or only an error, which is safe for the log.
+func decode[T any](content []byte) (T, error) {
+	var value, nothing T
+	if json.Unmarshal(content, &value) != nil {
+		return nothing, errUnreadable
 	}
 	return value, nil
 }

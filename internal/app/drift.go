@@ -117,8 +117,8 @@ const (
 	maxOptions = 20
 	// maxOption is how many characters the name of one can have.
 	maxOption = 200
-	// maxPath is how many bytes the path of a file can have on Linux.
-	maxPath = 4096
+	// maxUnitPath is how many bytes the path of a file can have on Linux.
+	maxUnitPath = 4096
 )
 
 // MaxDrift is how many differences a machine says of one app.
@@ -154,7 +154,7 @@ func checkDrift(drift []Drift) error {
 		default:
 			return errors.New("the machine says that an app is different in a way that nobody knows")
 		}
-		if len(d.File) > maxPath || !isPrintable(d.File) || len(d.Options) > maxOptions {
+		if len(d.File) > maxUnitPath || !isPrintable(d.File) || len(d.Options) > maxOptions {
 			return errors.New("the machine says what is different in an app in a way that is not safe to show")
 		}
 		for _, option := range d.Options {

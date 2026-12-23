@@ -141,15 +141,24 @@ func withPort(port app.Port) *app.Document {
 	return &app.Document{Image: "nginx:1.29", Ports: []app.Port{port}}
 }
 
-// The server refuses these credentials when a person writes them.
-func TestAgentRefusesACredentialThatTheServerDoesNotSend(t *testing.T) {
+// The server refuses these values when a person writes them.
+func TestAgentRefusesAConfidentialValueThatTheServerDoesNotSend(t *testing.T) {
 	t.Parallel()
-	for name, credential := range map[string]app.RegistryCredential{
-		"without a user":                   {Password: "walrus"},
-		"with a colon in the user":         {User: "walrus:octocat", Password: "walrus"},
-		"with a line in the user":          {User: "octocat\nwalrus", Password: "walrus"},
-		"without a password":               {User: "octocat"},
-		"with a password that is too long": {User: "octocat", Password: app.Hidden(strings.Repeat("walrus", 2000))},
+	registry := func(user, password string) app.Confidential {
+		return app.Confidential{Registry: &app.RegistryCredential{User: user, Password: app.Hidden(password)}}
+	}
+	secret := func(value string) app.Confidential {
+		return app.Confidential{Secrets: map[string]app.Hidden{"PASSWORD": app.Hidden(value)}}
+	}
+	for name, confidential := range map[string]app.Confidential{
+		"a credential without a user":                   registry("", "walrus"),
+		"a credential with a colon in the user":         registry("walrus:octocat", "walrus"),
+		"a credential with a line in the user":          registry("octocat\nwalrus", "walrus"),
+		"a credential without a password":               registry("octocat", ""),
+		"a credential with a password that is too long": registry("octocat", strings.Repeat("walrus", 2000)),
+		"a secret without a value":                      secret(""),
+		"a secret that is too long":                     secret(strings.Repeat("walrus", 256<<10)),
+		"a secret that is not text":                     secret("walrus\x00"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -162,12 +171,12 @@ func TestAgentRefusesACredentialThatTheServerDoesNotSend(t *testing.T) {
 			if err := o.Accept(validOrder); err != nil {
 				t.Fatal(err)
 			}
-			err = o.Allow(validOrder.Operation, app.Confidential{Registry: &credential})
+			err = o.Allow(validOrder.Operation, confidential)
 			if err == nil || errors.Is(err, background.ErrStopped) {
-				t.Errorf("the answer to the credential is %v, want why the agent refuses it", err)
+				t.Errorf("the answer to the value is %v, want why the agent refuses it", err)
 			}
 			if strings.Contains(fmt.Sprint(err), "walrus") {
-				t.Errorf("the agent says %q, which has a part of the credential", err)
+				t.Errorf("the agent says %q, which has a part of the value", err)
 			}
 			kept, err := o.find(validOrder.Operation)
 			if err != nil {

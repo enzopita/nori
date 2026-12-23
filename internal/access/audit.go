@@ -42,6 +42,11 @@ const (
 	ActionReplaceRegistryCredential = "replace-registry-credential"
 	ActionRemoveRegistryCredential  = "remove-registry-credential"
 
+	ActionCreateSecret = "create-secret"
+	ActionListSecrets  = "list-secrets"
+	ActionReadSecret   = "read-secret"
+	ActionDeleteSecret = "delete-secret"
+
 	actionListenOnPublicAddress = "listen-on-public-address"
 )
 

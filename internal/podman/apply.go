@@ -61,13 +61,17 @@ func prepareAgain(ctx context.Context, order app.Order, confidential app.Confide
 	if err != nil {
 		return err
 	}
+	next, err := prepared.unit()
+	if err != nil {
+		return err
+	}
 	if !order.Stopped { // otherwise, whoever starts the app opens them
 		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
 			return err
 		}
 	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
+		m.Image, m.DataFolders, m.ImageHasCheck, m.Next = prepared.image, prepared.dataFolders, prepared.imageHasCheck, string(next)
 	})
 }
 
@@ -79,16 +83,9 @@ func clearAgain(ctx context.Context, order app.Order) error {
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has.
 func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journal Journal) error {
-	variables, err := deliver(order)
-	if err != nil {
-		return err
-	}
-	content, err := configurationOf(order, made.Image, made.DataFolders, variables).unit()
-	if err != nil {
-		return err
-	}
+	content := []byte(made.Next)
 	if !order.Stopped {
-		content = startingWithMachine(string(content))
+		content = startingWithMachine(made.Next)
 	}
 	if err := a.replaceUnit(ctx, order, content, journal); err != nil {
 		return err

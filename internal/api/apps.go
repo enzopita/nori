@@ -198,7 +198,7 @@ func (r routes) registerApps() {
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, secretNotFound, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
@@ -228,7 +228,7 @@ func (r routes) registerApps() {
 			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, drift, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -292,10 +292,17 @@ func (r routes) registerAppChange(action, summary string, also []failure, descri
 	})
 }
 
-// invalidDocument is how the API refuses a document, for a reason of its Check.
+// invalidDocument is how the API refuses a document, if that is what the error is about.
 func invalidDocument(err error) error {
-	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-		return InvalidField("body.document."+invalid.Option, invalid.Reason)
+	invalid, ok := errors.AsType[app.InvalidError](err)
+	if !ok {
+		return err
 	}
-	return err
+	location := "body.document." + invalid.Option
+	if errors.Is(invalid, app.ErrUnknownSecret) {
+		refused := secretNotFound.answer(errors.New("the app uses a secret that the project does not have, and nothing changed"))
+		refused.Errors = []FieldError{{Location: location, Message: invalid.Reason.Error()}}
+		return refused
+	}
+	return InvalidField(location, invalid.Reason)
 }
