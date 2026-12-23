@@ -57,26 +57,21 @@ and asks again.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori volume delete blog/data",
 		Args:    cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitName(args[0], "the name of a volume needs the one of its project before it, as in blog/data")
-			if err != nil {
-				return err
-			}
-			started, err := deleteVolume(command, c, project, name, yes)
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "delete the volume without asking")
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitName(args[0], "the name of a volume needs the one of its project before it, as in blog/data")
+		if err != nil {
+			return api.Operation{}, err
+		}
+		return deleteVolume(command, c, with, project, name, yes)
+	}, following.follow)
 }
 
 // deleteVolume shows a volume, and starts the operation that deletes it if the person
 // says so.
-func deleteVolume(command *cobra.Command, c *client.Client, project, name string, yes bool) (api.Operation, error) {
+func deleteVolume(command *cobra.Command, c *client.Client, with *client.Change, project, name string, yes bool) (api.Operation, error) {
 	for {
 		found, err := c.Volume(command.Context(), project, name)
 		if err != nil {
@@ -92,7 +87,7 @@ func deleteVolume(command *cobra.Command, c *client.Client, project, name string
 				return api.Operation{}, errNotConfirmed
 			}
 		}
-		started, err := c.DeleteVolume(command.Context(), project, name, found.ID)
+		started, err := with.DeleteVolume(command.Context(), project, name, found.ID)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
 			fmt.Fprintln(command.ErrOrStderr(), "Nothing was deleted: meanwhile, another volume got the name.") //nolint:errcheck // the question that follows fails too
 			continue
