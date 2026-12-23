@@ -2,11 +2,14 @@ package compose
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // secret is a secret of the plan while it is being made. The texts that have it point
@@ -403,6 +406,7 @@ func (c *converter) nameSecrets() {
 		c.apps[file.service].Document.SecretFiles[file.index].Secret = file.use.name
 	}
 	c.checkArguments()
+	c.checkVariables()
 }
 
 // rank says which of the secrets with the same name keeps it.
@@ -439,6 +443,36 @@ func (c *converter) checkArguments() {
 			}
 		}
 	}
+}
+
+// checkVariables refuses the variables that no app can receive. The rules are the ones of
+// the document of an app, about what the app receives, so a secret has them too.
+func (c *converter) checkVariables() {
+	for _, name := range c.names {
+		received, areFine := map[string]string{}, true
+		for _, v := range c.apps[name].Document.Variables {
+			value := strings.ReplaceAll(v.Value.Value(), "${", "$${") // as a document writes this text
+			received[v.Name] = value
+			// One at a time, because the document only says what is wrong with the first one.
+			if err := cannotReceive(map[string]string{v.Name: value}); err != nil {
+				c.stop(name, "environment."+v.Name, err.Error())
+				areFine = false
+			}
+		}
+		if err := cannotReceive(received); areFine && err != nil {
+			c.stop(name, "environment", err.Error())
+		}
+	}
+}
+
+// cannotReceive returns why no app can receive these variables, if that is so. It never
+// has the value of one.
+func cannotReceive(variables map[string]string) error {
+	_, err := app.Document{Variables: variables}.Environment()
+	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
+		return invalid.Reason
+	}
+	return err
 }
 
 func (h *HealthCheck) test() []Text {

@@ -126,3 +126,47 @@ func TestHealthChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestVariablesThatNoAppCanReceiveStopTheImport(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 128<<10)
+	for name, test := range map[string]struct {
+		environment string
+		want        []finding
+	}{
+		"names, all of them at once": {`{"A B": x, "1C": x, D: x}`, []finding{
+			{"web", "environment.A B", "the name of a variable has", ""},
+			{"web", "environment.1C", "the name of a variable has", ""},
+		}},
+		"the character NUL": {`{A: "a\0b"}`, []finding{{"web", "environment.A", "NUL", ""}}},
+		"a large value":     {"{A: " + long + "}", []finding{{"web", "environment.A", "more than 128 KiB", ""}}},
+		"a large secret":    {"{PASSWORD: " + long + "}", []finding{{"web", "environment.PASSWORD", "more than 128 KiB", ""}}},
+		"values that are large together": {
+			"{A: x" + manyVariables(9, long[:127<<10]) + "}",
+			[]finding{{"web", "environment", "more than 1 MiB together", ""}},
+		},
+		"too many": {"{A: x" + manyVariables(1000, "x") + "}", []finding{{"web", "environment", "at most 1000 variables", ""}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, compose.Source{File: "services: {web: {image: nginx, environment: " + test.environment + "}}"}, compose.Choices{})
+			for _, want := range test.want {
+				if !want.isIn(plan.Stops) {
+					t.Errorf("the plan does not stop at %s", want.key)
+				}
+			}
+			if len(plan.Stops) != len(test.want) {
+				t.Errorf("the plan has %d stops, want %d", len(plan.Stops), len(test.want))
+			}
+		})
+	}
+}
+
+// manyVariables returns variables to go on with the ones of a service.
+func manyVariables(number int, value string) string {
+	var text strings.Builder
+	for i := range number {
+		fmt.Fprintf(&text, ", B%d: %s", i, value)
+	}
+	return text.String()
+}
