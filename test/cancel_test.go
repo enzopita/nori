@@ -332,14 +332,16 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			before := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff", "--volume", "pages:/pages")
+			before := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff", "--volume", "pages:/pages",
+				"--file", admin.personFile("x.conf", "old", 0o600)+":/x")
 			if test.stopped {
 				admin.changed("stop", "blog/web")
 				before = admin.appNow()
 			}
 			traces, volumes, unit := web.traces(), web.keptVolumes(), web.unitOfApp(before.ID)
 			test.holds(web)
-			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--volume", "files:/files", "--no-wait")
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--volume", "files:/files",
+				"--file", admin.personFile("x.conf", "new", 0o600)+":/x", "--no-wait")
 			waitUntil(t, "the change waits", func() bool { return test.held(web) })
 
 			r := admin.cancel(started.ID)
@@ -363,6 +365,9 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 			}
 			if got := admin.volumes(); len(got) != 1 || got[0].ID != before.Volumes[0].ID {
 				t.Errorf("the server has the volumes %+v, want the one from before", got)
+			}
+			if got, want := web.filesOfApps(), []string{"old"}; !slices.Equal(got, want) {
+				t.Errorf("the machine has config files with %q, want %q", got, want)
 			}
 			if got := web.unitOfApp(before.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)

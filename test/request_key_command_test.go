@@ -182,6 +182,45 @@ func TestCommandRepeatedWithAnotherPasswordIsRefused(t *testing.T) {
 	}
 }
 
+// The person wants what a config file has, and the command only says where it is.
+func TestAppCommandRepeatedWithSomethingElseIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(admin *computer, args []string) []string{
+		"another content of a config file": func(admin *computer, args []string) []string {
+			admin.personFile("x.conf", "new", 0o600)
+			return args
+		},
+		"a command that is empty": func(_ *computer, args []string) []string { return append(args, "--") },
+	} {
+		for _, action := range []string{"create", "change"} {
+			t.Run(action+" with "+name, func(t *testing.T) {
+				t.Parallel()
+				_, admin, web := startServerWithMachine(t)
+				if action == "change" {
+					admin.createdApp("blog/web")
+				}
+				args := []string{
+					"app", action, "blog/web", "--image", "nginx:1.30", "--file", admin.personFile("x.conf", "old", 0o600) + ":/x",
+					"--json", "--request-key", "key-1",
+				}
+				first := readJSON[appOperation](admin, args...)
+
+				r := admin.nori("", change(admin, slices.Clone(args))...)
+				if got, want := parseFailure(t, r.stderr).Code, "request-key-reused"; got != want {
+					t.Errorf("the code is %q, want %q: %s", got, want, r.stderr)
+				}
+				admin.personFile("x.conf", "old", 0o600)
+				if again := readJSON[appOperation](admin, args...); again.ID != first.ID {
+					t.Errorf("the same command answered with the operation %s, want %s", again.ID, first.ID)
+				}
+				if got, want := web.filesOfApps(), []string{"old"}; !slices.Equal(got, want) {
+					t.Errorf("the machine has files with %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // Apps can use the secret, so the command says that it is there, and never its value.
 func TestGeneratedSecretIsNotShownAgain(t *testing.T) {
 	t.Parallel()

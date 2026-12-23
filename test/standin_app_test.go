@@ -32,6 +32,7 @@ const askToDownload = "--events-backend none pull "
 // changes what a download does with pull.sh, which has the file with the credentials
 // in $4 and the image in $5, and what deleting a volume does with rm-volume.sh. It
 // says with image-volumes in which folders the images keep data.
+// Every image has the program of nginx.
 const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	shift 2
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
@@ -41,7 +42,7 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	check=
 	[ -e "$HOME/image-has-check" ] && check=',"Healthcheck":{"Test":["CMD-SHELL","/of-the-image"]}'
 	cat "$HOME/image.json" 2>/dev/null ||
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}'"$check"'}]' ;;
+	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Entrypoint":["/docker-entrypoint.sh"],"Cmd":["nginx","-g","daemon off;"],"Volumes":'"$folders"'}'"$check"'}]' ;;
 "volume ls --format json")
 	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -67,6 +68,8 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 "secret rm --ignore "*)
 	shift 3
 	for name; do rm -f "$HOME/secret-$name"; done ;;
+"info --format json")
+	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -566,8 +569,8 @@ func (c *computer) leavesUnitUnfinished(id string) {
 	}
 }
 
-// traces returns what Nori created on the computer for its apps: units, networks
-// and secrets.
+// traces returns what Nori created on the computer for its apps: units, networks,
+// secrets and the folders of their files.
 func (c *computer) traces() []string {
 	c.t.Helper()
 	units, err := os.ReadDir(c.systemd().quadlets())
@@ -579,6 +582,11 @@ func (c *computer) traces() []string {
 		c.t.Fatal(err)
 	}
 	found = append(found, c.secretsOfPodman()...)
+	files, err := filepath.Glob(filepath.Join(c.home, ".local", "share", "nori-apps", "*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	found = append(found, files...)
 	for _, unit := range units {
 		found = append(found, unit.Name())
 	}

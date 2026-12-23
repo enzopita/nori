@@ -186,7 +186,7 @@ const (
 
 // PlaceVolumes gives an operation that this change started the volumes of its document,
 // and returns it with them. Its app uses them from now on. It creates the ones that the
-// project does not have. In a folder where the document has none, the app keeps the
+// project does not have. In a folder where the document has nothing, the app keeps the
 // volume that it got there because of an image. It returns a VolumeElsewhereError if one
 // is on another machine than the app, and a BusyVolumeError if another operation is
 // creating or deleting one.
@@ -223,7 +223,7 @@ func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (
 		return Operation{}, err
 	}
 	for _, volume := range ofImages {
-		if slices.ContainsFunc(operation.Document.Volumes, func(v app.UsedVolume) bool { return v.Folder == volume.Folder }) {
+		if operation.Document.Fills(volume.Folder) {
 			continue
 		}
 		if volume.deleter != "" {

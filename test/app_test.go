@@ -22,11 +22,13 @@ type app struct {
 	State    string `json:"state"`
 	Failures int    `json:"failures"`
 	Document struct {
-		Image     string            `json:"image"`
-		Variables map[string]string `json:"variables"`
-		Files     []secretFile      `json:"secret_files"`
-		Ports     []appPort         `json:"ports"`
-		Health    struct {
+		Image      string            `json:"image"`
+		Entrypoint []string          `json:"entrypoint"`
+		Command    []string          `json:"command"`
+		Variables  map[string]string `json:"variables"`
+		Files      []secretFile      `json:"secret_files"`
+		Ports      []appPort         `json:"ports"`
+		Health     struct {
 			Test []string `json:"test"`
 		} `json:"health_check"`
 		Dependencies []dependency `json:"dependencies"`
