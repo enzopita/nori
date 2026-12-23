@@ -65,11 +65,7 @@ func TestPodmanFilesOfAnAppGoWithIt(t *testing.T) {
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
 	created := admin.createdApp("blog/web", "--image", image, "--file", admin.personFile("x", "x", 0o600)+":/x")
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	folder := filepath.Join(home, ".local", "share", "nori-apps", created.ID)
+	folder := m.filesOf(appPrefix + created.ID)
 	info, err := os.Stat(folder)
 	if err != nil {
 		t.Fatal(err)
