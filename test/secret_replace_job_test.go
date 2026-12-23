@@ -29,8 +29,15 @@ func TestJobThatDoesNotRunGetsTheNewValueForItsNextRun(t *testing.T) {
 	if got := web.valuesInPodman(); !slices.Equal(got, []string{newSecretValue, newSecretValue}) {
 		t.Errorf("Podman has the values %q, want only the new one", got)
 	}
-	if now := readJSON[outdatedApp](admin, "app", "show", "blog/migrate"); now.State != "finished" || len(now.Drift) != 0 || len(now.Outdated) != 0 {
-		t.Errorf("the job is %s with the drift %+v, and outdated for %q, want it to be finished as before", now.State, now.Drift, now.Outdated)
+	now := readJSON[outdatedApp](admin, "app", "show", "blog/migrate")
+	if now.State != "finished" {
+		t.Errorf("the job is %s, want finished", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the job has the drift %+v, want none", now.Drift)
+	}
+	if len(now.Outdated) != 0 {
+		t.Errorf("the job has the outdated secrets %q, want none", now.Outdated)
 	}
 
 	admin.changed("run", "blog/migrate")
@@ -73,8 +80,12 @@ func TestJobThatRunsGoesOnWithTheValueThatItReceived(t *testing.T) {
 			if r.stdout != want {
 				t.Errorf("secret replace printed:\n%s\nwant:\n%s", r.stdout, want)
 			}
-			if o := admin.operation(admin.lastReplacement()); o.Result != "succeeded" || !maps.Equal(o.results(), map[string]string{"migrate": "prepared"}) {
-				t.Errorf("the replacement is %s with %v, want it to have ended with a prepared job", o.Result, o.results())
+			o := admin.operation(admin.lastReplacement())
+			if o.Result != "succeeded" {
+				t.Errorf("the replacement has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if want := map[string]string{"migrate": "prepared"}; !maps.Equal(o.results(), want) {
+				t.Errorf("the replacement has the results %v, want %v", o.results(), want)
 			}
 			if got := web.unitOfApp(job.ID); got != unit {
 				t.Errorf("the replacement changed the unit of the job that runs to\n%s\nfrom\n%s", got, unit)
@@ -82,8 +93,12 @@ func TestJobThatRunsGoesOnWithTheValueThatItReceived(t *testing.T) {
 			if got := web.variablesInSecrets(job.ID)["A"]; got != secretValue {
 				t.Errorf("the job that runs has %q, want what it received", got)
 			}
-			if now := readJSON[outdatedApp](admin, "app", "show", "blog/migrate"); now.State != "running" || len(now.Outdated) != 0 {
-				t.Errorf("the job is %s, and outdated for %q, want it to run on without that", now.State, now.Outdated)
+			now := readJSON[outdatedApp](admin, "app", "show", "blog/migrate")
+			if now.State != "running" {
+				t.Errorf("the job is %s, want running", now.State)
+			}
+			if len(now.Outdated) != 0 {
+				t.Errorf("the job has the outdated secrets %q, want none", now.Outdated)
 			}
 
 			web.endsJob(job.ID, 0)
@@ -94,8 +109,15 @@ func TestJobThatRunsGoesOnWithTheValueThatItReceived(t *testing.T) {
 			if got := web.containersOf(job.ID); got != containers {
 				t.Errorf("the job had %d containers, want still %d, because nothing ran it again", got, containers)
 			}
-			if now := readJSON[outdatedApp](admin, "app", "show", "blog/migrate"); now.State != "finished" || len(now.Drift) != 0 || len(now.Outdated) != 0 {
-				t.Errorf("the job is %s with the drift %+v, and outdated for %q, want it to be finished without any", now.State, now.Drift, now.Outdated)
+			shown := readJSON[outdatedApp](admin, "app", "show", "blog/migrate")
+			if shown.State != "finished" {
+				t.Errorf("the job is %s, want finished", shown.State)
+			}
+			if len(shown.Drift) != 0 {
+				t.Errorf("the job has the drift %+v, want none", shown.Drift)
+			}
+			if len(shown.Outdated) != 0 {
+				t.Errorf("the job has the outdated secrets %q, want none", shown.Outdated)
 			}
 
 			next := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
@@ -114,8 +136,15 @@ func TestJobThatRunsGoesOnWithTheValueThatItReceived(t *testing.T) {
 			if got := web.valuesInPodman(); !slices.Equal(got, []string{newSecretValue, newSecretValue}) {
 				t.Errorf("Podman has the values %q, want only the new one", got)
 			}
-			if now := readJSON[outdatedApp](admin, "app", "show", "blog/migrate"); now.State != "finished" || len(now.Drift) != 0 || len(now.Outdated) != 0 {
-				t.Errorf("after the next run, the job is %s with the drift %+v, and outdated for %q, want none", now.State, now.Drift, now.Outdated)
+			current := readJSON[outdatedApp](admin, "app", "show", "blog/migrate")
+			if current.State != "finished" {
+				t.Errorf("after the next run, the job is %s, want finished", current.State)
+			}
+			if len(current.Drift) != 0 {
+				t.Errorf("after the next run, the job has the drift %+v, want none", current.Drift)
+			}
+			if len(current.Outdated) != 0 {
+				t.Errorf("after the next run, the job has the outdated secrets %q, want none", current.Outdated)
 			}
 		})
 	}
@@ -142,9 +171,15 @@ func TestJobIsNotRunWhileItsSecretIsReplaced(t *testing.T) {
 	admin.waitForResult(running.ID, "succeeded")
 
 	r := admin.nori("", "app", "run", "blog/migrate", "--json")
-	if f := parseFailure(t, r.stderr); r.exitCode != exitConflict || f.Code != "operation-running" || f.Operation != started.ID {
-		t.Errorf("app run exited with %d, the code %q and the operation %q, want %d, operation-running and %s: %s",
-			r.exitCode, f.Code, f.Operation, exitConflict, started.ID, f.Error)
+	f := parseFailure(t, r.stderr)
+	if r.exitCode != exitConflict {
+		t.Errorf("app run exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+	if f.Code != "operation-running" {
+		t.Errorf("app run printed the code %q, want operation-running", f.Code)
+	}
+	if f.Operation != started.ID {
+		t.Errorf("app run printed the operation %q, want %q", f.Operation, started.ID)
 	}
 	if got := web.containersOf(job.ID); got != 2 {
 		t.Errorf("the job had %d containers, want only the two from before", got)
@@ -280,8 +315,11 @@ func TestJobsOfAnOfflineMachineAreOutdatedUntilTheyAreApplied(t *testing.T) {
 	want := "Replaced the secret PASSWORD of the project blog:\n" +
 		"  busy on db: outdated. It has the value from before until someone applies it again: nori app apply blog/busy\n" +
 		"  idle on db: outdated. It has the value from before until someone applies it again: nori app apply blog/idle\n"
-	if r.exitCode != 0 || r.stdout != want {
-		t.Errorf("secret replace exited with %d and printed:\n%s\nwant:\n%s", r.exitCode, r.stdout+r.stderr, want)
+	if r.exitCode != 0 {
+		t.Errorf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if r.stdout != want {
+		t.Errorf("secret replace printed %q, want %q", r.stdout, want)
 	}
 
 	db.startAgent("agent")
@@ -290,8 +328,12 @@ func TestJobsOfAnOfflineMachineAreOutdatedUntilTheyAreApplied(t *testing.T) {
 	admin.waitForResult(running.ID, "succeeded")
 	for _, job := range []app{idle, busy} {
 		name, containers := "blog/"+job.Name, db.containersOf(job.ID)
-		if got := readJSON[outdatedApp](admin, "app", "show", name); !slices.Equal(got.Outdated, []string{"PASSWORD"}) || got.State != "finished" {
-			t.Errorf("%s is %+v, want it to be finished, with an outdated PASSWORD", name, got)
+		got := readJSON[outdatedApp](admin, "app", "show", name)
+		if want := []string{"PASSWORD"}; !slices.Equal(got.Outdated, want) {
+			t.Errorf("%s has the outdated secrets %q, want %q", name, got.Outdated, want)
+		}
+		if got.State != "finished" {
+			t.Errorf("%s is %s, want finished", name, got.State)
 		}
 		if got := db.variablesInSecrets(job.ID)["A"]; got != secretValue {
 			t.Errorf("%s has %q, want nobody to have sent it anything", name, got)
@@ -303,8 +345,12 @@ func TestJobsOfAnOfflineMachineAreOutdatedUntilTheyAreApplied(t *testing.T) {
 		if got := db.containersOf(job.ID); got != containers {
 			t.Errorf("%s had %d containers, want still %d, because applying a job does not run it", name, got, containers)
 		}
-		if got := readJSON[outdatedApp](admin, "app", "show", name); len(got.Outdated) != 0 || len(got.Drift) != 0 {
-			t.Errorf("once it is applied again, %s is %+v, want nothing different", name, got)
+		found := readJSON[outdatedApp](admin, "app", "show", name)
+		if len(found.Outdated) != 0 {
+			t.Errorf("once it is applied again, %s has the outdated secrets %q, want none", name, found.Outdated)
+		}
+		if len(found.Drift) != 0 {
+			t.Errorf("once it is applied again, %s has the drift %+v, want none", name, found.Drift)
 		}
 	}
 }

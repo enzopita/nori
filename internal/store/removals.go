@@ -70,7 +70,8 @@ func machinesOf(ctx context.Context, db querier, project string) ([]Machine, err
 			OR removed_at IS NULL
 				AND id IN (SELECT apps.machine_id FROM operations JOIN apps ON apps.id = operations.app_id
 					WHERE apps.project_id = ?1 AND operations.result = ?2)
-				AND id NOT IN (SELECT machine_id FROM operations WHERE project_id = ?1 AND machine_id IS NOT NULL AND result = ?3)
+				AND id NOT IN (SELECT machine_id FROM operations WHERE project_id = ?1 AND machine_id IS NOT NULL AND result = ?3
+					AND action = `+removeProject+`)
 		ORDER BY name`, project, app.Abandoned, app.Succeeded)
 	if err != nil {
 		return nil, err
@@ -84,7 +85,10 @@ func machinesOf(ctx context.Context, db querier, project string) ([]Machine, err
 		}
 		found = append(found, machine)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 func registriesOf(ctx context.Context, db querier, project string) ([]string, error) {
@@ -101,7 +105,10 @@ func registriesOf(ctx context.Context, db querier, project string) ([]string, er
 		}
 		found = append(found, registry)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // UnfinishedOperation returns the ID of an operation of the project that did not end, or

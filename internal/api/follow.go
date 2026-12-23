@@ -126,7 +126,10 @@ var errDeaf = errors.New("the caller takes nothing")
 func (s recordSender) sendAll(stream project.LogStream) error {
 	// The limit for a request to arrive counts until the answer ends, although this one
 	// arrived already.
-	if err := errors.Join(s.controller.SetReadDeadline(time.Time{}), s.controller.Flush()); err != nil {
+	if err := s.controller.SetReadDeadline(time.Time{}); err != nil {
+		return err
+	}
+	if err := s.controller.Flush(); err != nil {
 		return err
 	}
 	for {

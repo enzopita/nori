@@ -121,8 +121,11 @@ func (m *machine) checkOnlyNewHave(t *testing.T, password string) {
 	for place := range strings.Lines(m.findPassword(t, password)) {
 		path, ofProcess := strings.CutPrefix(place, "/proc/")
 		process, _, _ := strings.Cut(path, "/")
-		if !ofProcess || startOf(process) < agent {
+		if !ofProcess {
 			t.Errorf("%s still has the password in %s", m.system, place)
+		}
+		if startOf(process) < agent {
+			t.Errorf("%s has the password in %s, which is older than its agent", m.system, place)
 		}
 	}
 }
@@ -130,17 +133,7 @@ func (m *machine) checkOnlyNewHave(t *testing.T, password string) {
 func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	home := machines[0]
 	// Every system has a kernel, a systemd and a Podman of its own.
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, home, machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	i := installEverywhere(t)
 	registry := startPrivateRegistry(t, home, machines)
 	image := registry.host + "/owner/site:1"
 	home.must(t, "nori project create blog && nori project create shop")
@@ -148,14 +141,14 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
 	}
 
-	step(t, "create", func(t *testing.T, m *machine) {
+	stepOnEach(t, "create", func(t *testing.T, m *machine) {
 		m.must(t, m.create("site", image))
 		if state := m.app(t, "site").State; state != "running" {
 			t.Errorf("the app is %s, want running", state)
 		}
 		m.checkKeepsNothing(t, registry.password)
 	})
-	step(t, "refused to another project", func(t *testing.T, m *machine) {
+	stepOnEach(t, "refused to another project", func(t *testing.T, m *machine) {
 		r := m.run(t, strings.Replace(m.create("site", image), "blog/", "shop/", 1))
 		if r.exitCode != notDone {
 			t.Errorf("app create exited with %d, want %d", r.exitCode, notDone)
@@ -170,7 +163,7 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	for _, m := range machines {
 		late[m] = &startedOperation{}
 	}
-	step(t, "when the agent is killed while it downloads", func(t *testing.T, m *machine) {
+	stepOnEach(t, "when the agent is killed while it downloads", func(t *testing.T, m *machine) {
 		*late[m] = answerOf[startedOperation](t, m, strings.TrimPrefix(m.create("late", image), "nori ")+" --no-wait")
 		waitUntil(t, "Podman of "+m.system+" has the credential", func() bool {
 			return strings.Contains(m.findPassword(t, registry.password), "/fd/")
@@ -184,7 +177,7 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	})
 
 	home.must(t, "sudo -iu nori podman unpause registry && sudo -iu nori podman rm --force --time 0 registry && nori registry remove blog "+registry.host)
-	step(t, "without the registry", func(t *testing.T, m *machine) {
+	stepOnEach(t, "without the registry", func(t *testing.T, m *machine) {
 		i.waitForMachine(t, m, true)
 		r := m.run(t, m.create("other", image))
 		if r.exitCode != notDone {
@@ -200,7 +193,7 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	for _, m := range machines {
 		site[m] = m.app(t, "site").ID
 	}
-	step(t, "after a restart without the registry and the credential", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after a restart without the registry and the credential", func(t *testing.T, m *machine) {
 		m.restart(t)
 		waitUntil(t, "the app runs on "+m.system, func() bool {
 			return m.property(t, "nori-app-"+site[m], "ActiveState") == "active"

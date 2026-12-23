@@ -24,6 +24,12 @@ func TestImageIsCompletedAsInDocker(t *testing.T) {
 		"localhost/site":                "localhost/site:latest",
 		"registry.example.com:5000/a:b": "registry.example.com:5000/a:b",
 		"nginx:1.29@" + digest:          "docker.io/library/nginx@" + digest,
+		"GHCR.io/owner/site:Two":        "ghcr.io/owner/site:Two",
+		"GHCR.io/owner/site@" + digest:  "ghcr.io/owner/site@" + digest,
+		"Registry.Example.com:5000/a":   "registry.example.com:5000/a:latest",
+		"Docker.io/nginx":               "docker.io/library/nginx:latest",
+		"LOCALHOST/site":                "localhost/site:latest",
+		"REGISTRY/site":                 "REGISTRY/site:latest", // in lowercase, it would be a user of docker.io
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -47,6 +53,16 @@ func TestExactImageHasTheDigestInsteadOfTheTag(t *testing.T) {
 	if want := "registry.example.com:5000/site@" + digest; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
+	mixed, err := app.ExactImage("GHCR.io/owner/site:Two", digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.IsExact(mixed) {
+		t.Errorf("%s is not an exact image", mixed)
+	}
+	if want := "ghcr.io/owner/site@" + digest; mixed != want {
+		t.Errorf("got %s, want %s", mixed, want)
+	}
 	for _, wrong := range []string{"", "sha256:1", "latest"} {
 		if exact, err := app.ExactImage("nginx", wrong); err == nil {
 			t.Errorf("the digest %q gives the image %s, want an error", wrong, exact)
@@ -66,6 +82,8 @@ func TestSameImageCanHaveTwoNames(t *testing.T) {
 		{"nginx:1.29", "ghcr.io/library/nginx:1.29", false},
 		{"nginx:1.29@" + digest, "nginx@" + digest, true},
 		{"nginx:1.29", "nginx@" + digest, false},
+		{"GHCR.io/owner/site", "ghcr.io/owner/site", true},
+		{"ghcr.io/owner/site:Two", "ghcr.io/owner/site:two", false},
 	} {
 		t.Run(test.a+" and "+test.b, func(t *testing.T) {
 			t.Parallel()

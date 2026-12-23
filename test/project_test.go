@@ -243,8 +243,11 @@ func checkDifferentRanges(t *testing.T, projects []project, amount int) {
 	}
 	owners := map[int]string{}
 	for _, p := range projects {
-		if p.IDRange < 0 || p.IDRange > 255 {
-			t.Errorf("%s has the range %d, which no machine has", p.Name, p.IDRange)
+		if p.IDRange < 0 {
+			t.Errorf("%s has the range %d, want at least 0", p.Name, p.IDRange)
+		}
+		if p.IDRange > 255 {
+			t.Errorf("%s has the range %d, want at most 255", p.Name, p.IDRange)
 		}
 		if owner, taken := owners[p.IDRange]; taken {
 			t.Errorf("%s and %s have the range %d", owner, p.Name, p.IDRange)

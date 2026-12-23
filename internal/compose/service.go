@@ -19,16 +19,18 @@ type service struct {
 	*converter
 	name       string
 	document   *Document
-	targets    map[string]string // what is at each path of the app, by the key that puts it there
-	hasToBuild bool              // whether its policy says that Docker builds the image each time
+	targets    map[string]said // what is at each path of the app, by the key that puts it there
+	hasToBuild bool            // whether its policy says that Docker builds the image each time
+
+	limitsProcesses bool // whether the file says how many processes it can have, or that it has no limit
 }
 
 // keyRule says what Nori does with a key of a service.
 type keyRule struct {
-	convert      func(s *service, key string, value any)
-	takesSecrets bool   // a secret in it stays one in the app
-	differs      string // why Nori ignores it
-	stops        string // why it stops the import
+	convert      func(s *service, key said, value any)
+	takesSecrets bool // a secret in it stays one in the app
+	differs      said // why Nori ignores it
+	stops        said // why it stops the import
 }
 
 const (
@@ -100,7 +102,7 @@ var firstKeys = []string{"env_file", "pull_policy"}
 
 // nestedKeys has the keys that Nori knows inside of the ones of a service. A list does
 // not count as a level, and * is any name.
-var nestedKeys = map[string][]string{
+var nestedKeys = map[said][]string{
 	"healthcheck":             {"test", "interval", "timeout", "retries", "start_period", "disable"},
 	"depends_on.*":            {"condition", "restart", "required"},
 	"ports":                   {"target", "published", "protocol", "host_ip", "mode", "name", "app_protocol"},
@@ -119,21 +121,21 @@ var nestedKeys = map[string][]string{
 }
 
 // anyName are the keys of a service whose values have names that a person chose.
-var anyName = []string{"depends_on", "ulimits"}
+var anyName = []said{"depends_on", "ulimits"}
 
 // unknownIn returns the keys inside a value that Nori does not know.
-func unknownIn(key string, value any) []string {
+func unknownIn(key said, value any) []said {
 	switch value := value.(type) {
 	case []any:
-		var unknown []string
+		var unknown []said
 		for _, item := range value {
 			unknown = append(unknown, unknownIn(key, item)...)
 		}
 		return unknown
 	case map[string]any:
-		var unknown []string
+		var unknown []said
 		for _, name := range slices.Sorted(maps.Keys(value)) {
-			inside := key + "." + name
+			inside := say("%s.%s", key, written(name))
 			known, isClosed := nestedKeys[key]
 			switch {
 			case strings.HasPrefix(name, "x-"):
@@ -155,9 +157,9 @@ func unknownIn(key string, value any) []string {
 // convertService puts an app in the plan with what a service has.
 func (c *converter) convertService(name string) {
 	c.apps[name] = &App{Name: name}
-	s := &service{converter: c, name: name, document: &c.apps[name].Document, targets: map[string]string{}}
+	s := &service{converter: c, name: name, document: &c.apps[name].Document, targets: map[string]said{}}
 	if err := app.CheckName(name); err != nil {
-		c.stop(name, "", err.Error()+". Give the service another name in the file")
+		c.stop(name, "", say("%s. Give the service another name in the file", reason(err)))
 	}
 	configuration := c.services[name]
 	if configuration["image"] == nil && configuration["build"] == nil {
@@ -167,21 +169,22 @@ func (c *converter) convertService(name string) {
 	isFirst := func(key string) bool { return slices.Contains(firstKeys, key) }
 	for _, key := range append(slices.Clone(firstKeys), slices.DeleteFunc(keys, isFirst)...) {
 		value := configuration[key]
-		if value == nil || strings.HasPrefix(key, "x-") {
+		if _, isThere := configuration[key]; !isThere || strings.HasPrefix(key, "x-") {
 			continue
 		}
 		rule, isKnown := serviceKeys[key]
-		switch {
+		switch key := written(key); {
 		case !isKnown:
 			c.stop(name, key, unknownKey)
 		case rule.stops != "":
 			c.stop(name, key, rule.stops)
+		case value == nil: // the service has nothing there
 		case rule.differs != "":
 			c.differ(name, key, rule.differs)
 		default:
 			unknown := unknownIn(key, value)
 			for _, inside := range slices.Compact(unknown) {
-				reason := unknownKey
+				var reason said = unknownKey
 				if inside == "deploy.resources.reservations" && strings.Contains(fmt.Sprint(value), "devices:") {
 					reason = noDevices
 				}
@@ -192,18 +195,19 @@ func (c *converter) convertService(name string) {
 			}
 		}
 	}
+	s.checkProcesses()
 	slices.SortFunc(s.document.Variables, func(a, b Variable) int { return strings.Compare(a.Name, b.Name) })
 }
 
 // stopAt stops the import because of a key of the service.
-func (s *service) stopAt(key, text string, options ...string) { s.stop(s.name, key, text, options...) }
+func (s *service) stopAt(key, text said, options ...said) { s.stop(s.name, key, text, options...) }
 
 // expand replaces the variables of a text of the service. It reports whether the text
 // is whole: Compose understands it, and every variable has a value.
-func (s *service) expand(key, text string) (Text, bool) {
-	found, err := s.variables().expand(text)
+func (s *service) expand(key said, text string) (Text, bool) {
+	found, err := s.variables(s.name).expand(text)
 	if err != nil {
-		s.stopAt(key, err.Error())
+		s.stopAt(key, reason(err))
 		return Text{}, false
 	}
 	s.note(s.name, found)
@@ -211,14 +215,14 @@ func (s *service) expand(key, text string) (Text, bool) {
 }
 
 // expandPlain is expand for an option where Nori accepts no secret.
-func (s *service) expandPlain(key, text string) (Text, bool) {
+func (s *service) expandPlain(key said, text string) (Text, bool) {
 	found, isWhole := s.expand(key, text)
 	if !isWhole {
 		return Text{}, false
 	}
 	for _, p := range found.parts {
 		if p.kind == secretPart {
-			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", s.notSecret(p.use.variable)...)
+			s.stopAt(key, say(refusesIt+", and %s is one", written(p.use.variable)), s.notSecret(p.use.variable)...)
 			return Text{}, false
 		}
 	}
@@ -233,7 +237,7 @@ type option struct {
 
 // load gives an option to the library of Compose. It reports whether the option can be
 // converted: if not, the plan says why.
-func (s *service) load(key string, value any) (option, bool) {
+func (s *service) load(key said, value any) (option, bool) {
 	var loaded option
 	isWhole := true
 	var replace func(value any) any
@@ -272,7 +276,7 @@ func (s *service) load(key string, value any) (option, bool) {
 	project, err := loader.LoadWithContext(context.Background(), types.ConfigDetails{
 		// Without a Config, the library would read a file with this name.
 		ConfigFiles: []types.ConfigFile{{Filename: "compose.yaml", Config: map[string]any{
-			"services": map[string]any{only: map[string]any{key: replaced}},
+			"services": map[string]any{only: map[string]any{string(key): replaced}},
 		}}},
 		// Without a mapping, it would use the environment of the server.
 		Environment: types.Mapping{},
@@ -290,6 +294,16 @@ func (s *service) load(key string, value any) (option, bool) {
 	service := project.Services[only]
 	loaded.ServiceConfig = &service
 	return loaded, true
+}
+
+// canShow reports whether the plan can show a text that it has to show, such as the name
+// of what an app gets. If variables of the .env give it, the import stops.
+func (s *service) canShow(key said, given []string) bool {
+	if len(given) == 0 {
+		return true
+	}
+	s.stopAt(key, say("the plan has to show this, and it never shows the value of %s. Write it in the Compose file", listed(given)))
+	return false
 }
 
 // given returns the names of the variables of the .env that an option has.
@@ -343,7 +357,7 @@ func (o option) changed(value string) Text {
 
 func number[T any](o option, value T) Number[T] { return Number[T]{value, o.given()} }
 
-func (s *service) image(key string, value any) {
+func (s *service) image(key said, value any) {
 	text, isText := value.(string)
 	if !isText {
 		s.stopAt(key, notCompose)
@@ -354,15 +368,15 @@ func (s *service) image(key string, value any) {
 		return
 	}
 	if _, err := app.FullImage(image.Value()); err != nil {
-		s.stopAt(key, err.Error())
+		s.stopAt(key, reason(err))
 		return
 	}
 	s.document.Image = image
 }
 
-func (s *service) build(key string, _ any) {
+func (s *service) build(key said, _ any) {
 	if s.services[s.name]["image"] == nil {
-		s.stopAt(key, "Nori does not build images. Publish the image and give its name in image, or leave the service out", "--without "+s.name)
+		s.stopAt(key, "Nori does not build images. Publish the image and give its name in image, or leave the service out", say("--without %s", written(s.name)))
 		return
 	}
 	if !s.hasToBuild { // or the policy stops the import
@@ -370,8 +384,8 @@ func (s *service) build(key string, _ any) {
 	}
 }
 
-func (s *service) networks(key string, value any) {
-	text := "the apps of the project share one private network, and the service joins no other"
+func (s *service) networks(key said, value any) {
+	var text said = "the apps of the project share one private network, and the service joins no other"
 	var aliases []string
 	if networks, isMapping := value.(map[string]any); isMapping {
 		for _, name := range slices.Sorted(maps.Keys(networks)) {
@@ -381,13 +395,13 @@ func (s *service) networks(key string, value any) {
 	}
 	aliases = slices.DeleteFunc(aliases, func(alias string) bool { return alias == s.name })
 	if len(aliases) != 0 {
-		text += ". The other apps reach it only as " + s.name + ", and not as " + strings.Join(aliases, ", ")
+		text = say("%s. The other apps reach it only as %s, and not as %s", text, written(s.name), listed(aliases))
 	}
 	s.differ(s.name, key, text)
 }
 
 // options converts the options that the library reads whole.
-func (s *service) options(key string, value any) {
+func (s *service) options(key said, value any) {
 	loaded, ok := s.load(key, value)
 	if !ok {
 		return
@@ -405,19 +419,16 @@ func (s *service) options(key string, value any) {
 			d.StopTimeout = number(loaded, time.Duration(*loaded.StopGracePeriod))
 		}
 	case "init":
-		d.Init = loaded.Init != nil && *loaded.Init
+		d.Init = number(loaded, loaded.Init != nil && *loaded.Init)
 	case "read_only":
-		d.ReadOnly = loaded.ReadOnly
+		d.ReadOnly = number(loaded, loaded.ReadOnly)
 	case "mem_limit":
-		d.Memory = number(loaded, int64(loaded.MemLimit))
+		setLimit(s, key, &d.Memory, number(loaded, int64(loaded.MemLimit)))
 	case "cpus":
-		d.CPUs = number(loaded, decimal(loaded.CPUS))
+		setLimit(s, key, &d.CPUs, number(loaded, decimal(loaded.CPUS)))
 	case "pids_limit":
-		if loaded.PidsLimit <= 0 { // no limit
-			s.differ(s.name, key, "an app always has a limit of processes and threads, which is 2048 without another one")
-			return
-		}
-		d.Processes = number(loaded, loaded.PidsLimit)
+		setLimit(s, key, &d.Processes, number(loaded, loaded.PidsLimit))
+		s.limitsProcesses = true
 	case "shm_size":
 		d.ShmSize = number(loaded, int64(loaded.ShmSize))
 	case "ulimits":
@@ -431,7 +442,7 @@ func (s *service) options(key string, value any) {
 			s.stopAt(key, oneOfEach)
 		}
 	case "deploy":
-		s.deploy(loaded)
+		s.deploy(loaded, value)
 	case "restart":
 		s.restart(key, loaded.Restart)
 	case "network_mode":
@@ -474,7 +485,7 @@ func (s *service) extraHosts(loaded option) {
 }
 
 // protections converts what gives a service more, or less, than others have.
-func (s *service) protections(key string, loaded option) {
+func (s *service) protections(key said, loaded option) {
 	switch key {
 	case "cap_add":
 		s.document.AddCapabilities = loaded.capabilities(loaded.CapAdd)
@@ -489,7 +500,7 @@ func (s *service) protections(key string, loaded option) {
 			switch strings.Replace(setting, "=", ":", 1) {
 			case "no-new-privileges", "no-new-privileges:true": // as every app of Nori
 			case "no-new-privileges:false":
-				s.document.GainNewPrivileges = true
+				s.document.GainNewPrivileges = number(loaded, true)
 			default:
 				s.stopAt(key, "Nori only knows no-new-privileges here")
 			}
@@ -497,7 +508,9 @@ func (s *service) protections(key string, loaded option) {
 	}
 }
 
-func (s *service) deploy(loaded option) {
+// deploy converts what is in deploy. The library does not tell a limit of 0 from none, so
+// the value of the file says which ones are there.
+func (s *service) deploy(loaded option, value any) {
 	deploy := loaded.Deploy
 	if deploy == nil {
 		return
@@ -518,25 +531,60 @@ func (s *service) deploy(loaded option) {
 		}
 		s.restart("deploy.restart_policy", condition)
 	}
-	limits := deploy.Resources.Limits
+	limits, inFile := deploy.Resources.Limits, limitsOfDeploy(value)
 	if limits == nil {
 		return
 	}
-	if limits.NanoCPUs != 0 {
-		s.document.CPUs = number(loaded, decimal(limits.NanoCPUs.Value()))
+	if inFile["cpus"] != nil {
+		setLimit(s, "cpus", &s.document.CPUs, number(loaded, decimal(limits.NanoCPUs.Value())))
 	}
-	if limits.MemoryBytes != 0 {
-		s.document.Memory = number(loaded, int64(limits.MemoryBytes))
+	if inFile["memory"] != nil {
+		setLimit(s, "mem_limit", &s.document.Memory, number(loaded, int64(limits.MemoryBytes)))
 	}
-	if limits.Pids > 0 {
-		s.document.Processes = number(loaded, limits.Pids)
+	if inFile["pids"] != nil {
+		setLimit(s, "pids_limit", &s.document.Processes, number(loaded, limits.Pids))
+		s.limitsProcesses = true
 	}
+}
+
+// limitsOfDeploy returns the limits in the deploy of a service, as the file has them.
+func limitsOfDeploy(deploy any) map[string]any {
+	options, _ := deploy.(map[string]any)
+	resources, _ := options["resources"].(map[string]any)
+	limits, _ := resources["limits"].(map[string]any)
+	return limits
+}
+
+// setLimit gives an app a limit that the file can say in two places: its own key and
+// deploy. As in Compose, 0 is no limit, and two that are not the same are a mistake.
+func setLimit[T int64 | float64](s *service, key said, limit *Number[T], wanted Number[T]) {
+	if limit.Value != 0 && wanted.Value != 0 && limit.Value != wanted.Value {
+		s.stopAt(key, "it is not the same as deploy.resources.limits, and Compose accepts only one limit")
+	}
+	if wanted.Value != 0 {
+		limit.Value = wanted.Value
+	}
+	for _, name := range wanted.Given {
+		if !slices.Contains(limit.Given, name) {
+			limit.Given = append(limit.Given, name)
+		}
+	}
+}
+
+// checkProcesses says that an app has a limit of processes also if the file wants none. It
+// says so too if the .env decides, or whoever reads the plan could tell.
+func (s *service) checkProcesses() {
+	limit := &s.document.Processes
+	if s.limitsProcesses && (limit.Value <= 0 || len(limit.Given) != 0) {
+		s.differ(s.name, s.limitKey(s.name, "pids_limit", "pids"), "an app always has a limit of processes and threads, which is 2048 without another one")
+	}
+	limit.Value = max(limit.Value, 0)
 }
 
 // restartNo is the restart of a service that Docker never starts again.
 const restartNo = "no"
 
-func (s *service) restart(key, restart string) {
+func (s *service) restart(key said, restart string) {
 	if restart == restartNo {
 		s.runsOnce[s.name] = key
 		return
@@ -547,7 +595,7 @@ func (s *service) restart(key, restart string) {
 	s.differ(s.name, key, whenItRuns)
 }
 
-func (s *service) networkMode(key, mode string) {
+func (s *service) networkMode(key said, mode string) {
 	switch mode {
 	case "host":
 		s.stopAt(key, "no app of Nori is in the network of the machine")

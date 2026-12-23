@@ -55,12 +55,12 @@ It never changes a secret that exists.`,
 			return "", nil
 		}
 		return readSecret(command, fmt.Sprintf("Value of the secret %s: ", name))
-	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, value app.Hidden) (api.CreatedSecret, error) {
+	}, func(r changeRun, args []string, value app.Hidden) (api.CreatedSecret, error) {
 		project, name, err := splitSecretName(args[0])
 		if err != nil {
 			return api.CreatedSecret{}, err
 		}
-		return with.CreateSecret(command.Context(), project, api.NewSecret{Name: name, Value: value, Generate: generate, Show: show})
+		return r.change.CreateSecret(r.command.Context(), project, api.NewSecret{Name: name, Value: value, Generate: generate, Show: show})
 	}, func(command *cobra.Command, c *client.Client, _ []string, created api.CreatedSecret) error {
 		return showCreatedSecret(command, c, created, show)
 	})
@@ -157,12 +157,12 @@ the command asks, it deletes nothing, and asks again.`,
 		Args:    cobra.ExactArgs(1),
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "delete the secret without asking")
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (struct{}, error) {
+	return changes(command, func(r changeRun, args []string) (struct{}, error) {
 		project, name, err := splitSecretName(args[0])
 		if err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, deleteSecret(command, c, with, project, name, yes)
+		return struct{}{}, r.deleteSecret(project, name, yes)
 	}, func(command *cobra.Command, _ *client.Client, args []string, _ struct{}) error {
 		project, name, err := splitSecretName(args[0])
 		if err != nil {
@@ -176,34 +176,25 @@ the command asks, it deletes nothing, and asks again.`,
 }
 
 // deleteSecret deletes a secret that no app uses if the person says so.
-func deleteSecret(command *cobra.Command, c *client.Client, with *client.Change, project string, name api.SecretName, yes bool) error {
+func (r changeRun) deleteSecret(project string, name api.SecretName, yes bool) error {
 	for {
-		found, err := c.Secret(command.Context(), project, name)
+		found, err := r.client.Secret(r.command.Context(), project, name)
 		if err != nil {
 			return err
 		}
-		if !yes {
-			if err := found.CheckUnused(); err != nil {
-				return err
-			}
-			deletes, err := confirm(command, fmt.Sprintf("This deletes the secret %s of the project %s, which no app uses. Nori cannot give its value back.\nDelete it?", name, project))
-			if err != nil {
-				return err
-			}
-			if !deletes {
-				return errNotConfirmed
-			}
+		question := fmt.Sprintf("This deletes the secret %s of the project %s, which no app uses. Nori cannot give its value back.\nDelete it?", name, project)
+		if err := consent(r.command, yes, found.CheckUnused(), question); err != nil {
+			return err
 		}
-		err = with.DeleteSecret(command.Context(), project, name, found.ID)
+		err = r.change.DeleteSecret(r.command.Context(), project, name, found.ID)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
-			fmt.Fprintln(command.ErrOrStderr(), "Nothing was deleted: meanwhile, another secret got the name.") //nolint:errcheck // the question that follows fails too
+			fmt.Fprintln(r.command.ErrOrStderr(), "Nothing was deleted: meanwhile, another secret got the name.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
 		return err
 	}
 }
 
-// appNames lists the names of apps, for a person.
 // usersOf names the apps that use a secret, and says which ones have the value from before.
 func usersOf(secret api.Secret) string {
 	names := make([]string, 0, len(secret.Apps))

@@ -33,7 +33,7 @@ func TestSkillPrintsInstructionsThatAnAIAgentCanInstall(t *testing.T) {
 }
 
 var (
-	codeBlock   = regexp.MustCompile("(?ms)^```sh\n(.*?)\n```$")
+	codeBlock   = regexp.MustCompile("(?ms)^ *```sh\n(.*?)\n *```$")
 	codeSpan    = regexp.MustCompile("`([^`\n]+)`")
 	optionName  = regexp.MustCompile(`^--[a-z][a-z-]*`)
 	placeholder = regexp.MustCompile(`^<[^<>]+>`)
@@ -57,6 +57,20 @@ func mentioned(t *testing.T, text string) (commands, spans [][]string) {
 		}
 	}
 	return commands, spans
+}
+
+func TestCommandInsideAListIsMentioned(t *testing.T) {
+	t.Parallel()
+	commands, _ := mentioned(t, instructions(t))
+	for _, want := range []string{
+		"nori secret replace blog/SESSION_KEY --generate --yes --json",
+		"nori import compose.yaml --project shop --plan <mark> --json",
+		"nori app remove blog/web --if-revision $id:$number --yes --json",
+	} {
+		if !slices.ContainsFunc(commands, func(words []string) bool { return strings.Join(words, " ") == want }) {
+			t.Errorf("the commands of the instructions are %q, want %q too", commands, want)
+		}
+	}
 }
 
 // wordsOf splits a command as a shell does, for what the documents have: quotes, and files
@@ -192,6 +206,16 @@ func TestEveryCommandAndOptionOfTheInstructionsExists(t *testing.T) {
 	checkMentioned(t, instructions(t))
 }
 
+func TestInstructionsAskForJSONInEachCommand(t *testing.T) {
+	t.Parallel()
+	commands, _ := mentioned(t, instructions(t))
+	for _, words := range commands {
+		if !slices.Contains(words, "--json") {
+			t.Errorf("the instructions have %q, want it with --json", words)
+		}
+	}
+}
+
 func TestEveryCommandAndOptionOfTheDocumentsExists(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"docs/guide.md"} {
@@ -221,7 +245,7 @@ func TestInstructionsSayWhatToDoForEachError(t *testing.T) {
 	}
 	for code, exitCode := range map[string]int{
 		"undone": 7, "failed": 7, "cancelled": 7, "abandoned": 7,
-		"revision-changed": 8, "operation-running": 8, "drift": 8, "plan-changed": 8, "in-use": 8,
+		"revision-changed": 8, "operation-running": 8, "drift": 8, "plan-changed": 8, "in-use": 8, "app-outdated": 8,
 		"machine-offline": 9,
 		"unknown":         10, "running": 10, "answer-lost": 10,
 		"request-key-reused": 1,

@@ -137,7 +137,10 @@ func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name 
 	// As in CreateApp, the caller learns what this found only if they can change the app.
 	ports, unusable := m.portsForChange(ctx, by, project, name, func(found store.App) (app.Document, error) {
 		old, err := m.control.View(by).Revision(ctx, found.ID, to)
-		return old.Document, err
+		if err != nil {
+			return app.Document{}, err
+		}
+		return old.Document, nil
 	})
 	return m.changeApp(ctx, by, app.GoBack, access.ActionGoBack, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {

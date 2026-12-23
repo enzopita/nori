@@ -24,8 +24,12 @@ func TestAppGoesBackToTheVolumesThatItHad(t *testing.T) {
 	before := admin.createdApp("blog/web", "--volume", "a:/a")
 	admin.changed("change", "blog/web", "--volume", "b:/a", "--volume", "mine:/data")
 
-	if r := admin.change("go-back", "blog/web", "1"); r.exitCode != 0 || strings.Contains(r.stdout, "Created the volume") {
-		t.Fatalf("app go-back exited with %d and printed %q, want no new volume: %s", r.exitCode, r.stdout, r.stderr)
+	r := admin.change("go-back", "blog/web", "1")
+	if r.exitCode != 0 {
+		t.Fatalf("app go-back exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Created the volume"; strings.Contains(r.stdout, want) {
+		t.Fatalf("app go-back printed %q, want it not to say %q", r.stdout, want)
 	}
 	now := admin.appNow()
 	if !reflect.DeepEqual(now.Volumes, before.Volumes) {
@@ -73,8 +77,12 @@ func TestGoingBackToAVolumeThatIsGoneIsRefused(t *testing.T) {
 				", which it had in " + test.folder + ", was deleted with its data"; refused.Error != want {
 				t.Errorf("printed %q, want %q", refused.Error, want)
 			}
-			if now := admin.appNow(); !reflect.DeepEqual(now.Volumes, before.Volumes) || *now.Revision != *before.Revision {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if !reflect.DeepEqual(now.Volumes, before.Volumes) {
+				t.Errorf("the app has the volumes %+v, want %+v", now.Volumes, before.Volumes)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 			if deleted := readJSON[revision](admin, "app", "revision", "show", "blog/web", "1").Volumes; len(deleted) != 1 || !deleted[0].Deleted {
 				t.Errorf("the revision 1 has the volumes %+v, want one that was deleted", deleted)
@@ -92,8 +100,15 @@ func TestGoingBackToAVolumeThatIsBeingDeletedIsRefused(t *testing.T) {
 	deleting := readJSON[appOperation](admin, "volume", "delete", "blog/a", "--yes", "--no-wait")
 
 	r := admin.change("go-back", "blog/web", "1", "--json")
-	if refused := parseFailure(t, r.stderr); r.exitCode != exitConflict || refused.Code != "operation-running" || refused.Operation != deleting.ID {
-		t.Errorf("app go-back exited with %d and printed %q, want %d and operation-running with %s", r.exitCode, r.stderr, exitConflict, deleting.ID)
+	refused := parseFailure(t, r.stderr)
+	if r.exitCode != exitConflict {
+		t.Errorf("app go-back exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+	if refused.Code != "operation-running" {
+		t.Errorf("app go-back printed the code %q, want operation-running", refused.Code)
+	}
+	if refused.Operation != deleting.ID {
+		t.Errorf("app go-back printed the operation %q, want %q", refused.Operation, deleting.ID)
 	}
 	web.goesOn()
 	if r := admin.nori("", "operation", "watch", deleting.ID); r.exitCode != 0 {
@@ -119,8 +134,11 @@ func TestAppWithOtherVolumesIsNotLikeTheOlderRevision(t *testing.T) {
 
 	admin.changed("go-back", "blog/web", "1")
 	now := admin.appNow()
-	if len(now.Volumes) != 0 || now.Revision.Number != 6 {
-		t.Errorf("the app is %+v, want it at a new revision, without a volume", now)
+	if len(now.Volumes) != 0 {
+		t.Errorf("the app has the volumes %+v, want none", now.Volumes)
+	}
+	if now.Revision.Number != 6 {
+		t.Errorf("the app has the revision %d, want 6", now.Revision.Number)
 	}
 	web.checkMounts(now)
 }

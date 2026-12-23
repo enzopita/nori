@@ -88,16 +88,27 @@ func TestRemovalIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	kill(r.agentOfDB.cmd)
 	r.admin.waitForMachine("db", false)
 
-	if o := r.admin.operation(r.operation); o.Result != "unknown" || o.EndedAt != "" {
-		t.Errorf("while db is offline, the operation is %+v, want it to be unknown and not to have ended", o)
+	o := r.admin.operation(r.operation)
+	if o.Result != "unknown" {
+		t.Errorf("while db is offline, the operation has %s (%s), want unknown", o.Result, o.Reason)
 	}
-	if got := r.results(); got["db"] != "unknown" || got["web"] != "succeeded" {
-		t.Errorf("the parts are %v, want the one of db to be unknown and the one of web to have succeeded", got)
+	if o.EndedAt != "" {
+		t.Errorf("while db is offline, the operation ended at %s, want it to go on", o.EndedAt)
+	}
+	got := r.results()
+	if got["db"] != "unknown" {
+		t.Errorf("the part of db has %q, want unknown", got["db"])
+	}
+	if got["web"] != "succeeded" {
+		t.Errorf("the part of web has %q, want succeeded", got["web"])
 	}
 	r.checkProject("partly-removed", "db")
 	refused := parseFailure(t, r.admin.nori("", "app", "create", "blog/api", "--machine", "web", "--image", "nginx", "--json").stderr)
-	if refused.Code != "operation-running" || refused.Operation != r.operation {
-		t.Errorf("creating an app gave the code %q and the operation %q, want operation-running and %s", refused.Code, refused.Operation, r.operation)
+	if refused.Code != "operation-running" {
+		t.Errorf("creating an app printed the code %q, want operation-running", refused.Code)
+	}
+	if refused.Operation != r.operation {
+		t.Errorf("creating an app printed the operation %q, want %q", refused.Operation, r.operation)
 	}
 	again := r.admin.removeProject("blog", "--yes")
 	if again.exitCode != exitNotKnown {
@@ -130,8 +141,12 @@ func TestRemovalThatWasAbandonedGoesOnWithTheSameCommand(t *testing.T) {
 		t.Fatalf("machine accept exited with %d: %s", accepted.exitCode, accepted.stderr)
 	}
 
-	if o := r.admin.operation(r.operation); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	o := r.admin.operation(r.operation)
+	if o.Result != "abandoned" {
+		t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 	checkEntries(t, r.admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "first", Action: "remove-project", Target: "blog", Operation: r.operation, Result: "abandoned"},
@@ -164,24 +179,40 @@ func TestPartsOfARemovalEndSeparately(t *testing.T) {
 	r.admin.waitForPart(r.operation, "web", "deleting")
 	// What a person knows is the whole operation, and not its part.
 	refused := r.admin.nori("", "machine", "remove", "db", "--json")
-	if f := parseFailure(t, refused.stderr); f.Code != "in-use" || !strings.Contains(f.Error, r.operation) {
-		t.Errorf("machine remove printed %+v, want in-use with the operation %s", f, r.operation)
+	f := parseFailure(t, refused.stderr)
+	if f.Code != "in-use" {
+		t.Errorf("machine remove printed the code %q, want in-use", f.Code)
+	}
+	if !strings.Contains(f.Error, r.operation) {
+		t.Errorf("machine remove printed the error %q, want it to say %q", f.Error, r.operation)
 	}
 	if left := readJSON[forgottenMachine](r.admin, "machine", "forget", "db", "--yes"); !slices.Equal(left.Operations, []string{r.operation}) {
 		t.Errorf("machine forget ended the operations %v, want %s", left.Operations, r.operation)
 	}
 
-	if o := r.admin.operation(r.operation); o.Result != "running" || o.EndedAt != "" {
-		t.Errorf("while web does its part, the operation is %+v, want it to be running", o)
+	o := r.admin.operation(r.operation)
+	if o.Result != "running" {
+		t.Errorf("while web does its part, the operation has %s (%s), want running", o.Result, o.Reason)
 	}
-	if got := r.results(); got["db"] != "abandoned" || got["web"] != "running" {
-		t.Errorf("the parts are %v, want the one of db to be abandoned and the one of web to be running", got)
+	if o.EndedAt != "" {
+		t.Errorf("while web does its part, the operation ended at %s, want it to go on", o.EndedAt)
+	}
+	got := r.results()
+	if got["db"] != "abandoned" {
+		t.Errorf("the part of db has %q, want abandoned", got["db"])
+	}
+	if got["web"] != "running" {
+		t.Errorf("the part of web has %q, want running", got["web"])
 	}
 	r.checkProject("removing", "web")
 	r.web.goesOn()
 	r.waitForResult("web", "succeeded")
-	if o := r.admin.operation(r.operation); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("after web did its part, the operation is %+v, want it to have ended as abandoned", o)
+	ended := r.admin.operation(r.operation)
+	if ended.Result != "abandoned" {
+		t.Errorf("after web did its part, the operation has %s (%s), want abandoned", ended.Result, ended.Reason)
+	}
+	if ended.EndedAt == "" {
+		t.Error("after web did its part, the operation did not end")
 	}
 	r.checkProject("partly-removed")
 	if left := append(r.web.traces(), r.web.keptVolumes()...); len(left) != 0 {
@@ -224,8 +255,12 @@ func TestRemovalFailsIfAMachineNeverBeganIt(t *testing.T) {
 	r.admin.startServer("--data", r.data, "--listen", r.server.address)
 	r.admin.waitForMachine("db", true)
 
-	if o := r.admin.operation(r.operation); o.Result != "failed" || !strings.Contains(o.Reason, "on db, the server stopped before") {
-		t.Errorf("the operation has %s (%s), want it to have failed because of db", o.Result, o.Reason)
+	o := r.admin.operation(r.operation)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "on db, the server stopped before"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	r.checkProject("partly-removed", "db")
 	r.db.goesOn()
@@ -239,50 +274,66 @@ func TestRemovalFailsIfAMachineNeverBeganIt(t *testing.T) {
 
 func TestVolumeThatTheServerNeverHeardOfGoesWithItsProject(t *testing.T) {
 	t.Parallel()
-	i := startsInterruption(t)
-	i.web.keepsDataIn("/data")
-	backup := i.web.backUpAgent()
-	release := i.web.holdsChecks()
-	i.admin.waitForStep(i.admin.startsApp().ID, "checking")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	release()
-	i.web.restoreAgent(backup)
-	agent := i.web.startAgentOffline()
-	agent.waitForMessage(saysMissingOperation)
-	if accepted := i.admin.nori("", "machine", "accept", "web", "--yes"); accepted.exitCode != 0 {
-		t.Fatalf("machine accept exited with %d: %s", accepted.exitCode, accepted.stderr)
-	}
-	i.admin.waitLongerForMachine(lettingIn, "web", true)
-	i.admin.changed("remove", "blog/web")
-	kept := i.web.keptVolumes()
-	if len(kept) != 1 || len(i.admin.volumes()) != 0 {
-		t.Fatalf("the machine has the volumes %v and the server %v, want one that the server does not have", kept, i.admin.volumes())
-	}
+	for name, prepare := range map[string]func(i *interruption){
+		"that someone created": func(*interruption) {},
+		"that someone imported": func(i *interruption) {
+			i.admin.importsBlog("services: {cache: {image: redis}}")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			prepare(i)
+			i.web.keepsDataIn("/data")
+			backup := i.web.backUpAgent()
+			release := i.web.holdsChecks()
+			i.admin.waitForStep(i.admin.startsApp().ID, "checking")
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.web.restoreAgent(backup)
+			agent := i.web.startAgentOffline()
+			agent.waitForMessage(saysMissingOperation)
+			if accepted := i.admin.nori("", "machine", "accept", "web", "--yes"); accepted.exitCode != 0 {
+				t.Fatalf("machine accept exited with %d: %s", accepted.exitCode, accepted.stderr)
+			}
+			i.admin.waitLongerForMachine(lettingIn, "web", true)
+			for _, a := range i.admin.apps() {
+				i.admin.changed("remove", "blog/"+a.Name)
+			}
+			kept := i.web.keptVolumes()
+			if len(kept) != 1 {
+				t.Fatalf("the machine has the volumes %q, want one", kept)
+			}
+			if len(i.admin.volumes()) != 0 {
+				t.Fatalf("the server has the volumes %+v, want none", i.admin.volumes())
+			}
 
-	agent.stop()
-	i.admin.waitForMachine("web", false)
-	if refused := parseFailure(t, i.admin.removeProject("blog", "--yes", "--json").stderr); refused.Code != "machine-offline" {
-		t.Errorf("without the machine, the code is %q, want machine-offline", refused.Code)
-	}
-	i.web.startAgent("agent")
-	r := i.admin.removeProject("blog", "--yes")
-	if r.exitCode != exitNotDone {
-		t.Errorf("project remove exited with %d, want %d", r.exitCode, exitNotDone)
-	}
-	for _, want := range []string{kept[0], "--delete-volumes"} {
-		if !strings.Contains(r.stderr, want) {
-			t.Errorf("project remove printed %q, want it to say %q", r.stderr, want)
-		}
-	}
-	if state := i.admin.projects()[0].State; state != "active" {
-		t.Errorf("the project is %s, want active, because nothing was removed", state)
-	}
-	if r := i.admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
-		t.Errorf("with --delete-volumes, project remove exited with %d: %s", r.exitCode, r.stderr)
-	}
-	if !i.admin.removedAll(i.web) {
-		t.Error("the project was not removed")
+			agent.stop()
+			i.admin.waitForMachine("web", false)
+			if refused := parseFailure(t, i.admin.removeProject("blog", "--yes", "--json").stderr); refused.Code != "machine-offline" {
+				t.Errorf("without the machine, the code is %q, want machine-offline", refused.Code)
+			}
+			i.web.startAgent("agent")
+			r := i.admin.removeProject("blog", "--yes")
+			if r.exitCode != exitNotDone {
+				t.Errorf("project remove exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			for _, want := range []string{kept[0], "--delete-volumes"} {
+				if !strings.Contains(r.stderr, want) {
+					t.Errorf("project remove printed %q, want it to say %q", r.stderr, want)
+				}
+			}
+			if state := i.admin.projects()[0].State; state != "active" {
+				t.Errorf("the project is %s, want active, because nothing was removed", state)
+			}
+			if r := i.admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
+				t.Errorf("with --delete-volumes, project remove exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if !i.admin.removedAll(i.web) {
+				t.Error("the project was not removed")
+			}
+		})
 	}
 }
 

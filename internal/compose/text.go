@@ -2,7 +2,9 @@ package compose
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -25,6 +27,15 @@ const (
 	secretPart
 	missingPart // a variable without a value
 )
+
+// joined is several texts, one after the other.
+func joined(texts ...Text) Text {
+	var parts []part
+	for _, text := range texts {
+		parts = append(parts, text.parts...)
+	}
+	return Text{parts}
+}
 
 func literal(text string) Text { return Text{[]part{{kind: literalPart, value: text}}} }
 
@@ -54,6 +65,38 @@ func (t Text) String() string { return t.Shown() }
 
 // GoString returns what Shown does, for the same reason.
 func (t Text) GoString() string { return t.Shown() }
+
+// said is something that the plan says to a person, which is never a value that it hides.
+// A text of this program is one by itself. Anything else becomes one only with say, of a
+// Text, or with written, so that a value which Compose replaced does not get in by mistake.
+type said string
+
+// Shown returns what it says, as Text.Shown does.
+func (s said) Shown() string { return string(s) }
+
+// say puts in the place of each %s of a format what the plan shows of a text.
+func say(format said, texts ...interface{ Shown() string }) said {
+	shown := make([]any, 0, len(texts))
+	for _, text := range texts {
+		shown = append(shown, text.Shown())
+	}
+	return said(fmt.Sprintf(string(format), shown...))
+}
+
+// written is a name that nothing replaced: the one of a service, of a volume or of a
+// variable, as the Compose file or a person writes it. What the library of Compose returns
+// is not one, and option.text finds where that came from.
+func written(name string) said { return said(name) }
+
+// listed is several names that written takes.
+func listed(names []string) said { return written(strings.Join(names, ", ")) }
+
+// amount is a number that Nori counted or chose, and not one that the file gives.
+func amount(number int) said { return said(strconv.Itoa(number)) }
+
+// reason is why something is refused, by an error of this package or of app. Those never
+// have the value that they are about.
+func reason(err error) said { return said(err.Error()) }
 
 func (t Text) write(shown bool) string {
 	var text, plain strings.Builder
@@ -142,9 +185,9 @@ func (t Text) slice(from, to int) Text {
 
 // variables replaces the variables of a Compose file.
 type variables struct {
-	given  map[string]string      // values that the plan hides, by name
-	own    map[string]string      // values that it shows, of variables that Compose sets
-	secret func(name string) bool // whether the value of a variable becomes a secret
+	given  map[string]string             // values that the plan hides, by name
+	own    map[string]string             // values that it shows, of variables that Compose sets
+	secret func(name, value string) bool // whether the value of a variable becomes a secret
 	keep   func(name, value string) *secret
 }
 
@@ -247,7 +290,7 @@ func (v variables) valueOf(name string) []part {
 		return []part{{kind: missingPart, name: name}}
 	case value == "":
 		return nil // there is nothing to hide, and no secret is empty
-	case v.secret(name):
+	case v.secret(name, value):
 		return []part{{kind: secretPart, name: name, value: value, use: v.keep(name, value)}}
 	default:
 		return []part{{kind: givenPart, name: name, value: value}}
@@ -261,7 +304,7 @@ func (v variables) defaultOf(name, text string) ([]part, error) {
 		return nil, err
 	}
 	value := expanded.Value()
-	if v.secret(name) && value != "" && !expanded.has(missingPart) && !expanded.isOneSecret() {
+	if v.secret(name, value) && value != "" && !expanded.has(missingPart) && !expanded.isOneSecret() {
 		return []part{{kind: secretPart, name: name, value: value, use: v.keep(name, value)}}, nil
 	}
 	for i := range expanded.parts {

@@ -114,8 +114,12 @@ func TestAgentComesBackAfterAServerThatGotStuckWhileTheNumberChanged(t *testing.
 
 	i.getsBetter(server)
 	i.admin.waitLongerForMachine(admissionLimit+patience, "web", true)
-	if said := i.agent.stderr.String(); strings.Contains(said, "refused this machine") || strings.Contains(said, saysOldNumber) {
-		t.Errorf("the agent printed %q, want no refusal", said)
+	said := i.agent.stderr.String()
+	if strings.Contains(said, "refused this machine") {
+		t.Errorf("the agent says that the server refused its machine:\n%s", said)
+	}
+	if strings.Contains(said, saysOldNumber) {
+		t.Errorf("the agent shows %q:\n%s", saysOldNumber, said)
 	}
 }
 
@@ -138,8 +142,12 @@ func TestAgentGivesUpOnAServerThatDoesNotFinishTheHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	if said := i.agent.stderr.String(); !strings.Contains(said, "not connected to the server") || strings.Contains(said, saysNoDecision) {
-		t.Errorf("the agent printed %q, want it to say only that it cannot connect", said)
+	said := i.agent.stderr.String()
+	if want := "not connected to the server"; !strings.Contains(said, want) {
+		t.Errorf("the agent shows:\n%s\nwant it to say %q", said, want)
+	}
+	if strings.Contains(said, saysNoDecision) {
+		t.Errorf("the agent shows %q:\n%s", saysNoDecision, said)
 	}
 }
 

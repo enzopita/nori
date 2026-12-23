@@ -34,6 +34,10 @@ func (c *Client) Change(key string, intent []byte) *Change {
 	return &Change{c, key, hex.EncodeToString(mac.Sum(nil))}
 }
 
+// For returns the same change, with the same key, of a person or a tool that now wants
+// something else.
+func (c *Change) For(intent []byte) *Change { return c.client.Change(c.key, intent) }
+
 // Did returns what a request with the key did. It fails with the code
 // request-key-not-found if it changed nothing, and with request-key-reused if it was
 // made with another intent.
@@ -131,11 +135,12 @@ func (c *Change) Import(ctx context.Context, wanted api.NewImport) (api.Operatio
 // RemoveProject starts the operation that removes a project with all that it has. It
 // fails with the code revision-changed if the project does not have what was seen.
 func (c *Change) RemoveProject(ctx context.Context, name string, seen api.SeenContents, deleteVolumes bool) (api.Operation, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+	path, err := pathOfProject(name)
+	if err != nil {
 		return api.Operation{}, err
 	}
 	query := url.Values{"seen": {string(seen)}, "delete_volumes": {strconv.FormatBool(deleteVolumes)}}
-	return send[api.Operation](ctx, c, http.MethodDelete, api.ProjectsPath+"/"+url.PathEscape(name)+"?"+query.Encode(), nil)
+	return send[api.Operation](ctx, c, http.MethodDelete, path+"?"+query.Encode(), nil)
 }
 
 // CreateApp starts the operation that creates an app in a project.

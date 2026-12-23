@@ -14,6 +14,10 @@ type Program struct{ Entrypoint, Command []string }
 // maxArguments is far more than any app needs.
 const maxArguments = 1000
 
+// ErrCharacter means that an argument has a character that no unit can have. An error that
+// wraps it names the character, which is a part of the value.
+var ErrCharacter = errors.New("it has a character that systemd does not take in a command")
+
 // ErrSecretProgram is why no app can have a secret in the name of its program. An import
 // says it in its own words, with the option that corrects it.
 var ErrSecretProgram = errors.New("the name of the program cannot have a secret, because it is in the logs if the program cannot run. The arguments after it can have one")
@@ -132,12 +136,13 @@ func parseArguments(option string, written []string) (writtenOption, error) {
 	}
 	arguments := make([]template, 0, len(written))
 	for i, text := range written {
+		place := fmt.Sprintf("%s[%d]", option, i)
 		argument, err := parse(text)
-		if err == nil {
-			err = checkCharacters(text)
-		}
 		if err != nil {
-			return writtenOption{}, InvalidError{fmt.Sprintf("%s[%d]", option, i), err}
+			return writtenOption{}, InvalidError{place, err}
+		}
+		if err := checkCharacters(text); err != nil {
+			return writtenOption{}, InvalidError{place, err}
 		}
 		arguments = append(arguments, argument)
 	}
@@ -178,7 +183,7 @@ func (p writtenProgram) secrets() []string {
 func checkCharacters(argument string) error {
 	for _, r := range argument {
 		if r == 0x80 || unicode.Is(unicode.Noncharacter_Code_Point, r) {
-			return fmt.Errorf("it has the character U+%04X, which systemd does not take in a command", r)
+			return fmt.Errorf("%w: U+%04X", ErrCharacter, r)
 		}
 	}
 	return nil

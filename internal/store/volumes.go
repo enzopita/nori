@@ -301,7 +301,10 @@ func (c *ProjectChange) volumesOfImages(ctx context.Context, appID string) ([]vo
 		}
 		found = append(found, volume)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // addVolume adds a volume to the project of an app, on the machine of that app.

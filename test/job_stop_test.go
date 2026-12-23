@@ -43,12 +43,25 @@ func TestRunningJobIsStopped(t *testing.T) {
 			if want := "Stopped the job blog/migrate on web. The operation " + started.ID + ", which ran it, has the result " + want.result + "\n"; r.stdout != want {
 				t.Errorf("app stop printed %q, want %q", r.stdout, want)
 			}
-			if o := admin.operation(started.ID); o.Result != want.result || o.Reason != want.reason {
-				t.Errorf("the operation has %s (%s), want %s (%s)", o.Result, o.Reason, want.result, want.reason)
+			o := admin.operation(started.ID)
+			if o.Result != want.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, want.result)
+			}
+			if o.Reason != want.reason {
+				t.Errorf("the reason is %q, want %q", o.Reason, want.reason)
 			}
 			job := admin.jobNow()
-			if job.State != "failed" || job.LastRun == nil || job.LastRun.Operation != started.ID || job.LastRun.Result != want.result {
-				t.Errorf("the job is %s with the last run %+v, want failed with %s of %s", job.State, job.LastRun, want.result, started.ID)
+			if job.State != "failed" {
+				t.Errorf("the job is %s, want failed", job.State)
+			}
+			if job.LastRun == nil {
+				t.Fatal("the job has no last run")
+			}
+			if job.LastRun.Operation != started.ID {
+				t.Errorf("the last run of the job is of the operation %q, want %q", job.LastRun.Operation, started.ID)
+			}
+			if job.LastRun.Result != want.result {
+				t.Errorf("the last run of the job has %s, want %s", job.LastRun.Result, want.result)
 			}
 			if job.Revision.Number != want.revision {
 				t.Errorf("the job has the revision %d, want %d", job.Revision.Number, want.revision)
@@ -121,8 +134,12 @@ func TestStoppingAJobNeedsOperate(t *testing.T) {
 			}
 		})
 	}
-	if o := admin.operation(started.ID); o.Result != "running" || o.CancelRequested {
-		t.Errorf("the operation is %+v, want it to go on", o)
+	o := admin.operation(started.ID)
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.CancelRequested {
+		t.Error("the operation says that someone cancelled it")
 	}
 }
 
@@ -137,8 +154,12 @@ func TestJobThatDoesNotRunHasNothingToStop(t *testing.T) {
 	if want := "The job blog/migrate does not run, so nothing changed\n"; r.stdout != want {
 		t.Errorf("app stop printed %q, want %q", r.stdout, want)
 	}
-	if now := admin.jobNow(); now.State != "finished" || *now.LastRun != *job.LastRun {
-		t.Errorf("the job is %s with the last run %+v, want finished with still %+v", now.State, now.LastRun, job.LastRun)
+	now := admin.jobNow()
+	if now.State != "finished" {
+		t.Errorf("the job is %s, want finished", now.State)
+	}
+	if *now.LastRun != *job.LastRun {
+		t.Errorf("the job has the last run %+v, want %+v", *now.LastRun, *job.LastRun)
 	}
 }
 
@@ -175,8 +196,12 @@ func TestStoppedJobStaysStoppedIfItsAgentIsKilled(t *testing.T) {
 			release()
 			i.web.losesApp(started.AppID)
 			i.web.startAgent("agent")
-			if o := i.admin.ended(started.ID); o.Result != want || strings.Contains(o.Reason, "interrupted") {
-				t.Errorf("the operation has %s (%s), want %s because someone stopped the job", o.Result, o.Reason, want)
+			o := i.admin.ended(started.ID)
+			if o.Result != want {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, want)
+			}
+			if want := "interrupted"; strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want it not to say %q", o.Reason, want)
 			}
 			if got := i.web.containersOf(started.AppID) - before; got != 1 {
 				t.Errorf("the operation started %d containers, want 1", got)
@@ -192,8 +217,12 @@ func TestAppDoesNotStartAfterAJobThatSomeoneStopped(t *testing.T) {
 	waiting := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx:1.29", "--depends-on", "migrate=ended-well", "--no-wait")
 	admin.waitForStep(waiting.ID, "waiting")
 	admin.changed("stop", "blog/migrate")
-	if o := admin.ended(waiting.ID); o.Result != "failed" || !strings.Contains(o.Reason, "it depends on blog/migrate, which did not end well") {
-		t.Errorf("the operation has %s (%s), want failed because of the job", o.Result, o.Reason)
+	o := admin.ended(waiting.ID)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "it depends on blog/migrate, which did not end well"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 }
 

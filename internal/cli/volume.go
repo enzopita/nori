@@ -60,36 +60,31 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "delete the volume without asking")
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changes(command, func(r changeRun, args []string) (api.Operation, error) {
 		project, name, err := splitName(args[0], "the name of a volume needs the one of its project before it, as in blog/data")
 		if err != nil {
 			return api.Operation{}, err
 		}
-		return deleteVolume(command, c, with, project, name, yes)
+		return r.deleteVolume(project, name, yes)
 	}, following.follow)
 }
 
 // deleteVolume shows a volume, and starts the operation that deletes it if the person
 // says so.
-func deleteVolume(command *cobra.Command, c *client.Client, with *client.Change, project, name string, yes bool) (api.Operation, error) {
+func (r changeRun) deleteVolume(project, name string, yes bool) (api.Operation, error) {
 	for {
-		found, err := c.Volume(command.Context(), project, name)
+		found, err := r.client.Volume(r.command.Context(), project, name)
 		if err != nil {
 			return api.Operation{}, err
 		}
-		if !yes && len(found.Apps) == 0 { // otherwise the server refuses, and says why
-			deletes, err := confirm(command, fmt.Sprintf("This deletes the volume %s from %s, with all its data. Nothing brings the data back.\n  ID:           %s\n  Last used by: %s\nDelete it?",
-				fullVolumeName(found), found.Machine, found.ID, lastUseText(found)))
-			if err != nil {
-				return api.Operation{}, err
-			}
-			if !deletes {
-				return api.Operation{}, errNotConfirmed
-			}
+		question := fmt.Sprintf("This deletes the volume %s from %s, with all its data. Nothing brings the data back.\n  ID:           %s\n  Last used by: %s\nDelete it?",
+			fullVolumeName(found), found.Machine, found.ID, lastUseText(found))
+		if err := consent(r.command, yes, found.CheckUnused(), question); err != nil {
+			return api.Operation{}, err
 		}
-		started, err := with.DeleteVolume(command.Context(), project, name, found.ID)
+		started, err := r.change.DeleteVolume(r.command.Context(), project, name, found.ID)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
-			fmt.Fprintln(command.ErrOrStderr(), "Nothing was deleted: meanwhile, another volume got the name.") //nolint:errcheck // the question that follows fails too
+			fmt.Fprintln(r.command.ErrOrStderr(), "Nothing was deleted: meanwhile, another volume got the name.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
 		return started, err
@@ -140,7 +135,7 @@ func withoutVolumes(current []app.UsedVolume, folders []string) ([]app.UsedVolum
 	for _, folder := range folders {
 		i := slices.IndexFunc(current, func(v app.UsedVolume) bool { return v.Folder == cleanFolder(folder) })
 		if i < 0 {
-			return nil, usageError{fmt.Errorf("the app has no volume of its document in %q", folder)}
+			return nil, usageError{errors.New("--remove-volume names a folder where the document of the app has no volume")}
 		}
 		current = slices.Delete(current, i, i+1)
 	}

@@ -112,8 +112,9 @@ func (m *Manager) Create(ctx context.Context, by access.Identity, name string) (
 			return Project{}, access.RefusedError{Reason: ErrNameTaken}
 		case errors.Is(err, store.ErrNoIDRange):
 			return Project{}, access.RefusedError{Reason: ErrTooMany}
-		default:
-			return Project{created, Active}, err
+		case err != nil:
+			return Project{}, err
 		}
+		return Project{created, Active}, nil
 	})
 }

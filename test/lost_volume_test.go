@@ -99,6 +99,50 @@ func TestAppWhoseVolumePodmanForgotIsAsItWas(t *testing.T) {
 	}
 }
 
+// The unit of an app brings its volume back when it starts with a new database, and Podman
+// then has no label of it.
+func TestAppWhoseVolumeLostItsLabelsIsAsItWas(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"change", "apply"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--volume", "data:/data")
+			web.forgetsVolumes()
+			web.bringsBackVolume(created.Volumes[0].ID)
+
+			r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
+			checkFailure(t, r, "failed", saysLost(created.Volumes[0].ID))
+			if got := web.containersOf(created.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+		})
+	}
+}
+
+func TestAppDoesNotGetAVolumeOfSomeoneElse(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	name := volumePrefix + admin.createdApp("blog/web", "--volume", "data:/data").Volumes[0].ID
+	web.hasVolumeOfAnother(name)
+
+	r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
+	checkFailure(t, r, "failed", "the machine has the volume "+name+", which Nori did not create for this app")
+}
+
+func TestVolumeThatLostItsLabelsIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t)
+	unused, kept := admin.volumeNamed("blog/data").ID, web.keptVolumes()
+	web.forgetsVolumes()
+	web.bringsBackVolume(unused)
+
+	checkFailure(t, admin.deleteVolume("blog/data", "--yes", "--json"), "failed", "the volume blog/data was not deleted: "+saysLost(unused))
+	if got := web.keptVolumes(); !slices.Equal(got, kept) {
+		t.Errorf("the machine has the volumes %v, want %v", got, kept)
+	}
+}
+
 func TestVolumeThatPodmanForgotStaysOneOfAForgottenMachine(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)

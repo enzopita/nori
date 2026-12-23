@@ -15,8 +15,8 @@ import (
 
 // FollowLogs gives to each the lines that the app with a name of a project writes after
 // a position, or from now on without one, as it writes them. It also says whether
-// another line is here already. It goes on until ctx is done, each fails, or the server
-// ends it, and returns why.
+// more of the answer is here already, which can be another line, a part of one, or the end.
+// It goes on until ctx is done, each fails, or the server ends it, and returns why.
 func (c *Client) FollowLogs(ctx context.Context, project, name string, source LogSource, after api.LogPosition, each func(line api.LogLine, more bool) error) error {
 	path, err := pathOfApp(project, name)
 	if err != nil {

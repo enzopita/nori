@@ -2,9 +2,7 @@ package project
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"math/big"
 	"strings"
 
 	"github.com/enzopita/nori/internal/access"
@@ -64,18 +62,6 @@ func useSecrets(ctx context.Context, change *store.ProjectChange, operation Oper
 		return secretRefusal(err)
 	}
 	return operation.Document.CheckSecrets(sizes)
-}
-
-// NewSecretValue returns a value that nobody can guess, of 32 letters and digits. Every
-// program and every address takes these characters as they are.
-func NewSecretValue() app.Hidden {
-	const characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	value := make([]byte, 32)
-	for i := range value {
-		chosen, _ := rand.Int(rand.Reader, big.NewInt(int64(len(characters)))) //nolint:errcheck // reading from rand.Reader never fails
-		value[i] = characters[chosen.Int64()]
-	}
-	return app.Hidden(value)
 }
 
 // Secrets describes the ones of the project with a name. It returns

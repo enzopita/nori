@@ -61,8 +61,11 @@ func TestDriftOfAJobIsBesideHowItEnded(t *testing.T) {
 			job := admin.createdApp("blog/migrate", "--job")
 			test.happens(web, job.ID)
 			now := admin.jobNow()
-			if got := kindsOf(now.Drift); !slices.Equal(got, []string{test.kind}) || now.State != test.state {
-				t.Errorf("the job is %s with the drift %v, want %s with %s", now.State, got, test.state, test.kind)
+			if got, want := kindsOf(now.Drift), []string{test.kind}; !slices.Equal(got, want) {
+				t.Errorf("the job has the drift %q, want %q", got, want)
+			}
+			if now.State != test.state {
+				t.Errorf("the job is %s, want %s", now.State, test.state)
 			}
 
 			containers := web.containersOf(job.ID)
@@ -77,11 +80,21 @@ func TestDriftOfAJobIsBesideHowItEnded(t *testing.T) {
 			}
 
 			r := admin.change("apply", "blog/migrate")
-			if want := "Applied again what Nori recorded of the job blog/migrate on web. It did not run because of that\n"; r.exitCode != 0 || r.stdout != want {
-				t.Errorf("app apply exited with %d and printed %q, want 0 and %q", r.exitCode, r.stdout, want)
+			if r.exitCode != 0 {
+				t.Errorf("app apply exited with %d: %s", r.exitCode, r.stderr)
 			}
-			if now := admin.jobNow(); len(now.Drift) != 0 || now.State != "finished" || *now.LastRun != *job.LastRun {
-				t.Errorf("after it was applied again, the job is %s with the drift %+v and the last run %+v, want finished as before, without drift", now.State, now.Drift, now.LastRun)
+			if want := "Applied again what Nori recorded of the job blog/migrate on web. It did not run because of that\n"; r.stdout != want {
+				t.Errorf("app apply printed %q, want %q", r.stdout, want)
+			}
+			shown := admin.jobNow()
+			if len(shown.Drift) != 0 {
+				t.Errorf("after it was applied again, the job has the drift %+v, want none", shown.Drift)
+			}
+			if shown.State != "finished" {
+				t.Errorf("after it was applied again, the job is %s, want finished", shown.State)
+			}
+			if *shown.LastRun != *job.LastRun {
+				t.Errorf("after it was applied again, the job has the last run %+v, want %+v", *shown.LastRun, *job.LastRun)
 			}
 			if got := web.containersOf(job.ID); got != containers {
 				t.Errorf("applying the job again ran it %d times, want none", got-containers)

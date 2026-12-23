@@ -351,12 +351,23 @@ func TestAccessTokenForSomeProjectsSeesEveryMachineAndOnlyItsContainers(t *testi
 	admin.createProject("blog")
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 
-	if machines := client.machines(); len(machines) != 1 || machines[0].Name != "web" || !machines[0].Online {
-		t.Errorf("the machines are %+v, want web, which is online", machines)
+	machines := client.machines()
+	if len(machines) != 1 {
+		t.Fatalf("the machines are %+v, want one", machines)
+	}
+	if machines[0].Name != "web" {
+		t.Errorf("the machine has the name %q, want web", machines[0].Name)
+	}
+	if !machines[0].Online {
+		t.Errorf("the machine is %+v, want it online", machines[0])
 	}
 	// Nori did not create the container, so it belongs to no project.
-	if list := client.containers(); len(list.Containers) != 0 || len(list.MissingMachines) != 0 {
-		t.Errorf("the access token sees %+v, want no container and no machine that is missing", list)
+	list := client.containers()
+	if len(list.Containers) != 0 {
+		t.Errorf("the access token sees the containers %+v, want none", list.Containers)
+	}
+	if len(list.MissingMachines) != 0 {
+		t.Errorf("the access token misses the machines %q, want none", list.MissingMachines)
 	}
 }
 

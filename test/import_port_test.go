@@ -17,11 +17,11 @@ func withPorts(ports string) string {
 // plannedPort returns the port of the machine in a plan of withPorts with one port.
 func plannedPort(t *testing.T, plan importPlan) int {
 	t.Helper()
-	if !plan.Importable {
-		t.Fatalf("the stops are %+v, want none", plan.Stops)
+	if len(plan.Apps) != 1 {
+		t.Fatalf("the plan has the apps %+v, want one, and the stops %+v", plan.Apps, plan.Stops)
 	}
-	if len(plan.Apps) != 1 || len(plan.Apps[0].Ports) != 1 {
-		t.Fatalf("the plan has the apps %+v, want one with one port", plan.Apps)
+	if len(plan.Apps[0].Ports) != 1 {
+		t.Fatalf("the app has the ports %+v, want one", plan.Apps[0].Ports)
 	}
 	return plan.Apps[0].Ports[0].Machine
 }
@@ -46,6 +46,9 @@ func TestPlanShowsAnotherPortIfTheMachineUsesTheOneOfTheFile(t *testing.T) {
 
 			use(admin, port)
 			plan := admin.planOf(path)
+			if !plan.Importable {
+				t.Errorf("the stops are %+v, want none", plan.Stops)
+			}
 			got := plannedPort(t, plan)
 			if got <= port {
 				t.Errorf("the plan has the port %d, want one after %d", got, port)
@@ -104,6 +107,9 @@ func TestPlanPassesOverManyPortsThatAreNotFree(t *testing.T) {
 	}
 	admin := hostileMachine(t, "", map[string]string{hostile.Ports: "[" + strings.Join(used, ",") + "]"})
 	plan := admin.planOf(admin.writeCompose(withPorts(`"8080:80"`), nil))
+	if !plan.Importable {
+		t.Errorf("the stops are %+v, want none", plan.Stops)
+	}
 	if got, want := plannedPort(t, plan), last+1; got != want {
 		t.Errorf("the plan has the port %d, want %d", got, want)
 	}

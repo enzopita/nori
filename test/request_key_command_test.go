@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // changingCommands runs each command that changes something, on a server with the
@@ -276,8 +275,11 @@ func TestGeneratedSecretIsNotShownAgain(t *testing.T) {
 
 	// Whatever a command of the test prints is searched for the value.
 	again := create()
-	if again.exitCode != exitFailure || again.stdout != "" {
-		t.Errorf("the second time, it exited with %d and printed %q, want %d and nothing", again.exitCode, again.stdout, exitFailure)
+	if again.exitCode != exitFailure {
+		t.Errorf("the second time, it exited with %d, want %d: %s", again.exitCode, exitFailure, again.stderr)
+	}
+	if again.stdout != "" {
+		t.Errorf("the second time, it printed %q, want nothing", again.stdout)
 	}
 	if want := "nori secret replace blog/PASSWORD --generate --show"; !strings.Contains(again.stderr, want) {
 		t.Errorf("printed %q, want it to say %q", again.stderr, want)
@@ -466,8 +468,6 @@ func (f *forgetful) connect(client net.Conn, address string) {
 	for {
 		n, err := client.Read(buffer)
 		if err != nil {
-			// The server is still doing what it was asked.
-			time.Sleep(time.Second)
 			return
 		}
 		asked.Add(1)
@@ -477,7 +477,8 @@ func (f *forgetful) connect(client net.Conn, address string) {
 	}
 }
 
-// hangUp ends every connection.
+// hangUp ends every connection, also the one to the server, so it comes after the server
+// did what it was asked.
 func (f *forgetful) hangUp() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -517,8 +518,11 @@ func TestCommandWhoseAnswerWasLostSaysHowToFindOut(t *testing.T) {
 		t.Fatal("printed no key")
 	}
 	again := c.nori("", "project", "create", "blog", "--request-key", key[1])
-	if want := "Created the project blog.\n"; again.exitCode != 0 || again.stdout != want {
-		t.Errorf("with the key, it exited with %d and printed %q, want %q: %s", again.exitCode, again.stdout, want, again.stderr)
+	if again.exitCode != 0 {
+		t.Errorf("with the key, it exited with %d: %s", again.exitCode, again.stderr)
+	}
+	if want := "Created the project blog.\n"; again.stdout != want {
+		t.Errorf("with the key, it printed %q, want %q", again.stdout, want)
 	}
 }
 

@@ -14,6 +14,7 @@ func TestRegistryIsTheOneThatTheNameOfAnImageSays(t *testing.T) {
 		"index.docker.io/owner/site":     "docker.io",
 		"ghcr.io/owner/site:2":           "ghcr.io",
 		"GHCR.io/owner/site:2":           "ghcr.io",
+		"Index.Docker.io/owner/site":     "docker.io",
 		"registry.example.com:5000/a:b":  "registry.example.com:5000",
 		"localhost/site":                 "localhost",
 		"registry:5000/site":             "registry:5000",

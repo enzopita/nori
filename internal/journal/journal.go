@@ -39,8 +39,8 @@ const maxField = 64 << 10
 // Before reads the entries of a query that come before a cursor, or all of them if it
 // is empty, the newest first. It gives them to each one by one, until that returns
 // false.
-func Before(ctx context.Context, query Query, cursor string, limit int, each func(Entry) bool) error {
-	options := []string{"--reverse", "--lines=" + strconv.Itoa(limit)}
+func Before(ctx context.Context, query Query, cursor string, each func(Entry) bool) error {
+	options := []string{"--reverse"}
 	if cursor != "" {
 		options = append(options, "--after-cursor="+cursor) // in the direction of reading
 	}
@@ -206,9 +206,9 @@ func Check(ctx context.Context) (cursor string, err error) {
 		return "", fmt.Errorf("systemd-cat: %w: %s", err, bytes.TrimSpace(output))
 	}
 	for {
-		err := Before(ctx, Query{Matches: []string{"MESSAGE=" + line}, Fields: []string{"MESSAGE"}}, "", 1, func(entry Entry) bool {
+		err := Before(ctx, Query{Matches: []string{"MESSAGE=" + line}, Fields: []string{"MESSAGE"}}, "", func(entry Entry) bool {
 			cursor = entry.Cursor
-			return true
+			return false
 		})
 		if err == nil && cursor != "" {
 			return cursor, nil

@@ -82,8 +82,8 @@ func Containers(ctx context.Context) ([]api.ContainerDescription, error) {
 	found := make([]api.ContainerDescription, 0, len(listed))
 	for _, container := range listed {
 		found = append(found, api.ContainerDescription{
-			Name:      container.name(),
-			Image:     container.Image,
+			Name:      app.Printable(container.name()),
+			Image:     app.Printable(container.Image),
 			State:     container.State,
 			CreatedAt: time.Unix(container.Created, 0).UTC(),
 			AppID:     container.appID(),

@@ -147,8 +147,12 @@ func TestRemovingAnAppKeepsItsVolumes(t *testing.T) {
 	kept := web.keptVolumes()
 
 	admin.changed("remove", "blog/db")
-	if got := web.keptVolumes(); len(got) != 2 || !slices.Equal(got, kept) {
-		t.Errorf("the machine has the volumes %v, want the two from before: %v", got, kept)
+	got := web.keptVolumes()
+	if len(got) != 2 {
+		t.Errorf("the machine has the volumes %q, want two", got)
+	}
+	if !slices.Equal(got, kept) {
+		t.Errorf("the machine has the volumes %q, want %q", got, kept)
 	}
 	for _, v := range removed.Volumes {
 		if left := admin.volumeNamed("blog/" + v.Name); left.ID != v.ID {
@@ -254,8 +258,12 @@ func TestVolumeOfAnotherMachineIsRefused(t *testing.T) { //nolint:tparallel // a
 	if apps := admin.apps(); len(apps) != 2 {
 		t.Errorf("the server has the apps %+v, want only blog/web and blog/other", apps)
 	}
-	if other := readJSON[app](admin, "app", "show", "blog/other"); other.Revision.Number != 1 || len(other.Volumes) != 0 {
-		t.Errorf("the app that was not changed is %+v", other)
+	other := readJSON[app](admin, "app", "show", "blog/other")
+	if other.Revision.Number != 1 {
+		t.Errorf("the app that was not changed has the revision %d, want 1", other.Revision.Number)
+	}
+	if len(other.Volumes) != 0 {
+		t.Errorf("the app that was not changed has the volumes %+v, want none", other.Volumes)
 	}
 }
 
@@ -367,8 +375,15 @@ func TestVolumeOfAnAppThatWasNotCreatedIsNotKept(t *testing.T) {
 	if r.exitCode != exitNotDone {
 		t.Errorf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
 	}
-	if list := admin.volumes(); len(list) != 1 || list[0].ID != shared.ID || !slices.Equal(list[0].Apps, []string{"web"}) {
-		t.Errorf("the server has the volumes %+v, want only blog/shared, which only web uses", list)
+	list := admin.volumes()
+	if len(list) != 1 {
+		t.Fatalf("the server has the volumes %+v, want one", list)
+	}
+	if list[0].ID != shared.ID {
+		t.Errorf("the volume has the ID %s, want %s", list[0].ID, shared.ID)
+	}
+	if want := []string{"web"}; !slices.Equal(list[0].Apps, want) {
+		t.Errorf("the volume has the apps %q, want %q", list[0].Apps, want)
 	}
 	if got, want := web.keptVolumes(), []string{volumePrefix + shared.ID}; !slices.Equal(got, want) {
 		t.Errorf("the machine has the volumes %v, want %v", got, want)
@@ -418,8 +433,11 @@ func TestFolderWhereTheImageKeepsDataGetsAVolume(t *testing.T) {
 		`^Created the volume more for /more$`,
 	)
 	created := admin.volumeNamed("blog/db-data")
-	if created.Machine != "web" || !slices.Equal(created.Apps, []string{"db"}) {
-		t.Errorf("the volume is %+v, want it on web and only the app db to use it", created)
+	if created.Machine != "web" {
+		t.Errorf("the volume has the machine %q, want web", created.Machine)
+	}
+	if want := []string{"db"}; !slices.Equal(created.Apps, want) {
+		t.Errorf("the volume has the apps %q, want %q", created.Apps, want)
 	}
 	shown := readJSON[app](admin, "app", "show", "blog/db")
 	want := []placedVolume{
@@ -580,8 +598,12 @@ func TestVolumesThatAMachineCannotHaveCreatedAreNotKept(t *testing.T) {
 		admin := hostileMachine(t, created+`["/\u001b[2J"]}}`, nil)
 		started := admin.startsApp()
 		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-		if o := admin.operation(started.ID); o.Result != "abandoned" || len(o.Volumes) != 0 {
-			t.Errorf("the operation has %s and the volumes %v, want abandoned and none", o.Result, o.Volumes)
+		o := admin.operation(started.ID)
+		if o.Result != "abandoned" {
+			t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+		}
+		if len(o.Volumes) != 0 {
+			t.Errorf("the volumes are %+v, want none", o.Volumes)
 		}
 	})
 }

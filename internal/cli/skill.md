@@ -31,7 +31,7 @@ Nori runs apps in containers on one or more machines, without root. You act thro
 If the code is `not-signed-in`, ask the person for the address of the server, and for a file with an access token for you. They create one with `nori token create assistant --permission read`, and add `--project blog` to cover only that project. Then:
 
 ```sh
-nori login 100.64.0.1 <token.txt
+nori login 100.64.0.1 --json <token.txt
 ```
 
 | Permission | Allows |
@@ -85,7 +85,7 @@ nori app create blog/web --image nginx:1.29 --port 80 --depends-on db=healthy --
 
 The API takes the revision that you read, and refuses the change if the app has another one: send `id`, `revision` and the whole `document` with `PUT /api/v1/projects/blog/apps/web`. `/api/openapi.json` describes it, and `nori ca` prints the certificates that verify the server.
 
-If the app does not become ready, Nori goes back to the revision from before, and the code is `undone`. That restores the configuration, and never data. To undo a change that worked, go back to a revision with `nori app go-back blog/web 3 --if-revision "$id:$number" --json`.
+If the app does not become ready, Nori goes back to the revision from before, and the code is `undone`. Going back restores the configuration and image using current secret values. It never restores data. To undo a change that worked, go back to a revision with `nori app go-back blog/web 3 --if-revision "$id:$number" --json`.
 
 A command waits until the app is ready, which can take minutes. If your shell has a time limit, add `--no-wait`, take the `id` of the answer, and follow it:
 
@@ -116,7 +116,7 @@ The `apps` of the operation say what happened to each one. An app that is `outda
    nori import compose.yaml --project shop --plan <mark> --json
    ```
 
-The volumes start empty, without the data of Docker. If an app fails, the others stay, and the ones that need it are created but not started. The `parts` of the operation say which ones.
+The volumes do not have the data that the person has in Docker. They start empty or with the files that the image has in that folder. If an app fails, the others stay, and the ones that need it are created but not started. The `parts` of the operation say which ones.
 
 ## Find out why it did not work
 
@@ -150,6 +150,7 @@ Ask in the same way before `nori secret delete`, `nori registry remove`, `nori t
 | `revision-changed` | 8 | Someone else changed it, and you changed nothing. Read it again, and decide again. |
 | `operation-running` | 8 | Something else is being done to it. Follow the `operation` of the error, and then look again. |
 | `drift` | 8 | The app is not as Nori recorded it. Show the person the `drift` of `nori app show blog/web --json`. `nori app apply blog/web` repairs it and loses what was changed by hand, so they decide. |
+| `app-outdated` | 8 | The app has an older secret value. Show the person the `outdated` names from `nori app show blog/web --json`. Ask before applying the current values. |
 | `plan-changed` | 8 | What the import would create is not the same anymore, and nothing was created. Ask for a new plan, and show it to the person. |
 | `in-use` | 8 | The error names what uses it. Read that, and tell the person. |
 | `machine-offline` | 9 | Nothing changed, and nothing happens later. Tell the person, and try again once `nori machine list --json` shows the machine online. |

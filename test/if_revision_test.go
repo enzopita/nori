@@ -175,16 +175,26 @@ func TestAppStaysAsItIsIfItIsNotTheOneThatSomeoneRead(t *testing.T) {
 				}
 
 				r := reads.operate(append(slices.Clone(args), read.seen(), "--json")...)
-				if r.exitCode != exitConflict || r.stdout != "" {
-					t.Errorf("exited with %d and printed %q, want %d and nothing", r.exitCode, r.stdout, exitConflict)
+				if r.exitCode != exitConflict {
+					t.Errorf("exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+				}
+				if r.stdout != "" {
+					t.Errorf("printed %q, want nothing", r.stdout)
 				}
 				want := fmt.Sprintf(`{"error":%q,"code":"revision-changed","status":409,"detail":%[1]q,"current":{"id":%q,"revision":%d}}`+"\n",
 					test.error, before.ID, test.revision)
 				if r.stderr != want {
 					t.Errorf("printed %s, want %s", r.stderr, want)
 				}
-				if now := admin.appNow(); now.ID != before.ID || *now.Revision != *before.Revision || now.State != "running" {
-					t.Errorf("the app is %+v, want it as it was: %+v", now, before)
+				now := admin.appNow()
+				if now.ID != before.ID {
+					t.Errorf("the app has the ID %s, want %s", now.ID, before.ID)
+				}
+				if *now.Revision != *before.Revision {
+					t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+				}
+				if now.State != "running" {
+					t.Errorf("the app is %s, want running", now.State)
 				}
 				if made := admin.madeChanges() - changes; made != 0 {
 					t.Errorf("the audit log has %d more changes", made)
@@ -283,8 +293,14 @@ func TestRevisionOfAnAppThatDoesNotExistIsNotFound(t *testing.T) {
 			t.Parallel()
 			r := admin.in(t).nori("", append(slices.Clone(args), "--if-revision", "abcdefgh2345:0", "--json")...)
 			refused := parseFailure(t, r.stderr)
-			if r.exitCode != exitFailure || refused.Status != http.StatusNotFound || refused.Code != "app-not-found" {
-				t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+			}
+			if refused.Status != http.StatusNotFound {
+				t.Errorf("the status is %d, want %d", refused.Status, http.StatusNotFound)
+			}
+			if refused.Code != "app-not-found" {
+				t.Errorf("the code is %q, want app-not-found", refused.Code)
 			}
 			if want := "the project has no app with this name"; refused.Error != want {
 				t.Errorf("printed %q, want %q", refused.Error, want)
@@ -374,8 +390,12 @@ func TestRevisionThatSomeoneReadIsPartOfTheCommandOfAKey(t *testing.T) {
 			}
 			start := admin.madeChanges()
 
-			if again := readJSON[appOperation](admin, append(args, read.seen())...); again.ID != first.ID || again.Result != "succeeded" {
-				t.Errorf("the same command answered with %+v, want the operation %s", again, first.ID)
+			again := readJSON[appOperation](admin, append(args, read.seen())...)
+			if again.ID != first.ID {
+				t.Errorf("the same command answered the ID %s, want %s", again.ID, first.ID)
+			}
+			if again.Result != "succeeded" {
+				t.Errorf("the same command has %s (%s), want succeeded", again.Result, again.Reason)
 			}
 			for name, other := range map[string][]string{
 				"another revision": append(args, "--if-revision", read.ID+":1"),
@@ -424,11 +444,18 @@ func TestInstructionsSendTheRevisionThatWasRead(t *testing.T) {
 			command := strings.NewReplacer(`"`, "", "$id", read.ID, "$number", strconv.Itoa(read.Revision.Number)).Replace(commands[at])
 
 			r := admin.operate(strings.Fields(command)[1:]...)
-			if got, want := parseFailure(t, r.stderr).Code, "revision-changed"; got != want || r.exitCode != exitConflict {
-				t.Errorf("%q exited with %d and the code %q, want %d and %q", command, r.exitCode, got, exitConflict, want)
+			if got, want := parseFailure(t, r.stderr).Code, "revision-changed"; got != want {
+				t.Errorf("%q has the code %q, want %q", command, got, want)
 			}
-			if now := admin.appNow(); now.Revision.Number != 3 || now.State != "running" {
-				t.Errorf("the app is %+v, want it as the other person left it", now)
+			if r.exitCode != exitConflict {
+				t.Errorf("%q exited with %d, want %d: %s", command, r.exitCode, exitConflict, r.stderr)
+			}
+			now := admin.appNow()
+			if now.Revision.Number != 3 {
+				t.Errorf("the app has the revision %d, want 3", now.Revision.Number)
+			}
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
 			}
 		})
 	}

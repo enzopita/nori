@@ -87,8 +87,11 @@ func TestRestartChecksPodmanAfterItWaited(t *testing.T) {
 	release()
 
 	failed := admin.ended(started.ID)
-	if failed.Result != "failed" || failed.Reason != endsDamaged {
-		t.Errorf("the operation has %s (%s), want failed (%s)", failed.Result, failed.Reason, endsDamaged)
+	if failed.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", failed.Result, failed.Reason)
+	}
+	if failed.Reason != endsDamaged {
+		t.Errorf("the reason is %q, want %q", failed.Reason, endsDamaged)
 	}
 	if steps := failed.steps(); !slices.Equal(steps, []string{"waiting"}) {
 		t.Errorf("the operation began %v, want only waiting", steps)
@@ -151,8 +154,12 @@ func TestAppIsStoppedWhilePodmanCannotListContainers(t *testing.T) {
 			if web.startsWithMachine(created.ID) {
 				t.Error("the app starts with the machine")
 			}
-			if now := admin.appNow(); now.State != "stopped" || now.Reason != "" {
-				t.Errorf("the app is %s because of %q, want stopped and no reason", now.State, now.Reason)
+			now := admin.appNow()
+			if now.State != "stopped" {
+				t.Errorf("the app is %s, want stopped", now.State)
+			}
+			if now.Reason != "" {
+				t.Errorf("the app has the reason %q, want none", now.Reason)
 			}
 		})
 	}
@@ -247,6 +254,50 @@ func TestReplacementThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
 	}
 }
 
+// onceStopped is a script that does something only while an app has no container, which is
+// from the moment that systemd stopped it until it starts again.
+func onceStopped(appID, script string) string {
+	return "[ -e \"$HOME/unit-in-container-" + appPrefix + appID + "\" ] || {\n" + script + "\n}"
+}
+
+// Nothing else would start the app again: systemd does not, after someone stopped it.
+func TestAppStartsAgainIfPodmanFailsOnceItIsStopped(t *testing.T) {
+	t.Parallel()
+	restarts := func(admin *computer) result { return admin.change("restart", "blog/web") }
+	for name, test := range map[string]struct {
+		does   func(admin *computer) result
+		script string
+		value  string // of the secret, which the app then has
+	}{
+		"while a secret is replaced": {func(admin *computer) result { return admin.replaceSecret("PASSWORD", newSecretValue) }, failsWith(saysDamaged, 125), newSecretValue},
+		"while it is applied again":  {func(admin *computer) result { return admin.change("apply", "blog/web") }, failsWith(saysDamaged, 125), secretValue},
+		"while it is only restarted": {restarts, failsWith(saysDamaged, 125), secretValue},
+		"because it does not answer": {restarts, hangs, secretValue},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			admin.createSecret("blog/PASSWORD", secretValue)
+			created := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+			web.breaksPodmanFor(`ps\ *`, onceStopped(created.ID, test.script))
+
+			if r := test.does(admin); r.exitCode != 0 {
+				t.Errorf("nori exited with %d, want 0: %s", r.exitCode, r.stderr)
+			}
+			if got := web.containersOf(created.ID); got != 2 {
+				t.Errorf("the app had %d containers, want the one from before and one more", got)
+			}
+			if got := web.variablesInSecrets(created.ID)["A"]; got != test.value {
+				t.Errorf("the app receives %q, want %q", got, test.value)
+			}
+			now := readJSON[outdatedApp](admin, "app", "show", "blog/web")
+			if now.State != "running" || len(now.Drift) != 0 || len(now.Outdated) != 0 {
+				t.Errorf("the app is %s with the drift %+v and an older value of %v, want it only to run", now.State, now.Drift, now.Outdated)
+			}
+		})
+	}
+}
+
 func TestChangeThatPodmanCannotDoIsCleanedUp(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
@@ -275,8 +326,11 @@ func TestChangeAndItsUndoingSayOnceWhyPodmanFailed(t *testing.T) {
 	release()
 
 	failed := admin.ended(started.ID)
-	if want := endsDamaged + " Going back did not work either."; failed.Result != "failed" || failed.Reason != want {
-		t.Errorf("the operation has %s (%s), want failed (%s)", failed.Result, failed.Reason, want)
+	if failed.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", failed.Result, failed.Reason)
+	}
+	if want := endsDamaged + " Going back did not work either."; failed.Reason != want {
+		t.Errorf("the reason is %q, want %q", failed.Reason, want)
 	}
 	if steps := failed.steps(); !slices.Contains(steps, "going-back") {
 		t.Errorf("the operation began %v, want it to go back too", steps)
@@ -336,8 +390,12 @@ func TestNoFirstCommandOfACreationRepeatsWhatPodmanSays(t *testing.T) {
 			web.breaksPodmanFor(first+`|ps\ --all\ --quiet`, failsWith(saysPrivate, 125))
 
 			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--variable", "A=x\uffff", "--volume", "data:/data", "--memory", "64m", "--ready-timeout", "10s", "--json")
-			if refused := checkFailure(t, r, "failed", ": "+endsUnlisted); strings.Contains(refused.Error, privateName) || strings.Contains(refused.Error, "exit status") {
-				t.Errorf("printed %q, which has what Podman said", refused.Error)
+			refused := checkFailure(t, r, "failed", ": "+endsUnlisted)
+			if strings.Contains(refused.Error, privateName) {
+				t.Errorf("the error is %q, want it not to say %q", refused.Error, privateName)
+			}
+			if want := "exit status"; strings.Contains(refused.Error, want) {
+				t.Errorf("the error is %q, want it not to say %q", refused.Error, want)
 			}
 		})
 	}

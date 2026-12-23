@@ -131,8 +131,12 @@ func TestAppShowSaysWhyPodmanCannotListContainers(t *testing.T) {
 			if strings.Contains(r.stdout+r.stderr, privateName) {
 				t.Errorf("printed what Podman said:\n%s%s", r.stdout, r.stderr)
 			}
-			if now, want := admin.appNow(), "unknown"; now.State != want || now.Reason != test.reason {
-				t.Errorf("the app is %s because of %q, want %s because of %q", now.State, now.Reason, want, test.reason)
+			now := admin.appNow()
+			if want := "unknown"; now.State != want {
+				t.Errorf("the app is %s, want %s", now.State, want)
+			}
+			if now.Reason != test.reason {
+				t.Errorf("the app has the reason %q, want %q", now.Reason, test.reason)
 			}
 		})
 	}
@@ -181,8 +185,12 @@ func TestJobThatEndedWhilePodmanCannotSayHowIsUnknown(t *testing.T) {
 			repair := web.breaksPodmanFor(`ps\ *`, failsWith(test.said, 125))
 			web.endsJob(started.AppID, 0)
 
-			if now := admin.jobNow(); now.State != "unknown" || now.Reason != test.reason {
-				t.Errorf("the job is %s because of %q, want unknown because of %s", now.State, now.Reason, test.reason)
+			now := admin.jobNow()
+			if now.State != "unknown" {
+				t.Errorf("the job is %s, want unknown", now.State)
+			}
+			if now.Reason != test.reason {
+				t.Errorf("the job has the reason %q, want %q", now.Reason, test.reason)
 			}
 			if o := admin.operation(started.ID); o.Result != "running" {
 				t.Errorf("the operation has %s (%s), want it to go on until Podman answers", o.Result, o.Reason)
@@ -191,8 +199,12 @@ func TestJobThatEndedWhilePodmanCannotSayHowIsUnknown(t *testing.T) {
 			if o := admin.ended(started.ID); o.Result != "succeeded" {
 				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 			}
-			if now := admin.jobNow(); now.State != "finished" || now.Reason != "" {
-				t.Errorf("once Podman answers, the job is %s because of %q, want finished and no reason", now.State, now.Reason)
+			shown := admin.jobNow()
+			if shown.State != "finished" {
+				t.Errorf("once Podman answers, the job is %s, want finished", shown.State)
+			}
+			if shown.Reason != "" {
+				t.Errorf("once Podman answers, the job has the reason %q, want none", shown.Reason)
 			}
 		})
 	}
@@ -209,8 +221,12 @@ func TestJobThatEndedWhilePodmanCannotSayHowIsStopped(t *testing.T) {
 	if o := admin.operation(started.ID); o.Result != "cancelled" {
 		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
 	}
-	if now := admin.jobNow(); now.State != "failed" || now.Reason != "" {
-		t.Errorf("the job is %s because of %q, want failed and no reason", now.State, now.Reason)
+	now := admin.jobNow()
+	if now.State != "failed" {
+		t.Errorf("the job is %s, want failed", now.State)
+	}
+	if now.Reason != "" {
+		t.Errorf("the job has the reason %q, want none", now.Reason)
 	}
 }
 
@@ -223,8 +239,14 @@ func TestJobThatSystemdRanHasNoReason(t *testing.T) {
 	web.damagesPodman()
 
 	now := admin.jobNow()
-	if got := kindsOf(now.Drift); now.State != "finished" || now.Reason != "" || !slices.Equal(got, []string{"started"}) {
-		t.Errorf("the job is %s because of %q with the drift %v, want finished with started and no reason", now.State, now.Reason, got)
+	if now.State != "finished" {
+		t.Errorf("the job is %s, want finished", now.State)
+	}
+	if now.Reason != "" {
+		t.Errorf("the job has the reason %q, want none", now.Reason)
+	}
+	if got, want := kindsOf(now.Drift), []string{"started"}; !slices.Equal(got, want) {
+		t.Errorf("the job has the drift %q, want %q", got, want)
 	}
 }
 
@@ -239,8 +261,11 @@ func TestDriftIsBesideWhyPodmanCannotListContainers(t *testing.T) {
 	if want := []string{"unit-changed"}; !slices.Equal(kindsOf(now.Drift), want) {
 		t.Errorf("the app has the drift %+v, want %q", now.Drift, want)
 	}
-	if now.State != "unknown" || now.Reason != reasonDamaged {
-		t.Errorf("the app is %s because of %q, want unknown because of %q", now.State, now.Reason, reasonDamaged)
+	if now.State != "unknown" {
+		t.Errorf("the app is %s, want unknown", now.State)
+	}
+	if now.Reason != reasonDamaged {
+		t.Errorf("the app has the reason %q, want %q", now.Reason, reasonDamaged)
 	}
 	if text, want := admin.nori("", "app", "show", "blog/web").stdout, "State:    unknown, with drift"+textDamaged+"\n"; !strings.Contains(text, want) {
 		t.Errorf("app show printed\n%s\nwant it to have %q", text, want)
@@ -319,8 +344,12 @@ func TestReasonThatAMachineCannotSayIsNotShown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			admin := hostileMachine(t, saysCreated, map[string]string{hostile.Apps: answer})
-			if created := admin.createdApp("blog/web"); created.State != "unknown" || created.Reason != "" {
-				t.Errorf("the app is %s because of %q, want unknown and no reason", created.State, created.Reason)
+			created := admin.createdApp("blog/web")
+			if created.State != "unknown" {
+				t.Errorf("the app is %s, want unknown", created.State)
+			}
+			if created.Reason != "" {
+				t.Errorf("the app has the reason %q, want none", created.Reason)
 			}
 		})
 	}

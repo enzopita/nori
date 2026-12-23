@@ -94,8 +94,11 @@ func TestSecretIsListedWithoutItsValue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if changed.Before(before) || changed.After(time.Now()) {
-			t.Errorf("%s changed at %s, want about now", s.Name, s.ChangedAt)
+		if changed.Before(before) {
+			t.Errorf("%s changed at %s, before it was created", s.Name, s.ChangedAt)
+		}
+		if changed.After(time.Now()) {
+			t.Errorf("%s changed at %s, which has not come yet", s.Name, s.ChangedAt)
 		}
 		if s.Project != "blog" {
 			t.Errorf("%s is of the project %q, want blog", s.Name, s.Project)

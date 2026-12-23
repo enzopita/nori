@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/enzopita/nori/test/hostile"
 )
@@ -239,14 +241,33 @@ func TestOneRequestForLogsHasALimitOfBytes(t *testing.T) {
 	response := newTool(t, s).call(http.MethodGet, "/api/v1/projects/blog/apps/web/logs?lines=100", "Bearer "+s.token())
 	answered := parseLogs(t, readAll(t, response))
 	size := len(strings.Join(answered.texts(), ""))
-	if size > mostText || size < mostText/2 {
-		t.Errorf("the answer has %d bytes of text, want up to %d", size, mostText)
+	if size > mostText {
+		t.Errorf("the answer has %d bytes of text, want at most %d", size, mostText)
+	}
+	if size < mostText/2 {
+		t.Errorf("the answer has %d bytes of text, want at least %d", size, mostText/2)
 	}
 	if answered.Older == "" {
 		t.Error("the answer does not say that there are older lines")
 	}
 	if got := admin.logsOf("blog/web").stdout; got != textOf(long) {
 		t.Errorf("app logs printed %d bytes, want every line", len(got))
+	}
+}
+
+// Anybody with the user of an app on the machine can write to its journal.
+func TestEntryThatNoAppWroteHidesNoLine(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, numbered(1, 5)...)
+	web.appWrites(created.ID, slices.Repeat([]written{{text: "strange", container: "none"}}, 4)...)
+
+	r := admin.logsOf("blog/web", "--lines", "3")
+	if want := textOf(numbered(3, 5)); r.stdout != want {
+		t.Errorf("app logs printed %q, want %q", r.stdout, want)
+	}
+	if r.stderr != saysThatThereAreOlderLines {
+		t.Errorf("app logs said %q, want %q", r.stderr, saysThatThereAreOlderLines)
 	}
 }
 
@@ -359,6 +380,32 @@ func TestLogsCannotControlTheTerminal(t *testing.T) {
 	}
 }
 
+// The package json leaves DEL, the controls of C1 and what turns the text around as they are.
+func TestLogsInJSONCannotControlTheTerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	const text = "\x1b[2J \x7f \u0085 \u009b31m \u202e \u2028 end"
+	web.appWrites(created.ID, written{text: text})
+	following := admin.followsLogs("--json")
+	waitUntil(t, "the line is there", func() bool { return strings.HasSuffix(following.stdout.String(), "\n") })
+
+	for name, printed := range map[string]string{
+		"at once":       admin.logsOf("blog/web", "--json").stdout,
+		"with --follow": following.stdout.String(),
+	} {
+		if i := strings.IndexFunc(strings.TrimSuffix(printed, "\n"), func(r rune) bool { return !unicode.IsPrint(r) }); i >= 0 {
+			t.Errorf("%s, nori printed a character that is not printable: %q", name, printed[i:])
+		}
+	}
+	var line logLine
+	if err := json.Unmarshal([]byte(following.stdout.String()), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line.Text != text {
+		t.Errorf("with --follow, the line is %q, want exactly %q", line.Text, text)
+	}
+}
+
 func TestLogsInJSONAreExactlyWhatTheAppWrote(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
@@ -398,8 +445,12 @@ func TestLogsInJSONSayWhereEachLineComesFrom(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("app logs answered %+v, want 3 lines", got)
 	}
-	if age := time.Since(got[0].At); age < time.Hour || age > time.Hour+patience {
-		t.Errorf("the first line is %s old, want an hour", age)
+	age := time.Since(got[0].At)
+	if age < time.Hour {
+		t.Errorf("the first line is from %s ago, want at least %s", age, time.Hour)
+	}
+	if age > time.Hour+patience {
+		t.Errorf("the first line is from %s ago, want at most %s", age, time.Hour+patience)
 	}
 	for i := range got {
 		got[i].At = time.Time{}

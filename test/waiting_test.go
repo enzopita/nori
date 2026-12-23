@@ -77,8 +77,12 @@ func (w *waiting) checkUntouched(action string) {
 	if action == "start" {
 		state = "stopped"
 	}
-	if now := w.admin.appNow(); now.State != state || *now.Revision != *w.web.Revision {
-		w.t.Errorf("the app is %s with the revision %+v, want %s with %+v", now.State, now.Revision, state, w.web.Revision)
+	now := w.admin.appNow()
+	if now.State != state {
+		w.t.Errorf("the app is %s, want %s", now.State, state)
+	}
+	if *now.Revision != *w.web.Revision {
+		w.t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *w.web.Revision)
 	}
 }
 
@@ -107,8 +111,12 @@ func TestAppWaitsForOneThatIsStarting(t *testing.T) {
 				t.Error("the app started before the one that it waits for was healthy")
 			}
 			w.machine().checksAppsWith("true")
-			if o := w.ends(started.ID); o.Result != "succeeded" || !slices.Equal(o.steps(), steps) {
-				t.Errorf("the operation has %s (%s) with the steps %v, want succeeded with %v", o.Result, o.Reason, o.steps(), steps)
+			o := w.ends(started.ID)
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if !slices.Equal(o.steps(), steps) {
+				t.Errorf("the steps are %q, want %q", o.steps(), steps)
 			}
 			if state := w.admin.appNow().State; state != "running" {
 				t.Errorf("the app is %s, want running", state)
@@ -232,8 +240,11 @@ func TestAppDoesNotWaitForOneThatRunsUntilItIsReplaced(t *testing.T) {
 	w.admin.waitForStep(change.ID, "downloading")
 
 	o := w.ends(w.begins("restart", "started").ID)
-	if o.Result != "succeeded" || slices.Contains(o.steps(), "waiting") {
-		t.Errorf("the operation has %s (%s) with the steps %v, want succeeded without waiting", o.Result, o.Reason, o.steps())
+	if o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if want := "waiting"; slices.Contains(o.steps(), want) {
+		t.Errorf("the steps are %q, want them not to have %q", o.steps(), want)
 	}
 }
 
@@ -261,8 +272,11 @@ func TestWaitingOperationLeavesWhatSomeoneWroteMeanwhile(t *testing.T) {
 			w.machine().checksAppsWith("true")
 
 			o := w.ends(started.ID)
-			if want := "the app is not as Nori recorded it, so nothing changed"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
-				t.Errorf("the operation has %s (%s), want failed and %q", o.Result, o.Reason, want)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+			}
+			if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 			}
 			w.checkUntouched(action)
 			if got, want := kindsOf(w.admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
@@ -302,8 +316,12 @@ func TestWaitGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			w.machine().checksAppsWith("true")
 			w.machine().startAgent("agent")
 
-			if o := w.ends(started.ID); o.Result != "succeeded" || !slices.Equal(o.steps(), steps) {
-				t.Errorf("the operation has %s (%s) with the steps %v, want succeeded with %v", o.Result, o.Reason, o.steps(), steps)
+			o := w.ends(started.ID)
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if !slices.Equal(o.steps(), steps) {
+				t.Errorf("the steps are %q, want %q", o.steps(), steps)
 			}
 		})
 	}

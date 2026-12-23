@@ -24,7 +24,7 @@ func (c *converter) readEnv() {
 		}
 	}
 	if c.source.Override != "" {
-		c.differ("", "", "Docker Compose also reads "+c.source.Override+", and Nori does not. Put what it has in the Compose file")
+		c.differ("", "", say("Docker Compose also reads %s, and Nori does not. Put what it has in the Compose file", written(c.source.Override)))
 	}
 	c.wanted[EnvName] = true
 	file := c.source.Found[EnvName]
@@ -39,7 +39,7 @@ func (c *converter) readEnv() {
 		return value, found
 	})
 	if err != nil {
-		c.stop("", EnvName, err.Error())
+		c.stop("", EnvName, reason(err))
 		return
 	}
 	for name, value := range values {
@@ -48,12 +48,12 @@ func (c *converter) readEnv() {
 		}
 	}
 	for _, name := range missing {
-		c.missing[name] = &Missing{Name: name, Secret: c.isSecret(name)}
+		c.missing[name] = &Missing{Name: name, Secret: c.isSecret("", name, "")}
 		c.used[name] = true
 	}
 	for _, name := range []string{"COMPOSE_FILE", "COMPOSE_PROFILES", projectVariable} {
 		if c.given[name] != "" {
-			c.differ("", EnvName, "Docker Compose changes what it does because of "+name+", and Nori does not")
+			c.differ("", EnvName, say("Docker Compose changes what it does because of %s, and Nori does not", written(name)))
 		}
 	}
 }

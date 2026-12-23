@@ -217,7 +217,10 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		}
 	}
 	for name, codes := range described {
-		if len(codes) == 0 || slices.Contains(codes, "") {
+		if len(codes) == 0 {
+			t.Errorf("%s has no code", name)
+		}
+		if want := ""; slices.Contains(codes, want) {
 			t.Errorf("%s has an error without a code: %q", name, codes)
 		}
 	}

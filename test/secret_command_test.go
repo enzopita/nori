@@ -178,8 +178,12 @@ func TestCommandWithASecretInTheNameOfItsProgramChangesNothing(t *testing.T) {
 				t.Errorf("the app had %d containers, want %d", got, containers)
 			}
 			if test.before != nil {
-				if now := admin.appNow(); now.State != before.State || *now.Revision != *before.Revision {
-					t.Errorf("the app is %+v, want %+v", now, before)
+				now := admin.appNow()
+				if now.State != before.State {
+					t.Errorf("the app is %s, want %s", now.State, before.State)
+				}
+				if *now.Revision != *before.Revision {
+					t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 				}
 			}
 			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
@@ -242,8 +246,12 @@ func TestSecretThatNoCommandCanHaveChangesNothing(t *testing.T) {
 				t.Errorf("the machine has %v, want %v", got, traces)
 			}
 			if action == "change" {
-				if now := admin.appNow(); now.State != before.State || *now.Revision != *before.Revision {
-					t.Errorf("the app is %+v, want %+v", now, before)
+				now := admin.appNow()
+				if now.State != before.State {
+					t.Errorf("the app is %s, want %s", now.State, before.State)
+				}
+				if *now.Revision != *before.Revision {
+					t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 				}
 			}
 			waitUntilForgotten(t, filepath.Dir(web.agentFile()))

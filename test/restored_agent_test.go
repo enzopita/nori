@@ -77,8 +77,11 @@ func TestRestoredAgentDoesNotRepeatAChange(t *testing.T) {
 					if got := i.web.unitOfApp(created.ID); got != unit {
 						t.Errorf("the unit of the app is\n%s\nwant the one from before the backup was restored:\n%s", got, unit)
 					}
-					if got := i.web.secretsOfPodman(); len(secrets) != 1 || !slices.Equal(got, secrets) {
-						t.Errorf("the machine has the secrets %v, want the one from before the backup was restored, %v", got, secrets)
+					if len(secrets) != 1 {
+						t.Errorf("the machine has the secrets %q, want one", secrets)
+					}
+					if got := i.web.secretsOfPodman(); !slices.Equal(got, secrets) {
+						t.Errorf("the machine has the secrets %q, want %q", got, secrets)
 					}
 				})
 			}
@@ -121,8 +124,11 @@ func TestRestoredAgentDoesNotApplyAnAppAgain(t *testing.T) {
 				if got := i.web.unitOfApp(created.ID); got != unit {
 					t.Errorf("the unit of the app is\n%s\nwant the one from before the backup was restored:\n%s", got, unit)
 				}
-				if got := i.web.secretsOfPodman(); len(secrets) != 1 || !slices.Equal(got, secrets) {
-					t.Errorf("the machine has the secrets %v, want the one from before the backup was restored, %v", got, secrets)
+				if len(secrets) != 1 {
+					t.Errorf("the machine has the secrets %q, want one", secrets)
+				}
+				if got := i.web.secretsOfPodman(); !slices.Equal(got, secrets) {
+					t.Errorf("the machine has the secrets %q, want %q", got, secrets)
 				}
 			})
 		}
@@ -295,8 +301,12 @@ func TestRestoredAgentLeavesALaterRunOfAJob(t *testing.T) {
 			}
 			checkFailureSays(t, i.admin.change("run", "blog/migrate", "--json"), "drift", "nori app apply blog/migrate")
 			i.admin.changed("apply", "blog/migrate")
-			if now := i.admin.jobNow(); now.State != "unknown" || len(now.Drift) != 0 {
-				t.Errorf("after it was applied again, the job is %s with the drift %+v, want unknown without drift", now.State, now.Drift)
+			now := i.admin.jobNow()
+			if now.State != "unknown" {
+				t.Errorf("after it was applied again, the job is %s, want unknown", now.State)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("after it was applied again, the job has the drift %+v, want none", now.Drift)
 			}
 			release()
 			i.admin.changed("run", "blog/migrate")

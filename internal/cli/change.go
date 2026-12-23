@@ -22,6 +22,14 @@ const requestKeyFlag = "request-key"
 // what it does. A command can be repeated with others.
 var flagsBesideTheChange = []string{"json", "no-wait", "yes", requestKeyFlag}
 
+// changeRun is one run of a command that changes something: the command, the server that it
+// asks, and the change with its key.
+type changeRun struct {
+	command *cobra.Command
+	client  *client.Client
+	change  *client.Change
+}
+
 // changes makes a command one that changes something, in two parts. The first one
 // makes the change, and returns what the server answered. The second one shows that.
 //
@@ -31,14 +39,12 @@ var flagsBesideTheChange = []string{"json", "no-wait", "yes", requestKeyFlag}
 // not have what the server shows only once.
 func changes[T any](
 	command *cobra.Command,
-	change func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (T, error),
+	change func(r changeRun, args []string) (T, error),
 	show func(command *cobra.Command, c *client.Client, args []string, changed T) error,
 ) *cobra.Command {
 	return changesWith(command,
 		func(*cobra.Command, []string) (struct{}, error) { return struct{}{}, nil },
-		func(command *cobra.Command, c *client.Client, with *client.Change, args []string, _ struct{}) (T, error) {
-			return change(command, c, with, args)
-		}, show)
+		func(r changeRun, args []string, _ struct{}) (T, error) { return change(r, args) }, show)
 }
 
 // changesWith is changes for a command that also reads something that its arguments do
@@ -47,7 +53,7 @@ func changes[T any](
 func changesWith[I, T any](
 	command *cobra.Command,
 	read func(command *cobra.Command, args []string) (I, error),
-	change func(command *cobra.Command, c *client.Client, with *client.Change, args []string, input I) (T, error),
+	change func(r changeRun, args []string, input I) (T, error),
 	show func(command *cobra.Command, c *client.Client, args []string, changed T) error,
 ) *cobra.Command {
 	var key string
@@ -66,9 +72,9 @@ func changesWith[I, T any](
 		if err != nil {
 			return err
 		}
-		with := c.Change(key, intent)
+		r := changeRun{command, c, c.Change(key, intent)}
 		if repeats {
-			used, err := with.Did(command.Context())
+			used, err := r.change.Did(command.Context())
 			if err == nil {
 				return showUsed(command, c, args, used, show)
 			}
@@ -76,7 +82,7 @@ func changesWith[I, T any](
 				return err
 			}
 		}
-		changed, err := change(command, c, with, args, input)
+		changed, err := change(r, args, input)
 		if errors.Is(err, client.ErrAnswerLost) {
 			return lostAnswerError{err, command.CommandPath(), key}
 		}

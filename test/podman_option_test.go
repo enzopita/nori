@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -145,15 +144,12 @@ func TestPodmanAppHasTheTimeAndTheSignalToStop(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m, created := createdWith(t, appImage{command: []string{"signal", test.takes}}, test.options...)
-			show := func(property string) string {
-				return strings.TrimSpace(m.run("systemctl", "--user", "show", "--value", "--property="+property, appPrefix+created.ID))
-			}
-			if got := show("TimeoutStopUSec"); got != test.limit {
+			if got := m.property(created, "TimeoutStopUSec"); got != test.limit {
 				t.Errorf("systemd ends the container after %s, want %s", got, test.limit)
 			}
 			before := time.Now()
 			m.run("systemctl", "--user", "stop", appPrefix+created.ID)
-			if got := show("ExecMainStatus"); got != test.want {
+			if got := m.property(created, "ExecMainStatus"); got != test.want {
 				t.Errorf("the app ended with %s after %s, want %s", got, time.Since(before).Round(time.Second), test.want)
 			}
 		})

@@ -135,6 +135,9 @@ func (s systemd) reloadApps() error {
 	}
 	for _, unit := range units {
 		content, err := os.ReadFile(unit)
+		if errors.Is(err, fs.ErrNotExist) { // Quadlet goes on with the others too
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -306,9 +309,14 @@ func (s systemd) createContainer(unit string) error {
 	if err != nil {
 		return err
 	}
-	var variables, command []string
+	var variables, command, arguments []string
 	started, _, _ := strings.Cut(string(service), "\n[Install]\n") // which is for systemd, and not for Podman
 	for line := range strings.Lines(started) {
+		if words, isExec := strings.CutPrefix(line, "Exec="); isExec { // each one is a word of the command
+			arguments = strings.Fields(words)
+			command = append(command, arguments...)
+			continue
+		}
 		command = append(command, line)
 		if quoted, isVariable := strings.CutPrefix(strings.TrimSpace(line), `Environment="`); isVariable {
 			variables = append(variables, strings.TrimSuffix(quoted, `"`))
@@ -317,7 +325,7 @@ func (s systemd) createContainer(unit string) error {
 	// Quadlet writes the same options in another order each time that it reads a unit.
 	rand.Shuffle(len(command), func(i, j int) { command[i], command[j] = command[j], command[i] })
 	config, err := json.Marshal(map[string]any{
-		"Env": variables, "CreateCommand": command, "Labels": map[string]string{"nori.app": strings.TrimPrefix(unit, appPrefix)},
+		"Env": variables, "Cmd": arguments, "CreateCommand": command, "Labels": map[string]string{"nori.app": strings.TrimPrefix(unit, appPrefix)},
 	})
 	if err != nil {
 		return err
@@ -411,6 +419,9 @@ func (s systemd) runForApp(command, unit string) error {
 	case "stop":
 		if err := s.waitWhile("stops-held"); err != nil {
 			return err
+		}
+		if _, err := os.Stat(s.state("stops-fail")); err == nil {
+			return fmt.Errorf("Job for %s.service canceled", unit)
 		}
 		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, stoppedApp))
 	case "reset-failed":
@@ -780,6 +791,13 @@ func (c *computer) bringsBackVolume(id string) {
 	c.keepsFile("volume-"+name, `{"Name":"`+name+`","Labels":{}}`+"\n")
 }
 
+// hasVolumeOfAnother makes Podman list a volume as one that someone else created with that
+// name.
+func (c *computer) hasVolumeOfAnother(name string) {
+	c.t.Helper()
+	c.keepsFile("volume-"+name, `{"Name":"`+name+`","Labels":{"owner":"someone"}}`+"\n")
+}
+
 // keepsSecretsWith runs a script each time that Podman creates a secret.
 func (c *computer) keepsSecretsWith(script string) {
 	c.t.Helper()
@@ -837,14 +855,20 @@ func authFile(registry, user, password string) string {
 // credential for them.
 func (c *computer) hasPrivateImages(registry, user, password string) {
 	c.t.Helper()
-	c.pullsWith(`case "$5" in
+	c.pullsWith(givesPrivateImages(registry, user, password))
+}
+
+// givesPrivateImages is the script of hasPrivateImages.
+func givesPrivateImages(registry, user, password string) string {
+	return `case "$5" in
 "` + registry + `"/*)
 	if [ "$(cat "$4")" != '` + authFile(registry, user, password) + `' ]; then
 		echo 'Error: unable to copy from source: reading manifest 1 in site: unauthorized' >&2; exit 125
 	fi ;;
 *)
 	if grep -q '"auth":' "$4"; then echo "Error: a credential was given for another registry" >&2; exit 125; fi ;;
-esac`)
+esac
+`
 }
 
 // leavesUnitUnfinished leaves what an agent leaves that is killed while it writes the

@@ -42,8 +42,11 @@ func TestApplyingAgainDoesNotReplaceAVolumeThatIsGone(t *testing.T) {
 	volume, containers, unit := volumePrefix+created.Volumes[0].ID, web.containersOf(created.ID), web.unitOfApp(created.ID)
 	web.losesVolume(created.Volumes[0].ID)
 	r := admin.change("apply", "blog/web")
-	if want := "the machine does not have the volume " + volume; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
-		t.Errorf("app apply exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	if r.exitCode != exitNotDone {
+		t.Errorf("app apply exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if want := "the machine does not have the volume " + volume; !strings.Contains(r.stderr, want) {
+		t.Errorf("app apply printed %q, want it to say %q", r.stderr, want)
 	}
 	if kept := web.keptVolumes(); len(kept) != 0 {
 		t.Errorf("the machine has the volumes %v, want none", kept)
@@ -76,8 +79,11 @@ func TestAppWhoseCreationWasAbandonedKeepsItsDataOnceItIsAppliedAgain(t *testing
 	if got, want := placed(now.Volumes), []string{"/data web-data"}; !slices.Equal(got, want) {
 		t.Fatalf("the app has the volumes %q, want %q", got, want)
 	}
-	if got := i.web.keptVolumes(); !slices.Equal(got, kept) || kept[0] != volumePrefix+now.Volumes[0].ID {
-		t.Errorf("the machine has the volumes %v, and the app %+v, want both to be %v", got, now.Volumes, kept)
+	if got := i.web.keptVolumes(); !slices.Equal(got, kept) {
+		t.Errorf("the machine has the volumes %q, want %q", got, kept)
+	}
+	if kept[0] != volumePrefix+now.Volumes[0].ID {
+		t.Errorf("the volume is %q, want %q", kept[0], volumePrefix+now.Volumes[0].ID)
 	}
 	i.web.checkMounts(now)
 	if len(now.Drift) != 0 {

@@ -165,8 +165,12 @@ func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	kill(agent.cmd)
 	admin.waitForMachine("web", false)
 
-	if o := admin.operation(started.ID); o.Result != "unknown" || o.EndedAt != "" {
-		t.Errorf("while the machine is offline, the operation is %+v, want it to be unknown and not to have ended", o)
+	o := admin.operation(started.ID)
+	if o.Result != "unknown" {
+		t.Errorf("while the machine is offline, the operation has %s (%s), want unknown", o.Result, o.Reason)
+	}
+	if o.EndedAt != "" {
+		t.Errorf("while the machine is offline, the operation ended at %s, want it to go on", o.EndedAt)
 	}
 	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "unknown" {
 		t.Errorf("while the machine is offline, the app is %s, want unknown", state)
@@ -292,8 +296,11 @@ func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
 			i.web.startAgent("agent")
 			waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
 			waits := i.admin.operation(i.operation)
-			if waits.Result != "running" || waits.EndedAt != "" {
-				t.Errorf("the operation is %+v, want it to be running", waits)
+			if waits.Result != "running" {
+				t.Errorf("the operation has %s (%s), want running", waits.Result, waits.Reason)
+			}
+			if waits.EndedAt != "" {
+				t.Errorf("the operation ended at %s, want it to go on", waits.EndedAt)
 			}
 			for _, want := range []string{
 				"the server cannot read the credential of the project blog for ghcr.io",
@@ -316,8 +323,12 @@ func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
 			if code := watching.exitCode(); code != 0 {
 				t.Errorf("operation watch exited with %d: %s", code, watching.stderr.String())
 			}
-			if o := i.admin.operation(i.operation); o.Result != "succeeded" || o.Reason != "" {
-				t.Errorf("the operation has %s (%s), want succeeded without a reason", o.Result, o.Reason)
+			o := i.admin.operation(i.operation)
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if o.Reason != "" {
+				t.Errorf("the reason is %q, want none", o.Reason)
 			}
 		})
 	}
@@ -374,8 +385,12 @@ func TestOperationSaysThatTheServerCannotReadItsSecret(t *testing.T) {
 	want := "the server cannot read the secret PASSWORD of the project blog, so the machine waits, and cannot go on. " +
 		"Cancel the operation: nori operation cancel " + i.operation +
 		". Then replace the secret: nori secret replace blog/PASSWORD"
-	if o := i.admin.operation(i.operation); o.Result != "running" || o.Reason != want {
-		t.Errorf("the operation is %s with the reason %q, want running with %q", o.Result, o.Reason, want)
+	o := i.admin.operation(i.operation)
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.Reason != want {
+		t.Errorf("the reason is %q, want %q", o.Reason, want)
 	}
 
 	if r := i.admin.cancel(i.operation); r.exitCode != 0 {
@@ -420,8 +435,12 @@ func TestOperationThatCannotGoOnIsCancelled(t *testing.T) {
 						i.web.startAgent("agent")
 					}
 					waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
-					if o := i.admin.operation(i.operation); o.Result != "cancelled" || o.Reason != "" {
-						t.Errorf("the operation has %s (%s), want cancelled without a reason", o.Result, o.Reason)
+					o := i.admin.operation(i.operation)
+					if o.Result != "cancelled" {
+						t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+					}
+					if o.Reason != "" {
+						t.Errorf("the reason is %q, want none", o.Reason)
 					}
 					if got := i.web.traces(); !slices.Equal(got, traces) {
 						t.Errorf("the machine has %v, want %v", got, traces)
@@ -481,8 +500,12 @@ func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 	if !strings.Contains(accepted.stderr, started.ID) {
 		t.Errorf("machine accept warned %q, want it to name the operation %s", accepted.stderr, started.ID)
 	}
-	if o := admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	o := admin.operation(started.ID)
+	if o.Result != "abandoned" {
+		t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 	watched := admin.nori("", "operation", "watch", started.ID)
 	if watched.exitCode != exitNotDone {
@@ -750,8 +773,12 @@ func TestAcceptingAnAgentWithAnOldNumberAbandonsWhatItDoesNotKnow(t *testing.T) 
 	i.web.restoreAgent(backup)
 	i.web.startAgentOffline().waitForMessage(saysOldNumber)
 
-	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 || !strings.Contains(r.stderr, started.ID) {
-		t.Fatalf("machine accept exited with %d and warned %q, want it to name the operation %s", r.exitCode, r.stderr, started.ID)
+	r := i.admin.nori("", "machine", "accept", "web", "--yes")
+	if r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if !strings.Contains(r.stderr, started.ID) {
+		t.Fatalf("machine accept printed %q, want it to say %q", r.stderr, started.ID)
 	}
 	if o := i.admin.operation(started.ID); o.Result != "abandoned" {
 		t.Errorf("the operation is %s, want abandoned", o.Result)
@@ -817,8 +844,11 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
 	o := i.admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "does not exist") {
-		t.Errorf("the operation has %s (%s), want failed because the image does not exist", o.Result, o.Reason)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "does not exist"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	if written := "the registry is gone"; strings.Contains(o.Reason, written) {
 		t.Errorf("the reason is %q, which has %q, as the registry wrote it", o.Reason, written)
@@ -839,8 +869,12 @@ func TestForgettingAMachineEndsItsOperation(t *testing.T) {
 
 	i.admin.forgetMachine()
 	checkRefusedMachine(t, i.agent.exitCode(), i.agent.stderr.String())
-	if o := i.admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	o := i.admin.operation(started.ID)
+	if o.Result != "abandoned" {
+		t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 }
 
@@ -854,8 +888,12 @@ func TestForgettingAMachineEndsItsJob(t *testing.T) {
 	i.admin.waitForStep(running.ID, "running")
 
 	i.admin.forgetMachine()
-	if o := i.admin.operation(running.ID); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	o := i.admin.operation(running.ID)
+	if o.Result != "abandoned" {
+		t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 	if state := i.web.systemd().appState(appPrefix + job.ID).Active; state != "activating" && state != "active" {
 		t.Errorf("the job is %s on the machine, want it to go on", state)

@@ -66,8 +66,12 @@ func TestChangeOfTheAppsThatAnotherOneWaitsFor(t *testing.T) {
 		t.Errorf("the unit is\n%s\nwant it without %s, on which the app does not depend anymore", unit, cache.ID)
 	}
 	r := admin.change("change", "blog/web", "--remove-dependency", "cache", "--json")
-	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, `the app does not depend on "cache"`) {
-		t.Errorf("removing a dependency that is not there printed %q", r.stderr)
+	refused := parseFailure(t, r.stderr)
+	if refused.Code != "invalid-command" {
+		t.Errorf("removing a dependency that is not there printed the code %q, want invalid-command", refused.Code)
+	}
+	if want := "--remove-dependency names a dependency that the app does not have"; !strings.Contains(refused.Error, want) {
+		t.Errorf("removing a dependency that is not there printed the error %q, want it to say %q", refused.Error, want)
 	}
 }
 
@@ -182,8 +186,11 @@ func TestHealthCheckOfAnImageIsKnownOnceTheAppIsAppliedAgain(t *testing.T) {
 	i.admin.changed("apply", "blog/web")
 
 	refused := parseFailure(t, i.admin.createApp("blog/api", "--image", "nginx:1.29", "--depends-on", "web=healthy", "--json").stderr)
-	if want := "the app has no health check"; refused.Code != "invalid-request" || !strings.Contains(refused.Error, want) {
-		t.Errorf("the refusal has the code %q and says %q, want invalid-request and %q", refused.Code, refused.Error, want)
+	if refused.Code != "invalid-request" {
+		t.Errorf("the refusal has the code %q, want invalid-request", refused.Code)
+	}
+	if want := "the app has no health check"; !strings.Contains(refused.Error, want) {
+		t.Errorf("the refusal has the error %q, want it to say %q", refused.Error, want)
 	}
 }
 

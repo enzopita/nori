@@ -33,6 +33,12 @@ func (c *computer) unitPath(id string) string {
 	return filepath.Join(c.systemd().quadlets(), appPrefix+id+".container")
 }
 
+// writtenOfApp returns where the machine keeps a description of the unit that Nori gave to an
+// app.
+func (c *computer) writtenOfApp(id string) string {
+	return filepath.Join(c.home, ".local", "share", "nori-apps", id, "written.json")
+}
+
 // editsUnit changes a text in the unit of an app, as a person does with an editor and
 // then with systemctl daemon-reload. The app goes on as it was.
 func (c *computer) editsUnit(id, from, to string) {
@@ -136,8 +142,15 @@ func TestUnitThatSomeoneChangedIsDrift(t *testing.T) {
 			if len(now.Drift) != 1 {
 				t.Fatalf("the app has the drift %+v, want only %+v", now.Drift, want)
 			}
-			if got := now.Drift[0]; got.Kind != want.Kind || got.File != want.File || !slices.Equal(got.Options, want.Options) {
-				t.Errorf("the drift is %+v, want %+v", got, want)
+			got := now.Drift[0]
+			if got.Kind != want.Kind {
+				t.Errorf("the drift has the kind %q, want %q", got.Kind, want.Kind)
+			}
+			if got.File != want.File {
+				t.Errorf("the drift has the file %q, want %q", got.File, want.File)
+			}
+			if !slices.Equal(got.Options, want.Options) {
+				t.Errorf("the drift has the options %q, want %q", got.Options, want.Options)
 			}
 			if now.State != "running" {
 				t.Errorf("the app is %s, want running as before", now.State)
@@ -236,11 +249,17 @@ func TestContainerThatIsNotAsItsRevisionIsDrift(t *testing.T) {
 			web.asksSystemd("start", id)
 			web.editsUnit(id, "LEVEL=hunter2", "LEVEL=info")
 		}, []string{"CreateCommand", "Environment LEVEL"}},
+		"because it started with its arguments in another order": {func(web *computer, id string) {
+			web.editsUnit(id, `"primary" "replica"`, `"replica" "primary"`)
+			web.asksSystemd("stop", id)
+			web.asksSystemd("start", id)
+			web.editsUnit(id, `"replica" "primary"`, `"primary" "replica"`)
+		}, []string{"Cmd"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			created := admin.createdApp("blog/web", "--variable", "LEVEL=info")
+			created := admin.createdApp("blog/web", "--variable", "LEVEL=info", "--", "copy", "primary", "replica")
 			admin.createdApp("blog/other")
 			test.happens(web, created.ID)
 
@@ -248,8 +267,12 @@ func TestContainerThatIsNotAsItsRevisionIsDrift(t *testing.T) {
 			if len(now.Drift) != 1 {
 				t.Fatalf("the app has the drift %+v, want one difference", now.Drift)
 			}
-			if got := now.Drift[0]; got.Kind != "container-changed" || !slices.Equal(got.Options, test.options) {
-				t.Errorf("the drift is %+v, want container-changed with %v", got, test.options)
+			got := now.Drift[0]
+			if got.Kind != "container-changed" {
+				t.Errorf("the drift has the kind %q, want container-changed", got.Kind)
+			}
+			if !slices.Equal(got.Options, test.options) {
+				t.Errorf("the drift has the options %q, want %q", got.Options, test.options)
 			}
 			if other := readJSON[app](admin, "app", "show", "blog/other"); len(other.Drift) != 0 {
 				t.Errorf("the other app has the drift %+v, want none", other.Drift)
@@ -403,8 +426,15 @@ func TestFileThatChangesTheUnitIsDrift(t *testing.T) {
 			if len(drift) != 1 {
 				t.Fatalf("the app has the drift %+v, want one difference", drift)
 			}
-			if got := drift[0]; got.Kind != "unit-changed" || got.File != path || !slices.Equal(got.Options, test.options) {
-				t.Errorf("the drift is %+v, want unit-changed in %s with %v", got, path, test.options)
+			got := drift[0]
+			if got.Kind != "unit-changed" {
+				t.Errorf("the drift has the kind %q, want unit-changed", got.Kind)
+			}
+			if got.File != path {
+				t.Errorf("the drift has the file %q, want %q", got.File, path)
+			}
+			if !slices.Equal(got.Options, test.options) {
+				t.Errorf("the drift has the options %q, want %q", got.Options, test.options)
 			}
 			if shown := admin.nori("", "app", "show", "blog/web", "--json").stdout; strings.Contains(shown, "hunter2") {
 				t.Errorf("app show printed a value that someone wrote: %s", shown)
@@ -468,8 +498,15 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 				})
 			}
 
-			if now := admin.appNow(); *now.Revision != *before.Revision || now.State != before.State || len(now.Drift) != 1 {
-				t.Errorf("the app is %+v, want it as it was: %+v", now, before)
+			now := admin.appNow()
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if now.State != before.State {
+				t.Errorf("the app is %s, want %s", now.State, before.State)
+			}
+			if len(now.Drift) != 1 {
+				t.Errorf("the app has the drift %+v, want one", now.Drift)
 			}
 			if now := web.traces(); !slices.Equal(now, unit) {
 				t.Errorf("the machine has %v, want what it had: %v", now, unit)
@@ -509,8 +546,14 @@ func TestAskingAnAppWithDriftForWhatItHasRepairsNothing(t *testing.T) {
 				}
 			}
 			answered := readJSON[appOperation](admin, append([]string{"app"}, test.args...)...)
-			if answered.Result != "succeeded" || len(answered.Drift) != 1 || answered.Drift[0].Kind != "unit-changed" {
-				t.Errorf("in JSON, the answer is %+v, want it to have succeeded, with the drift", answered)
+			if answered.Result != "succeeded" {
+				t.Errorf("in JSON, the answer has %s (%s), want succeeded", answered.Result, answered.Reason)
+			}
+			if len(answered.Drift) != 1 {
+				t.Fatalf("in JSON, the answer has the drift %+v, want one", answered.Drift)
+			}
+			if answered.Drift[0].Kind != "unit-changed" {
+				t.Errorf("in JSON, the drift has the kind %q, want unit-changed", answered.Drift[0].Kind)
 			}
 			if now := web.unitOfApp(created.ID); now != unit {
 				t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", now, unit)
@@ -668,8 +711,11 @@ func TestApplyingAgainDownloadsAnImageThatIsGone(t *testing.T) {
 
 	admin.changed("apply", "blog/web")
 	downloaded := web.downloaded()
-	if got, want := downloaded[len(downloaded)-1], created.Image; len(downloaded) != 2 || got != want {
-		t.Errorf("the machine downloaded %v, want the version of the revision, %s, as the second one", downloaded, want)
+	if len(downloaded) != 2 {
+		t.Fatalf("the machine downloaded %v, want two times", downloaded)
+	}
+	if got, want := downloaded[len(downloaded)-1], created.Image; got != want {
+		t.Errorf("the machine downloaded %s the second time, want the version of the revision, %s", got, want)
 	}
 	if now := admin.appNow().Image; now != created.Image {
 		t.Errorf("the app has the image %s, want %s as before", now, created.Image)
@@ -708,13 +754,77 @@ func TestNothingStaysOfWhatAnAgentDidNotFinishToKeep(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	unfinished := filepath.Join(web.home, ".local", "share", "nori-apps", created.ID, "written.json-1662682173")
+	unfinished := web.writtenOfApp(created.ID) + "-1662682173"
 	if err := os.WriteFile(unfinished, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	admin.changed("change", "blog/web", "--variable", "A=1")
 	if _, err := os.Stat(unfinished); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("reading the unfinished file gives %v, want it gone", err)
+	}
+}
+
+// A machine says everything of its apps in one answer.
+func TestAppWhoseFilesCannotBeReadHidesNoOther(t *testing.T) {
+	t.Parallel()
+	folderInstead := func(path string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o700)) }
+	for name, test := range map[string]struct {
+		damage func(web *computer, id string) error
+		drift  []string
+	}{
+		"because its unit is a folder": {func(web *computer, id string) error { return folderInstead(web.unitPath(id)) }, []string{"unit-changed"}},
+		"because a file has the place of its folder": {func(web *computer, id string) error {
+			folder := filepath.Dir(web.fileOfApp(id))
+			return errors.Join(os.RemoveAll(folder), os.WriteFile(folder, nil, 0o600))
+		}, []string{"file-changed"}},
+		"because what Nori keeps of its unit is damaged": {func(web *computer, id string) error {
+			return os.WriteFile(web.writtenOfApp(id), []byte("{"), 0o600)
+		}, []string{}},
+		"because what Nori keeps of its unit is a folder": {func(web *computer, id string) error {
+			return folderInstead(web.writtenOfApp(id))
+		}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			damaged := admin.createdApp("blog/web", "--file", admin.personFile("x.conf", "level=1", 0o600)+":/etc/x.conf")
+			admin.createdApp("blog/db")
+			if err := test.damage(web, damaged.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			listed := map[string]app{}
+			for _, a := range admin.apps() {
+				listed[a.Name] = a
+			}
+			if state := listed["db"].State; state != "running" {
+				t.Errorf("the other app is %s, want running", state)
+			}
+			now := listed["web"]
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if got := kindsOf(now.Drift); !slices.Equal(got, test.drift) {
+				t.Errorf("the app has the drift %v, want %v", got, test.drift)
+			}
+		})
+	}
+}
+
+func TestDamagedDescriptionOfAUnitIsReplacedByTheNextChange(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.writes(web.writtenOfApp(created.ID), "{")
+	admin.changed("change", "blog/web", "--variable", "A=1")
+
+	web.editsUnit(created.ID, "A=1", "A=2")
+	drift := admin.appNow().Drift
+	if len(drift) != 1 {
+		t.Fatalf("the app has the drift %+v, want one difference", drift)
+	}
+	if got, want := drift[0].Options, []string{"Environment A"}; !slices.Equal(got, want) {
+		t.Errorf("the drift names %q, want %q", got, want)
 	}
 }
 
@@ -844,8 +954,11 @@ func TestMachineDoesNotBeginToChangeAnAppWithDrift(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
 	o := i.admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "the app is not as Nori recorded it, so nothing changed") {
-		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	if got := i.web.unitOfApp(created.ID); got != unit {
 		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)
@@ -870,8 +983,11 @@ func TestChangeDoesNotReplaceWhatSomeoneWroteWhileItDownloaded(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	o := admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "the app is not as Nori recorded it, so nothing changed") {
-		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	if got := web.unitOfApp(created.ID); got != unit {
 		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)
