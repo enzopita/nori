@@ -351,8 +351,11 @@ func TestImportDownloadsPrivateImages(t *testing.T) {
 			}
 
 			o := admin.endedImport(parseJSON(t, r.stdout)["id"])
-			if o.Result != test.result || !strings.Contains(o.Reason, test.reason) {
-				t.Errorf("the import has %s (%s), want %s (%s)", o.Result, o.Reason, test.result, test.reason)
+			if o.Result != test.result {
+				t.Errorf("the import has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if !strings.Contains(o.Reason, test.reason) {
+				t.Errorf("the import has the reason %q, want it to say %q", o.Reason, test.reason)
 			}
 			if test.result == "succeeded" {
 				if got, want := admin.registryCredentials("umami"), (registryCredential{Registry: "ghcr.io", User: "octocat"}); !slices.Equal(got, []registryCredential{want}) {
@@ -402,8 +405,11 @@ services:
 	if code != 0 {
 		t.Errorf("import exited with %d:\n%s", code, screen)
 	}
-	if strings.Contains(screen, registryPassword) || strings.Contains(screen, otherPassword) {
-		t.Errorf("the terminal shows a password:\n%s", screen)
+	if strings.Contains(screen, registryPassword) {
+		t.Errorf("the terminal shows %q:\n%s", registryPassword, screen)
+	}
+	if strings.Contains(screen, otherPassword) {
+		t.Errorf("the terminal shows %q:\n%s", otherPassword, screen)
 	}
 	want := []registryCredential{{Registry: "ghcr.io", User: "octocat"}, {Registry: "quay.io", User: "hubot"}}
 	if got := admin.registryCredentials("umami"); !slices.Equal(got, want) {

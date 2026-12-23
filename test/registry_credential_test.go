@@ -645,8 +645,15 @@ func TestChangeThatTheRegistryRefusesLeavesTheAppAsItWas(t *testing.T) {
 			// The machine has the image, which the change keeps.
 			r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
 			checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", test.reason)
-			if now := admin.appNow(); now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if now.Image != before.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 			if got := web.containersOf(before.ID); got != 1 {
 				t.Errorf("the app had %d containers, want the one from before", got)

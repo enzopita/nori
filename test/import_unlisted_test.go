@@ -49,8 +49,12 @@ func TestImportSaysOfEachAppWhyPodmanFailed(t *testing.T) {
 	o := s.admin.endedImport(s.id)
 	s.checkResults(o, "failed", map[string]string{"": "succeeded"})
 	for _, name := range []string{"db", "migrate", "web", "cache"} {
-		if part := o.part(name); part.Result != "failed" || part.Reason != endsDamaged {
-			t.Errorf("the part of %s has %s (%s), want failed (%s)", name, part.Result, part.Reason, endsDamaged)
+		part := o.part(name)
+		if part.Result != "failed" {
+			t.Errorf("the part of %s has %s (%s), want failed", name, part.Result, part.Reason)
+		}
+		if part.Reason != endsDamaged {
+			t.Errorf("the part of %s has the reason %q, want %q", name, part.Reason, endsDamaged)
 		}
 	}
 	var created []string
