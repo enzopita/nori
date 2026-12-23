@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -132,6 +133,13 @@ func (c *appCheck) until(isFirst bool) time.Time {
 // of Podman is damaged.
 func (c *appCheck) isDamaged() bool { return !c.isKnown && causeIn(c.err) == Damaged }
 
+// whyUnknown returns why nobody knows whether the app has a health check. What Podman said is
+// only for the log.
+func (c *appCheck) whyUnknown() error {
+	slog.Error("could not check the container of an app", "app", c.app, "error", c.err)
+	return uncheckedContainerError{c.err}
+}
+
 // healthcheck is what Podman says of the health check of an image or of a container.
 type healthcheck struct {
 	Test []string `json:"Test"`
@@ -159,7 +167,7 @@ func (c *appCheck) passes(ctx context.Context) bool {
 // times, the last one with an exit code, or never.
 func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	if c.isDamaged() {
-		return c.err
+		return c.whyUnknown()
 	}
 	var reason strings.Builder
 	switch {
@@ -168,7 +176,7 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	case c.isKnown || c.err == nil || failures > 0: // its container was only gone between two attempts
 		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, c.timeout)
 	default:
-		return fmt.Errorf("%w. %s", c.err, whereToLook(c.app))
+		return c.whyUnknown()
 	}
 	if exitCode != "" {
 		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), exitCode)

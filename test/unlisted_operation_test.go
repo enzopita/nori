@@ -429,15 +429,25 @@ func TestNoFirstCommandOfACreationRepeatsWhatPodmanSays(t *testing.T) {
 
 func TestWaitDoesNotRepeatWhatPodmanSays(t *testing.T) {
 	t.Parallel()
-	_, admin, web := startServerWithMachine(t)
-	web.checksAppsWith("true")
-	admin.createdApp("blog/db", "--health-cmd", "true")
-	web.breaksPodmanFor(`container\ inspect\ *|ps\ --all\ --quiet`, failsWith(saysPrivate, 125))
+	for name, test := range map[string]struct{ commands, reason string }{
+		"if it can do nothing": {`container\ inspect\ *|ps\ --all\ --quiet`, endsUnlisted},
+		"if only that fails": {`container\ inspect\ *`, "it depends on blog/db, which was not healthy within 3s: " + endsUncompared +
+			" To see what that app wrote: nori app logs blog/db"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("true")
+			i.admin.createdApp("blog/db", "--health-cmd", "true")
+			i.web.breaksPodmanFor(test.commands, failsWith(saysPrivate, 125))
 
-	r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", "db=healthy", "--json")
-	refused := checkFailure(t, r, "failed")
-	if want := "the app blog/web was not created: " + endsUnlisted; refused.Error != want {
-		t.Errorf("printed %q, want %q", refused.Error, want)
+			r := i.admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", "db=healthy", "--json")
+			refused := checkFailure(t, r, "failed")
+			if want := "the app blog/web was not created: " + test.reason; refused.Error != want {
+				t.Errorf("printed %q, want %q", refused.Error, want)
+			}
+			i.agent.waitForMessage(privateName)
+		})
 	}
 }
 

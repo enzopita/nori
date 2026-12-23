@@ -277,7 +277,7 @@ func (a *awaited) whyStopped(journal Journal) error {
 // whyNotThere says why an app did not get there in time. It ended by itself some times.
 func (a *awaited) whyNotThere(failures int) error {
 	if a.check.isDamaged() {
-		return a.check.err
+		return a.check.whyUnknown()
 	}
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "it depends on %s, ", a.fullName)
@@ -285,7 +285,7 @@ func (a *awaited) whyNotThere(failures int) error {
 	case a.Until == app.UntilStarted:
 		fmt.Fprintf(&reason, "which did not start within %s.", a.check.timeout)
 	case a.check.err != nil && !a.check.isKnown && failures == 0: // otherwise its container was only gone between two attempts
-		return fmt.Errorf("it depends on %s, which was not healthy within %s: %w. %s", a.fullName, a.check.timeout, a.check.err, a.whereToLook())
+		return fmt.Errorf("it depends on %s, which was not healthy within %s: %w %s", a.fullName, a.check.timeout, a.check.whyUnknown(), a.whereToLook())
 	default:
 		fmt.Fprintf(&reason, "whose health check did not pass within %s.", a.check.timeout)
 	}
