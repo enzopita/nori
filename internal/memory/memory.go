@@ -16,6 +16,7 @@ const pause = 2 * time.Second
 var giveBack = stopped(time.AfterFunc(pause, func() {
 	runtime.GC() // what a sync.Pool keeps, such as the buffer of a request, only goes with the second one
 	debug.FreeOSMemory()
+	giveBackSkipped()
 	if give := outsideGo.Load(); give != nil {
 		(*give)()
 	}
