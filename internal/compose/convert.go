@@ -357,13 +357,22 @@ func (c *converter) note(service string, text Text) {
 		if p.kind != missingPart {
 			continue
 		}
-		if c.missing[p.name] == nil {
-			c.missing[p.name] = &Missing{Name: p.name, Secret: c.isSecret(service, p.name, "")}
-		}
-		if m := c.missing[p.name]; !slices.Contains(m.Services, service) {
+		if m := c.lacks(p.name); !slices.Contains(m.Services, service) {
 			m.Services = append(m.Services, service)
 		}
 	}
+}
+
+// lacks returns what the plan says about a variable without a value, which it would give to
+// the supplied ones.
+func (c *converter) lacks(name string, supplied ...string) *Missing {
+	if c.missing[name] == nil {
+		c.missing[name] = &Missing{Name: name, Secret: c.isSecret("", name, ""), MayBePath: isOfFile(name)}
+	}
+	if slices.ContainsFunc(supplied, isOfFile) {
+		c.missing[name].MayBePath = true
+	}
+	return c.missing[name]
 }
 
 // finish puts in the plan what it lists, in an order that is always the same: the one of

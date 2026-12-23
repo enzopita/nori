@@ -79,8 +79,12 @@ func (s *service) environment(key said, value any) {
 			s.stopAt(key, "a variable has no name, or a name that another variable gives")
 			continue
 		}
-		if text, isWhole := s.expand(say("%s.%s", key, written(variable.name)), variable.value); isWhole {
+		text, isWhole := s.expand(say("%s.%s", key, written(variable.name)), variable.value)
+		if isWhole {
 			s.setVariable(variable.name, text)
+		}
+		for _, name := range text.names(missingPart) {
+			s.lacks(name, variable.name)
 		}
 	}
 }
@@ -143,8 +147,9 @@ func (s *service) envFile(key said, from Text, isRequired bool) {
 		s.stopAt(key, say("%s: %s", from, reason(err)))
 		return
 	}
-	for _, name := range missing {
+	for name, supplied := range missing {
 		s.note(s.name, Text{[]part{{kind: missingPart, name: name}}})
+		s.lacks(name, supplied...)
 	}
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		s.used[name] = true

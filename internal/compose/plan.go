@@ -147,9 +147,10 @@ type Finding struct {
 
 // Missing is a variable that the file uses, that has no value.
 type Missing struct {
-	Name     string
-	Secret   bool // whether it looks like one
-	Services []string
+	Name      string
+	Secret    bool // whether it looks like one
+	Services  []string
+	MayBePath bool // whether its value can be the path of a file, which no new password is
 }
 
 // Secret is a secret that the project would have.

@@ -47,8 +47,8 @@ func (c *converter) readEnv() {
 			c.given[name], c.origins[name] = value, FromEnvFile
 		}
 	}
-	for _, name := range missing {
-		c.missing[name] = &Missing{Name: name, Secret: c.isSecret("", name, "")}
+	for name, supplied := range missing {
+		c.lacks(name, supplied...)
 		c.used[name] = true
 	}
 	for _, name := range []string{"COMPOSE_FILE", "COMPOSE_PROFILES", projectVariable} {
@@ -60,9 +60,10 @@ func (c *converter) readEnv() {
 
 var envLine = regexp.MustCompile(`line ([0-9]+):`)
 
-// envFile returns the variables of an env file, as Compose reads it, and the names of
-// the variables without a value that it uses. Its error has nothing of the file.
-func envFile(text string, lookup func(string) (string, bool)) (values map[string]string, missing []string, err error) {
+// envFile returns the variables of an env file, as Compose reads it, and the variables
+// without a value that it uses, each with the ones of the file that need it. Its error has
+// nothing of the file.
+func envFile(text string, lookup func(string) (string, bool)) (values map[string]string, missing map[string][]string, err error) {
 	unset := map[string]bool{}
 	read := func(replaced string) (map[string]string, error) {
 		return dotenv.UnmarshalWithLookup(strings.TrimPrefix(text, "\ufeff"), func(name string) (string, bool) {
@@ -78,7 +79,15 @@ func envFile(text string, lookup func(string) (string, bool)) (values map[string
 	}
 	values, err = read("")
 	if required, ok := errors.AsType[*template.MissingRequiredError](err); ok {
-		return nil, []string{required.Variable}, nil
+		missing = map[string][]string{required.Variable: nil}
+		if with, err := read(required.Variable); err == nil { // or the file requires another one too
+			for key, value := range with {
+				if strings.Contains(value, standIn) {
+					missing[required.Variable] = append(missing[required.Variable], key)
+				}
+			}
+		}
+		return nil, missing, nil
 	}
 	if err != nil {
 		if line := envLine.FindStringSubmatch(err.Error()); line != nil {
@@ -89,6 +98,7 @@ func envFile(text string, lookup func(string) (string, bool)) (values map[string
 	// The library replaces a variable without a value with nothing, and does not say so.
 	// If giving it a value changes only where that value is, there was nothing there. If
 	// more changes, the file had a default for it.
+	missing = map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(unset)) {
 		if _, isDefined := values[name]; isDefined {
 			continue
@@ -99,8 +109,7 @@ func envFile(text string, lookup func(string) (string, bool)) (values map[string
 		}
 		for key, value := range with {
 			if strings.Contains(value, standIn) && strings.ReplaceAll(value, standIn, "") == values[key] {
-				missing = append(missing, name)
-				break
+				missing[name] = append(missing[name], key)
 			}
 		}
 	}
