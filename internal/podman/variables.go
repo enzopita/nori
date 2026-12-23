@@ -57,8 +57,8 @@ func deliver(order app.Order) ([]variable, error) {
 	return variables, nil
 }
 
-// envKeeps reports whether Podman passes on a value of --env exactly. It takes out
-// each carriage return before a new line, and changes no other option like that.
+// envKeeps reports whether Podman passes on a value of --env exactly: it takes
+// out each carriage return before a new line. A label or an argument keeps it.
 func envKeeps(value string) bool { return !strings.Contains(value, "\r\n") }
 
 // sizeInUnit is how much the variable takes in the line that Quadlet writes, which
