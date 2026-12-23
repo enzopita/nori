@@ -263,7 +263,7 @@ func TestPodmanJobIsNotRunAgainForTheAppThatNeedsIt(t *testing.T) {
 	migrating := readJSON[appOperation](admin, "app", "create", "blog/migrate", "--job", "--no-wait", "--image", image)
 	admin.waitForJob(migrating.ID)
 	creating := readJSON[appOperation](admin, "app", "create", "blog/web", "--depends-on", "migrate=ended-well", "--no-wait", "--image", image)
-	waitAtMost(t, operationPatience, "the app waits", func() bool { return slices.Contains(admin.operation(creating.ID).steps(), "waiting") })
+	admin.waitLongerForStep(creating.ID, "waiting")
 	if units := m.unitsOf(m.projects[0]); len(units) != 1 {
 		t.Errorf("the machine has the units %v before the job ended, want only the one of the job", units)
 	}
