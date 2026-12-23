@@ -74,7 +74,10 @@ func (m *Manager) resume(ctx context.Context, operation Operation) {
 // that it can go on. So until then, whatever fails is known to have changed nothing.
 func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 	machine := operation.App.Machine
-	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document, Volumes: mountsOf(operation.Volumes)}
+	order := app.Order{
+		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document,
+		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID,
+	}
 	if err := m.agents.Accept(ctx, machine.Fingerprint, order); err != nil {
 		if ctx.Err() != nil {
 			return // the server ends the operation when it starts again
@@ -176,7 +179,15 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
 			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
+		if outcome.Image == "" {
+			return errors.New("the machine does not say which version of the image the app has")
+		}
 		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded))
+	case app.DeleteVolume:
+		if !outcome.Applied {
+			return nil
+		}
+		return change.RemoveDeletedVolume(ctx)
 	default:
 		return errors.New("nobody knows what the action of the operation leaves")
 	}

@@ -20,7 +20,8 @@ import (
 const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
 // podmanForApps is the part of the stand-in for Podman that creates apps. A test
-// changes what a download does with pull.sh, and says with image-volumes in which
+// changes what a download does with pull.sh, and what deleting a volume does with
+// rm-volume.sh. It says with image-volumes in which
 // folders the images keep data.
 const podmanForApps = `"pull --quiet "*)
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
@@ -38,6 +39,9 @@ const podmanForApps = `"pull --quiet "*)
 		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
 	done
 	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3" ;;
+"volume rm nori-volume-"*)
+	[ -e "$HOME/rm-volume.sh" ] && . "$HOME/rm-volume.sh"
+	rm "$HOME/volume-$3" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -151,6 +155,14 @@ func (c *computer) endsApp(id string) {
 func (c *computer) pullsWith(script string) {
 	c.t.Helper()
 	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// deletesVolumesWith runs a script each time that Podman deletes a volume.
+func (c *computer) deletesVolumesWith(script string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "rm-volume.sh"), []byte(script), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }

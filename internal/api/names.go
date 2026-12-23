@@ -59,13 +59,19 @@ var projectPattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$")
 
 const projectDescription = "made of lowercase letters, digits, hyphens and underscores, and to start with a letter or a digit"
 
+// Nori creates the IDs, so no person types them.
+var idPattern = regexp.MustCompile("^[a-z0-9]+$")
+
+const idDescription = "made of lowercase letters and digits"
+
 var (
 	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription, shortMaxLength}
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
 	projectNameRule     = textRule{"the name of a project", projectPattern, projectDescription, projectMaxLength}
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
 	volumeNameRule      = textRule{"the name of a volume", app.VolumeNames, nameDescription, app.VolumeNameMaxLength}
-	operationIDRule     = textRule{"the ID of an operation", regexp.MustCompile("^[a-z0-9]+$"), "made of lowercase letters and digits", shortMaxLength}
+	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
+	volumeIDRule        = textRule{"the ID of a volume", idPattern, idDescription, shortMaxLength}
 	podmanVersionRule   = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),

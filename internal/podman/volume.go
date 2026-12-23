@@ -56,3 +56,27 @@ func removeVolumesOf(ctx context.Context, operation string) error {
 	}
 	return err
 }
+
+// deleteVolume deletes a volume of a project with its data. One that the machine does
+// not have is deleted already. Podman refuses one that a container has, also of
+// someone else.
+func deleteVolume(ctx context.Context, project app.Project, id string, begin func(app.Step) error) (applied bool, err error) {
+	if err := begin(app.Deleting); err != nil {
+		return false, err
+	}
+	kept, err := volumes(ctx)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(kept, func(t thing) bool { return t.name == volumeName(id) })
+	if i < 0 {
+		return true, nil
+	}
+	if kept[i].labels[projectLabel] != project.ID {
+		return false, fmt.Errorf("the machine has %s, which Nori did not create for this project", kept[i])
+	}
+	if _, err := run(ctx, "volume", "rm", kept[i].name); err != nil {
+		return false, err
+	}
+	return true, nil
+}

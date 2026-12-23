@@ -34,17 +34,19 @@ type Revision struct {
 	CreatedAt time.Time
 }
 
-// appColumns are what scanApp reads, of appTables.
+// appColumns are what scanApp reads, of appTables. There is no app if they are of an
+// operation that deletes a volume.
 const (
-	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
-		machines.architecture, apps.should_run,
-		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
+	appColumns = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
+		machines.architecture, coalesce(apps.should_run, FALSE),
+		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1), 'null'),
 		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.ready, revisions.operation_id, revisions.created_at`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
-		LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
+		` + currentRevision
+	currentRevision = `LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
 )
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {

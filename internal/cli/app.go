@@ -121,9 +121,15 @@ func newAppShowCommand() *cobra.Command {
 // splitFullName splits the name of an app, such as blog/web, into the one of its
 // project and its own.
 func splitFullName(text string) (project, name string, err error) {
+	return splitName(text, "the name of an app needs the one of its project before it, as in blog/web")
+}
+
+// splitName splits the full name of something that belongs to a project. If it is
+// not one, the error is the hint.
+func splitName(text, hint string) (project, name string, err error) {
 	project, name, found := strings.Cut(text, "/")
 	if !found || strings.Contains(name, "/") {
-		return "", "", usageError{errors.New("the name of an app needs the one of its project before it, as in blog/web")}
+		return "", "", usageError{errors.New(hint)}
 	}
 	return project, name, nil
 }

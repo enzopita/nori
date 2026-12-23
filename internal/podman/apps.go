@@ -14,7 +14,7 @@ import (
 	"github.com/enzopita/nori/internal/systemd"
 )
 
-// Apps creates and changes the apps of this machine. The zero value is ready.
+// Apps creates and changes the apps of this machine, and what they use. The zero value is ready.
 type Apps struct {
 	// reserving is held from the check that something is free until it is taken.
 	reserving sync.Mutex
@@ -28,26 +28,45 @@ var readyTime = "10s"
 // checkInterval is how often Nori looks at an app that has to become ready.
 const checkInterval = 500 * time.Millisecond
 
-// Create creates the app of an order, which was checked, and waits until the app is
-// ready. It calls begin before each step, and gives up if begin fails.
+// CarryOut does what an order says, which was checked. It calls begin before each
+// step, and gives up if begin fails.
+func (a *Apps) CarryOut(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
+	switch order.Action {
+	case app.Create:
+		return a.create(ctx, order, begin)
+	case app.DeleteVolume:
+		return outcomeOf(deleteVolume(ctx, order.App.Project, order.Volume, begin))
+	default:
+		return outcomeOf(false, errors.New("the machine does not know the action of the operation"))
+	}
+}
+
+// outcomeOf is how an action ended that either failed for a reason or worked.
+func outcomeOf(applied bool, err error) app.Outcome {
+	if err != nil {
+		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error()), Applied: applied}
+	}
+	return app.Outcome{Result: app.Succeeded, Applied: true}
+}
+
+// create creates an app, and waits until it is ready.
 //
 // Until the container starts for the first time, a failure leaves nothing. From then
 // on the app exists: if it does not become ready, it stays stopped, also when the
 // machine starts again.
-func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
+func (a *Apps) create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
 	runs, err := a.prepare(ctx, order, begin)
 	if err != nil {
-		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
+		return outcomeOf(false, err)
 	}
-	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: runs.image, DataFolders: runs.dataFolders}
-	if err := a.startFirst(ctx, order.App, runs, begin); err != nil {
-		outcome.Result, outcome.Reason = app.Failed, app.Printable(err.Error())
-		if ctx.Err() != nil {
-			return outcome // the agent is stopping, and the app can still become ready
-		}
-		if _, err := systemd.Control(ctx, "stop", service(order.App.ID)); err != nil {
-			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
-		}
+	err = a.startFirst(ctx, order.App, runs, begin)
+	outcome := outcomeOf(true, err)
+	outcome.Image, outcome.DataFolders = runs.image, runs.dataFolders
+	if err == nil || ctx.Err() != nil { // the agent is stopping, and the app can still become ready
+		return outcome
+	}
+	if _, err := systemd.Control(ctx, "stop", service(order.App.ID)); err != nil {
+		slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
 	}
 	return outcome
 }

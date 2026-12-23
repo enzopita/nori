@@ -21,6 +21,12 @@ func (VolumeName) Schema(huma.Registry) *huma.Schema { return volumeNameRule.sch
 // name before putting it in a path, as with the name of an access token.
 func (n VolumeName) Check() error { return volumeNameRule.check(string(n)) }
 
+// VolumeID is the ID of a volume.
+type VolumeID string
+
+// Schema describes the IDs that the API accepts.
+func (VolumeID) Schema(huma.Registry) *huma.Schema { return volumeIDRule.schema() }
+
 // Volume describes a volume.
 type Volume struct {
 	ID      string      `json:"id" doc:"Text that no other volume ever has, not even one that gets the name of this one once it is deleted"`
@@ -89,5 +95,43 @@ func (r routes) registerVolumes() {
 			return nil, err
 		}
 		return &listResponse{Body: Volumes{Volumes: each(volumes, volumeOf)}}, nil
+	})
+
+	type response struct{ Body Volume }
+	register(r.api, huma.Operation{
+		OperationID: "get-volume",
+		Method:      http.MethodGet,
+		Path:        ProjectsPath + "/{project}/volumes/{volume}",
+		Summary:     "Show a volume, with the apps that use it",
+	}, []failure{projectNotFound, volumeNotFound}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		Volume  VolumeName  `path:"volume" doc:"Name of the volume"`
+	},
+	) (*response, error) {
+		found, err := r.projects.Volume(ctx, identityFrom(ctx), string(request.Project), string(request.Volume))
+		if err != nil {
+			return nil, err
+		}
+		return &response{Body: volumeOf(found)}, nil
+	})
+
+	register(r.api, huma.Operation{
+		OperationID:   "delete-volume",
+		Method:        http.MethodDelete,
+		Path:          ProjectsPath + "/{project}/volumes/{volume}",
+		Summary:       "Start the operation that deletes a volume with its data",
+		Description:   "Nothing brings the data back. A volume that an app uses is not deleted, also if the app is stopped or being created. The name is then free for another volume.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, volumeNotFound, volumeChanged, volumeInUse, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		Volume  VolumeName  `path:"volume" doc:"Name of the volume"`
+		ID      VolumeID    `query:"id" required:"true" doc:"ID of the volume that was confirmed. If another volume has the name now, nothing is deleted"`
+	},
+	) (*operationResponse, error) {
+		started, err := r.projects.DeleteVolume(ctx, identityFrom(ctx), string(request.Project), string(request.Volume), string(request.ID))
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
 	})
 }

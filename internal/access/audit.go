@@ -25,6 +25,8 @@ const (
 	ActionCreateApp     = "create-app"
 	ActionReadApp       = "read-app"
 	ActionReadOperation = "read-operation"
+	ActionReadVolume    = "read-volume"
+	ActionDeleteVolume  = "delete-volume"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

@@ -34,6 +34,9 @@ type VolumeUse struct {
 	Until time.Time
 }
 
+// VolumeName says which volume it is.
+type VolumeName struct{ ID, Name string }
+
 // PlacedVolume is a volume in a folder of an app.
 type PlacedVolume struct {
 	ID        string `json:"id"`
@@ -102,24 +105,52 @@ func scanVolume(scan func(...any) error) (Volume, error) {
 // Volumes returns every volume that is covered and was not deleted, by project and by
 // name.
 func (v View) Volumes(ctx context.Context) ([]Volume, error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT `+volumeColumns+` FROM `+volumeTables+`
-		WHERE volumes.removed_at IS NULL AND `+coveredByToken+` ORDER BY projects.name, volumes.name`, v.by)
+	return volumes(ctx, v.db, coveredByToken, v.by)
+}
+
+// Volume returns the volume with a name of the project with an ID. It returns
+// ErrNotFound if there is none, or if the project is not covered.
+func (v View) Volume(ctx context.Context, project, name string) (Volume, error) {
+	return findVolume(ctx, v.db, `projects.id = ?2 AND volumes.name = ?3 AND `+coveredByToken, v.by, project, name)
+}
+
+// Volume returns the volume of the project with a name, or ErrNotFound if there is
+// none.
+func (c *ProjectChange) Volume(ctx context.Context, name string) (Volume, error) {
+	return findVolume(ctx, c.tx, `projects.id = ? AND volumes.name = ?`, c.Project.ID, name)
+}
+
+func findVolume(ctx context.Context, db querier, condition string, args ...any) (Volume, error) {
+	found, err := volumes(ctx, db, condition, args...)
+	if err != nil {
+		return Volume{}, err
+	}
+	if len(found) == 0 {
+		return Volume{}, ErrNotFound
+	}
+	return found[0], nil
+}
+
+// volumes returns the ones that were not deleted, among those of a condition.
+func volumes(ctx context.Context, db querier, condition string, args ...any) ([]Volume, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+volumeColumns+` FROM `+volumeTables+`
+		WHERE volumes.removed_at IS NULL AND `+condition+` ORDER BY projects.name, volumes.name`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var volumes []Volume
+	var found []Volume
 	for rows.Next() {
 		volume, err := scanVolume(rows.Scan)
 		if err != nil {
 			return nil, err
 		}
-		volumes = append(volumes, volume)
+		found = append(found, volume)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return volumes, nil
+	return found, nil
 }
 
 // VolumeElsewhereError means that a volume with the name is on another machine than
@@ -130,8 +161,8 @@ func (e VolumeElsewhereError) Error() string {
 	return fmt.Sprintf("the volume %s is on the machine %s", e.Volume, e.Machine)
 }
 
-// BusyVolumeError means that an operation that did not end is creating a volume, so
-// that nothing else can use it yet.
+// BusyVolumeError means that an operation that did not end is creating or deleting a
+// volume, so that nothing else can use it.
 type BusyVolumeError struct {
 	Volume    string // its name
 	Operation string // ID of the operation
@@ -141,23 +172,28 @@ func (e BusyVolumeError) Error() string {
 	return fmt.Sprintf("the operation %s has the volume %s", e.Operation, e.Volume)
 }
 
-// volumeCreator is the ID of the operation that is creating a volume, or NULL.
-const volumeCreator = `(SELECT operations.id FROM operation_volumes JOIN operations ON operations.id = operation_volumes.operation_id
-	WHERE operation_volumes.volume_id = volumes.id AND operation_volumes.created AND operations.ended_at IS NULL)`
+const (
+	// volumeCreator is the ID of the operation that is creating a volume, or NULL.
+	volumeCreator = `(SELECT operations.id FROM operation_volumes JOIN operations ON operations.id = operation_volumes.operation_id
+		WHERE operation_volumes.volume_id = volumes.id AND operation_volumes.created AND operations.ended_at IS NULL)`
+	// volumeDeleter is the ID of the operation that is deleting a volume, or NULL.
+	volumeDeleter = `(SELECT id FROM operations WHERE volume_id = volumes.id AND ended_at IS NULL)`
+)
 
 // placeVolumes returns the volumes of a document for an app on a machine. It creates
 // the ones that the project does not have. It returns a VolumeElsewhereError if one is
-// on another machine, and a BusyVolumeError if another operation is creating one.
+// on another machine, and a BusyVolumeError if another operation is creating or
+// deleting one.
 func (c *ProjectChange) placeVolumes(ctx context.Context, machineID int64, document app.Document) ([]PlacedVolume, error) {
 	placed := make([]PlacedVolume, 0, len(document.Volumes))
 	created := map[string]bool{} // by ID, because an app can have the same one twice
 	for _, wanted := range document.Volumes {
 		volume := PlacedVolume{Name: wanted.Name, Folder: wanted.Folder}
-		var machine, creator string
+		var machine, busy string
 		var sameMachine bool
-		err := c.tx.QueryRowContext(ctx, `SELECT volumes.id, machines.name, machines.id = ?, coalesce(`+volumeCreator+`, '') FROM `+volumeTables+`
+		err := c.tx.QueryRowContext(ctx, `SELECT volumes.id, machines.name, machines.id = ?, coalesce(`+volumeCreator+`, `+volumeDeleter+`, '') FROM `+volumeTables+`
 			WHERE volumes.project_id = ? AND volumes.name = ? AND volumes.removed_at IS NULL`,
-			machineID, c.Project.ID, wanted.Name).Scan(&volume.ID, &machine, &sameMachine, &creator)
+			machineID, c.Project.ID, wanted.Name).Scan(&volume.ID, &machine, &sameMachine, &busy)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			volume.ID = newID()
@@ -170,8 +206,8 @@ func (c *ProjectChange) placeVolumes(ctx context.Context, machineID int64, docum
 			return nil, err
 		case !sameMachine:
 			return nil, VolumeElsewhereError{Volume: wanted.Name, Machine: machine}
-		case creator != "":
-			return nil, BusyVolumeError{Volume: wanted.Name, Operation: creator}
+		case busy != "":
+			return nil, BusyVolumeError{Volume: wanted.Name, Operation: busy}
 		}
 		volume.Created = created[volume.ID]
 		placed = append(placed, volume)
@@ -183,6 +219,40 @@ func (c *ProjectChange) placeVolumes(ctx context.Context, machineID int64, docum
 func useVolume(ctx context.Context, tx *sql.Tx, operation string, volume PlacedVolume) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO operation_volumes (operation_id, folder, volume_id, created, from_image) VALUES (?, ?, ?, ?, ?)`,
 		operation, volume.Folder, volume.ID, volume.Created, volume.FromImage)
+	return err
+}
+
+// UsedVolumeError means that apps use a volume, which cannot be deleted then.
+type UsedVolumeError struct{ Apps []string } // names
+
+func (e UsedVolumeError) Error() string { return fmt.Sprintf("the apps %v use the volume", e.Apps) }
+
+// DeleteVolume starts the operation that deletes a volume, which this transaction
+// read. It returns a UsedVolumeError if an app uses the volume, and a BusyVolumeError
+// if another operation is deleting it.
+func (c *ProjectChange) DeleteVolume(ctx context.Context, volume Volume) (Operation, error) {
+	if len(volume.Apps) > 0 {
+		return Operation{}, UsedVolumeError{volume.Apps}
+	}
+	var busy sql.NullString
+	if err := c.tx.QueryRowContext(ctx, `SELECT `+volumeDeleter+` FROM volumes WHERE id = ?`, volume.ID).Scan(&busy); err != nil {
+		return Operation{}, err
+	}
+	if busy.Valid {
+		return Operation{}, BusyVolumeError{Volume: volume.Name, Operation: busy.String}
+	}
+	id := newID()
+	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, volume_id, action, document, steps, result, reason, created_at)
+		VALUES (?, ?, ?, 'null', '[]', ?, '', unixepoch())`, id, volume.ID, app.DeleteVolume, app.Running); err != nil {
+		return Operation{}, err
+	}
+	return c.accept(ctx, id)
+}
+
+// RemoveDeletedVolume removes the volume that the operation deleted, whose name
+// another one can then have.
+func (c *OperationChange) RemoveDeletedVolume(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE volumes SET removed_at = unixepoch() WHERE id = ?`, c.Operation.Deletes.ID)
 	return err
 }
 

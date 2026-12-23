@@ -177,7 +177,7 @@ func (s *machineStates) of(a store.App) app.State {
 // that was chosen, ErrMachineRequired if none was chosen and the server has not
 // exactly one, ErrMachineOffline if the machine is not connected, ErrVolumeElsewhere
 // if a volume of the document is on another machine, and a BusyError if another
-// operation is creating one. The operation creates the volumes that the project does
+// operation is creating or deleting one. The operation creates the volumes that the project does
 // not have. The audit log has what was accepted or denied.
 func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project string, wanted NewApp) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
@@ -207,9 +207,14 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 	if err != nil {
 		return Operation{}, err
 	}
-	// If the server is stopping, it ends the operation when it starts again.
-	_ = m.work.Go(func(ctx context.Context) { m.carryOut(ctx, started) }) //nolint:errcheck // see above
+	m.begin(started)
 	return started, nil
+}
+
+// begin makes the machine of an operation that was accepted carry it out. If the
+// server is stopping, it ends the operation when it starts again.
+func (m *Manager) begin(started Operation) {
+	_ = m.work.Go(func(ctx context.Context) { m.carryOut(ctx, started) }) //nolint:errcheck // see above
 }
 
 // choose returns the machine with a name, or the only one if the name is empty.

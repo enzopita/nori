@@ -149,21 +149,35 @@ func (o *operations) Accept(order app.Order) error {
 // check returns why an order is not one that this machine carries out. The agent
 // trusts nothing that the server says.
 func check(order app.Order) error {
-	switch order.Action {
-	case app.Create:
-	default:
-		return errors.New("the server sent an order for an action that this agent does not know")
-	}
-	for _, id := range []string{order.Operation, order.App.ID, order.App.Project.ID} {
-		if !app.IsID(id) {
-			return errors.New("the server sent an order with an ID that it does not create")
-		}
+	if !app.IsID(order.Operation) || !app.IsID(order.App.Project.ID) {
+		return errWrongID
 	}
 	if order.App.Project.IDRange < 0 || order.App.Project.IDRange > podman.LastIDRange {
 		return errors.New("the server sent an order with a range of user IDs that does not exist")
 	}
-	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check(), order.Document.Check(), order.CheckMounts())
+	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
+		return err
+	}
+	switch order.Action {
+	case app.Create:
+		if !app.IsID(order.App.ID) {
+			return errWrongID
+		}
+		if order.Document == nil {
+			return errors.New("the server sent an order to create an app without its configuration")
+		}
+		return errors.Join(api.AppName(order.App.Name).Check(), order.Document.Check(), order.CheckMounts())
+	case app.DeleteVolume:
+		if !app.IsID(order.Volume) {
+			return errWrongID
+		}
+		return nil
+	default:
+		return errors.New("the server sent an order for an action that this agent does not know")
+	}
 }
+
+var errWrongID = errors.New("the server sent an order with an ID that it does not create")
 
 func (o *operations) Allow(id string) error {
 	o.mu.Lock()
@@ -186,7 +200,7 @@ func (o *operations) Allow(id string) error {
 // carryOut does what an order says, and keeps how it ends.
 func (o *operations) carryOut(ctx context.Context, order app.Order) {
 	id := order.Operation
-	outcome := o.apps.Create(ctx, order, func(step app.Step) error {
+	outcome := o.apps.CarryOut(ctx, order, func(step app.Step) error {
 		return o.update(id, func(r *record) { r.Steps = append(r.Steps, step) })
 	})
 	if ctx.Err() != nil {

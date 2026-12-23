@@ -1,0 +1,350 @@
+package test
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func (c *computer) deleteVolume(args ...string) result {
+	c.t.Helper()
+	return c.nori("", append([]string{"volume", "delete"}, args...)...)
+}
+
+func TestVolumeIsDeletedWithItsData(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t)
+	deleted, start := admin.volumeNamed("blog/data"), len(admin.auditLog())
+
+	r := admin.deleteVolume("blog/data", "--yes")
+	if r.exitCode != 0 {
+		t.Fatalf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Deleted the volume blog/data from web, with its data\n"; r.stdout != want {
+		t.Errorf("volume delete printed %q, want %q", r.stdout, want)
+	}
+	if left := admin.volumeNamed("blog/data"); left.ID != "" {
+		t.Errorf("the server still has the volume %+v", left)
+	}
+	if kept := web.keptVolumes(); slices.Contains(kept, volumePrefix+deleted.ID) || len(kept) != 1 {
+		t.Errorf("the machine has the volumes %v, want only the one of blog/web", kept)
+	}
+	entries := admin.auditLog()[start:]
+	if len(entries) == 0 {
+		t.Fatal("the audit log does not have it")
+	}
+	id := entries[0].Operation
+	checkEntries(t, entries, []entry{
+		{User: "admin", AccessTokenName: "first", Action: "delete-volume", Target: "blog/data", Operation: id, Result: "accepted"},
+		{User: "admin", AccessTokenName: "first", Action: "delete-volume", Target: "blog/data", Operation: id, Result: "succeeded"},
+	})
+	checkLines(t, admin.nori("", "operation", "show", id).stdout,
+		`^ID: +`+id+`$`, `^Action: +delete-volume$`, `^Volume: +blog/data$`, `^Machine: +web$`, `^Result: +succeeded$`, `^Reason: +-$`, `^Steps: +deleting$`, `^Began: `, `^Ended: `)
+	o := admin.operation(id)
+	if o.Action != "delete-volume" || o.Project != "blog" || o.Volume != "data" || o.VolumeID != deleted.ID || o.Machine != "web" || o.App != "" || o.AppID != "" {
+		t.Errorf("the operation is %+v, want it to be about the volume and about no app", o)
+	}
+}
+
+func TestVolumeThatAnAppUsesIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		create func(admin, web *computer)
+		reason string
+	}{
+		"because an app has it": {
+			func(admin, _ *computer) { admin.createdApp("blog/web", "--volume", "data:/data") },
+			"the app web uses the volume, so it cannot be deleted",
+		},
+		"because two apps have it": {
+			func(admin, _ *computer) {
+				admin.createdApp("blog/web", "--volume", "data:/data")
+				admin.createdApp("blog/worker", "--volume", "data:/data")
+			},
+			"the apps web and worker use the volume, so it cannot be deleted",
+		},
+		"because an app is being created with it": {
+			func(admin, web *computer) {
+				web.holdsDownloads()
+				readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx", "--volume", "data:/data", "--no-wait")
+			},
+			"the app web uses the volume, so it cannot be deleted",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			test.create(admin.in(t), web.in(t))
+
+			r := admin.deleteVolume("blog/data", "--yes", "--json")
+			if r.exitCode != exitConflict {
+				t.Errorf("volume delete exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			refused := parseFailure(t, r.stderr)
+			if want := "in-use"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if refused.Error != test.reason {
+				t.Errorf("printed %q, want %q", refused.Error, test.reason)
+			}
+			if left := admin.volumeNamed("blog/data"); left.ID == "" {
+				t.Error("the server does not have the volume anymore")
+			}
+			web.goesOn()
+		})
+	}
+}
+
+func TestDeletingAVolumeAsksInATerminal(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		keys    string
+		deletes bool
+	}{
+		"and takes yes":     {"yes\n", true},
+		"and takes no":      {"no\n", false},
+		"and takes nothing": {"\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, _, _ := startServerWithUnusedVolume(t)
+			term := admin.openTerminal("volume", "delete", "blog/data")
+			term.waitFor("[y/N] ")
+			for _, want := range []string{"the volume blog/data from web", "all its data", "Last used by: db, until 1970-01-01T00:01:40Z"} {
+				if screen := term.screen.String(); !strings.Contains(screen, want) {
+					t.Errorf("the terminal does not say %q:\n%s", want, screen)
+				}
+			}
+			term.typeKeys(test.keys)
+			if code := term.exitCode(); (code == 0) != test.deletes {
+				t.Errorf("volume delete exited with %d:\n%s", code, term.screen.String())
+			}
+			if deleted := admin.volumeNamed("blog/data").ID == ""; deleted != test.deletes {
+				t.Errorf("deleted the volume: %v, want %v", deleted, test.deletes)
+			}
+		})
+	}
+}
+
+func TestDeletingAVolumeNeedsYesOutsideATerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, _, _ := startServerWithUnusedVolume(t)
+	r := admin.nori("yes\n", "volume", "delete", "blog/data", "--json")
+	if r.exitCode != exitFailure {
+		t.Errorf("volume delete exited with %d, want %d", r.exitCode, exitFailure)
+	}
+	if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	if left := admin.volumeNamed("blog/data"); left.ID == "" {
+		t.Error("the server does not have the volume anymore")
+	}
+}
+
+func TestDeletingAVolumeNeedsAdminOverItsProject(t *testing.T) {
+	t.Parallel()
+	s, admin, _, _ := startServerWithUnusedVolume(t)
+	admin.createProject("shop")
+	id := admin.volumeNamed("blog/data").ID
+	for name, test := range map[string]struct{ permission, project, code string }{
+		"and not read":               {"read", "blog", "permission-denied"},
+		"and not operate":            {"operate", "blog", "permission-denied"},
+		"and not admin over another": {"admin", "shop", "project-not-found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			token := admin.in(t).createProjectToken("client-"+test.permission+test.project, test.permission, test.project)
+			response := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/volumes/data?id="+id, "Bearer "+token, http.NoBody)
+			if got := parseFailure(t, readAll(t, response)).Code; got != test.code {
+				t.Errorf("the code is %q, want %q", got, test.code)
+			}
+			last := admin.in(t).auditLog()
+			denied := func(e entry) bool {
+				return e.AccessTokenName == "client-"+test.permission+test.project && e.Action == "delete-volume" && e.Target == "blog/data" && e.Result == "denied"
+			}
+			if !slices.ContainsFunc(last, denied) {
+				t.Errorf("the audit log does not say that it was denied:\n%+v", last)
+			}
+		})
+	}
+}
+
+func TestVolumeThatTheMachineCannotDeleteStays(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t)
+	web.deletesVolumesWith("echo 'Error: volume is being used by the following container(s): 123' >&2; exit 2")
+
+	r := admin.deleteVolume("blog/data", "--yes")
+	if r.exitCode != exitNotDone {
+		t.Errorf("volume delete exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	for _, want := range []string{"the volume blog/data was not deleted", "being used by the following container(s): 123"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("printed %q, want it to say %q", r.stderr, want)
+		}
+	}
+	if left := admin.volumeNamed("blog/data"); left.ID == "" {
+		t.Error("the server does not have the volume anymore")
+	}
+	web.deletesVolumesWith("")
+	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
+		t.Errorf("the second time, volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+func TestVolumeThatTheMachineDoesNotHaveIsDeleted(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t)
+	if err := os.Remove(filepath.Join(web.home, "volume-"+volumePrefix+admin.volumeNamed("blog/data").ID)); err != nil {
+		t.Fatal(err)
+	}
+	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
+		t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+func TestVolumeOfSomeoneElseIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t)
+	name := volumePrefix + admin.volumeNamed("blog/data").ID
+	if err := os.WriteFile(filepath.Join(web.home, "volume-"+name), []byte(`{"Name":"`+name+`","Labels":{}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := admin.deleteVolume("blog/data", "--yes")
+	if want := name + ", which Nori did not create"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
+		t.Errorf("volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	}
+	if kept := web.keptVolumes(); !slices.Contains(kept, name) {
+		t.Errorf("the machine has the volumes %v, which do not have %s anymore", kept, name)
+	}
+}
+
+func TestVolumeThatIsBeingDeletedIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t)
+	web.deletesVolumesWith(waitsToGoOn)
+	deleting := readJSON[appOperation](admin, "volume", "delete", "blog/data", "--yes", "--no-wait")
+	for name, args := range map[string][]string{
+		"to an app":         {"app", "create", "blog/other", "--image", "nginx", "--volume", "data:/data", "--json"},
+		"to another delete": {"volume", "delete", "blog/data", "--yes", "--json"},
+	} {
+		r := admin.nori("", args...)
+		if r.exitCode != exitConflict {
+			t.Errorf("%s: exited with %d, want %d", name, r.exitCode, exitConflict)
+		}
+		refused := parseFailure(t, r.stderr)
+		if refused.Code != "operation-running" || refused.Operation != deleting.ID {
+			t.Errorf("%s: the code is %q and the operation %q, want operation-running and %s", name, refused.Code, refused.Operation, deleting.ID)
+		}
+	}
+	web.goesOn()
+	if r := admin.nori("", "operation", "watch", deleting.ID); r.exitCode != 0 {
+		t.Errorf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+func TestNewVolumeWithTheNameOfADeletedOneIsAnotherOne(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t)
+	deleted := admin.volumeNamed("blog/data")
+	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
+		t.Fatalf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+	created := admin.createdApp("blog/other", "--volume", "data:/data").Volumes[0]
+	if created.ID == deleted.ID {
+		t.Errorf("the new volume has the ID %s of the one that was deleted", created.ID)
+	}
+	if kept := web.keptVolumes(); !slices.Contains(kept, volumePrefix+created.ID) {
+		t.Errorf("the machine has the volumes %v, want one of them to be the new one", kept)
+	}
+	if now := admin.volumeNamed("blog/data"); now.LastUse != nil || !slices.Equal(now.Apps, []string{"other"}) {
+		t.Errorf("the volume is %+v, want only the app other to use it", now)
+	}
+}
+
+func TestVolumeIsDeletedOnlyIfItIsTheOneThatWasConfirmed(t *testing.T) {
+	t.Parallel()
+	s, admin, _, _ := startServerWithUnusedVolume(t)
+	response := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/volumes/data?id=aaaaaaaaaaaa", "Bearer "+admin.createToken("tool", "admin"), http.NoBody)
+	if want := http.StatusConflict; response.StatusCode != want {
+		t.Errorf("the server answered %s, want %d", response.Status, want)
+	}
+	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	if left := admin.volumeNamed("blog/data"); left.ID == "" {
+		t.Error("the server does not have the volume anymore")
+	}
+}
+
+func TestMissingVolumeIsNotFound(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	if got, want := parseFailure(t, admin.deleteVolume("blog/nothing", "--yes", "--json").stderr).Code, "volume-not-found"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+}
+
+func TestVolumeOfAnOfflineMachineIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	admin, web, data := newComputer(t), newMachine(t, "5.4.2"), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	agent := web.join(admin, "web")
+	admin.createProject("blog")
+	removed := admin.createdApp("blog/db", "--volume", "data:/data")
+	agent.stop()
+	s.stop()
+	changeData(t, data, `UPDATE apps SET removed_at = 100 WHERE id = ?`, removed.ID)
+	admin.startServer("--data", data, "--listen", s.address)
+
+	r := admin.deleteVolume("blog/data", "--yes", "--json")
+	if r.exitCode != exitOffline {
+		t.Errorf("volume delete exited with %d, want %d", r.exitCode, exitOffline)
+	}
+	if got, want := parseFailure(t, r.stderr).Code, "machine-offline"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	if left := admin.volumeNamed("blog/data"); left.ID == "" {
+		t.Error("the server does not have the volume anymore")
+	}
+}
+
+// Whoever loses the race is refused, or gets a new volume. The app never has a volume
+// that is gone.
+func TestVolumeIsEitherDeletedOrUsed(t *testing.T) {
+	t.Parallel()
+	_, admin, web, _ := startServerWithUnusedVolume(t, "one:/one", "two:/two", "three:/three", "four:/four")
+	refusals := regexp.MustCompile(`"code":"(in-use|operation-running)"`)
+	for _, name := range []string{"data", "one", "two", "three", "four"} {
+		old := admin.volumeNamed("blog/" + name)
+		deleting := start(t, admin.command(context.Background(), "volume", "delete", "blog/"+name, "--yes", "--json"))
+		creating := start(t, admin.command(context.Background(), "app", "create", "blog/with-"+name, "--image", "nginx", "--volume", name+":/data", "--json"))
+		deleted, created := deleting.exitCode() == 0, creating.exitCode() == 0
+
+		now, kept := admin.volumeNamed("blog/"+name), web.keptVolumes()
+		if !created && !deleted {
+			t.Errorf("both were refused:\n%s\n%s", deleting.stderr.String(), creating.stderr.String())
+		}
+		if deleted && slices.Contains(kept, volumePrefix+old.ID) {
+			t.Errorf("the machine still has the volume that was deleted: %v", kept)
+		}
+		if created && !slices.Contains(kept, volumePrefix+now.ID) {
+			t.Errorf("the app has the volume %s, and the machine only has %v", now.ID, kept)
+		}
+		if created && deleted == (now.ID == old.ID) {
+			t.Errorf("deleted: %v, and the app has the volume %s, which was %s", deleted, now.ID, old.ID)
+		}
+		if !deleted && !refusals.MatchString(deleting.stderr.String()) {
+			t.Errorf("deleting was refused with %s", deleting.stderr.String())
+		}
+		if !created && !refusals.MatchString(creating.stderr.String()) {
+			t.Errorf("creating was refused with %s", creating.stderr.String())
+		}
+	}
+}

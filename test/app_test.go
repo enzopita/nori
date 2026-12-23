@@ -39,10 +39,13 @@ type appOperation struct {
 	Project string `json:"project"`
 	App     string `json:"app"`
 	AppID   string `json:"app_id"`
-	Machine string `json:"machine"`
-	Result  string `json:"result"`
-	Reason  string `json:"reason"`
-	Steps   []struct {
+	// Volume and VolumeID are of the one that the operation deletes.
+	Volume   string `json:"volume"`
+	VolumeID string `json:"volume_id"`
+	Machine  string `json:"machine"`
+	Result   string `json:"result"`
+	Reason   string `json:"reason"`
+	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
 	Volumes []placedVolume `json:"volumes"`
@@ -102,12 +105,17 @@ func (c *computer) operation(id string) appOperation {
 // holdsDownloads makes every download wait until the test calls release.
 func (c *computer) holdsDownloads() (release func()) {
 	c.t.Helper()
-	c.pullsWith(`while [ ! -e "$HOME/go-on" ]; do sleep 0.02; done`)
-	return func() {
-		c.t.Helper()
-		if err := os.WriteFile(filepath.Join(c.home, "go-on"), nil, 0o600); err != nil {
-			c.t.Fatal(err)
-		}
+	c.pullsWith(waitsToGoOn)
+	return c.goesOn
+}
+
+// waitsToGoOn is a script for a stand-in that waits until goesOn.
+const waitsToGoOn = `while [ ! -e "$HOME/go-on" ]; do sleep 0.02; done`
+
+func (c *computer) goesOn() {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "go-on"), nil, 0o600); err != nil {
+		c.t.Fatal(err)
 	}
 }
 

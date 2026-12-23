@@ -18,7 +18,7 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		Operation: "abcdefghijkl",
 		Action:    app.Create,
 		App:       app.App{ID: "mnopqrstuvwx", Name: "web", Project: app.Project{ID: "yz234567abcd", Name: "blog", IDRange: podman.LastIDRange}},
-		Document:  app.Document{Image: "nginx:1.29"},
+		Document:  &app.Document{Image: "nginx:1.29"},
 	}
 	if err := check(valid); err != nil {
 		t.Fatalf("refuses an order that the server sends: %v", err)
@@ -34,15 +34,18 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a line in the name of the app": func(o *app.Order) { o.App.Name = "web\nNetwork=host" },
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
-		"with an image that is a flag":       func(o *app.Order) { o.Document.Image = "--root=/" },
+		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
 		"with a folder of the machine":       func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}} },
 		"with an option for a volume":        func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data:dev"}} },
 		"with a volume over the whole app":   func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/"}} },
 		"with two volumes in one folder": func(o *app.Order) {
 			o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data"}, {Volume: "mnopqrstuvwx", Folder: "/data"}}
 		},
+		"to create an app without a document": func(o *app.Order) { o.Document = nil },
+		"to delete a folder of the machine":   func(o *app.Order) { o.Action, o.Volume = app.DeleteVolume, "/etc" },
+		"to delete no volume":                 func(o *app.Order) { o.Action = app.DeleteVolume },
 		"without a volume of its document": func(o *app.Order) {
-			o.Document.Volumes = []app.UsedVolume{{Name: "data", Folder: "/data"}}
+			o.Document = &app.Document{Image: "nginx", Volumes: []app.UsedVolume{{Name: "data", Folder: "/data"}}}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -74,7 +77,7 @@ func TestAgentKeepsTheFirstOrderOfAnOperation(t *testing.T) {
 		Operation: "abcdefghijkl",
 		Action:    app.Create,
 		App:       app.App{ID: "mnopqrstuvwx", Name: "web", Project: app.Project{ID: "yz234567abcd", Name: "blog"}},
-		Document:  app.Document{Image: "nginx:1.29"},
+		Document:  &app.Document{Image: "nginx:1.29"},
 	}
 	if err := o.Accept(order); err != nil {
 		t.Fatal(err)
@@ -87,7 +90,7 @@ func TestAgentKeepsTheFirstOrderOfAnOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := order
-	other.Document.Image = "nginx:1.30"
+	other.Document = &app.Document{Image: "nginx:1.30"}
 	if err := reopened.Accept(other); err == nil || !strings.Contains(err.Error(), "another order") {
 		t.Errorf("the answer to another order with the same ID is %v", err)
 	}

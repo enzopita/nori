@@ -74,8 +74,9 @@ func (c *computer) keptVolumes() []string {
 
 // startServerWithUnusedVolume starts a server with the machine web, whose volume
 // blog/data has no app. The app db used it until it was removed, which no command does
-// yet. The app web is another one, with a volume of its own.
-func startServerWithUnusedVolume(t *testing.T) (s *server, admin, web *computer, removed app) {
+// yet. The app web is another one, with a volume of its own. More volumes without an
+// app are written as for --volume.
+func startServerWithUnusedVolume(t *testing.T, more ...string) (s *server, admin, web *computer, removed app) {
 	t.Helper()
 	admin, web = newComputer(t), newMachine(t, "5.4.2")
 	data := t.TempDir()
@@ -84,7 +85,11 @@ func startServerWithUnusedVolume(t *testing.T) (s *server, admin, web *computer,
 	web.join(admin, "web")
 	admin.createProject("blog")
 	admin.createdApp("blog/web", "--volume", "pages:/pages")
-	removed = admin.createdApp("blog/db", "--volume", "data:/data")
+	args := []string{"--volume", "data:/data"}
+	for _, volume := range more {
+		args = append(args, "--volume", volume)
+	}
+	removed = admin.createdApp("blog/db", args...)
 	s.stop()
 	changeData(t, data, `UPDATE apps SET removed_at = 100 WHERE id = ?`, removed.ID)
 	s = admin.startServer("--data", data, "--listen", s.address)
@@ -254,7 +259,8 @@ func TestVolumeFollowsTheRules(t *testing.T) {
 		app := fmt.Sprintf("blog/app-%d", number)
 		t.Run(text, func(t *testing.T) {
 			t.Parallel()
-			r := admin.in(t).createApp(app, "--image", "nginx", "--volume", text, "--json")
+			// Whether the server accepts it is enough.
+			r := admin.in(t).createApp(app, "--image", "nginx", "--volume", text, "--json", "--no-wait")
 			if blamed == "" {
 				if r.exitCode != 0 {
 					t.Errorf("exited with %d: %s", r.exitCode, r.stderr)

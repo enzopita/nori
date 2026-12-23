@@ -7,13 +7,14 @@ import (
 	"unicode"
 )
 
-// Action is what an operation does to an app.
+// Action is what an operation does to an app or to a volume.
 type Action string
 
 // The actions. A new one is a constant here, a case in each switch over the
 // actions, and a method of the project package that starts it.
 const (
-	Create Action = "create"
+	Create       Action = "create"
+	DeleteVolume Action = "delete-volume"
 )
 
 // Project is what a machine needs to know of the project of an app.
@@ -38,11 +39,12 @@ func FullName(project, name string) string { return project + "/" + name }
 
 // Order is what the server asks of an agent in an operation.
 type Order struct {
-	Operation string   `json:"operation"` // its ID
-	Action    Action   `json:"action"`
-	App       App      `json:"app"`
-	Document  Document `json:"document"`
-	Volumes   []Mount  `json:"volumes,omitempty"` // the ones that the app has, in every folder that the server knows
+	Operation string    `json:"operation"` // its ID
+	Action    Action    `json:"action"`
+	App       App       `json:"app"`                // for DeleteVolume, only its project
+	Document  *Document `json:"document,omitempty"` // only for Create
+	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
+	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 }
 
 // idLength is how many characters an ID has.
@@ -62,6 +64,7 @@ const (
 	Downloading Step = "downloading"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
+	Deleting    Step = "deleting"
 )
 
 // Result is how an operation ended, or that it did not.
@@ -78,10 +81,10 @@ const (
 type Outcome struct {
 	Result Result `json:"result"`           // Succeeded or Failed
 	Reason string `json:"reason,omitempty"` // for a person, if it failed
-	// Applied says that the app has the configuration of the order from now on, also
-	// if it does not work with it. Otherwise, the machine is as it was before.
+	// Applied says that the machine is as the order says from now on, also if the app
+	// does not work. Otherwise, the machine is as it was before.
 	Applied bool   `json:"applied"`
-	Image   string `json:"image,omitempty"` // exact version that the app has, if it was applied
+	Image   string `json:"image,omitempty"` // exact version that the app has, if the order gave it one
 	// DataFolders are the ones where the image keeps data, and where the order had no
 	// volume. The agent created the DataVolume of each one, if the order was applied.
 	DataFolders []string `json:"data_folders,omitempty"`
@@ -104,7 +107,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Starting, Checking:
+		case Downloading, Starting, Checking, Deleting:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -121,11 +124,11 @@ func (p Progress) Check() error {
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
 	}
-	if !p.Outcome.Applied {
+	if p.Outcome.Image == "" {
 		return nil
 	}
 	if full, err := FullImage(p.Outcome.Image); err != nil || full != p.Outcome.Image {
-		return errors.New("the operation ended without the exact version of the image")
+		return errors.New("the operation ended with an image that is not an exact version")
 	}
 	return checkDataFolders(p.Outcome.DataFolders)
 }

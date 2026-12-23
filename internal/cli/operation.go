@@ -11,11 +11,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
 func newOperationCommand() *cobra.Command {
-	return newGroupCommand("operation", "Follow what Nori does to apps", newOperationShowCommand(), newOperationWatchCommand())
+	return newGroupCommand("operation", "Follow what Nori does to apps and volumes", newOperationShowCommand(), newOperationWatchCommand())
 }
 
 func newOperationShowCommand() *cobra.Command {
@@ -35,8 +36,12 @@ func newOperationShowCommand() *cobra.Command {
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
-			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\nApp:     %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\n",
-				o.ID, o.Action, fullName(o.Project, o.App), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
+			kind := "App:   "
+			if o.App == "" {
+				kind = "Volume:"
+			}
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s  %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\n",
+				o.ID, o.Action, kind, subject(o), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
 				o.CreatedAt.UTC().Format(time.RFC3339), ended))
 		}),
 	}
@@ -146,11 +151,16 @@ func report(command *cobra.Command, text string) {
 func stepText(o api.Operation, step api.OperationStep) string {
 	switch step {
 	case api.StepDownloading:
+		if o.Document == nil {
+			return "Downloading the image on " + string(o.Machine)
+		}
 		return fmt.Sprintf("Downloading %s on %s", o.Document.Image, o.Machine)
 	case api.StepStarting:
 		return "Starting the container"
 	case api.StepChecking:
 		return "Waiting until the app is ready"
+	case api.StepDeleting:
+		return "Deleting the data"
 	default:
 		return ""
 	}
@@ -159,15 +169,32 @@ func stepText(o api.Operation, step api.OperationStep) string {
 // doneText and failedText say how an operation ended. A new action has words of its
 // own in both.
 func doneText(o api.Operation) string {
-	return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine) + createdVolumesText(o)
+	switch app.Action(o.Action) {
+	case app.Create:
+		return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine) + createdVolumesText(o)
+	case app.DeleteVolume:
+		return fmt.Sprintf("Deleted the volume %s from %s, with its data\n", subject(o), o.Machine)
+	default:
+		return fmt.Sprintf("Did what was asked of %s on %s\n", subject(o), o.Machine) // only a newer server knows what
+	}
+}
+
+// subject is the full name of what an operation is about.
+func subject(o api.Operation) string {
+	return app.FullName(string(o.Project), cmp.Or(string(o.App), string(o.Volume)))
 }
 
 func failedText(o api.Operation) string {
-	name := fullName(o.Project, o.App)
-	if appExists(o) {
-		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
+	switch action := app.Action(o.Action); {
+	case action == app.Create && appExists(o):
+		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", subject(o))
+	case action == app.Create:
+		return fmt.Sprintf("the app %s was not created", subject(o))
+	case action == app.DeleteVolume:
+		return fmt.Sprintf("the volume %s was not deleted", subject(o))
+	default:
+		return fmt.Sprintf("the operation on %s failed", subject(o))
 	}
-	return fmt.Sprintf("the app %s was not created", name)
 }
 
 // appExists reports whether an operation that creates an app, and that failed, left it.
