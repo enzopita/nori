@@ -35,6 +35,7 @@ func TestPorts(t *testing.T) {
 		choice     string
 	}{
 		"a free port stays":                {ports: "'8080:80'", want: "8080:80"},
+		"the ones of the web, if free":     {ports: "'80:80', '443:443'", want: "80:80 443:443"},
 		"with its protocol":                {ports: "'8080:80/tcp'", want: "8080:80"},
 		"a range":                          {ports: "'3000-3001:4000-4001'", want: "3000:4000 3001:4001"},
 		"the long way":                     {ports: "{target: 80, published: '8080', host_ip: 127.0.0.1}", want: "8080:80"},
