@@ -9,6 +9,24 @@ import (
 	"time"
 )
 
+const (
+	// garbagePercent is how much garbage piles up, compared with the memory in use. Go lets
+	// it reach 100 by itself, and 4 MB in any case, which is more than an agent uses. Then
+	// the garbage of many callers exceeds the budget of memory.
+	garbagePercent = 30
+	// maxProcessors is how many processors a process uses at the same time. Go keeps free
+	// memory for each one, which it does not always give back, so an idle process would need
+	// more on a larger machine.
+	maxProcessors = 2
+)
+
+// UseLittle makes this process take less memory for more work of the processor. The
+// server and the agent have little to do, and the apps need the memory.
+func UseLittle() {
+	debug.SetGCPercent(garbagePercent)
+	runtime.GOMAXPROCS(min(runtime.GOMAXPROCS(0), maxProcessors))
+}
+
 // pause is how long to wait before giving memory back, because what takes a lot of it
 // often comes several times in a row.
 const pause = 2 * time.Second

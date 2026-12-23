@@ -13,7 +13,7 @@ import (
 // only some of their servers have the problem.
 func TestGivesBackWhatGoSkips(t *testing.T) { //nolint:paralleltest // it measures the memory of the whole process
 	// As the server has them.
-	percent, processors := debug.SetGCPercent(30), runtime.GOMAXPROCS(2)
+	percent, processors := debug.SetGCPercent(garbagePercent), runtime.GOMAXPROCS(maxProcessors)
 	t.Cleanup(func() {
 		debug.SetGCPercent(percent)
 		runtime.GOMAXPROCS(processors)
