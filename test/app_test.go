@@ -709,3 +709,14 @@ func TestContainersOfAppsAreSeenByWhoeverSeesTheApps(t *testing.T) {
 		t.Errorf("container list printed %q, want it to match %s", text, want)
 	}
 }
+
+// It is so while the machine starts.
+func TestAppThatSystemdStartsAfterAnotherOneIsStarting(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.queuesApp(created.ID)
+	if state := admin.appNow().State; state != "starting" {
+		t.Errorf("the app is %s, want starting", state)
+	}
+}
