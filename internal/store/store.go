@@ -348,6 +348,11 @@ var migrations = []string{
 	-- job with the one that it received.
 	ALTER TABLE operation_secrets ADD COLUMN next_version INTEGER;`,
 
+	// The digest of the unit of an app is sealed: whoever knows the rest of the unit could try
+	// values for a secret in it. The one from before is forgotten, as if nobody knew it.
+	`ALTER TABLE apps DROP COLUMN unit;
+	ALTER TABLE apps ADD COLUMN sealed_unit BLOB;`,
+
 	// Whether a change failed whose machine could not give the app back what it had.
 	`ALTER TABLE operations ADD COLUMN unrestored INTEGER NOT NULL DEFAULT 0;`,
 }

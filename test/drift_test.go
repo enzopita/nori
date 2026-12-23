@@ -142,8 +142,15 @@ func TestUnitThatSomeoneChangedIsDrift(t *testing.T) {
 			if len(now.Drift) != 1 {
 				t.Fatalf("the app has the drift %+v, want only %+v", now.Drift, want)
 			}
-			if got := now.Drift[0]; got.Kind != want.Kind || got.File != want.File || !slices.Equal(got.Options, want.Options) {
-				t.Errorf("the drift is %+v, want %+v", got, want)
+			got := now.Drift[0]
+			if got.Kind != want.Kind {
+				t.Errorf("the drift has the kind %q, want %q", got.Kind, want.Kind)
+			}
+			if got.File != want.File {
+				t.Errorf("the drift has the file %q, want %q", got.File, want.File)
+			}
+			if !slices.Equal(got.Options, want.Options) {
+				t.Errorf("the drift has the options %q, want %q", got.Options, want.Options)
 			}
 			if now.State != "running" {
 				t.Errorf("the app is %s, want running as before", now.State)
@@ -260,8 +267,12 @@ func TestContainerThatIsNotAsItsRevisionIsDrift(t *testing.T) {
 			if len(now.Drift) != 1 {
 				t.Fatalf("the app has the drift %+v, want one difference", now.Drift)
 			}
-			if got := now.Drift[0]; got.Kind != "container-changed" || !slices.Equal(got.Options, test.options) {
-				t.Errorf("the drift is %+v, want container-changed with %v", got, test.options)
+			got := now.Drift[0]
+			if got.Kind != "container-changed" {
+				t.Errorf("the drift has the kind %q, want container-changed", got.Kind)
+			}
+			if !slices.Equal(got.Options, test.options) {
+				t.Errorf("the drift has the options %q, want %q", got.Options, test.options)
 			}
 			if other := readJSON[app](admin, "app", "show", "blog/other"); len(other.Drift) != 0 {
 				t.Errorf("the other app has the drift %+v, want none", other.Drift)
@@ -415,8 +426,15 @@ func TestFileThatChangesTheUnitIsDrift(t *testing.T) {
 			if len(drift) != 1 {
 				t.Fatalf("the app has the drift %+v, want one difference", drift)
 			}
-			if got := drift[0]; got.Kind != "unit-changed" || got.File != path || !slices.Equal(got.Options, test.options) {
-				t.Errorf("the drift is %+v, want unit-changed in %s with %v", got, path, test.options)
+			got := drift[0]
+			if got.Kind != "unit-changed" {
+				t.Errorf("the drift has the kind %q, want unit-changed", got.Kind)
+			}
+			if got.File != path {
+				t.Errorf("the drift has the file %q, want %q", got.File, path)
+			}
+			if !slices.Equal(got.Options, test.options) {
+				t.Errorf("the drift has the options %q, want %q", got.Options, test.options)
 			}
 			if shown := admin.nori("", "app", "show", "blog/web", "--json").stdout; strings.Contains(shown, "hunter2") {
 				t.Errorf("app show printed a value that someone wrote: %s", shown)
@@ -480,8 +498,15 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 				})
 			}
 
-			if now := admin.appNow(); *now.Revision != *before.Revision || now.State != before.State || len(now.Drift) != 1 {
-				t.Errorf("the app is %+v, want it as it was: %+v", now, before)
+			now := admin.appNow()
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if now.State != before.State {
+				t.Errorf("the app is %s, want %s", now.State, before.State)
+			}
+			if len(now.Drift) != 1 {
+				t.Errorf("the app has the drift %+v, want one", now.Drift)
 			}
 			if now := web.traces(); !slices.Equal(now, unit) {
 				t.Errorf("the machine has %v, want what it had: %v", now, unit)
@@ -521,8 +546,14 @@ func TestAskingAnAppWithDriftForWhatItHasRepairsNothing(t *testing.T) {
 				}
 			}
 			answered := readJSON[appOperation](admin, append([]string{"app"}, test.args...)...)
-			if answered.Result != "succeeded" || len(answered.Drift) != 1 || answered.Drift[0].Kind != "unit-changed" {
-				t.Errorf("in JSON, the answer is %+v, want it to have succeeded, with the drift", answered)
+			if answered.Result != "succeeded" {
+				t.Errorf("in JSON, the answer has %s (%s), want succeeded", answered.Result, answered.Reason)
+			}
+			if len(answered.Drift) != 1 {
+				t.Fatalf("in JSON, the answer has the drift %+v, want one", answered.Drift)
+			}
+			if answered.Drift[0].Kind != "unit-changed" {
+				t.Errorf("in JSON, the drift has the kind %q, want unit-changed", answered.Drift[0].Kind)
 			}
 			if now := web.unitOfApp(created.ID); now != unit {
 				t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", now, unit)
@@ -680,8 +711,11 @@ func TestApplyingAgainDownloadsAnImageThatIsGone(t *testing.T) {
 
 	admin.changed("apply", "blog/web")
 	downloaded := web.downloaded()
-	if got, want := downloaded[len(downloaded)-1], created.Image; len(downloaded) != 2 || got != want {
-		t.Errorf("the machine downloaded %v, want the version of the revision, %s, as the second one", downloaded, want)
+	if len(downloaded) != 2 {
+		t.Fatalf("the machine downloaded %v, want two times", downloaded)
+	}
+	if got, want := downloaded[len(downloaded)-1], created.Image; got != want {
+		t.Errorf("the machine downloaded %s the second time, want the version of the revision, %s", got, want)
 	}
 	if now := admin.appNow().Image; now != created.Image {
 		t.Errorf("the app has the image %s, want %s as before", now, created.Image)
@@ -920,8 +954,11 @@ func TestMachineDoesNotBeginToChangeAnAppWithDrift(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
 	o := i.admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "the app is not as Nori recorded it, so nothing changed") {
-		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	if got := i.web.unitOfApp(created.ID); got != unit {
 		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)
@@ -946,8 +983,11 @@ func TestChangeDoesNotReplaceWhatSomeoneWroteWhileItDownloaded(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	o := admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "the app is not as Nori recorded it, so nothing changed") {
-		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	if got := web.unitOfApp(created.ID); got != unit {
 		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)

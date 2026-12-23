@@ -284,7 +284,7 @@ func (r routes) registerImports() {
 	// leave it to the apps.
 	giveBack := time.AfterFunc(giveBackAfter, debug.FreeOSMemory)
 	giveBack.Stop() // until the first plan
-	afterwards := huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+	middlewares := huma.Middlewares{waitFor(documentTimeout), func(ctx huma.Context, next func(huma.Context)) {
 		defer giveBack.Reset(giveBackAfter)
 		next(ctx)
 	}}
@@ -297,7 +297,7 @@ func (r routes) registerImports() {
 		Description:   "It creates nothing, and keeps nothing of what it receives. The plan has everything that stops the import, at once.",
 		DefaultStatus: http.StatusOK,
 		MaxBodyBytes:  maxImport,
-		Middlewares:   afterwards,
+		Middlewares:   middlewares,
 	}, []failure{permissionDenied, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct{ Body ImportSource }) (*planResponse, error) {
 		wanted, err := importOf(request.Body)
 		if err != nil {
@@ -318,7 +318,7 @@ func (r routes) registerImports() {
 		Description:   "The machine downloads every image first, and if one fails, nothing is created. Then it creates every app, and starts each one after the ones that it depends on. If one does not become ready, the others stay, and the ones that need it are created without being started.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  maxImport,
-		Middlewares:   afterwards,
+		Middlewares:   middlewares,
 	}, []failure{permissionDenied, machineNotFound, machineRequired, machineOffline, planChanged, tooManyProjects}, operationOf, func(ctx context.Context, by access.Identity, request *struct{ Body NewImport }) (project.Operation, error) {
 		wanted, err := importOf(request.Body.ImportSource)
 		if err != nil {

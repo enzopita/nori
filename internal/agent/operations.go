@@ -45,6 +45,12 @@ type attempt struct {
 	cancel context.CancelFunc
 	// stopped is closed once the operation has to start nothing else, as podman.Journal says.
 	stopped chan struct{}
+	// awaits says that the server sends the credential of the registry later. It is false
+	// again once the credential came, and then came is closed. The credential is nil if the
+	// project has none anymore.
+	awaits     bool
+	came       chan struct{}
+	credential *app.RegistryCredential
 }
 
 // record is what the agent keeps of an operation.
@@ -64,6 +70,40 @@ type record struct {
 
 // forget deletes what only an operation that goes on needs. What the person wrote is there.
 func (r *record) forget() { r.Order.Document, r.Made = nil, podman.Made{} }
+
+// far counts what the operation did that it cannot take back, for podman.Reach. It is 0
+// until the operation begins to change what the app has or runs. Of two copies of a record,
+// the one from before some of that has less.
+func (r *record) far() int {
+	if !r.Committed && !slices.ContainsFunc(r.Steps, app.Step.Replaces) {
+		return 0
+	}
+	made := []bool{r.Made.Replaced, !r.Made.Began.IsZero(), r.Made.Stays, r.Made.Failure != "", r.Made.Restored, r.Made.Ended}
+	if r.Outcome != nil { // after which forget can take the rest
+		return len(made) + 2
+	}
+	far := 1
+	for _, did := range made {
+		if did {
+			far++
+		}
+	}
+	return far
+}
+
+// isOld reports whether the machine shows that an operation did more than its record says.
+// The record is then from a backup, and says nothing of what happened since.
+func (r *record) isOld() bool {
+	if !r.Order.Action.KeepsApp() {
+		return false // nobody keeps how far it got
+	}
+	last, err := podman.ReachOf(r.Order.App.ID)
+	if err != nil {
+		slog.Error("could not find out whether the record of an operation is from a backup, so it counts as one that is", "operation", r.Order.Operation, "error", err)
+		return true
+	}
+	return last.Operation == r.Order.Operation && last.Far > r.far()
+}
 
 const (
 	operationsName = "operations"
@@ -110,7 +150,7 @@ func (o *operations) Kept() (app.Kept, error) {
 	kept := app.Kept{}
 	for id, r := range records {
 		if !r.Closed {
-			kept[id] = r.Allowed
+			kept[id] = app.KeptOperation{Allowed: r.Allowed && !r.isOld(), Steps: r.Steps}
 		}
 	}
 	return kept, nil
@@ -356,8 +396,9 @@ func checkDependencies(order app.Order) error {
 // began, because the machine forgets how the job ended when it starts again. They have all
 // that they need on the machine.
 //
-// The others wait for Allow. So does one that the machine does not show: the agent can be
-// from a backup, and the server can have ended the operation long ago.
+// The others wait for Allow. So does one that is not the last one of its app, or that did
+// more than its record says, as the machine shows: the agent can be from a backup, and the
+// server can have ended the operation long ago.
 func (o *operations) resume(ctx context.Context) {
 	records, err := o.all()
 	if err != nil {
@@ -374,7 +415,11 @@ func (o *operations) resume(ctx context.Context) {
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !stopped && !jobBegan {
 			continue
 		}
-		goesOn, err := podman.LeftBy(ctx, kept.Order, kept.Made)
+		last, err := podman.ReachOf(kept.Order.App.ID)
+		goesOn := last.Operation == id && last.Far <= kept.far()
+		if err == nil && goesOn {
+			goesOn, err = podman.LeftBy(ctx, kept.Order, kept.Made)
+		}
 		if err == nil && goesOn {
 			slog.Info("going on with an operation that had stopped an app or started a job", "operation", id, "app", kept.Order.App.FullName())
 			err = o.Allow(id, app.Confidential{})
@@ -414,15 +459,21 @@ func checkConfidential(confidential app.Confidential) error {
 }
 
 // Allow begins an operation, or goes on with it. What is confidential stays in memory,
-// and only while the operation needs it: the record never has it. The server sends it
-// again each time.
+// and only while the operation needs it. The server sends it again each time, and what the
+// operation waits for as soon as the server has seen that. The record has none of it, except
+// for what is in a unit of the app, such as a secret in a command: it has the units until the
+// operation is closed.
 func (o *operations) Allow(id string, confidential app.Confidential) error {
 	if err := checkConfidential(confidential); err != nil {
 		return err
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, works := o.working[id]; works {
+	if working, works := o.working[id]; works {
+		if working.awaits && !confidential.RegistryLater {
+			working.awaits, working.credential = false, confidential.Registry
+			close(working.came)
+		}
 		return nil
 	}
 	if _, err := o.find(id); err != nil {
@@ -449,7 +500,7 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 		return false, err
 	case kept.Outcome != nil:
 		return false, nil
-	case kept.Closed:
+	case kept.Closed, kept.isOld():
 		return false, app.ErrUnknownOperation
 	}
 	if !kept.Allowed {
@@ -471,7 +522,10 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 	if err != nil {
 		return false, err
 	}
-	o.working[id] = &attempt{news: make(chan struct{}), stopped: make(chan struct{})}
+	o.working[id] = &attempt{
+		news: make(chan struct{}), stopped: make(chan struct{}),
+		awaits: confidential.RegistryLater, came: make(chan struct{}),
+	}
 	if kept.Stopped {
 		close(o.working[id].stopped)
 	}
@@ -661,8 +715,7 @@ func (o *operations) goOn(id string, change func(*record)) error {
 	if kept.Cancelled {
 		return errCancelled
 	}
-	change(&kept)
-	return o.write(kept)
+	return o.change(kept, change)
 }
 
 // update changes the record of an operation that this process carries out.
@@ -673,8 +726,23 @@ func (o *operations) update(id string, do func(*record)) error {
 	if err != nil {
 		return err
 	}
+	return o.change(kept, do)
+}
+
+// change changes a record, and then what the machine shows of the operation. This order
+// matters: if something stops the agent between both, the record says more than the machine,
+// and not less. The caller holds the lock.
+func (o *operations) change(kept record, do func(*record)) error {
+	before := kept.far()
 	do(&kept)
-	return o.write(kept)
+	far := kept.far()
+	if err := o.write(kept); err != nil {
+		return err
+	}
+	if far == before || !kept.Order.Action.KeepsApp() {
+		return nil
+	}
+	return podman.KeepReach(kept.Order.App.ID, podman.Reach{Operation: kept.Order.Operation, Far: far})
 }
 
 // progressWait is how long Progress waits for something new. The server gives an
@@ -840,6 +908,18 @@ func (j journal) Stopped() <-chan struct{} {
 	j.operations.mu.Lock()
 	defer j.operations.mu.Unlock()
 	return j.operations.working[j.operation].stopped
+}
+
+func (j journal) Credential(ctx context.Context) (*app.RegistryCredential, error) {
+	j.operations.mu.Lock()
+	working := j.operations.working[j.operation]
+	j.operations.mu.Unlock()
+	select {
+	case <-working.came:
+		return working.credential, nil // which nothing changes anymore
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (j journal) Made() (podman.Made, error) {

@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -27,6 +28,9 @@ func (c *Control) UnfinishedOperation(ctx context.Context, id string) (store.Ope
 
 // Mark returns a text that only this server makes of a content, as store.Store.Mark does.
 func (c *Control) Mark(content []byte) []byte { return c.store.Mark(content) }
+
+// UnitOf returns how the unit of an app was left, as store.Store.UnitOf does.
+func (c *Control) UnitOf(a store.App) (app.Unit, error) { return c.store.UnitOf(a) }
 
 // ChangeOperation changes an operation that did not end, for the module that
 // carries it out. The server does that on its own: what the access token allows was

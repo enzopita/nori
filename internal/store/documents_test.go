@@ -174,8 +174,7 @@ func TestWriteDoesNotReadADocumentThatItDoesNotNeed(t *testing.T) {
 		"the progress of an operation": progress,
 		"the number of an agent": func(t *testing.T, d data, _ store.Operation) error {
 			t.Helper()
-			_, err := d.OfferNumber(t.Context(), d.machine, 0, 1, nil)
-			return err
+			return d.OfferNumber(t.Context(), d.machine, 0, 1, nil)
 		},
 		"finding an app": inProject(func(t *testing.T, change *store.ProjectChange, _ store.Operation) error {
 			t.Helper()

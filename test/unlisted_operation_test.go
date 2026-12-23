@@ -127,8 +127,11 @@ func TestRestartChecksPodmanAfterItWaited(t *testing.T) {
 	release()
 
 	failed := admin.ended(started.ID)
-	if failed.Result != "failed" || failed.Reason != endsDamaged {
-		t.Errorf("the operation has %s (%s), want failed (%s)", failed.Result, failed.Reason, endsDamaged)
+	if failed.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", failed.Result, failed.Reason)
+	}
+	if failed.Reason != endsDamaged {
+		t.Errorf("the reason is %q, want %q", failed.Reason, endsDamaged)
 	}
 	if steps := failed.steps(); !slices.Equal(steps, []string{"waiting"}) {
 		t.Errorf("the operation began %v, want only waiting", steps)
@@ -191,8 +194,12 @@ func TestAppIsStoppedWhilePodmanCannotListContainers(t *testing.T) {
 			if web.startsWithMachine(created.ID) {
 				t.Error("the app starts with the machine")
 			}
-			if now := admin.appNow(); now.State != "stopped" || now.Reason != "" {
-				t.Errorf("the app is %s because of %q, want stopped and no reason", now.State, now.Reason)
+			now := admin.appNow()
+			if now.State != "stopped" {
+				t.Errorf("the app is %s, want stopped", now.State)
+			}
+			if now.Reason != "" {
+				t.Errorf("the app has the reason %q, want none", now.Reason)
 			}
 		})
 	}
@@ -359,8 +366,11 @@ func TestChangeAndItsUndoingSayOnceWhyPodmanFailed(t *testing.T) {
 	release()
 
 	failed := admin.ended(started.ID)
-	if want := endsDamaged + " Going back did not work either."; failed.Result != "failed" || failed.Reason != want {
-		t.Errorf("the operation has %s (%s), want failed (%s)", failed.Result, failed.Reason, want)
+	if failed.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", failed.Result, failed.Reason)
+	}
+	if want := endsDamaged + " Going back did not work either."; failed.Reason != want {
+		t.Errorf("the reason is %q, want %q", failed.Reason, want)
 	}
 	if steps := failed.steps(); !slices.Contains(steps, "going-back") {
 		t.Errorf("the operation began %v, want it to go back too", steps)
@@ -420,8 +430,12 @@ func TestNoFirstCommandOfACreationRepeatsWhatPodmanSays(t *testing.T) {
 			web.breaksPodmanFor(first+`|ps\ --all\ --quiet`, failsWith(saysPrivate, 125))
 
 			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--variable", "A=x\uffff", "--volume", "data:/data", "--memory", "64m", "--ready-timeout", "10s", "--json")
-			if refused := checkFailure(t, r, "failed", ": "+endsUnlisted); strings.Contains(refused.Error, privateName) || strings.Contains(refused.Error, "exit status") {
-				t.Errorf("printed %q, which has what Podman said", refused.Error)
+			refused := checkFailure(t, r, "failed", ": "+endsUnlisted)
+			if strings.Contains(refused.Error, privateName) {
+				t.Errorf("the error is %q, want it not to say %q", refused.Error, privateName)
+			}
+			if want := "exit status"; strings.Contains(refused.Error, want) {
+				t.Errorf("the error is %q, want it not to say %q", refused.Error, want)
 			}
 		})
 	}

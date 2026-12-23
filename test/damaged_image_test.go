@@ -146,15 +146,24 @@ func TestAppWhoseImagePodmanCannotReadIsNotDisturbed(t *testing.T) {
 				if got := web.containersOf(before.ID) - containers; got != 0 {
 					t.Errorf("the app got %d containers, want none", got)
 				}
-				if got := web.systemd().appState(appPrefix + before.ID); got != service || web.startsWithMachine(before.ID) != starts {
-					t.Errorf("the service of the app is %+v, want %+v as before", got, service)
+				if got := web.systemd().appState(appPrefix + before.ID); got != service {
+					t.Errorf("the service of the app has the state %+v, want %+v", got, service)
+				}
+				if web.startsWithMachine(before.ID) != starts {
+					t.Errorf("that the app starts with its machine is %t, want %t", web.startsWithMachine(before.ID), starts)
 				}
 				if got := web.unitOfApp(before.ID); got != unit {
 					t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
 				}
 				now := admin.appNow()
-				if now.State != test.state || *now.Revision != *before.Revision || len(now.Drift) != 0 {
-					t.Errorf("the app is %s with the revision %+v and the drift %+v, want %s with %+v and no drift", now.State, now.Revision, now.Drift, test.state, before.Revision)
+				if now.State != test.state {
+					t.Errorf("the app is %s, want %s", now.State, test.state)
+				}
+				if *now.Revision != *before.Revision {
+					t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+				}
+				if len(now.Drift) != 0 {
+					t.Errorf("the app has the drift %+v, want none", now.Drift)
 				}
 				if before.LastRun != nil && *now.LastRun != *before.LastRun {
 					t.Errorf("the job ran last as %+v, want %+v", now.LastRun, before.LastRun)
@@ -180,15 +189,25 @@ func TestImageThatAStartNeedsIsRepairedByApplying(t *testing.T) {
 
 			web.pullsWith(noRegistry)
 			checkFailure(t, admin.change("apply", "blog/web", "--json"), "failed", "the app blog/web was not applied again", "does not answer")
-			if now := admin.appNow(); now.State != test.state || *now.Revision != *before.Revision {
-				t.Errorf("after a repair that failed, the app is %s with %+v, want %s with %+v", now.State, now.Revision, test.state, before.Revision)
+			shown := admin.appNow()
+			if shown.State != test.state {
+				t.Errorf("after a repair that failed, the app is %s, want %s", shown.State, test.state)
+			}
+			if *shown.Revision != *before.Revision {
+				t.Errorf("after a repair that failed, the app has the revision %+v, want %+v", *shown.Revision, *before.Revision)
 			}
 
 			web.pullsWith("")
 			admin.changed("apply", "blog/web")
 			now := admin.appNow()
-			if now.State != test.state || now.Image != before.Image || *now.Revision != *before.Revision {
-				t.Errorf("the repaired app is %s with %s and %+v, want %s with %s and %+v", now.State, now.Image, now.Revision, test.state, before.Image, before.Revision)
+			if now.State != test.state {
+				t.Errorf("the repaired app is %s, want %s", now.State, test.state)
+			}
+			if now.Image != before.Image {
+				t.Errorf("the repaired app has the image %s, want %s", now.Image, before.Image)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the repaired app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 			if web.isDamaged(version1) {
 				t.Error("the machine still has the version of before damaged")
@@ -474,8 +493,11 @@ func (i *interruption) usesInterruptedDownload() {
 	i.web.runsWithoutNori(version1)
 	i.web.startAgent("agent")
 	o := i.admin.ended(i.operation)
-	if want := "because a container uses it"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
-		i.t.Fatalf("the operation has %s (%s), want failed, and that it says %q", o.Result, o.Reason, want)
+	if o.Result != "failed" {
+		i.t.Fatalf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "because a container uses it"; !strings.Contains(o.Reason, want) {
+		i.t.Fatalf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 }
 
@@ -533,8 +555,11 @@ func TestNothingIsDownloadedWhileAnInterruptedDownloadCannotBeDeleted(t *testing
 	i.web.startAgent("agent")
 
 	o := i.admin.ended(i.operation)
-	if want := "Nori cannot delete what that left, which can be damaged: cannot read " + layers; o.Result != "failed" || !strings.Contains(o.Reason, want) {
-		t.Errorf("the operation has %s (%s), want failed, and that it says %q", o.Result, o.Reason, want)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "Nori cannot delete what that left, which can be damaged: cannot read " + layers; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	if got := i.web.downloads(); got != 1 {
 		t.Errorf("Podman was asked for the image %d times, want 1, which was interrupted", got)

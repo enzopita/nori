@@ -115,6 +115,7 @@ var (
 	secretUsesChanged          = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrSecretUsesChanged}
 	revisionChanged            = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
 	drift                      = failure{status: http.StatusConflict, code: "drift", cause: project.ErrDrift}
+	appOutdated                = failure{status: http.StatusConflict, code: "app-outdated", cause: project.ErrAppOutdated}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
 	appInUse                   = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrAppInUse}
 	appIsJob                   = failure{status: http.StatusConflict, code: "app-is-job", cause: project.ErrJob}

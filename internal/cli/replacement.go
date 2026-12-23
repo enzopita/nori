@@ -57,12 +57,12 @@ others stay outdated.`,
 			return "", nil
 		}
 		return readSecret(command, fmt.Sprintf("New value of the secret %s: ", name))
-	}, func(command *cobra.Command, c *client.Client, with *client.Change, args []string, value app.Hidden) (api.StartedReplacement, error) {
+	}, func(r changeRun, args []string, value app.Hidden) (api.StartedReplacement, error) {
 		project, name, err := splitSecretName(args[0])
 		if err != nil {
 			return api.StartedReplacement{}, err
 		}
-		return replaceSecret(command, c, with, project, name, api.SecretReplacement{
+		return r.replaceSecret(project, name, api.SecretReplacement{
 			Value: value, Generate: generate, Show: show, SkipOffline: skipOffline,
 		}, yes)
 	}, func(command *cobra.Command, c *client.Client, args []string, started api.StartedReplacement) error {
@@ -75,24 +75,22 @@ others stay outdated.`,
 
 // replaceSecret shows which apps use a secret, and starts the operation that replaces it
 // if the person says so.
-func replaceSecret(
-	command *cobra.Command, c *client.Client, with *client.Change, project string, name api.SecretName, replacement api.SecretReplacement, yes bool,
-) (api.StartedReplacement, error) {
+func (r changeRun) replaceSecret(project string, name api.SecretName, replacement api.SecretReplacement, yes bool) (api.StartedReplacement, error) {
 	for {
-		found, err := c.SecretUses(command.Context(), project, name)
+		found, err := r.client.SecretUses(r.command.Context(), project, name)
 		if err != nil {
 			return api.StartedReplacement{}, err
 		}
 		question := fmt.Sprintf("This replaces the secret %s of the project %s, %s\n"+
 			"It does not change the password inside a database, or in any other service that checks it.\nReplace it?", name, project, usersText(found.Apps))
-		if err := consent(command, yes, found.CheckReplaceable(name, replacement.SkipOffline), question); err != nil {
+		if err := consent(r.command, yes, found.CheckReplaceable(name, replacement.SkipOffline), question); err != nil {
 			return api.StartedReplacement{}, withSkipOffline(err)
 		}
 		replacement.Seen = found.Seen
-		started, err := with.ReplaceSecret(command.Context(), project, name, replacement)
+		started, err := r.change.ReplaceSecret(r.command.Context(), project, name, replacement)
 		failed, ok := errors.AsType[*api.Error](err)
 		if ok && failed.Code == "revision-changed" && !yes {
-			fmt.Fprintln(command.ErrOrStderr(), "Nothing was replaced: meanwhile, an app began or stopped using the secret, or someone replaced it.") //nolint:errcheck // the question that follows fails too
+			fmt.Fprintln(r.command.ErrOrStderr(), "Nothing was replaced: meanwhile, an app began or stopped using the secret, or someone replaced it.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
 		return started, withSkipOffline(err)

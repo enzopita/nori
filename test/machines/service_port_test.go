@@ -54,8 +54,7 @@ func TestTunnelOpensAnAppThatTheNetworkDoesNotReach(t *testing.T) {
 	home.cleanUp(t, "kill "+started+"; rm -f tunnel.log")
 	waitUntil(t, "the app answers through the tunnel", func() bool { return strings.Contains(fetch(home, "127.0.0.1").stdout, greeting) })
 
-	const inUse = 8 // how nori exits when something is in use
-	if r := home.run(t, other.create("again", webImage)+fmt.Sprintf(" --port %d:80", port)); r.exitCode != inUse {
-		t.Errorf("asking for the same port exited with %d, want %d: %s", r.exitCode, inUse, r.stderr)
+	if r := home.run(t, other.create("again", webImage)+fmt.Sprintf(" --port %d:80", port)); r.exitCode != conflict {
+		t.Errorf("asking for the same port exited with %d, want %d: %s", r.exitCode, conflict, r.stderr)
 	}
 }

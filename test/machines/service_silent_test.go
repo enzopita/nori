@@ -87,8 +87,12 @@ func TestAgentFinishesAChangeWhileTheServerStalls(t *testing.T) {
 			recovers(t)
 			i.waitForMachine(t, other, true)
 			i.wantEnd(t, started, "undone")
-			if now := other.app(t, "web"); now.State != "running" || now.Image != before.Image {
-				t.Errorf("the app is %+v, want it to run with %s", now, before.Image)
+			now := other.app(t, "web")
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if now.Image != before.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
 			}
 			if got := other.property(t, "nori-app-"+before.ID, "InvocationID"); got != invocation {
 				t.Error("once the server was back, the app started again")

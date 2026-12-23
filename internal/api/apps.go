@@ -153,8 +153,9 @@ const (
 	// maxWithDocument is how many bytes a request with the document of an app can have:
 	// a whole document, and room for what is beside it.
 	maxWithDocument = app.MaxDocument + 16<<10
-	// documentTimeout is how long a document can take to arrive. The server ends the
-	// connection 30 seconds after the request began, and has to answer before that.
+	// documentTimeout is how long a document, or the files of an import, can take to arrive.
+	// The server ends the connection 30 seconds after the request began, and has to answer
+	// before that.
 	documentTimeout = 20 * time.Second
 )
 
@@ -276,7 +277,10 @@ func (r routes) registerApps() {
 		started, err := r.projects.CreateApp(ctx, by, string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
-		return started, whyNotStarted(err)
+		if err != nil {
+			return project.Operation{}, whyNotStarted(err)
+		}
+		return started, nil
 	})
 
 	registerChange(r, huma.Operation{
@@ -294,7 +298,7 @@ func (r routes) registerApps() {
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, dependencyGone, appOutdated, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -308,7 +312,10 @@ func (r routes) registerApps() {
 		if errors.Is(err, project.ErrRunsOnlyJob) {
 			return project.StartedChange{}, InvalidField("body.run", project.ErrRunsOnlyJob)
 		}
-		return started, whyNotStarted(err)
+		if err != nil {
+			return project.StartedChange{}, whyNotStarted(err)
+		}
+		return started, nil
 	})
 
 	registerChange(r, huma.Operation{
@@ -320,7 +327,7 @@ func (r routes) registerApps() {
 			"It cannot if a volume or a secret of that revision was deleted, if something else has one of its ports, or if the app cannot wait for the apps that it depended on. " +
 			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, drift, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, drift, appOutdated, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    BackToRevision
@@ -339,7 +346,7 @@ func (r routes) registerApps() {
 			"Otherwise, the operation succeeds without a revision, and nothing changed. " +
 			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, drift, dependencyGone, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, drift, appOutdated, dependencyGone, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    SeenApp

@@ -40,6 +40,9 @@ var (
 	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
 	// ErrDrift means that an app is not as Nori recorded it. A DriftError says how.
 	ErrDrift = app.ErrDrift
+	// ErrAppOutdated means that Nori does not change an app that should run while it has an
+	// older value of a secret. An AppOutdatedError says which app it is.
+	ErrAppOutdated = errors.New("the app still has an older secret value")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
@@ -78,6 +81,17 @@ type DriftError struct {
 func (e DriftError) Error() string {
 	return fmt.Sprintf("%s. To make the app as Nori recorded it again, which loses those changes: nori app apply %s", e.DriftError, e.App)
 }
+
+// AppOutdatedError is ErrAppOutdated with the full name of the app.
+type AppOutdatedError struct{ App string }
+
+func (e AppOutdatedError) Error() string {
+	return fmt.Sprintf("the app %s still has an older secret value. "+
+		"Check that the services it uses accept the current values, then run nori app apply %[1]s before changing it", e.App)
+}
+
+// Unwrap returns ErrAppOutdated.
+func (AppOutdatedError) Unwrap() error { return ErrAppOutdated }
 
 // Seen is the revision of an app that whoever asks for something knows.
 type Seen struct {
@@ -122,7 +136,10 @@ func (m *Manager) App(ctx context.Context, by access.Identity, project, name str
 	}
 	described, err := m.withStates(ctx, func() ([]store.App, error) {
 		again, err := m.control.View(by).App(ctx, found.Project.ID, name)
-		return []store.App{again}, err
+		if err != nil {
+			return nil, err
+		}
+		return []store.App{again}, nil
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return App{}, ErrAppNotFound // someone removed it meanwhile
@@ -229,7 +246,7 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 			machines[a.Machine.Fingerprint] = machine
 		}
 		if a.Revision != nil && isAsRecorded(*a) {
-			machine.recorded[a.ID] = a.Unit
+			machine.recorded[a.ID] = m.unitOf(*a)
 		}
 	}
 	var asking sync.WaitGroup
@@ -242,6 +259,17 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 		described = append(described, App{stored[i], machines[stored[i].Machine.Fingerprint].of(stored[i])})
 	}
 	return described
+}
+
+// unitOf returns how Nori left the unit of an app on its machine. If the server cannot read
+// that, nobody knows it anymore, and the app has drift until someone applies it again.
+func (m *Manager) unitOf(a store.App) app.Unit {
+	unit, err := m.control.UnitOf(a)
+	if err != nil {
+		slog.Error("could not read how the unit of an app was left", "app", a.ID, "error", err)
+		return app.Unit{}
+	}
+	return unit
 }
 
 // machineStates are what a machine says of its apps, if it answers.
@@ -498,7 +526,10 @@ func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, nam
 			if err != nil {
 				return Operation{}, err
 			}
-			return started, secretRefusal(change.UseSecretsAgain(ctx, started))
+			if err := change.UseSecretsAgain(ctx, started); err != nil {
+				return Operation{}, secretRefusal(err)
+			}
+			return started, nil
 		})
 }
 
@@ -725,6 +756,12 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action ap
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return StartedChange{}, access.RefusedError{Reason: ErrMachineOffline}
+		}
+		// A change that does not work gives the app its unit from before again, with the older
+		// value, which someone may have replaced because it leaked. A stopped app does not start
+		// with that value, and a job never goes back.
+		if action.Changes() && !found.Document.Job && found.ShouldRun && len(found.Outdated) > 0 {
+			return StartedChange{}, access.RefusedError{Reason: AppOutdatedError{app.FullName(project, name)}}
 		}
 		return StartedChange{Operation: started}, nil
 	})

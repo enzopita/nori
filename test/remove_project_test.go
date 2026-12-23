@@ -385,8 +385,12 @@ func (c *computer) checkUnchangeable(code, operation string) {
 // stopped and has no drift: Nori itself removed it, and nobody can apply it again.
 func (c *computer) checkAppIsOnlyStopped() {
 	c.t.Helper()
-	if now := c.appNow(); now.State != "stopped" || len(now.Drift) > 0 {
-		c.t.Errorf("the app is %s, with the drift %+v, want it stopped and without drift", now.State, now.Drift)
+	now := c.appNow()
+	if now.State != "stopped" {
+		c.t.Errorf("the app is %s, want stopped", now.State)
+	}
+	if len(now.Drift) > 0 {
+		c.t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 }
 
@@ -550,6 +554,35 @@ func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {
 	}
 }
 
+func TestOperationThatEndedIsTooLateToCancelWhateverItsProjectIs(t *testing.T) {
+	t.Parallel()
+	for name, remove := range map[string]func(admin, web *computer){
+		"while the project is being removed": func(admin, web *computer) {
+			web.deletesVolumesWith(waitsToGoOn)
+			admin.waitForPart(admin.noWait("project", "remove", "blog", "--yes", "--delete-volumes"), "web", "deleting")
+		},
+		"once the project was removed in part": func(admin, web *computer) {
+			web.deletesVolumesWith("exit 125")
+			if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != exitNotDone {
+				admin.t.Fatalf("project remove exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			admin, web := startServerWithFullProject(t)
+			ended := readJSON[appOperation](admin, "app", "restart", "blog/web")
+			remove(admin, web)
+
+			r := admin.cancel(ended.ID, "--json")
+			if r.exitCode != exitConflict {
+				t.Errorf("operation cancel exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			checkFailureSays(t, r, "too-late-to-cancel", "it ended already, and its result is succeeded")
+		})
+	}
+}
+
 func TestRemovalSaysWhatEachMachineDoes(t *testing.T) {
 	t.Parallel()
 	admin, _, _ := startServerWithTwoMachines(t)
@@ -688,11 +721,19 @@ func TestNewProjectWithTheNameOfARemovedOneIsAnother(t *testing.T) {
 	if list := admin.nori("", "registry", "list", "blog").stdout; strings.Contains(list, "ghcr.io") {
 		t.Errorf("the new project has the credential of the old one:\n%s", list)
 	}
-	if second := admin.createdApp("blog/web"); second.ID == removed.ID || second.Revision.Number != 1 {
-		t.Errorf("the app of the new project is %+v, want a new one", second)
+	second := admin.createdApp("blog/web")
+	if second.ID == removed.ID {
+		t.Errorf("the app of the new project has the ID %s, want another one than %s", second.ID, removed.ID)
 	}
-	if o := admin.operation(removed.Revision.Operation); o.AppID != removed.ID || o.Result != "succeeded" {
-		t.Errorf("the operation that created the old app is %+v, want it to stay", o)
+	if second.Revision.Number != 1 {
+		t.Errorf("the app of the new project has the revision %d, want 1", second.Revision.Number)
+	}
+	o := admin.operation(removed.Revision.Operation)
+	if o.AppID != removed.ID {
+		t.Errorf("the operation that created the old app has the ID of the app %s, want %s", o.AppID, removed.ID)
+	}
+	if o.Result != "succeeded" {
+		t.Errorf("the operation that created the old app has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 }
 
@@ -813,8 +854,11 @@ func TestProjectIsNotRemovedWhileItsJobRuns(t *testing.T) {
 	admin.waitForStep(running.ID, "running")
 
 	refused := parseFailure(t, admin.removeProject("blog", "--yes", "--json").stderr)
-	if refused.Code != "operation-running" || refused.Operation != running.ID {
-		t.Errorf("the code is %q and the operation %q, want operation-running and %q", refused.Code, refused.Operation, running.ID)
+	if refused.Code != "operation-running" {
+		t.Errorf("the code is %q, want operation-running", refused.Code)
+	}
+	if refused.Operation != running.ID {
+		t.Errorf("the operation is %q, want %q", refused.Operation, running.ID)
 	}
 	if state := admin.jobNow().State; state != "running" {
 		t.Errorf("the job is %s, want running", state)

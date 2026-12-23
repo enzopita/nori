@@ -39,12 +39,6 @@ func (m *machine) failedAttempts(t *testing.T) int {
 // The backup says that the agent is in the middle of a change of each app. All of them
 // ended since, and some of the apps have a newer configuration now.
 func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
 	// variables are the ones of a change. The text of the second one needs a secret of Podman.
 	variables := func(value string) string { return " -e A=" + value + " -e $'SECRET=" + value + `\xef\xbf\xbf'` }
 	apps := []struct {
@@ -65,7 +59,7 @@ func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 		has        [4]appOnMachine
 	}
 	home := machines[0]
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
+	stepOnEach(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
 	i := install(t, home, machines...)
 	on := map[*machine]*onMachine{}
 	for _, m := range machines {
@@ -74,7 +68,7 @@ func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 	}
 	home.must(t, "nori project create blog")
 
-	step(t, "begin the changes", func(t *testing.T, m *machine) {
+	stepOnEach(t, "begin the changes", func(t *testing.T, m *machine) {
 		o := on[m]
 		var create []string
 		for _, a := range apps {
@@ -93,7 +87,7 @@ func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 	for _, m := range machines {
 		on[m].backup = m.backUp(t, "middle")
 	}
-	step(t, "end them, and change some of the apps again", func(t *testing.T, m *machine) {
+	stepOnEach(t, "end them, and change some of the apps again", func(t *testing.T, m *machine) {
 		o := on[m]
 		for _, release := range o.releases {
 			release(t)
@@ -146,27 +140,27 @@ func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 	}
 
 	home.must(t, userSystemctl+"disable --now nori-server")
-	step(t, "restore it without the server", func(t *testing.T, m *machine) {
+	stepOnEach(t, "restore it without the server", func(t *testing.T, m *machine) {
 		before := m.failedAttempts(t)
 		m.restore(t, on[m].backup)
 		m.waitForAttempts(t, before)
 		check(t, m, false)
 	})
-	step(t, "and restart the machine", func(t *testing.T, m *machine) {
+	stepOnEach(t, "and restart the machine", func(t *testing.T, m *machine) {
 		before := m.failedAttempts(t)
 		m.restart(t)
 		m.waitForAttempts(t, before)
 		check(t, m, true)
 	})
 	home.must(t, "sudo systemctl start private-network && "+userSystemctl+"enable --now nori-server")
-	step(t, "and the server is back", func(t *testing.T, m *machine) {
+	stepOnEach(t, "and the server is back", func(t *testing.T, m *machine) {
 		waitUntilClosed(t, m)
 		check(t, m, true)
 		for n := range apps {
 			on[m].has[n] = m.hasOf(t, on[m].listed[n])
 		}
 	})
-	step(t, "and restore it with the server", func(t *testing.T, m *machine) {
+	stepOnEach(t, "and restore it with the server", func(t *testing.T, m *machine) {
 		m.restore(t, on[m].backup)
 		waitUntil(t, "the server refuses the agent of "+m.system, func() bool { return i.isRefused(t, m) })
 		check(t, m, false)
@@ -174,7 +168,7 @@ func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 	for _, m := range machines {
 		home.must(t, "nori machine accept --yes "+m.system)
 	}
-	step(t, "and accept it", func(t *testing.T, m *machine) {
+	stepOnEach(t, "and accept it", func(t *testing.T, m *machine) {
 		waitUntilClosed(t, m)
 		check(t, m, false)
 	})

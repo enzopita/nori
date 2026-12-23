@@ -49,7 +49,10 @@ func (m *Manager) AddRegistryCredential(ctx context.Context, by access.Identity,
 			if errors.Is(err, store.ErrNameTaken) {
 				return RegistryCredential{}, access.RefusedError{Reason: ErrRegistryCredentialExists}
 			}
-			return credential, err
+			if err != nil {
+				return RegistryCredential{}, err
+			}
+			return credential, nil
 		})
 }
 

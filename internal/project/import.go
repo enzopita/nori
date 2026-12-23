@@ -126,7 +126,14 @@ func (m *Manager) Import(ctx context.Context, by access.Identity, wanted NewImpo
 	}
 	// Whether the request was made before is checked below, and then this does not matter.
 	plan, machine, unusable := m.planImport(ctx, by, wanted)
-	started, err := m.control.ChangeInstallation(ctx, by, access.ActionImportProject, plan.Project, func(change *store.InstallationChange) (Operation, error) {
+	target := plan.Project
+	if unusable != nil {
+		target = wanted.Choices.Project
+	}
+	started, err := m.control.ChangeInstallation(ctx, by, access.ActionImportProject, target, func(change *store.InstallationChange) (Operation, error) {
+		if errors.Is(unusable, ErrMachineOffline) {
+			return Operation{}, access.RefusedError{Reason: unusable}
+		}
 		if unusable != nil {
 			return Operation{}, unusable
 		}

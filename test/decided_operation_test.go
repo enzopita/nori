@@ -1,37 +1,25 @@
 package test
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// losesOutcome lets an operation end that waits until release, and kills the agent. The
-// record then is as it was right before the agent wrote how the operation ended, which is
-// the last thing that it does, and the server knows nothing of it.
-func (i *interruption) losesOutcome(id string, release func()) {
+// killsAgentWaitingFor kills the agent once a command of Podman waits that the test holds,
+// such as inspect, and then lets the command go on. The agent did all that comes before it.
+func (i *interruption) killsAgentWaitingFor(command string) {
 	i.t.Helper()
-	kill(i.server.cmd)
-	<-i.server.exited
-	release()
-	i.web.waitForRecord(id, `"outcome"`)
+	waitUntil(i.t, "podman waits with "+command, func() bool {
+		_, err := os.Stat(filepath.Join(i.web.home, command+"-waits"))
+		return err == nil
+	})
 	kill(i.agent.cmd)
 	<-i.agent.exited
-	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
-	var record map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(i.web.record(id)), &record); err != nil {
-		i.t.Fatal(err)
-	}
-	delete(record, "outcome")
-	changed, err := json.Marshal(record)
-	if err != nil {
-		i.t.Fatal(err)
-	}
-	if err := os.WriteFile(i.web.recordFile(id), changed, 0o600); err != nil {
+	if err := os.Remove(filepath.Join(i.web.home, command+"-held")); err != nil {
 		i.t.Fatal(err)
 	}
 }
@@ -59,11 +47,13 @@ func TestAppThatBecameReadyIsNotJudgedAgain(t *testing.T) {
 			if action == "start" {
 				i.admin.changed("stop", "blog/web")
 			}
-			release := i.web.holdsStarts()
+			// The agent looks at the container again only after the check passed, and right before
+			// the operation ends.
+			i.web.checksAppsWith(`touch "$HOME/inspect-held"`)
 			started := readJSON[appOperation](i.admin, args...)
-			waitUntil(t, "systemd is asked to start the app", func() bool { return i.web.systemd().makesWait("starts-held") })
-			i.losesOutcome(started.ID, release)
-			unit, containers, secrets := i.web.unitOfApp(started.AppID), i.web.containersOf(started.AppID), i.web.secretsOfPodman()
+			i.web.waitForRecord(started.ID, `"stays":true`)
+			i.killsAgentWaitingFor("inspect")
+			unit, containers := i.web.unitOfApp(started.AppID), i.web.containersOf(started.AppID)
 
 			i.web.checksAppsWith("exit 1")
 			i.web.changesMade(started.ID, "tried", time.Now().Add(-time.Hour).Format(time.RFC3339Nano))
@@ -77,8 +67,9 @@ func TestAppThatBecameReadyIsNotJudgedAgain(t *testing.T) {
 			if got := i.web.containersOf(started.AppID); got != containers {
 				t.Errorf("the app had %d containers, want still %d", got, containers)
 			}
-			if got := i.web.secretsOfPodman(); !slices.Equal(got, secrets) {
-				t.Errorf("the machine has the secrets %v, want still %v", got, secrets)
+			got := i.web.secretsOfPodman()
+			if len(got) != 1 || !strings.Contains(unit, "\nSecret="+strings.TrimPrefix(filepath.Base(got[0]), "secret-")+",") {
+				t.Errorf("the machine has the secrets %v, want only the one that the unit names:\n%s", got, unit)
 			}
 			if state := i.web.systemd().appState(appPrefix + started.AppID); state.Active != "active" {
 				t.Errorf("the app is %+v, want it to run", state)
@@ -99,10 +90,9 @@ func TestChangeThatRunsNothingIsNotUndoneOnceItIsDone(t *testing.T) {
 			if options == nil {
 				i.admin.changed("stop", "blog/web")
 			}
-			release := i.web.makesSystemd("reloads-held")
+			i.web.keepsFile("rm-secret-held", "")
 			started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--no-wait", "--variable", "A=\uffff2")
-			waitUntil(t, "systemd is asked to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
-			i.losesOutcome(started.ID, release)
+			i.killsAgentWaitingFor("rm-secret")
 			unit, secrets := i.web.unitOfApp(created.ID), i.web.secretsOfPodman()
 
 			if err := os.Chmod(i.web.systemd().quadlets(), 0o500); err != nil {
@@ -135,15 +125,10 @@ func TestRunKeepsWhatItGaveItsJob(t *testing.T) {
 	i.replacesSecretOfRunningJob(job.ID)
 	i.web.keepsFile("rm-secret-held", "")
 	started := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
-	waitUntil(t, "the value from before is gone", func() bool {
-		_, err := os.Stat(filepath.Join(i.web.home, "rm-secret-waits"))
-		return err == nil
-	})
-	kill(i.agent.cmd)
-	<-i.agent.exited
+	i.killsAgentWaitingFor("rm-secret")
 	unit, secrets := i.web.unitOfApp(job.ID), i.web.secretsOfPodman()
 
-	if err := errors.Join(os.Remove(filepath.Join(i.web.home, "rm-secret-held")), os.Chmod(i.web.systemd().quadlets(), 0o500)); err != nil {
+	if err := os.Chmod(i.web.systemd().quadlets(), 0o500); err != nil {
 		t.Fatal(err)
 	}
 	i.web.startAgent("agent")

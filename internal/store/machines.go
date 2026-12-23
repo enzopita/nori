@@ -186,28 +186,43 @@ var (
 	// ErrOldNumber means that an agent shows a number that is not the right one.
 	ErrOldNumber = errors.New("not the number of the last connection")
 	// ErrMissingPermission means that an agent does not have the permission for an
-	// operation that the machine was allowed to begin.
-	ErrMissingPermission = errors.New("an operation without its permission")
+	// operation that the machine was allowed to begin, or does not know what the operation
+	// did to the app since.
+	ErrMissingPermission = errors.New("an operation without its permission, or without all its steps")
 )
 
+// RefusedAgentError means that an agent does not have all that its machine had.
+type RefusedAgentError struct {
+	Reason  error    // ErrOldNumber or ErrMissingPermission
+	Without []string // IDs of the operations of which it has no record, or an old one, which can also be so for an old number
+}
+
+func (e RefusedAgentError) Error() string { return e.Reason.Error() }
+
+func (e RefusedAgentError) Unwrap() error { return e.Reason }
+
 // OfferNumber gives the next number to the agent of the machine whose certificate
-// has a fingerprint, if it has all that the machine had: the right number, and the
-// permission for each operation that was allowed and did not end. The right number
+// has a fingerprint, if it has all that the machine had: the right number, and what the
+// server knows of each operation that was allowed and did not end. The right number
 // is the one of the last connection, or the last one that was offered, because the
 // connection can break after the agent kept it and before it said so. An agent that
 // never got a number shows 0.
 //
-// It returns ErrOldNumber or ErrMissingPermission if the agent does not have all. For
-// both, without has the operations without a permission.
-func (s *Store) OfferNumber(ctx context.Context, fingerprint [sha256.Size]byte, shown, next int64, kept app.Kept) (without []string, err error) {
-	without = []string{}
-	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
+// It returns a RefusedAgentError if the agent does not have all.
+func (s *Store) OfferNumber(ctx context.Context, fingerprint [sha256.Size]byte, shown, next int64, kept app.Kept) error {
+	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		unfinished, err := operationsInOutline(ctx, tx, unfinishedOfMachine, fingerprint[:])
 		if err != nil {
 			return err
 		}
+		without := []string{}
 		for i := range unfinished {
-			if o := &unfinished[i]; o.Allowed && !kept[o.ID] {
+			o := &unfinished[i]
+			steps := make([]app.Step, 0, len(o.Steps))
+			for _, s := range o.Steps {
+				steps = append(steps, s.Step)
+			}
+			if o.Allowed && !kept[o.ID].Knows(steps) {
 				without = append(without, o.ID)
 			}
 		}
@@ -218,14 +233,13 @@ func (s *Store) OfferNumber(ctx context.Context, fingerprint [sha256.Size]byte, 
 		case err != nil:
 			return err
 		case !offered:
-			return ErrOldNumber
+			return RefusedAgentError{ErrOldNumber, without}
 		case len(without) > 0:
-			return ErrMissingPermission // which undoes the offer
+			return RefusedAgentError{ErrMissingPermission, without} // which undoes the offer
 		default:
 			return nil
 		}
 	})
-	return without, err
 }
 
 // withoutRefusal says that no agent of a machine is refused.

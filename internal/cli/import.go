@@ -158,29 +158,29 @@ func (f *importFlags) credentials(command *cobra.Command) ([]api.NewRegistryCred
 }
 
 // run shows the plan, and starts the import of exactly that plan if the person says so.
-func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client.Change, args []string, source api.ImportSource) (imported, error) {
+func (f *importFlags) run(r changeRun, args []string, source api.ImportSource) (imported, error) {
 	if f.plan != "" {
-		return startImport(command, with, args, source, f.plan)
+		return r.startImport(args, source, f.plan)
 	}
-	_, canAsk := terminalOf(command)
-	asks := canAsk && !f.yes && !answersInJSON(command)
+	_, canAsk := terminalOf(r.command)
+	asks := canAsk && !f.yes && !answersInJSON(r.command)
 	for {
-		plan, complete, err := planImport(command, c, args, source)
+		plan, complete, err := r.planImport(args, source)
 		if err != nil {
 			return imported{}, err
 		}
 		source = complete
 		if !plan.Importable || !asks && !f.yes {
-			if err := showOnlyPlan(command, plan); err != nil {
+			if err := showOnlyPlan(r.command, plan); err != nil {
 				return imported{}, err
 			}
 			return imported{onlyPlan: true}, nil
 		}
 		if f.yes {
-			report(command, shownPlan(plan))
-			return startImport(command, with, args, source, plan.Mark)
+			report(r.command, shownPlan(plan))
+			return r.startImport(args, source, plan.Mark)
 		}
-		confirmed, err := confirm(command, shownPlan(plan)+"\nCreate this project?")
+		confirmed, err := confirm(r.command, shownPlan(plan)+"\nCreate this project?")
 		if err != nil {
 			return imported{}, err
 		}
@@ -191,18 +191,18 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 		if source, err = collectSource(args, source); err != nil {
 			return imported{}, err
 		}
-		started, err := startImport(command, with, args, source, plan.Mark)
+		started, err := r.startImport(args, source, plan.Mark)
 		if refused, ok := errors.AsType[*api.Error](err); !ok || refused.Code != "plan-changed" {
 			return started, err
 		}
-		fmt.Fprintln(command.ErrOrStderr(), "Nothing was created: something changed since that plan. This is the new one.") //nolint:errcheck // the question that follows fails too
+		fmt.Fprintln(r.command.ErrOrStderr(), "Nothing was created: something changed since that plan. This is the new one.") //nolint:errcheck // the question that follows fails too
 	}
 }
 
 // startImport starts the import of a source. The request key becomes the one of that
 // source, because the files can be others than the command began with. Whoever repeats the
 // command with them finds what it did, also before typing the values again.
-func startImport(command *cobra.Command, with *client.Change, args []string, source api.ImportSource, plan string) (imported, error) {
+func (r changeRun) startImport(args []string, source api.ImportSource, plan string) (imported, error) {
 	repeated := source
 	if len(source.Values) != 0 {
 		repeated.Values = nil
@@ -212,11 +212,11 @@ func startImport(command *cobra.Command, with *client.Change, args []string, sou
 			return imported{}, err
 		}
 	}
-	intent, err := intentOf(command, args, repeated)
+	intent, err := intentOf(r.command, args, repeated)
 	if err != nil {
 		return imported{}, err
 	}
-	started, err := with.For(intent).Import(command.Context(), api.NewImport{ImportSource: source, Plan: plan})
+	started, err := r.change.For(intent).Import(r.command.Context(), api.NewImport{ImportSource: source, Plan: plan})
 	if err != nil {
 		return imported{}, err
 	}
@@ -299,19 +299,19 @@ func portIn(text string) (int, bool) {
 // planImport asks the server for the plan of a source. In a terminal, it asks the person
 // for the values that are missing, and then for the plan again, of the files as they are
 // then. It also returns the source with those values.
-func planImport(command *cobra.Command, c *client.Client, args []string, source api.ImportSource) (api.ImportPlan, api.ImportSource, error) {
+func (r changeRun) planImport(args []string, source api.ImportSource) (api.ImportPlan, api.ImportSource, error) {
 	for {
-		plan, err := c.PlanImport(command.Context(), source)
+		plan, err := r.client.PlanImport(r.command.Context(), source)
 		if err != nil {
 			return api.ImportPlan{}, api.ImportSource{}, err
 		}
-		terminal, canAsk := terminalOf(command)
+		terminal, canAsk := terminalOf(r.command)
 		// Whoever has to change the file first would type the values for nothing.
-		if len(plan.Missing) == 0 || len(plan.Stops) != 0 || !canAsk || answersInJSON(command) {
+		if len(plan.Missing) == 0 || len(plan.Stops) != 0 || !canAsk || answersInJSON(r.command) {
 			return plan, source, nil
 		}
 		for _, missing := range plan.Missing {
-			value, err := askValue(command, terminal, missing)
+			value, err := askValue(r.command, terminal, missing)
 			if err != nil {
 				return api.ImportPlan{}, api.ImportSource{}, err
 			}

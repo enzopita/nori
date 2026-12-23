@@ -98,7 +98,7 @@ var (
 	ErrOldNumber = fmt.Errorf("%w, because it does not have the number of the last connection of this machine", ErrNotAccepted)
 	// ErrMissingOperation means that the agent does not have the permission for an
 	// operation that the server let it begin.
-	ErrMissingOperation = fmt.Errorf("%w, because it has no record of an operation that the server let it begin", ErrNotAccepted)
+	ErrMissingOperation = fmt.Errorf("%w, because it has no record, or an old one, of an operation that the server let it begin", ErrNotAccepted)
 	// errUnknownReason is for a reason that only a newer server has.
 	errUnknownReason = fmt.Errorf("%w, for a reason that only a newer version of Nori knows", ErrNotAccepted)
 )

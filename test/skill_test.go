@@ -245,7 +245,7 @@ func TestInstructionsSayWhatToDoForEachError(t *testing.T) {
 	}
 	for code, exitCode := range map[string]int{
 		"undone": 7, "failed": 7, "cancelled": 7, "abandoned": 7,
-		"revision-changed": 8, "operation-running": 8, "drift": 8, "plan-changed": 8, "in-use": 8,
+		"revision-changed": 8, "operation-running": 8, "drift": 8, "plan-changed": 8, "in-use": 8, "app-outdated": 8,
 		"machine-offline": 9,
 		"unknown":         10, "running": 10, "answer-lost": 10,
 		"request-key-reused": 1,

@@ -40,14 +40,19 @@ type listedOperation struct {
 	EndedAt string `json:"ended_at"`
 }
 
-// How nori exits when an operation did not work, when something is in the way or it is
-// too late to cancel, when a machine is offline, and when nobody knows how an operation
-// goes.
+// How nori exits when it does not accept what it was asked, when it does not know who asks,
+// when they may not do it, when the machine is not ready, when an operation did not work,
+// when something is in the way or it is too late to cancel, when a machine is offline, and
+// when nobody knows how an operation goes.
 const (
-	notDone  = 7
-	conflict = 8
-	offline  = 9
-	notKnown = 10
+	notAccepted         = 1
+	exitUnauthenticated = 3
+	exitDenied          = 5
+	notReady            = 6
+	notDone             = 7
+	conflict            = 8
+	offline             = 9
+	notKnown            = 10
 )
 
 // appsOf is what a test creates on one machine.
@@ -233,13 +238,7 @@ podman ps --all --format "{{.Names}}"; podman network ls --format "{{.Name}}"'`
 func TestAppsComeBack(t *testing.T) {
 	home := machines[0]
 	// Every system starts the apps with a systemd and a Podman of its own.
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) {
+	stepOnEach(t, "prepare", func(t *testing.T, m *machine) {
 		m.prepare(t)
 		m.createImage(t)
 		// People who also have Docker are told to do this, and it must not open the projects.
@@ -253,17 +252,17 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 		apps[m] = &appsOf{}
 	}
 	home.must(t, "nori project create blog && nori project create shop && nori project create docs")
-	step(t, "create", func(t *testing.T, m *machine) {
+	stepOnEach(t, "create", func(t *testing.T, m *machine) {
 		*apps[m] = m.createApps(t)
 		m.checkApps(t, *apps[m])
 		if image := apps[m].web.Image; !strings.HasPrefix(image, "docker.io/library/nginx@sha256:") {
 			t.Errorf("the app has the image %q, want an exact version of nginx", image)
 		}
 	})
-	step(t, "apart from other projects", func(t *testing.T, m *machine) { m.checkIsolation(t, *apps[m]) })
-	step(t, "with a log", func(t *testing.T, m *machine) { apps[m].log = m.logOfWeb(t) })
+	stepOnEach(t, "apart from other projects", func(t *testing.T, m *machine) { m.checkIsolation(t, *apps[m]) })
+	stepOnEach(t, "with a log", func(t *testing.T, m *machine) { apps[m].log = m.logOfWeb(t) })
 
-	step(t, "after a restart", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after a restart", func(t *testing.T, m *machine) {
 		m.restart(t)
 		m.checkApps(t, *apps[m])
 		m.checkOrder(t, *apps[m])
@@ -271,9 +270,9 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
 	}
-	step(t, "and their logs go on", func(t *testing.T, m *machine) { m.checkLogOfWeb(t, apps[m].log) })
+	stepOnEach(t, "and their logs go on", func(t *testing.T, m *machine) { m.checkLogOfWeb(t, apps[m].log) })
 
-	step(t, "after a restart with the server and the agents stopped", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after a restart with the server and the agents stopped", func(t *testing.T, m *machine) {
 		m.must(t, userSystemctl+"disable --now nori-agent")
 		if m == home {
 			m.must(t, userSystemctl+"disable --now nori-server")
@@ -287,7 +286,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 	})
 	// The address of the machine appears late, and systemd would try again by itself.
 	home.must(t, "sudo systemctl start private-network && "+userSystemctl+"enable --now nori-server")
-	step(t, "and the server sees them again", func(t *testing.T, m *machine) {
+	stepOnEach(t, "and the server sees them again", func(t *testing.T, m *machine) {
 		m.must(t, userSystemctl+"enable --now nori-agent")
 		i.waitForMachine(t, m, true)
 		for name, want := range map[string]string{
@@ -298,7 +297,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 			}
 		}
 	})
-	step(t, "and they are started, stopped and removed", func(t *testing.T, m *machine) { m.changeApps(t, *apps[m]) })
+	stepOnEach(t, "and they are started, stopped and removed", func(t *testing.T, m *machine) { m.changeApps(t, *apps[m]) })
 }
 
 func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
@@ -323,7 +322,6 @@ func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
 			t.Errorf("following it exited with %d, want %d", watched.exitCode, notKnown)
 		}
 		refused := home.run(t, other.create("late", webImage))
-		const offline = 9 // how nori exits when a machine is offline
 		if refused.exitCode != offline {
 			t.Errorf("creating an app on a machine that is offline exited with %d, want %d: %s", refused.exitCode, offline, refused.stderr)
 		}

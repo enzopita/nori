@@ -22,7 +22,8 @@ const (
 	// connection. An administrator can still accept it.
 	ReasonOldNumber = "old-number"
 	// ReasonMissingOperation means that the agent has no permission for an operation
-	// that the server let its machine begin. An administrator can still accept it.
+	// that the server let its machine begin, or a record of it that is too old. An
+	// administrator can still accept it.
 	ReasonMissingOperation = "missing-operation"
 )
 
@@ -31,8 +32,8 @@ var (
 	// gave on the last connection of its machine.
 	ErrOldNumber = errors.New("the agent does not have the number of the last connection of its machine")
 	// ErrMissingOperation means that an agent has no permission for an operation that
-	// the server let its machine begin.
-	ErrMissingOperation = errors.New("the agent has no record of an operation that the server let its machine begin")
+	// the server let its machine begin, or a record of it that is too old.
+	ErrMissingOperation = errors.New("the agent has no record, or an old one, of an operation that the server let its machine begin")
 	// ErrOtherRefusal means that there is no refused agent to accept, or that it is
 	// not the one that was shown, or that the reason is another one.
 	ErrOtherRefusal = errors.New("the server is not refusing this agent of the machine for this reason anymore, so nothing was accepted")
@@ -40,8 +41,9 @@ var (
 
 // NextNumber checks what the agent of a machine shows, and returns the number to give
 // to it. The agent has everything of the last connection only if it shows the number
-// of it, and the permission for each operation that the server let the machine begin.
-// Otherwise it is a copy, it was restored from one, or the permission never arrived.
+// of it, and for each operation that the server let the machine begin the permission and
+// the steps that the server knows. Otherwise it is a copy, it was restored from one, or the
+// permission never arrived.
 // The server cannot tell which, so it keeps that as the refusal of the machine,
 // records it in the audit log, and returns ErrOldNumber or ErrMissingOperation.
 func (c *Control) NextNumber(ctx context.Context, fingerprint trust.Fingerprint, machine string, shown int64, kept app.Kept) (int64, error) {
@@ -49,21 +51,22 @@ func (c *Control) NextNumber(ctx context.Context, fingerprint trust.Fingerprint,
 	if err != nil {
 		return 0, err
 	}
-	without, err := c.store.OfferNumber(ctx, fingerprint, shown, next, kept)
-	var reason string
-	var why error
+	err = c.store.OfferNumber(ctx, fingerprint, shown, next, kept)
+	refused, isRefused := errors.AsType[store.RefusedAgentError](err)
 	switch {
 	case err == nil:
 		return next, nil
-	case errors.Is(err, store.ErrOldNumber):
-		reason, why = ReasonOldNumber, ErrOldNumber
-	case errors.Is(err, store.ErrMissingPermission):
-		reason, why = ReasonMissingOperation, ErrMissingOperation
-	default:
+	case !isRefused:
 		return 0, err
 	}
-	refused := store.Refusal{ID: refusalID(fingerprint, reason, shown, without), Reason: reason, Number: shown, Without: without}
-	if err := c.store.RefuseAgent(ctx, fingerprint, refused); err != nil {
+	reason, why := ReasonOldNumber, ErrOldNumber
+	if errors.Is(refused, store.ErrMissingPermission) {
+		reason, why = ReasonMissingOperation, ErrMissingOperation
+	}
+	refusal := store.Refusal{
+		ID: refusalID(fingerprint, reason, shown, refused.Without), Reason: reason, Number: shown, Without: refused.Without,
+	}
+	if err := c.store.RefuseAgent(ctx, fingerprint, refusal); err != nil {
 		return 0, err
 	}
 	if err := c.recordRefusedAgent(ctx, fingerprint, machine, reason); err != nil {

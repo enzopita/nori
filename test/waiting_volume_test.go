@@ -28,8 +28,11 @@ func TestAppThatWaitsHasItsVolumes(t *testing.T) {
 		}
 	}
 	refused := parseFailure(t, w.admin.createApp("blog/other", "--image", "nginx:1.29", "--volume", "data:/data", "--json").stderr)
-	if refused.Code != "operation-running" || refused.Operation != started.ID {
-		t.Errorf("using the new volume gave the code %q and the operation %q, want operation-running and %s", refused.Code, refused.Operation, started.ID)
+	if refused.Code != "operation-running" {
+		t.Errorf("using the new volume printed the code %q, want operation-running", refused.Code)
+	}
+	if refused.Operation != started.ID {
+		t.Errorf("using the new volume printed the operation %q, want %q", refused.Operation, started.ID)
 	}
 
 	w.machine().checksAppsWith("true")
@@ -57,8 +60,11 @@ func TestAppWhoseDependencyDoesNotGetThereLeavesNoVolume(t *testing.T) {
 				args = append(args, "--image", "nginx:1.29", "--depends-on", "db")
 			}
 			o := w.ends(readJSON[appOperation](w.admin, args...).ID)
-			if want := "it depends on blog/db, which does not run, and nothing starts it. To start it: nori app start blog/db"; o.Result != "failed" || o.Reason != want {
-				t.Errorf("the operation has %s (%s), want failed (%s)", o.Result, o.Reason, want)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+			}
+			if want := "it depends on blog/db, which does not run, and nothing starts it. To start it: nori app start blog/db"; o.Reason != want {
+				t.Errorf("the reason is %q, want %q", o.Reason, want)
 			}
 			w.checkUntouched(action)
 			if left := w.admin.volumes(); len(left) != 0 {

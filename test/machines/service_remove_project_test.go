@@ -77,8 +77,11 @@ func (r *removal) checkIsPartlyRemoved(t *testing.T) {
 		State string   `json:"state"`
 		Apps  []string `json:"apps"`
 	}](t, r.home, "project show blog")
-	if want := []string{r.on.system + "-db"}; left.State != "partly-removed" || !slices.Equal(left.Apps, want) {
-		t.Errorf("the project is %s and has the apps %v, want partly-removed and %v", left.State, left.Apps, want)
+	if left.State != "partly-removed" {
+		t.Errorf("the project is %s, want partly-removed", left.State)
+	}
+	if want := []string{r.on.system + "-db"}; !slices.Equal(left.Apps, want) {
+		t.Errorf("the project has the apps %q, want %q", left.Apps, want)
 	}
 	if refused := r.home.run(t, r.home.create("late", webImage)); refused.exitCode != conflict {
 		t.Errorf("creating an app in it exited with %d, want %d: %s", refused.exitCode, conflict, refused.stderr)

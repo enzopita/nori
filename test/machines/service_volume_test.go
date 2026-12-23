@@ -30,17 +30,7 @@ func (m *machine) waitForAnswer(t *testing.T, app listedApp, command, want strin
 
 func TestVolumesKeepTheirData(t *testing.T) {
 	home := machines[0]
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, home, machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	installEverywhere(t)
 	home.must(t, "nori project create blog && nori project create shop")
 	databases, readers := map[*machine]*listedApp{}, map[*machine]*listedApp{}
 	for _, m := range machines {
@@ -48,7 +38,7 @@ func TestVolumesKeepTheirData(t *testing.T) {
 	}
 	const askDatabase, askFile = "redis-cli get greeting", "cat /shared/greeting"
 
-	step(t, "of a database whose document has no volume", func(t *testing.T, m *machine) {
+	stepOnEach(t, "of a database whose document has no volume", func(t *testing.T, m *machine) {
 		said := m.must(t, m.create("db", databaseImage))
 		if want := "Created the volume " + m.system + "-db-data for /data, where the image keeps data\n"; !strings.Contains(said, want) {
 			t.Errorf("creating the app printed %q, want it to say %q", said, want)
@@ -58,20 +48,20 @@ func TestVolumesKeepTheirData(t *testing.T) {
 		m.must(t, userSystemctl+"restart nori-app-"+databases[m].ID)
 		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
 	})
-	step(t, "through a new version of the image", func(t *testing.T, m *machine) {
+	stepOnEach(t, "through a new version of the image", func(t *testing.T, m *machine) {
 		m.must(t, m.change("db", "--image "+newDatabaseImage))
 		if now := m.app(t, "db"); now.Image == databases[m].Image {
 			t.Errorf("the database still has the image %s", now.Image)
 		}
 		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
 	})
-	step(t, "after going back", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after going back", func(t *testing.T, m *machine) {
 		if r := m.run(t, m.change("db", "--image "+endsAtOnce+" --ready-timeout 15s")); r.exitCode != notDone {
 			t.Errorf("a change that does not work exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
 		}
 		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
 	})
-	step(t, "after someone goes back to an older revision", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after someone goes back to an older revision", func(t *testing.T, m *machine) {
 		m.must(t, m.change("db", "-e CHANGED=1"))
 		m.must(t, "nori app go-back blog/"+m.system+"-db 2") // the first one with the newer image
 		if r := m.run(t, "sudo -iu nori podman exec nori-app-"+databases[m].ID+" printenv CHANGED"); r.exitCode == 0 {
@@ -79,7 +69,7 @@ func TestVolumesKeepTheirData(t *testing.T) {
 		}
 		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
 	})
-	step(t, "shared by the apps of one project", func(t *testing.T, m *machine) {
+	stepOnEach(t, "shared by the apps of one project", func(t *testing.T, m *machine) {
 		volume := " --volume " + m.system + "-shared:/shared"
 		m.must(t, m.create("writer", webImage)+volume)
 		m.must(t, m.create("reader", webImage)+volume)
@@ -96,13 +86,15 @@ func TestVolumesKeepTheirData(t *testing.T) {
 	})
 	t.Run("on one machine", func(t *testing.T) {
 		other := machines[1]
-		const refused = 1
 		r := home.run(t, other.create("late", webImage)+" --volume "+home.system+"-shared:/shared")
-		if want := "is on the machine " + home.system; r.exitCode != refused || !strings.Contains(r.stderr, want) {
-			t.Errorf("an app on another machine exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, refused, want)
+		if r.exitCode != notAccepted {
+			t.Errorf("an app on another machine exited with %d, want %d: %s", r.exitCode, notAccepted, r.stderr)
+		}
+		if want := "is on the machine " + home.system; !strings.Contains(r.stderr, want) {
+			t.Errorf("an app on another machine printed %q, want it to say %q", r.stderr, want)
 		}
 	})
-	step(t, "after the machine starts again", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after the machine starts again", func(t *testing.T, m *machine) {
 		m.restart(t)
 		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
 		m.waitForAnswer(t, *readers[m], askFile, m.system)

@@ -93,8 +93,12 @@ func (s *staleJob) checkRunsWithNewValue(run appOperation) {
 	if got := s.machine().containersOf(s.job.ID); got != s.containers+1 {
 		s.t.Errorf("the job had %d containers, want one more than %d", got, s.containers)
 	}
-	if now := s.admin.jobNow(); now.State != "finished" || len(now.Drift) != 0 {
-		s.t.Errorf("the job is %s with the drift %+v, want it to be finished without any", now.State, now.Drift)
+	now := s.admin.jobNow()
+	if now.State != "finished" {
+		s.t.Errorf("the job is %s, want finished", now.State)
+	}
+	if len(now.Drift) != 0 {
+		s.t.Errorf("the job has the drift %+v, want none", now.Drift)
 	}
 }
 

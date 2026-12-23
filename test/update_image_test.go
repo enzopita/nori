@@ -12,7 +12,7 @@ import (
 func TestAppGetsTheNewestVersionOfItsImage(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
-	first := admin.createdApp("blog/web", "--variable", "A=1")
+	admin.createdApp("blog/web", "--variable", "A=1")
 	web.downloadsVersion(movedDigest, runtime.GOARCH)
 	start := len(admin.auditLog())
 
@@ -24,11 +24,23 @@ func TestAppGetsTheNewestVersionOfItsImage(t *testing.T) {
 		t.Errorf("app update-image printed %q, want %q", r.stdout, want)
 	}
 	now := admin.appNow()
-	if now.State != "running" || now.Image != movedImage || now.Revision.Number != 2 || !now.Revision.Ready {
-		t.Errorf("the app is %+v, want it running, with the version %s in a new revision", now, movedImage)
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
 	}
-	if now.Document.Image != "nginx:1.29" || now.Document.Variables["A"] != "1" {
-		t.Errorf("the document is %+v, want the one from before, %+v", now.Document, first.Document)
+	if now.Image != movedImage {
+		t.Errorf("the app has the image %s, want %s", now.Image, movedImage)
+	}
+	if now.Revision.Number != 2 {
+		t.Errorf("the app has the revision %d, want 2", now.Revision.Number)
+	}
+	if !now.Revision.Ready {
+		t.Error("the revision of the app is not ready")
+	}
+	if now.Document.Image != "nginx:1.29" {
+		t.Errorf("the document has the image %s, want nginx:1.29", now.Document.Image)
+	}
+	if now.Document.Variables["A"] != "1" {
+		t.Errorf("the document has A=%q, want 1", now.Document.Variables["A"])
 	}
 	if got, want := web.downloaded(), []string{"docker.io/library/nginx:1.29", "docker.io/library/nginx:1.29"}; !slices.Equal(got, want) {
 		t.Errorf("Podman downloaded %v, want %v", got, want)
@@ -50,14 +62,21 @@ func TestAppThatHasTheNewestVersionOfItsImageDoesNotChange(t *testing.T) {
 	unit := web.unitOfApp(before.ID)
 
 	r := admin.change("update-image", "blog/web")
-	if want := "The app blog/web has the newest version of nginx:1.29 already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("app update-image exited with %d and printed %q, want %q", r.exitCode, r.stdout, want)
+	if r.exitCode != 0 {
+		t.Errorf("app update-image exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "The app blog/web has the newest version of nginx:1.29 already, so nothing changed\n"; r.stdout != want {
+		t.Errorf("app update-image printed %q, want %q", r.stdout, want)
 	}
 	if got := web.downloads(); got != 2 {
 		t.Errorf("Podman was asked for %d images, want the one of the creation, and the newest one", got)
 	}
-	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 	if got := web.containersOf(before.ID); got != 1 {
 		t.Errorf("the app had %d containers, want the one from before", got)
@@ -80,11 +99,18 @@ func TestAnotherDigestOfTheSameImageIsNoNewVersion(t *testing.T) {
 	web.downloadsVersion(movedDigest, runtime.GOARCH)
 
 	r := admin.change("update-image", "blog/web")
-	if want := "The app blog/web has the newest version of nginx:1.29 already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("app update-image exited with %d and printed %q, want %q", r.exitCode, r.stdout, want)
+	if r.exitCode != 0 {
+		t.Errorf("app update-image exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if now := admin.appNow(); now.Image != before.Image || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	if want := "The app blog/web has the newest version of nginx:1.29 already, so nothing changed\n"; r.stdout != want {
+		t.Errorf("app update-image printed %q, want %q", r.stdout, want)
+	}
+	now := admin.appNow()
+	if now.Image != before.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 }
 
@@ -99,8 +125,15 @@ func TestStoppedAppStaysStoppedWhenItsImageIsUpdated(t *testing.T) {
 	if want := "The app blog/web on web has the newest version of nginx:1.29 now, as its revision 2. It is stopped, so nobody tried that revision yet\n"; r.stdout != want {
 		t.Errorf("app update-image printed %q, want %q", r.stdout, want)
 	}
-	if now := admin.appNow(); now.State != "stopped" || now.Image != movedImage || now.Revision.Tried {
-		t.Errorf("the app is %+v, want it stopped, with a revision that nobody tried", now)
+	now := admin.appNow()
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped", now.State)
+	}
+	if now.Image != movedImage {
+		t.Errorf("the app has the image %s, want %s", now.Image, movedImage)
+	}
+	if now.Revision.Tried {
+		t.Error("someone tried the revision of the app")
 	}
 	if got := web.containersOf(created.ID); got != 1 {
 		t.Errorf("the app had %d containers, want the one from before it was stopped", got)
@@ -116,8 +149,15 @@ func TestNewestImageThatDoesNotWorkIsUndone(t *testing.T) {
 
 	r := admin.change("update-image", "blog/web", "--json")
 	checkFailure(t, r, "undone", "the app blog/web did not become ready, so Nori went back to the revision that it had, and it runs")
-	if now := admin.appNow(); now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image != before.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 }
 
@@ -129,8 +169,12 @@ func TestNewestImageThatIsNotDownloadedChangesNothing(t *testing.T) {
 
 	r := admin.change("update-image", "blog/web", "--json")
 	checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", "the image docker.io/library/nginx:1.29 does not exist")
-	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 }
 

@@ -26,8 +26,12 @@ func TestCommandDoesNotWaitWhenAsked(t *testing.T) {
 		t.Fatalf("app create printed %q, want it to say how to follow the operation", r.stdout)
 	}
 	admin.waitForStep(said[1], "downloading")
-	if o := admin.operation(said[1]); o.Result != "running" || o.EndedAt != "" {
-		t.Errorf("the operation is %+v, want it to be running", o)
+	o := admin.operation(said[1])
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.EndedAt != "" {
+		t.Errorf("the operation ended at %s, want it to go on", o.EndedAt)
 	}
 	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "starting" {
 		t.Errorf("the app is %s while it is being created, want starting", state)
@@ -46,8 +50,20 @@ func TestOperationInJSONIsTheOnlyAnswer(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	started := admin.startsApp()
-	if started.Result != "running" || started.Action != "create" || started.Project != "blog" || started.App != "web" || started.Machine != "web" {
-		t.Errorf("with --no-wait, the operation is %+v, want it to be running and to say what it is about", started)
+	if started.Result != "running" {
+		t.Errorf("with --no-wait, the operation has %s (%s), want running", started.Result, started.Reason)
+	}
+	if started.Action != "create" {
+		t.Errorf("with --no-wait, the operation has the action %q, want create", started.Action)
+	}
+	if started.Project != "blog" {
+		t.Errorf("with --no-wait, the operation has the project %q, want blog", started.Project)
+	}
+	if started.App != "web" {
+		t.Errorf("with --no-wait, the operation has the app %q, want web", started.App)
+	}
+	if started.Machine != "web" {
+		t.Errorf("with --no-wait, the operation has the machine %q, want web", started.Machine)
 	}
 
 	r := admin.nori("", "operation", "watch", started.ID, "--json")
@@ -55,8 +71,12 @@ func TestOperationInJSONIsTheOnlyAnswer(t *testing.T) {
 		t.Errorf("printed %q besides the answer", r.stderr)
 	}
 	ended := admin.operation(started.ID)
-	if got := parseJSON(t, r.stdout); got["id"] != started.ID || got["result"] != "succeeded" {
-		t.Errorf("answered %v, want the operation, which succeeded", got)
+	got := parseJSON(t, r.stdout)
+	if got["id"] != started.ID {
+		t.Errorf("the id is %q, want %q", got["id"], started.ID)
+	}
+	if got["result"] != "succeeded" {
+		t.Errorf("the result is %q, want succeeded", got["result"])
 	}
 	if want := []string{"downloading", "starting", "checking"}; !slices.Equal(ended.steps(), want) {
 		t.Errorf("the operation has the steps %v, want %v", ended.steps(), want)
@@ -112,8 +132,11 @@ func TestInterruptStopsOnlyTheWatching(t *testing.T) {
 			}
 			if inJSON {
 				stopped := parseFailure(t, creating.stderr.String())
-				if stopped.Code != "running" || stopped.Operation != id {
-					t.Errorf("the error has the code %q and the operation %q, want running and %s", stopped.Code, stopped.Operation, id)
+				if stopped.Code != "running" {
+					t.Errorf("the code is %q, want running", stopped.Code)
+				}
+				if stopped.Operation != id {
+					t.Errorf("the operation is %q, want %q", stopped.Operation, id)
 				}
 			}
 			release()
@@ -243,11 +266,17 @@ func TestResultThatAMachineCannotSayEndsTheOperationWithoutBeingShown(t *testing
 			started := admin.startsApp()
 			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 			o := admin.operation(started.ID)
-			if o.Result != "abandoned" || o.Reason != refusedResult {
-				t.Errorf("the operation has %s (%s), want abandoned (%s)", o.Result, o.Reason, refusedResult)
+			if o.Result != "abandoned" {
+				t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
 			}
-			if len(o.Steps) != 0 || len(o.Volumes) != 0 {
-				t.Errorf("the operation has the steps %v and the volumes %v, want nothing that the machine said", o.Steps, o.Volumes)
+			if o.Reason != refusedResult {
+				t.Errorf("the reason is %q, want %q", o.Reason, refusedResult)
+			}
+			if len(o.Steps) != 0 {
+				t.Errorf("the steps are %+v, want none", o.Steps)
+			}
+			if len(o.Volumes) != 0 {
+				t.Errorf("the volumes are %+v, want none", o.Volumes)
 			}
 		})
 	}
@@ -345,7 +374,7 @@ func TestOrderThatTheMachineDoesNotAcceptFails(t *testing.T) {
 func TestMachineThatSaysItHasAnImpossibleOperationIsNotAccepted(t *testing.T) {
 	t.Parallel()
 	for name, kept := range map[string]string{
-		"because its ID is a path": `{"../../etc":true}`,
+		"because its ID is a path": `{"../../etc":{"allowed":true,"steps":[]}}`,
 		"because it is not JSON":   `<html>`,
 	} {
 		t.Run(name, func(t *testing.T) {

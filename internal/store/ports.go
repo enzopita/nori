@@ -44,7 +44,10 @@ func (v View) PortsOfMachine(ctx context.Context, machine [sha256.Size]byte) ([]
 		}
 		ports = append(ports, port)
 	}
-	return ports, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ports, nil
 }
 
 // ReservePorts gives the app of an operation that this change started the ports of its

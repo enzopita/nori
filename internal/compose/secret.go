@@ -41,22 +41,55 @@ const (
 	becauseOfDollar  = "it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file"
 )
 
-func (c *converter) isSecret(name string) bool { return c.whySecret(name) != "" }
+func (c *converter) isSecret(service, name, value string) bool {
+	return c.whySecret(service, name, value) != ""
+}
 
-// whySecret returns why the value of a variable becomes a secret, if it does.
-func (c *converter) whySecret(name string) said {
+// whySecret returns why the value that a variable has in a service becomes a secret, if it
+// does.
+func (c *converter) whySecret(service, name, value string) said {
 	upper := strings.ToUpper(name)
+	isNamedAsOne := slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(upper, word) })
+	isPath := isOfFile(name) && slices.Contains(c.filePaths[service], value)
 	switch {
 	case slices.Contains(c.choices.Secrets, name):
 		return becauseOfPerson
 	case slices.Contains(c.choices.NotSecrets, name):
 		return ""
-	case slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(upper, word) }):
+	case isNamedAsOne && !isPath:
 		return becauseOfName
 	case c.promoted[name]:
 		return becauseOfUse
 	default:
 		return ""
+	}
+}
+
+// isOfFile reports whether the name of a variable says that it has the path of a file, as
+// POSTGRES_PASSWORD_FILE does.
+func isOfFile(name string) bool { return strings.HasSuffix(strings.ToUpper(name), "_FILE") }
+
+// findFiles finds the paths of the files that each service has from configs, secrets and
+// volumes. It has to be before anything is a secret, and a path can need a variable, so it
+// converts only those, apart from the plan.
+func (c *converter) findFiles() {
+	apart := newConverter(c.source, c.choices, c.machine)
+	apart.file, apart.own, apart.given, apart.origins = c.file, c.own, c.given, c.origins
+	for _, name := range c.names {
+		apart.services[name] = map[string]any{}
+		for _, key := range []string{"configs", "secrets", "volumes"} {
+			if value, isThere := c.services[name][key]; isThere {
+				apart.services[name][key] = value
+			}
+		}
+		apart.convertService(name)
+		document := &apart.apps[name].Document
+		for _, file := range document.Files {
+			c.filePaths[name] = append(c.filePaths[name], file.Path.Value())
+		}
+		for _, file := range document.SecretFiles {
+			c.filePaths[name] = append(c.filePaths[name], file.Path.Value())
+		}
 	}
 }
 
@@ -69,13 +102,15 @@ func (c *converter) notSecret(variable string) []said {
 	return []said{say("--not-secret %s", written(variable))}
 }
 
-func (c *converter) variables() variables {
-	return variables{given: c.given, own: c.own, secret: c.isSecret, keep: func(name, value string) *secret {
+// variables returns the ones that a text of a service can use.
+func (c *converter) variables(service string) variables {
+	isSecret := func(name, value string) bool { return c.isSecret(service, name, value) }
+	return variables{given: c.given, own: c.own, secret: isSecret, keep: func(name, value string) *secret {
 		from := FromComposeFile
 		if given, isGiven := c.given[name]; isGiven && given == value {
 			from = c.origins[name]
 		}
-		return c.keep(name, value, from, c.whySecret(name))
+		return c.keep(name, value, from, c.whySecret(service, name, value))
 	}}
 }
 
@@ -124,7 +159,7 @@ func (t Text) only() (part, bool) {
 func (c *converter) promote() {
 	accepted := map[string]bool{} // variables that would be promoted
 	refused := map[string]bool{}  // used where Nori takes no secret
-	expander := variables{given: c.given, own: c.own, secret: func(string) bool { return false }}
+	expander := variables{given: c.given, own: c.own, secret: func(string, string) bool { return false }}
 	for _, name := range c.names {
 		for key, value := range c.services[name] {
 			if key == "environment" {
@@ -134,7 +169,7 @@ func (c *converter) promote() {
 					if err != nil {
 						continue
 					}
-					if only, isOne := text.only(); isOne && only.name != "" && c.isSecret(variable.name) {
+					if only, isOne := text.only(); isOne && only.name != "" && c.isSecret(name, variable.name, text.Value()) {
 						accepted[only.name] = true
 					}
 				}
@@ -308,6 +343,9 @@ func (c *converter) findCopy(p part) (*secret, int, bool) {
 	var longest *secret
 	if p.kind == literalPart || p.kind == givenPart {
 		for _, known := range c.secrets {
+			if c.isOnlyPath(known) {
+				continue
+			}
 			isLonger := longest == nil || len(known.value) > len(longest.value)
 			if len(known.value) >= shortestCopy && isLonger && strings.Contains(p.value, known.value) {
 				longest = known
@@ -318,6 +356,20 @@ func (c *converter) findCopy(p part) (*secret, int, bool) {
 		return nil, 0, false
 	}
 	return longest, strings.Index(p.value, longest.value), true
+}
+
+// isOnlyPath reports whether a secret is only the path of a file that another service has.
+// The variable of that service, and the mount of the file, show the path.
+func (c *converter) isOnlyPath(known *secret) bool {
+	if known.why != becauseOfName || !isOfFile(known.variable) {
+		return false
+	}
+	for _, paths := range c.filePaths {
+		if slices.Contains(paths, known.value) {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutCopies puts secrets in the place of their values. Where Nori takes no secret,

@@ -203,7 +203,10 @@ func TestAgentRefusesAConfidentialValueThatTheServerDoesNotSend(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = o.Allow(validOrder.Operation, confidential)
-			if err == nil || errors.Is(err, background.ErrStopped) {
+			if err == nil {
+				t.Error("the agent accepts the value")
+			}
+			if errors.Is(err, background.ErrStopped) {
 				t.Errorf("the answer to the value is %v, want why the agent refuses it", err)
 			}
 			if strings.Contains(fmt.Sprint(err), "walrus") {

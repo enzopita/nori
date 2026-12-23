@@ -88,6 +88,18 @@ func (c *computer) importsCompose(text string, beside map[string]string, args ..
 	return c.operate(append([]string{"import", c.writeCompose(text, beside), "--yes"}, args...)...)
 }
 
+// importsBlog creates the project blog from a Compose file, instead of the empty one that it
+// was.
+func (c *computer) importsBlog(text string) {
+	c.t.Helper()
+	if r := c.removeProject("blog", "--yes"); r.exitCode != 0 {
+		c.t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if r := c.importsCompose(text, nil, "--project", "blog"); r.exitCode != 0 {
+		c.t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
 func TestImportCreatesTheProjectOfItsPlan(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
@@ -117,6 +129,58 @@ func TestImportCreatesTheProjectOfItsPlan(t *testing.T) {
 	}
 	if files := web.filesOfApps(); !slices.Equal(files, []string{besideUmami["conf/init.sql"]}) {
 		t.Errorf("the machine has config files with %q, want the one beside the Compose file", files)
+	}
+}
+
+// The images of databases take the path of a file with the password.
+func TestImportKeepsThePathOfASecretAsText(t *testing.T) {
+	t.Parallel()
+	const (
+		password = "correct-horse"
+		file     = `
+services:
+  db:
+    image: postgres:17
+    environment: {POSTGRES_PASSWORD_FILE: /run/secrets/pw}
+    secrets: [pw]
+secrets: {pw: {file: ./pw.txt}}
+`
+	)
+	_, admin, web := startServerWithMachine(t)
+	beside := map[string]string{"pw.txt": password}
+	path := admin.writeCompose(file, beside)
+	shown := admin.nori("", "import", path)
+	if want := "POSTGRES_PASSWORD_FILE=/run/secrets/pw\n"; !strings.Contains(shown.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have %s", shown.stdout, want)
+	}
+	inJSON := admin.nori("", "import", path, "--json")
+	if want := `{"name":"POSTGRES_PASSWORD_FILE","value":"/run/secrets/pw"}`; !strings.Contains(inJSON.stdout, want) {
+		t.Errorf("import printed %s, want it to have %s", inJSON.stdout, want)
+	}
+	for _, all := range []string{shown.stdout, inJSON.stdout} {
+		if strings.Contains(all, password) {
+			t.Errorf("the plan has the password:\n%s", all)
+		}
+		if strings.Contains(all, "--not-secret POSTGRES_PASSWORD_FILE") {
+			t.Errorf("the plan takes the path for a secret:\n%s", all)
+		}
+	}
+	if got, want := admin.planOf(path).secretNames(), []string{"pw"}; !slices.Equal(got, want) {
+		t.Errorf("the plan has the secrets %q, want %q", got, want)
+	}
+
+	if r := admin.importsCompose(file, beside); r.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	created := readJSON[app](admin, "app", "show", "umami/db")
+	if got, want := created.Document.Variables["POSTGRES_PASSWORD_FILE"], "/run/secrets/pw"; got != want {
+		t.Errorf("the document has %q, want %q", got, want)
+	}
+	if got := len(created.Document.Files); got != 1 {
+		t.Errorf("the app has %d files with a secret, want one", got)
+	}
+	if unit := web.unitOfApp(created.ID); !strings.Contains(unit, "POSTGRES_PASSWORD_FILE=/run/secrets/pw") {
+		t.Errorf("the app does not receive the path:\n%s", unit)
 	}
 }
 
@@ -416,8 +480,11 @@ func TestImportDownloadsPrivateImages(t *testing.T) {
 			}
 
 			o := admin.endedImport(parseJSON(t, r.stdout)["id"])
-			if o.Result != test.result || !strings.Contains(o.Reason, test.reason) {
-				t.Errorf("the import has %s (%s), want %s (%s)", o.Result, o.Reason, test.result, test.reason)
+			if o.Result != test.result {
+				t.Errorf("the import has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if !strings.Contains(o.Reason, test.reason) {
+				t.Errorf("the import has the reason %q, want it to say %q", o.Reason, test.reason)
 			}
 			if test.result == "succeeded" {
 				if got, want := admin.registryCredentials("umami"), (registryCredential{Registry: "ghcr.io", User: "octocat"}); !slices.Equal(got, []registryCredential{want}) {
@@ -467,8 +534,11 @@ services:
 	if code != 0 {
 		t.Errorf("import exited with %d:\n%s", code, screen)
 	}
-	if strings.Contains(screen, registryPassword) || strings.Contains(screen, otherPassword) {
-		t.Errorf("the terminal shows a password:\n%s", screen)
+	if strings.Contains(screen, registryPassword) {
+		t.Errorf("the terminal shows %q:\n%s", registryPassword, screen)
+	}
+	if strings.Contains(screen, otherPassword) {
+		t.Errorf("the terminal shows %q:\n%s", otherPassword, screen)
 	}
 	want := []registryCredential{{Registry: "ghcr.io", User: "octocat"}, {Registry: "quay.io", User: "hubot"}}
 	if got := admin.registryCredentials("umami"); !slices.Equal(got, want) {

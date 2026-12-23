@@ -202,8 +202,12 @@ func TestAcceptedConnectionOutlivesTheLimitToDecide(t *testing.T) {
 				}
 
 				s.server.Close()
-				if _, why := s.end(); !errors.Is(why, link.ErrDisconnected) || errors.Is(why, link.ErrUndecided) {
-					t.Errorf("the connection ended with %v, want only %v", why, link.ErrDisconnected)
+				_, ended := s.end()
+				if !errors.Is(ended, link.ErrDisconnected) {
+					t.Errorf("the connection ended with %v, want %v", ended, link.ErrDisconnected)
+				}
+				if errors.Is(ended, link.ErrUndecided) {
+					t.Errorf("the connection ended with %v, although the server had decided", ended)
 				}
 			})
 		})

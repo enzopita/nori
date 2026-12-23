@@ -74,6 +74,10 @@ type Journal interface {
 	// Stopped is closed once someone stops the job that the operation runs, or cancels the
 	// import that it is a part of, so that it has to start nothing else.
 	Stopped() <-chan struct{}
+	// Credential waits for the credential of the registry that the server sends once the
+	// operation began to download, as app.Confidential says. It returns nil if the project has
+	// none anymore, and fails if ctx ends first.
+	Credential(ctx context.Context) (*app.RegistryCredential, error)
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
 	// Keep changes what Made returns.
@@ -444,7 +448,7 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 	if err := checkLimits(ctx, *order.Document); err != nil {
 		return configuration{}, err
 	}
-	got, err := a.imageFor(ctx, order, confidential.Registry, journal)
+	got, err := a.imageFor(ctx, order, confidential, journal)
 	if err != nil {
 		return configuration{}, err
 	}
@@ -496,17 +500,17 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 
 // imageFor gets the image that an order gives to the app, from the registry unless the
 // app keeps it on the machine. From then on, the journal says that the operation needs it.
-func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
+func (a *Apps) imageFor(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image, error) {
 	a.images.getting.RLock()
 	defer a.images.getting.RUnlock()
-	got, err := a.keptOrDownloaded(ctx, order, credential, journal)
+	got, err := a.keptOrDownloaded(ctx, order, confidential, journal)
 	if err != nil {
 		return image{}, err
 	}
 	return got, journal.Keep(func(m *Made) { m.ImageID = got.id })
 }
 
-func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
+func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image, error) {
 	if order.Action == app.GoBack || order.GivesAgain() || order.Import != "" {
 		kept, found, err := keptImage(ctx, order)
 		if err != nil || found {
@@ -515,6 +519,13 @@ func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, credential
 	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return image{}, err
+	}
+	credential := confidential.Registry
+	if confidential.RegistryLater {
+		var err error
+		if credential, err = journal.Credential(ctx); err != nil {
+			return image{}, err
+		}
 	}
 	return a.download(ctx, order, credential)
 }

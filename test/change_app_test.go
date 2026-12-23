@@ -29,14 +29,29 @@ func TestAppChangesInSeveralOptionsWithOneInterruption(t *testing.T) {
 		t.Errorf("app change showed the progress %q, want %q", r.stderr, want)
 	}
 	now := admin.appNow()
-	if now.ID != created.ID || now.State != "running" {
-		t.Errorf("the app is %+v, want the same one, running", now)
+	if now.ID != created.ID {
+		t.Errorf("the app has the ID %s, want %s", now.ID, created.ID)
 	}
-	if now.Revision == nil || now.Revision.Number != 2 || !now.Revision.Ready || now.Revision.Operation == created.Revision.Operation {
-		t.Errorf("the revision is %+v, want the second one, ready and of another operation", now.Revision)
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
 	}
-	if want := map[string]string{"KEPT": "2", "NEW": "3"}; now.Document.Image != "nginx:1.30" || !maps.Equal(now.Document.Variables, want) {
-		t.Errorf("the document is %+v, want nginx:1.30 with %v", now.Document, want)
+	if now.Revision == nil {
+		t.Fatal("there is no revision")
+	}
+	if now.Revision.Number != 2 {
+		t.Errorf("the revision is %d, want 2", now.Revision.Number)
+	}
+	if !now.Revision.Ready {
+		t.Error("the revision is not ready")
+	}
+	if now.Revision.Operation == created.Revision.Operation {
+		t.Errorf("the operation of the revision is %q, want another one than %q", now.Revision.Operation, created.Revision.Operation)
+	}
+	if now.Document.Image != "nginx:1.30" {
+		t.Errorf("the document has the image %s, want nginx:1.30", now.Document.Image)
+	}
+	if want := map[string]string{"KEPT": "2", "NEW": "3"}; !maps.Equal(now.Document.Variables, want) {
+		t.Errorf("the document has the variables %v, want %v", now.Document.Variables, want)
 	}
 	if got := web.containersOf(created.ID); got != 2 {
 		t.Errorf("the app had %d containers, want the one from before and the new one", got)
@@ -112,11 +127,18 @@ func TestChangeFromAnOldRevisionIsRefused(t *testing.T) {
 			if want := "revision-changed"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)
 			}
-			if refused.Current.ID != before.ID || refused.Current.Revision != test.revision {
-				t.Errorf("the current revision is %+v, want %d of %s", refused.Current, test.revision, before.ID)
+			if refused.Current.ID != before.ID {
+				t.Errorf("the current revision has the ID %s, want %s", refused.Current.ID, before.ID)
 			}
-			if now := admin.appNow(); now.Document.Image != before.Document.Image || *now.Revision != *before.Revision {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			if refused.Current.Revision != test.revision {
+				t.Errorf("the current revision is %d, want %d", refused.Current.Revision, test.revision)
+			}
+			now := admin.appNow()
+			if now.Document.Image != before.Document.Image {
+				t.Errorf("the app has the image %s, want %s", now.Document.Image, before.Document.Image)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 			checkEntries(t, admin.auditLog()[start:], []entry{
 				{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Result: "denied"},
@@ -152,13 +174,19 @@ func TestTwoChangesFromTheSameRevisionDoNotOverwriteEachOther(t *testing.T) {
 			continue
 		}
 		// It depends on whether the change that was accepted ended before this one came.
-		if code := parseFailure(t, answers[i]).Code; statuses[i] != http.StatusConflict || code != "operation-running" && code != "revision-changed" {
-			t.Errorf("the server answered %d to another change: %s", statuses[i], answers[i])
+		if statuses[i] != http.StatusConflict {
+			t.Errorf("the server answered %d to another change, want %d: %s", statuses[i], http.StatusConflict, answers[i])
+		}
+		if code := parseFailure(t, answers[i]).Code; code != "operation-running" && code != "revision-changed" {
+			t.Errorf("the server answered the code %q to another change, want operation-running or revision-changed", code)
 		}
 	}
 	now := admin.appNow()
-	if want := strconv.Itoa(accepted); now.Revision.Number != 2 || now.Document.Variables["CALLER"] != want {
-		t.Errorf("the app is %+v, want the revision 2, of the caller %s", now, want)
+	if now.Revision.Number != 2 {
+		t.Errorf("the app has the revision %d, want 2", now.Revision.Number)
+	}
+	if want := strconv.Itoa(accepted); now.Document.Variables["CALLER"] != want {
+		t.Errorf("the app has CALLER=%q, want %q", now.Document.Variables["CALLER"], want)
 	}
 	if got := web.containersOf(read.ID); got != 2 {
 		t.Errorf("the app had %d containers, want the one from before and the one of the change", got)
@@ -185,11 +213,22 @@ func TestRepeatedChangeOfAnAppAnswersTheSameAfterTheNextOne(t *testing.T) {
 	status, answer := tool.sendWithKey(replace("4"), bearer, "key-1")
 	checkRefused(t, status, answer, http.StatusUnprocessableEntity, "request-key-reused")
 	again := admin.change("change", "blog/web", args...)
-	if want := "Changed the app blog/web on web to the revision 3, and it is running\n"; command.stdout != want || again.exitCode != 0 || again.stdout != want {
-		t.Errorf("app change printed %q, and then exited with %d and printed %q, want %q both times", command.stdout, again.exitCode, again.stdout, want)
+	want := "Changed the app blog/web on web to the revision 3, and it is running\n"
+	if command.stdout != want {
+		t.Errorf("app change printed %q, want %q", command.stdout, want)
 	}
-	if now := admin.appNow(); now.Revision.Number != 4 || now.Document.Variables["A"] != "3" {
-		t.Errorf("the app is %+v, want it as the last change left it", now)
+	if again.exitCode != 0 {
+		t.Errorf("app change exited with %d: %s", again.exitCode, again.stderr)
+	}
+	if again.stdout != want {
+		t.Errorf("app change printed %q, want %q", again.stdout, want)
+	}
+	now := admin.appNow()
+	if now.Revision.Number != 4 {
+		t.Errorf("the app has the revision %d, want 4", now.Revision.Number)
+	}
+	if now.Document.Variables["A"] != "3" {
+		t.Errorf("the app has A=%q, want 3", now.Document.Variables["A"])
 	}
 }
 
@@ -222,16 +261,29 @@ func TestChangeThatDoesNotWorkGoesBack(t *testing.T) {
 	r := admin.change("change", "blog/web", "--image", "nginx:1.30", "--variable", "BAD=1", "--json")
 	refused := checkFailure(t, r, "undone",
 		"the app blog/web did not become ready, so Nori went back to the revision that it had, and it runs",
-		"but no data", "It ended by itself once, with the exit code 3")
-	if undone := admin.operation(refused.Operation); undone.Result != "undone" || undone.Made != 0 {
-		t.Errorf("the operation is %+v, want it undone, without a revision", undone)
+		saysWhatGoesBack, "It ended by itself once, with the exit code 3")
+	undone := admin.operation(refused.Operation)
+	if undone.Result != "undone" {
+		t.Errorf("the operation has %s (%s), want undone", undone.Result, undone.Reason)
+	}
+	if undone.Made != 0 {
+		t.Errorf("the operation made the revision %d, want none", undone.Made)
 	}
 	now := admin.appNow()
-	if now.State != "running" || *now.Revision != *before.Revision || now.Image != before.Image {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
 	}
-	if now.Document.Image != "nginx:1.29" || !maps.Equal(now.Document.Variables, map[string]string{"A": "1"}) {
-		t.Errorf("the document is %+v, want %+v", now.Document, before.Document)
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+	}
+	if now.Image != before.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+	}
+	if now.Document.Image != "nginx:1.29" {
+		t.Errorf("the document has the image %s, want nginx:1.29", now.Document.Image)
+	}
+	if want := map[string]string{"A": "1"}; !maps.Equal(now.Document.Variables, want) {
+		t.Errorf("the document has the variables %v, want %v", now.Document.Variables, want)
 	}
 	if got := web.unitOfApp(before.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
@@ -261,13 +313,26 @@ func TestChangeThatCannotGoBackFails(t *testing.T) {
 	r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
 	refused := checkFailure(t, r, "failed",
 		"the app blog/web did not become ready, and the revision that it had did not either after Nori went back to it",
-		"Its machine goes on starting it", "but no data")
-	if failed := admin.operation(refused.Operation); failed.Result != "failed" || failed.Made != 0 || failed.Unrestored {
-		t.Errorf("the operation is %+v, want it failed, without a revision and with the app restored", failed)
+		"Its machine goes on starting it", saysWhatGoesBack)
+	failed := admin.operation(refused.Operation)
+	if failed.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", failed.Result, failed.Reason)
+	}
+	if failed.Made != 0 {
+		t.Errorf("the operation made the revision %d, want none", failed.Made)
+	}
+	if failed.Unrestored {
+		t.Error("the operation says that the app does not have back what it had")
 	}
 	now := admin.appNow()
-	if now.State != "restarting" || *now.Revision != *before.Revision || len(now.Document.Variables) != 0 {
-		t.Errorf("the app is %+v, want %+v, restarting", now, before)
+	if now.State != "restarting" {
+		t.Errorf("the app is %s, want restarting", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+	}
+	if len(now.Document.Variables) != 0 {
+		t.Errorf("the app has the variables %v, want none", now.Document.Variables)
 	}
 	if got := web.unitOfApp(before.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
@@ -325,11 +390,20 @@ func TestStoppedAppStaysStoppedThroughAChange(t *testing.T) {
 		t.Errorf("app change printed %q, want %q", r.stdout, want)
 	}
 	now := admin.appNow()
-	if now.State != "stopped" || now.Document.Image != "nginx:1.30" {
-		t.Errorf("the app is %+v, want it stopped, with nginx:1.30", now)
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped", now.State)
 	}
-	if now.Revision.Number != 2 || now.Revision.Tried || now.Revision.Ready {
-		t.Errorf("the revision is %+v, want the second one, not tried and not ready", now.Revision)
+	if now.Document.Image != "nginx:1.30" {
+		t.Errorf("the app has the image %s, want nginx:1.30", now.Document.Image)
+	}
+	if now.Revision.Number != 2 {
+		t.Errorf("the revision is %d, want 2", now.Revision.Number)
+	}
+	if now.Revision.Tried {
+		t.Error("someone tried the revision")
+	}
+	if now.Revision.Ready {
+		t.Error("the revision is ready")
 	}
 	if text := admin.nori("", "app", "show", "blog/web").stdout; !strings.Contains(text, "Revision: 2 (not tried yet)\n") {
 		t.Errorf("app show printed %q, want it to say that nobody tried the revision", text)
@@ -342,8 +416,15 @@ func TestStoppedAppStaysStoppedThroughAChange(t *testing.T) {
 	}
 
 	admin.changed("start", "blog/web")
-	if now := admin.appNow(); now.State != "running" || !now.Revision.Tried || !now.Revision.Ready {
-		t.Errorf("the app that was started is %+v, want it running, with a revision that is ready", now)
+	shown := admin.appNow()
+	if shown.State != "running" {
+		t.Errorf("the app that was started is %s, want running", shown.State)
+	}
+	if !shown.Revision.Tried {
+		t.Error("nobody tried the revision of the app that was started")
+	}
+	if !shown.Revision.Ready {
+		t.Error("the revision of the app that was started is not ready")
 	}
 	if unit := web.unitOfApp(created.ID); !strings.Contains(unit, `"A=1"`) {
 		t.Errorf("the app was started with the unit\n%s\nwant the one of the new revision", unit)
@@ -360,8 +441,14 @@ func TestAppWhoseFirstRevisionFailedStartsWithTheNextOne(t *testing.T) {
 
 	admin.changed("change", "blog/web", "--remove-variable", "BAD")
 	now := admin.appNow()
-	if now.State != "running" || now.Revision.Number != 2 || !now.Revision.Ready {
-		t.Errorf("the app is %+v, want it running, with the second revision ready", now)
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Revision.Number != 2 {
+		t.Errorf("the app has the revision %d, want 2", now.Revision.Number)
+	}
+	if !now.Revision.Ready {
+		t.Error("the revision of the app is not ready")
 	}
 	if !web.startsWithMachine(now.ID) {
 		t.Error("the app does not start with the machine")
@@ -405,8 +492,15 @@ func TestChangeThatFailsBeforeItStopsTheAppLeavesItAsItWas(t *testing.T) {
 			if got := web.unitOfApp(before.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
 			}
-			if now := admin.appNow(); now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if now.Image != before.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 		})
 	}
@@ -429,8 +523,12 @@ func TestDocumentThatIsNotValidChangesNothing(t *testing.T) { //nolint:tparallel
 		})
 	}
 	r := admin.change("change", "blog/web", "--remove-variable", "A", "--json")
-	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, "--remove-variable names a variable that the app does not have") {
-		t.Errorf("removing a variable that is not there printed %q", r.stderr)
+	failed := parseFailure(t, r.stderr)
+	if failed.Code != "invalid-command" {
+		t.Errorf("removing a variable that is not there printed the code %q, want invalid-command", failed.Code)
+	}
+	if want := "--remove-variable names a variable that the app does not have"; !strings.Contains(failed.Error, want) {
+		t.Errorf("removing a variable that is not there printed the error %q, want it to say %q", failed.Error, want)
 	}
 	if got := web.containersOf(before.ID); got != 1 {
 		t.Errorf("the app had %d containers, want the one from before", got)
@@ -438,24 +536,28 @@ func TestDocumentThatIsNotValidChangesNothing(t *testing.T) { //nolint:tparallel
 	checkEntries(t, admin.auditLog()[start:], nil)
 }
 
-func TestAppKeepsTheExactVersionOfItsImage(t *testing.T) {
+func TestAppKeepsTheExactVersionOfItsImage(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	const moved = "sha256:bb0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 	before := admin.createdApp("blog/web")
 	web.downloadsVersion(moved, runtime.GOARCH)
 
-	for _, arguments := range [][]string{
+	for _, arguments := range [][]string{ //nolint:paralleltest // each step begins where the one before ended
 		{"--variable", "A=1"},
 		{"--variable", "A=2", "--image", "docker.io/library/nginx:1.29"}, // the same image, with its whole name
 	} {
-		admin.changed("change", "blog/web", arguments...)
-		if now := admin.appNow(); now.Image != before.Image {
-			t.Errorf("after %v, the app has %s, want the version from before, %s", arguments, now.Image, before.Image)
-		}
-		if unit := web.unitOfApp(before.ID); !strings.Contains(unit, "\nImage="+before.Image+"\n") {
-			t.Errorf("after %v, the machine has the unit\n%s\nwant the image %s", arguments, unit, before.Image)
-		}
+		t.Run(strings.Join(arguments, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			web := web.in(t)
+			admin.changed("change", "blog/web", arguments...)
+			if now := admin.appNow(); now.Image != before.Image {
+				t.Errorf("the app has %s, want the version from before, %s", now.Image, before.Image)
+			}
+			if unit := web.unitOfApp(before.ID); !strings.Contains(unit, "\nImage="+before.Image+"\n") {
+				t.Errorf("the machine has the unit\n%s\nwant the image %s", unit, before.Image)
+			}
+		})
 	}
 	// The registry says each time whether the project can still have it.
 	if got, want := web.downloaded()[1:], []string{before.Image, before.Image}; !slices.Equal(got, want) {
@@ -482,16 +584,32 @@ func TestSameDocumentAgainChangesNothing(t *testing.T) {
 	if err := json.Unmarshal([]byte(readAll(t, response)), &answered); err != nil {
 		t.Fatal(err)
 	}
-	if answered.Result != "succeeded" || len(answered.Steps) != 0 || answered.Made != 0 || answered.EndedAt == "" {
-		t.Errorf("the server answered %+v, want an operation that succeeded and did nothing", answered)
+	if answered.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", answered.Result, answered.Reason)
+	}
+	if len(answered.Steps) != 0 {
+		t.Errorf("the operation has the steps %+v, want none", answered.Steps)
+	}
+	if answered.Made != 0 {
+		t.Errorf("the operation made the revision %d, want none", answered.Made)
+	}
+	if answered.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 	r := admin.change("change", "blog/web", "--image", "nginx:1.29", "--variable", "A=1")
-	if want := "The app blog/web is like that already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("app change exited with %d and printed %q, want %q", r.exitCode, r.stdout, want)
+	if r.exitCode != 0 {
+		t.Errorf("app change exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "The app blog/web is like that already, so nothing changed\n"; r.stdout != want {
+		t.Errorf("app change printed %q, want %q", r.stdout, want)
 	}
 
-	if now := admin.appNow(); *now.Revision != *before.Revision || now.State != "running" {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+	}
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
 	}
 	if got := web.containersOf(before.ID); got != 1 {
 		t.Errorf("the app had %d containers, want the one from before", got)
@@ -527,7 +645,11 @@ func TestEveryChangeAsksTheRegistryWhetherTheProjectCanHaveTheImage(t *testing.T
 	if got := web.containersOf(before.ID); got != 2 {
 		t.Errorf("the app had %d containers, want 2: the first one and the one of the first change", got)
 	}
-	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 }

@@ -51,7 +51,7 @@ func (m *podmanMachine) inspect(created app, format string) string {
 // unitOf returns the unit of an app.
 func (m *podmanMachine) unitOf(id string) string {
 	m.t.Helper()
-	content, err := os.ReadFile(filepath.Join(m.units(), appPrefix+id+".container"))
+	content, err := os.ReadFile(m.quadletOf(app{ID: id}))
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -126,8 +126,17 @@ func TestPodmanAppIsReadyAfterItRanForTenSeconds(t *testing.T) {
 		t.Error("the app does not start with the machine")
 	}
 	listed := admin.containerNamed(appPrefix + created.ID)
-	if want := "app"; listed.Kind != want || listed.Project != "blog" || listed.App != "web" || listed.AppID != created.ID {
-		t.Errorf("the list of containers has %+v, want it to be the app blog/web", listed)
+	if want := "app"; listed.Kind != want {
+		t.Errorf("the list of containers has the kind %q, want %q", listed.Kind, want)
+	}
+	if listed.Project != "blog" {
+		t.Errorf("the list of containers has the project %q, want blog", listed.Project)
+	}
+	if listed.App != "web" {
+		t.Errorf("the list of containers has the app %q, want web", listed.App)
+	}
+	if listed.AppID != created.ID {
+		t.Errorf("the list of containers has the ID of the app %s, want %s", listed.AppID, created.ID)
 	}
 }
 
@@ -157,7 +166,7 @@ func TestPodmanDownloadThatIsCancelledLeavesNothing(t *testing.T) {
 	release := registry.hold()
 	defer release()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-	waitUntil(t, "Podman waits for the image", registry.makesWait)
+	registry.waitForDownload()
 
 	if r := admin.cancel(started.ID); r.exitCode != 0 {
 		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
@@ -256,10 +265,16 @@ func TestPodmanAppThatEndsBeforeItIsReadyFails(t *testing.T) {
 			if want := "failed"; failed.State != want {
 				t.Errorf("the app is %s, want %s", failed.State, want)
 			}
-			if failed.Revision == nil || failed.Revision.Number != 1 || failed.Revision.Ready {
-				t.Errorf("the revision is %+v, want the first one, not ready", failed.Revision)
+			if failed.Revision == nil {
+				t.Fatal("there is no revision")
 			}
-			state := strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=ActiveState", "--value", appPrefix+failed.ID))
+			if failed.Revision.Number != 1 {
+				t.Errorf("the revision is %d, want 1", failed.Revision.Number)
+			}
+			if failed.Revision.Ready {
+				t.Error("the revision is ready")
+			}
+			state := m.property(failed, "ActiveState")
 			if state != "failed" && state != "inactive" {
 				t.Errorf("the service of the app is %s", state)
 			}
@@ -405,7 +420,7 @@ func TestPodmanContainerWithTheNameOfAnAppIsNotReplaced(t *testing.T) {
 	id := m.run("podman", "run", "--detach", "--name", name, m.createImage(), "sleep", "infinity")
 
 	release()
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	ended := admin.operation(started.ID)
 	if want := "failed"; ended.Result != want {
 		t.Errorf("the operation has %s, want %s", ended.Result, want)

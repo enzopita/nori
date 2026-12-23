@@ -400,11 +400,14 @@ func (r *registry) withdraw() {
 	clear(r.manifests)
 }
 
-// makesWait reports whether hold made a download wait.
-func (r *registry) makesWait() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.waiting
+// waitForDownload waits until hold makes a download wait, however busy the machine is.
+func (r *registry) waitForDownload() {
+	r.m.t.Helper()
+	waitAtMost(r.m.t, operationPatience, "Podman waits for the image", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.waiting
+	})
 }
 
 // published reports whether the registry has a version of an image with a digest.

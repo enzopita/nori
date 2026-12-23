@@ -313,8 +313,11 @@ func (c *computer) appWrites(id string, all ...written) {
 		}
 		toJournal = toJournal || strings.TrimSpace(line) == "LogDriver=journald"
 	}
-	if !toJournal || tag == "" {
-		c.t.Fatalf("the log of the app does not go to the journal with a mark:\n%s", unit)
+	if !toJournal {
+		c.t.Fatalf("the log of the app does not go to the journal:\n%s", unit)
+	}
+	if tag == "" {
+		c.t.Fatalf("the log of the app has no mark:\n%s", unit)
 	}
 	var entries []journalEntry
 	for _, w := range all {

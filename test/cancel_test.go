@@ -52,8 +52,15 @@ func TestCreationThatStillDownloadsIsCancelled(t *testing.T) {
 	if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not created\n"; r.stdout != want {
 		t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
 	}
-	if o := admin.operation(started.ID); o.Result != "cancelled" || o.EndedAt == "" || o.Reason != "" {
-		t.Errorf("the operation is %+v, want it to be cancelled", o)
+	o := admin.operation(started.ID)
+	if o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
+	}
+	if o.Reason != "" {
+		t.Errorf("the reason is %q, want none", o.Reason)
 	}
 	checkNothingWasCreated(t, admin, web)
 	release()
@@ -95,8 +102,11 @@ func TestCommandWhoseOperationWasCancelledFails(t *testing.T) {
 		t.Errorf("operation watch exited with %d, want %d", r.exitCode, exitNotDone)
 	}
 	f := parseFailure(t, r.stderr)
-	if f.Code != "cancelled" || f.Operation != started.ID {
-		t.Errorf("the error has the code %q and the operation %q, want cancelled and %s", f.Code, f.Operation, started.ID)
+	if f.Code != "cancelled" {
+		t.Errorf("the code is %q, want cancelled", f.Code)
+	}
+	if f.Operation != started.ID {
+		t.Errorf("the operation is %q, want %q", f.Operation, started.ID)
 	}
 	if want := "the app blog/web was not created: someone cancelled the operation"; f.Error != want {
 		t.Errorf("printed %q, want %q", f.Error, want)
@@ -158,14 +168,29 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	<-agent.exited
 	admin.waitForMachine("web", false)
 
-	if r := admin.cancel(started.ID, "--no-wait"); r.exitCode != 0 {
+	r := admin.cancel(started.ID, "--no-wait")
+	if r.exitCode != 0 {
 		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if o := admin.operation(started.ID); o.EndedAt != "" || !o.CancelRequested {
-		t.Errorf("the operation is %+v before the machine said how it ended, want it to say that someone cancelled it", o)
+	if want := "the machine web does not answer. Once it is back, it is told to cancel the operation " + started.ID; !strings.Contains(r.stdout, want) {
+		t.Errorf("printed %q, want it to say %q", r.stdout, want)
 	}
-	if r := admin.cancel(started.ID); r.exitCode != exitNotKnown || !strings.Contains(r.stderr, "nori operation watch "+started.ID) {
-		t.Errorf("waiting for a machine that is away exited with %d: %s, want %d and how to follow the operation", r.exitCode, r.stderr, exitNotKnown)
+	if o := readJSON[appOperation](admin, "operation", "cancel", started.ID, "--no-wait"); o.Result != "unknown" {
+		t.Errorf("the answer says that the operation is %s, want unknown", o.Result)
+	}
+	o := admin.operation(started.ID)
+	if o.EndedAt != "" {
+		t.Errorf("the operation ended at %s, want it to go on", o.EndedAt)
+	}
+	if !o.CancelRequested {
+		t.Error("the operation does not say that someone cancelled it")
+	}
+	r = admin.cancel(started.ID)
+	if r.exitCode != exitNotKnown {
+		t.Errorf("waiting for a machine that is away exited with %d, want %d: %s", r.exitCode, exitNotKnown, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "nori operation watch "+started.ID) {
+		t.Errorf("waiting for a machine that is away printed %q, want it to say %q", r.stderr, "nori operation watch "+started.ID)
 	}
 	release()
 	web.startAgent("agent")
@@ -237,8 +262,12 @@ func TestCancelNeedsTheLevelOfStarting(t *testing.T) {
 			if entries := on.auditLog(); !slices.ContainsFunc(entries, attempt) {
 				t.Errorf("the audit log does not have the attempt: %+v", entries)
 			}
-			if o := on.operation(started.ID); o.Result != "running" || o.CancelRequested {
-				t.Errorf("the operation is %+v, want it to go on", o)
+			o := on.operation(started.ID)
+			if o.Result != "running" {
+				t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+			}
+			if o.CancelRequested {
+				t.Error("the operation says that someone cancelled it")
 			}
 		})
 	}
@@ -289,8 +318,11 @@ func TestOperationThatItsMachineDidNotBeginIsCancelledAtOnce(t *testing.T) {
 		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
 	close(goOn)
-	if first, then := <-asked, <-asked; first != "PUT" || then != "DELETE" {
-		t.Errorf("the server asked %s and then %s of the operation, want it to give the order and then to close it", first, then)
+	if first, want := <-asked, "PUT"; first != want {
+		t.Errorf("the server asked %s of the operation, want %s, which gives the order", first, want)
+	}
+	if then, want := <-asked, "DELETE"; then != want {
+		t.Errorf("the server then asked %s of the operation, want %s, which closes it", then, want)
 	}
 	if apps := admin.apps(); len(apps) != 0 {
 		t.Errorf("the server has the apps %+v, want none", apps)
@@ -357,11 +389,25 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not changed, and is as it was\n"; r.stdout != want {
 				t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
 			}
-			if o := admin.operation(started.ID); o.Result != "cancelled" || o.Made != 0 || !slices.Equal(o.steps(), []string{"downloading"}) {
-				t.Errorf("the operation is %+v, want it cancelled while it was downloading, without a revision", o)
+			o := admin.operation(started.ID)
+			if o.Result != "cancelled" {
+				t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
 			}
-			if now := admin.appNow(); now.State != before.State || now.Image != before.Image || *now.Revision != *before.Revision {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			if o.Made != 0 {
+				t.Errorf("the operation made the revision %d, want none", o.Made)
+			}
+			if want := []string{"downloading"}; !slices.Equal(o.steps(), want) {
+				t.Errorf("the steps are %q, want %q", o.steps(), want)
+			}
+			now := admin.appNow()
+			if now.State != before.State {
+				t.Errorf("the app is %s, want %s", now.State, before.State)
+			}
+			if now.Image != before.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 			if got := web.traces(); !slices.Equal(got, traces) {
 				t.Errorf("the machine has %v, want %v", got, traces)
@@ -413,11 +459,21 @@ func TestOperationThatMakesARevisionIsCancelled(t *testing.T) {
 			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not changed, and is as it was\n"; r.stdout != want {
 				t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
 			}
-			if now := admin.appNow(); now.State != before.State || now.Image != before.Image || *now.Revision != *before.Revision {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if now.State != before.State {
+				t.Errorf("the app is %s, want %s", now.State, before.State)
 			}
-			if got := web.traces(); !slices.Equal(got, traces) || web.unitOfApp(before.ID) != unit {
-				t.Errorf("the machine has %v and the unit\n%s\nwant %v and\n%s", got, web.unitOfApp(before.ID), traces, unit)
+			if now.Image != before.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has the traces %q, want %q", got, traces)
+			}
+			if web.unitOfApp(before.ID) != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", web.unitOfApp(before.ID), unit)
 			}
 			web.goesOn()
 			admin.checkFree([]appPort{had})
@@ -459,8 +515,12 @@ func TestChangeIsTooLateToCancelOnceItChangesTheApp(t *testing.T) {
 				t.Errorf("the code is %q, want %q", got, want)
 			}
 			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-			if o := admin.operation(started.ID); o.Result != "succeeded" || o.Made != 2 {
-				t.Errorf("the operation is %+v, want it to succeed with the revision 2", o)
+			o := admin.operation(started.ID)
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if o.Made != 2 {
+				t.Errorf("the operation made the revision %d, want 2", o.Made)
 			}
 		})
 	}
@@ -499,14 +559,20 @@ func TestApplyingAgainIsCancelled(t *testing.T) {
 			waitUntil(t, "the operation waits", func() bool { return test.held(web) })
 
 			r := admin.cancel(started.ID)
-			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not applied again\n"; r.exitCode != 0 || r.stdout != want {
-				t.Errorf("operation cancel exited with %d and printed %q (%s), want %q", r.exitCode, r.stdout, r.stderr, want)
+			if r.exitCode != 0 {
+				t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not applied again\n"; r.stdout != want {
+				t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
 			}
 			if got := web.traces(); !slices.Equal(got, traces) {
 				t.Errorf("the machine has %v, want %v", got, traces)
 			}
-			if got := web.unitOfApp(created.ID); got != unit || web.containersOf(created.ID) != 1 {
-				t.Errorf("the app got another container, or its unit is\n%s\nwant nothing to change:\n%s", got, unit)
+			if got := web.unitOfApp(created.ID); got != unit {
+				t.Errorf("the unit of the app is\n%s\nwant nothing to change:\n%s", got, unit)
+			}
+			if web.containersOf(created.ID) != 1 {
+				t.Errorf("the app had %d containers, want 1", web.containersOf(created.ID))
 			}
 			if got, want := kindsOf(admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
 				t.Errorf("the app has the drift %v, want still %v", got, want)
@@ -534,8 +600,12 @@ func TestApplyingAStoppedAppAgainIsTooLateToCancelOnceItBegan(t *testing.T) {
 	}
 	release()
 	admin.waitForResult(started.ID, "succeeded")
-	if now := admin.appNow(); now.State != "stopped" || len(now.Drift) != 0 {
-		t.Errorf("the app is %s with the drift %+v, want stopped without any", now.State, now.Drift)
+	now := admin.appNow()
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 }
 
@@ -553,8 +623,12 @@ func TestChangeOfAnAppThatIsCancelledInTimeChangesNothing(t *testing.T) {
 		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
 	release()
-	if o := admin.operation(started.ID); o.Result != "cancelled" || len(o.Steps) != 0 {
-		t.Errorf("the operation is %+v, want it cancelled before any step", o)
+	o := admin.operation(started.ID)
+	if o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if len(o.Steps) != 0 {
+		t.Errorf("the steps are %+v, want none", o.Steps)
 	}
 	if web.startsWithMachine(created.ID) {
 		t.Error("the app starts with the machine, and it was stopped")
@@ -629,8 +703,12 @@ func TestStartThatIsCheckedIsNotCancelledOrStopped(t *testing.T) { //nolint:tpar
 	}
 
 	waitAtMost(t, limit+patience, "the start ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, "its health check did not pass within 10s") {
-		t.Errorf("the start has %s (%s), want it to have failed because the time was over", o.Result, o.Reason)
+	o := admin.operation(started.ID)
+	if o.Result != "failed" {
+		t.Errorf("the start has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "its health check did not pass within 10s"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the start has the reason %q, want it to say %q", o.Reason, want)
 	}
 	admin.changed("stop", "blog/web")
 	if state := web.systemd().appState(appPrefix + created.ID); state.Active != "inactive" {
@@ -663,8 +741,8 @@ func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
 		t.Errorf("with operate, operation cancel exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
-		{User: "admin", AccessTokenName: "first", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
-		{User: "admin", AccessTokenName: "operator", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
+		{User: "admin", AccessTokenName: "first", Action: "cancel-operation", Target: "blog/data", Operation: started.ID, Result: "denied"},
+		{User: "admin", AccessTokenName: "operator", Action: "cancel-operation", Target: "blog/data", Operation: started.ID, Result: "denied"},
 	})
 	if err := os.Remove(held); err != nil {
 		t.Fatal(err)
@@ -690,8 +768,11 @@ func TestCancelNeedsWhatStartingTheActionNeeds(t *testing.T) {
 				args = append(args, "--yes")
 			}
 			ended := readJSON[appOperation](admin, args...)
-			if ended.AppID != created.ID || ended.Result != "succeeded" {
-				t.Fatalf("app %s ended as %+v", action, ended)
+			if ended.AppID != created.ID {
+				t.Fatalf("app %s has the ID of the app %s, want %s", action, ended.AppID, created.ID)
+			}
+			if ended.Result != "succeeded" {
+				t.Fatalf("app %s has %s (%s), want succeeded", action, ended.Result, ended.Reason)
 			}
 			operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
 			// It ended, so whoever could cancel it hears that it is too late.

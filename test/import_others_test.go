@@ -113,6 +113,22 @@ func TestImportNeedsAdminOverTheInstallation(t *testing.T) {
 	}
 }
 
+func TestImportThatItsMachineCannotDoIsInTheAuditLog(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.agent.stop()
+	i.admin.waitForMachine("web", false)
+	start := len(i.admin.auditLog())
+
+	response := newTool(t, i.server).send("POST", "/api/v1/imports", "Bearer "+i.server.token(), strings.NewReader(`{"file":"services: {web: {image: x}}","choices":{"project":"umami"},"plan":"x"}`))
+	if got, want := parseFailure(t, readAll(t, response)).Code, "machine-offline"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	checkEntries(t, i.admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Result: "denied"},
+	})
+}
+
 func TestAppsOfAnImportShareAVolume(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

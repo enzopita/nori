@@ -101,14 +101,14 @@ func (m *podmanMachine) checkVolumes(of app) {
 	}
 }
 
-func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
+func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	registry := m.startRegistry()
 	counts := []string{"count", "/data"}
 	admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "no data yet"}}))
-	for i, step := range []struct {
+	for i, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		name   string
 		args   []string
 		result string // of the change
@@ -120,33 +120,40 @@ func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
 			"--image", registry.push("4", appImage{command: []string{"fail", "no such file"}, volume: "/config"}), "--ready-timeout", "10s",
 		}, "undone"},
 	} {
-		r := admin.change("change", "blog/web", append(step.args, "--json")...)
-		if step.result == "" && r.exitCode != 0 {
-			t.Fatalf("a change to %s exited with %d: %s", step.name, r.exitCode, r.stderr)
-		}
-		if step.result != "" {
-			checkFailure(t, r, step.result)
-		}
-		now := admin.appNow()
-		if got, want := placed(now.Volumes), []string{"/data web-data"}; !slices.Equal(got, want) {
-			t.Errorf("after %s, the app has the volumes %q, want %q", step.name, got, want)
-		}
-		if got, want := m.counted(now), strconv.Itoa(i+1); got != want {
-			t.Errorf("after %s, the app started %s times with its data, want %s", step.name, got, want)
-		}
-		m.checkVolumes(now)
+		t.Run(step.name, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			r := admin.change("change", "blog/web", append(step.args, "--json")...)
+			if step.result == "" && r.exitCode != 0 {
+				t.Fatalf("the change exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if step.result != "" {
+				checkFailure(t, r, step.result)
+			}
+			now := admin.appNow()
+			if got, want := placed(now.Volumes), []string{"/data web-data"}; !slices.Equal(got, want) {
+				t.Errorf("the app has the volumes %q, want %q", got, want)
+			}
+			if got, want := m.counted(now), strconv.Itoa(i+1); got != want {
+				t.Errorf("the app started %s times with its data, want %s", got, want)
+			}
+			m.checkVolumes(now)
+		})
 	}
 
 	left := admin.volumeNamed("blog/web-config")
-	if left.ID == "" || !slices.Contains(m.volumesOf(m.projects[0]), volumePrefix+left.ID) {
-		t.Errorf("the change that went back left the volume %+v, and the machine has %v", left, m.volumesOf(m.projects[0]))
+	if left.ID == "" {
+		t.Errorf("the change that went back left the volume %+v, want one with an ID", left)
+	}
+	if !slices.Contains(m.volumesOf(m.projects[0]), volumePrefix+left.ID) {
+		t.Errorf("the change that went back left the volume %+v, and the machine has the volumes of %q, want them to have %q", left, m.volumesOf(m.projects[0]), volumePrefix+left.ID)
 	}
 	if r := admin.deleteVolume("blog/web-config", "--yes"); r.exitCode != 0 {
 		t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
 
-func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) {
+func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -154,7 +161,7 @@ func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) {
 	counts := []string{"count", "/data"}
 	admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: counts, volume: "/data"}))
 	registry.push("1", appImage{command: counts}) // the tag has a newer version now
-	for _, step := range []struct {
+	for _, step := range []struct {               //nolint:paralleltest // each step begins where the one before ended
 		args   []string
 		starts string // with the data that the app has after the step
 	}{
@@ -162,12 +169,16 @@ func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) {
 		{[]string{"go-back", "blog/web", "1"}, "2"},
 		{[]string{"update-image", "blog/web"}, "3"},
 	} {
-		admin.changed(step.args[0], step.args[1], step.args[2:]...)
-		now := admin.appNow()
-		if got := m.counted(now); got != step.starts {
-			t.Errorf("after app %s, the app started %s times with its data, want %s", step.args[0], got, step.starts)
-		}
-		m.checkVolumes(now)
+		t.Run(step.args[0], func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			admin.changed(step.args[0], step.args[1], step.args[2:]...)
+			now := admin.appNow()
+			if got := m.counted(now); got != step.starts {
+				t.Errorf("the app started %s times with its data, want %s", got, step.starts)
+			}
+			m.checkVolumes(now)
+		})
 	}
 }
 
@@ -191,20 +202,24 @@ func TestPodmanApplyingAgainKeepsTheDataOfAnApp(t *testing.T) {
 	}
 }
 
-func TestPodmanVolumeIsSharedOnlyInItsProject(t *testing.T) {
+func TestPodmanVolumeIsSharedOnlyInItsProject(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog", "shop")
 	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}})
-	for _, test := range []struct{ name, starts string }{
+	for _, test := range []struct{ name, starts string }{ //nolint:paralleltest // each step begins where the one before ended
 		{"blog/web", "1"},
 		{"blog/worker", "2"}, // it finds what the other one wrote
 		{"shop/web", "1"},
 	} {
-		created := admin.createdApp(test.name, "--image", image, "--volume", "data:/data")
-		if got := m.counted(created); got != test.starts {
-			t.Errorf("%s finds that it started %s times, want %s", test.name, got, test.starts)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			created := admin.createdApp(test.name, "--image", image, "--volume", "data:/data")
+			if got := m.counted(created); got != test.starts {
+				t.Errorf("the app finds that it started %s times, want %s", got, test.starts)
+			}
+		})
 	}
 }
 
@@ -227,10 +242,13 @@ func TestPodmanVolumesOfAnAppThatWasNotCreatedAreNotKept(t *testing.T) {
 	})
 
 	release()
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	ended := admin.operation(started.ID)
-	if want := "the volume " + taken + ", which Nori did not create"; ended.Result != "failed" || !strings.Contains(ended.Reason, want) {
-		t.Errorf("the operation has %s because %q, want failed and %q", ended.Result, ended.Reason, want)
+	if ended.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", ended.Result, ended.Reason)
+	}
+	if want := "the volume " + taken + ", which Nori did not create"; !strings.Contains(ended.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", ended.Reason, want)
 	}
 	if found := m.traces(m.projects[0]); found != "" {
 		t.Errorf("the machine has this, want nothing:\n%s", found)
@@ -258,8 +276,11 @@ func TestPodmanVolumeIsDeletedWithItsData(t *testing.T) {
 
 	m.run("podman", "create", "--name", m.name, "--volume", name+":/data", m.createImage(), "sleep", "infinity")
 	r := admin.deleteVolume("blog/data", "--yes")
-	if want := "is being used by the following container"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
-		t.Errorf("while another container has the volume, volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	if r.exitCode != exitNotDone {
+		t.Errorf("while another container has the volume, volume delete exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if want := "is being used by the following container"; !strings.Contains(r.stderr, want) {
+		t.Errorf("while another container has the volume, volume delete printed %q, want it to say %q", r.stderr, want)
 	}
 	if _, err := os.Stat(folder); err != nil {
 		t.Errorf("the data is gone: %v", err)
@@ -292,7 +313,7 @@ func TestPodmanVolumeInTheUnitOfAnAppIsNotDeleted(t *testing.T) {
 	web := admin.createdApp("blog/web", "--image", registry.push("2", appImage{command: []string{"serve", "hello"}}))
 
 	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", counts, "--volume", "data:/data", "--no-wait")
-	admin.waitForStep(started.ID, "checking") // the new container runs already
+	admin.waitLongerForStep(started.ID, "checking") // the new container runs already
 	m.losesOperation(admin, agent, started.ID)
 	if o := admin.operation(started.ID); o.Result != "abandoned" {
 		t.Fatalf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
