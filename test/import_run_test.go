@@ -64,6 +64,12 @@ func (s *siteImport) waitForStep(name, step string) {
 	})
 }
 
+// waitForSuccess waits until the part that creates an app succeeded.
+func (s *siteImport) waitForSuccess(name string) {
+	s.t.Helper()
+	waitUntil(s.t, "the part of "+name+" succeeds", func() bool { return s.admin.importNow(s.id).part(name).Result == "succeeded" })
+}
+
 func (s *siteImport) stepsOf(name string) []string {
 	s.t.Helper()
 	var steps []string
@@ -283,21 +289,26 @@ func (s *siteImport) restartsServer() {
 	s.admin.waitForMachine("web", true)
 }
 
-// The machine leaves right after the downloads, before the server told it which apps to
-// create.
-func TestImportGoesOnIfTheMachineLeftBetweenItsParts(t *testing.T) {
-	t.Parallel()
-	s := preparesSite(t)
+// downloadsEverything stops the import once the server recorded that the images are on the
+// machine, and before the machine heard which apps to create.
+func (s *siteImport) downloadsEverything() {
+	s.t.Helper()
 	release := s.web.holdsDownloads()
 	s.starts()
 	s.waitForStep("", "downloading")
-	releaseData := holdsData(t, s.data)
+	releaseData := holdsData(s.t, s.data)
 	release()
 	s.web.waitForRecord(s.admin.importNow(s.id).part("").ID, `"outcome"`)
 	s.server.waitForMessage("could not record how an operation goes") // so it has the result
 	s.agent.signal(syscall.SIGSTOP)
 	releaseData()
-	waitUntil(t, "the server records the download", func() bool { return s.admin.importNow(s.id).part("").Result == "succeeded" })
+	waitUntil(s.t, "the server records the download", func() bool { return s.admin.importNow(s.id).part("").Result == "succeeded" })
+}
+
+func TestImportGoesOnIfTheMachineLeftBetweenItsParts(t *testing.T) {
+	t.Parallel()
+	s := preparesSite(t)
+	s.downloadsEverything()
 	s.restartsAgent()
 
 	s.waitForStep("migrate", "running")

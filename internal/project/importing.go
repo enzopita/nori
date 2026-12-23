@@ -244,7 +244,9 @@ func (m *Manager) cancelImport(ctx context.Context, by access.Identity, found Op
 		return Operation{}, err
 	}
 	for i := range cancelled.Parts {
-		m.tell(cancelled.Parts[i])
+		if cancelled.Parts[i].Allowed { // any other one hears it when it begins
+			m.tell(cancelled.Parts[i])
+		}
 	}
 	return m.now(cancelled), nil
 }
