@@ -119,6 +119,13 @@ func TestPodmanChangeGivesOptionsAndGoingBackKeepsThem(t *testing.T) {
 	if got := m.unitOf(created.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
 	}
+
+	// Quadlet writes these options in another order each time that it reads the unit.
+	for range 3 {
+		m.run("systemctl", "--user", "daemon-reload")
+		m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+		m.checkDrift(admin)
+	}
 }
 
 func TestPodmanAppHasTheTimeAndTheSignalToStop(t *testing.T) {
