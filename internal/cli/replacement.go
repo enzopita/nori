@@ -3,11 +3,9 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
@@ -52,7 +50,7 @@ others stay outdated.`,
 		if err := checkShow(show, generate); err != nil {
 			return "", err
 		}
-		if !yes && !asksPeople(command) { // before anybody gives a value
+		if _, canAsk := terminalOf(command); !yes && !canAsk { // before anybody gives a value
 			return "", errNeedsYes
 		}
 		if generate {
@@ -73,12 +71,6 @@ others stay outdated.`,
 		}
 		return following.followShowing(command, c, args, started)
 	})
-}
-
-// asksPeople reports whether there is a person at a terminal to ask.
-func asksPeople(command *cobra.Command) bool {
-	file, ok := command.InOrStdin().(*os.File)
-	return ok && term.IsTerminal(int(file.Fd()))
 }
 
 // replaceSecret shows which apps use a secret, and starts the operation that replaces it

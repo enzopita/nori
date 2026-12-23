@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
@@ -157,12 +156,6 @@ func (f *importFlags) credentials(command *cobra.Command) ([]api.NewRegistryCred
 		return nil, usageError{errors.New("standard input has only one password, so run the command in a terminal to give the credentials of several registries")}
 	}
 	return credentials, nil
-}
-
-// terminalOf returns the terminal of the command, if a person can answer there.
-func terminalOf(command *cobra.Command) (*os.File, bool) {
-	file, ok := command.InOrStdin().(*os.File)
-	return file, ok && term.IsTerminal(int(file.Fd()))
 }
 
 // run shows the plan, and starts the import of exactly that plan if the person says so.

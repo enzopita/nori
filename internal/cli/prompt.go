@@ -114,14 +114,20 @@ func consent(command *cobra.Command, yes bool, refusal error, questions ...strin
 	return nil
 }
 
+// terminalOf returns the terminal of the command, if a person can answer there.
+func terminalOf(command *cobra.Command) (*os.File, bool) {
+	file, ok := command.InOrStdin().(*os.File)
+	return file, ok && term.IsTerminal(int(file.Fd()))
+}
+
 // confirm asks the person at the terminal, and reports whether the answer is yes.
 // It returns errNeedsYes if there is no terminal.
 func confirm(command *cobra.Command, question string) (bool, error) {
-	file, ok := command.InOrStdin().(*os.File)
-	if !ok || !asksPeople(command) {
+	terminal, canAsk := terminalOf(command)
+	if !canAsk {
 		return false, errNeedsYes
 	}
-	line, err := readLine(command, file, question+" [y/N] ")
+	line, err := readLine(command, terminal, question+" [y/N] ")
 	if errors.Is(err, io.EOF) {
 		line, err = "", nil // Ctrl+D
 	}
@@ -148,12 +154,13 @@ func checkTyped(line string) error {
 // it is not a terminal. If that has more bytes than the limit, it returns one more
 // than the limit.
 func readInput(command *cobra.Command, question string, limit int) ([]byte, error) {
-	stdin := command.InOrStdin()
-	file, ok := stdin.(*os.File)
-	if !ok || !term.IsTerminal(int(file.Fd())) {
-		return waitFor(command.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, int64(limit)+1)) })
+	terminal, canAsk := terminalOf(command)
+	if !canAsk {
+		return waitFor(command.Context(), func() ([]byte, error) {
+			return io.ReadAll(io.LimitReader(command.InOrStdin(), int64(limit)+1))
+		})
 	}
-	line, err := readHiddenLine(command, file, question)
+	line, err := readHiddenLine(command, terminal, question)
 	switch {
 	case errors.Is(err, io.EOF):
 		return nil, errNothingGiven // Ctrl+C or Ctrl+D
