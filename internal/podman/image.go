@@ -30,16 +30,16 @@ type image struct {
 // download downloads the image of an order. If the order names an exact version, it
 // downloads that one, except to find out whether there is a newer one.
 func (a *Apps) download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (image, error) {
-	keeps := order.Image
+	name := cmp.Or(order.Image, order.Document.Image)
 	if order.Action == app.UpdateImage {
-		keeps = ""
+		name = order.Document.Image
 	}
-	full, err := app.FullImage(cmp.Or(keeps, order.Document.Image))
+	full, err := app.FullImage(name)
 	if err != nil {
 		return image{}, err
 	}
 	from := source{image: full, project: order.App.Project.Name, credential: credential, importing: order.Import != ""}
-	return a.downloadFrom(ctx, from, keeps != "")
+	return a.downloadFrom(ctx, from)
 }
 
 // downloadAll downloads the images of an import, and keeps them on the machine until its
@@ -56,7 +56,7 @@ func (a *Apps) downloadAll(ctx context.Context, order app.Order, credentials map
 		if credential, found := credentials[from.registry()]; found {
 			from.credential = &credential
 		}
-		got, err := a.downloadFrom(ctx, from, false)
+		got, err := a.downloadFrom(ctx, from)
 		if err != nil {
 			return outcomeOf(ctx, false, err)
 		}
@@ -70,47 +70,57 @@ func (a *Apps) downloadAll(ctx context.Context, order app.Order, credentials map
 }
 
 // downloadFrom downloads an image, and returns once it is on the disk. It fails if an app
-// cannot run it here. If the app keeps the version that it has, that is the name of the
-// image.
+// cannot run it here.
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
-func (a *Apps) downloadFrom(ctx context.Context, from source, keeps bool) (image, error) {
+func (a *Apps) downloadFrom(ctx context.Context, from source) (image, error) {
 	if err := a.deleteInterrupted(ctx); err != nil {
 		return image{}, err
 	}
-	got, err := a.getImage(ctx, from, keeps)
+	got, err := a.getImage(ctx, from)
 	if damaged, isDamaged := errors.AsType[damagedError](err); isDamaged && ctx.Err() == nil {
 		if err := a.deleteDamaged(ctx, damaged); err != nil {
 			return image{}, err
 		}
-		return a.getImage(ctx, from, keeps)
+		return a.getImage(ctx, from)
 	}
 	return got, err
 }
 
+// downloadAttempts is how many times Nori downloads an image, if each time it cannot tell which
+// digest the registry gave. Of downloads of the same image that began together, none needed more
+// than two in 82 of them, with Podman 5.4 and 6.2.
+const downloadAttempts = 3
+
 // getImage does what downloadFrom does, but fails if what the machine had of the image
 // already is damaged, because Podman takes that as it is.
-func (a *Apps) getImage(ctx context.Context, from source, keeps bool) (image, error) {
+func (a *Apps) getImage(ctx context.Context, from source) (image, error) {
 	a.images.pulling.RLock()
 	defer a.images.pulling.RUnlock()
-	before, err := listImages(ctx)
-	if err != nil {
-		return image{}, err
+	for attempt := 1; ; attempt++ {
+		before, err := listImages(ctx)
+		if err != nil {
+			return image{}, err
+		}
+		if err := a.downloads.begin(from.image, before); err != nil {
+			return image{}, err
+		}
+		got, err := a.pullAndName(ctx, from, before)
+		err = errors.Join(err, a.downloads.end(ctx, got.id))
+		if err == nil {
+			return got, nil
+		}
+		if _, isUnsettled := errors.AsType[unsettledError](err); !isUnsettled || attempt == downloadAttempts {
+			return image{}, err
+		}
 	}
-	if err := a.downloads.begin(from.image, before); err != nil {
-		return image{}, err
-	}
-	got, err := a.pullAndName(ctx, from, keeps, before)
-	if err := errors.Join(err, a.downloads.end(ctx, got.id)); err != nil {
-		return image{}, err
-	}
-	return got, nil
 }
 
 // pullAndName does what getImage does, on a machine that had the images of a list, and
-// returns before the image is on the disk.
-func (a *Apps) pullAndName(ctx context.Context, from source, keeps bool, before map[string]listedImage) (image, error) {
+// returns before the image is on the disk. It fails with an unsettledError if it cannot
+// tell which digest the registry gave.
+func (a *Apps) pullAndName(ctx context.Context, from source, before map[string]listedImage) (image, error) {
 	id, err := pull(ctx, from)
 	if err != nil {
 		return image{}, err
@@ -130,11 +140,15 @@ func (a *Apps) pullAndName(ctx context.Context, from source, keeps bool, before 
 	if err != nil {
 		return image{}, err
 	}
-	if keeps { // the image can have another digest
+	if app.IsExact(from.image) { // and the registry has just given it by that digest
 		got.exact = from.image
 		return got, nil
 	}
-	if got.exact == from.image || slices.Contains(had.Names, got.exact) {
+	got.exact, err = a.exactName(ctx, id, from.image, had)
+	if err != nil {
+		return image{}, err
+	}
+	if slices.Contains(had.Names, got.exact) {
 		return got, nil
 	}
 	// Podman finds an image by its digest only while the image has a name, and the next
@@ -144,11 +158,67 @@ func (a *Apps) pullAndName(ctx context.Context, from source, keeps bool, before 
 	if err := a.images.add(id, got.exact, false); err != nil {
 		return image{}, err
 	}
+	tagged := from.image
 	from.image = got.exact
-	if _, err := pull(ctx, from); err != nil {
+	_, err = pull(ctx, from)
+	if _, isMissing := errors.AsType[missingError](err); isMissing {
+		return image{}, unsettledError{tagged, got.exact, from.registry()}
+	}
+	if err != nil {
 		return image{}, err
 	}
 	return got, nil
+}
+
+// exactName returns the exact name of an image that Podman has just downloaded with a tag. The
+// machine had the image before as had says, or did not have it.
+//
+// Two registries can have the same image with different digests, and Podman does not say which
+// one gave which digest. By the ID of the image, it says the first digest that the image ever
+// had. By a name, it says the one of the manifest that came last, even if that came with another
+// name. And it says that each repository of the image has all of its digests. So this is right
+// unless another download of the same image ended meanwhile, and then the registry does not
+// have the digest.
+//
+// An image for several architectures has an index, and a manifest for each of them. An app keeps
+// the digest of the index, which is the one that its tag has, if it is sure that the registry has
+// it: it came with this download, or with an earlier one that brought the same manifest.
+func (a *Apps) exactName(ctx context.Context, id, tagged string, had listedImage) (string, error) {
+	now, err := inspect(ctx, tagged)
+	if err != nil {
+		return "", err
+	}
+	manifest, err := app.ExactImage(tagged, now.Digest)
+	if err != nil {
+		return "", err
+	}
+	if now.ID != id { // the tag moved, and another download took it
+		return "", unsettledError{tagged, manifest, source{image: tagged}.registry()}
+	}
+	repository, _, _ := strings.Cut(manifest, "@")
+	came := slices.DeleteFunc(now.RepoDigests, func(name string) bool {
+		of, digest, _ := strings.Cut(name, "@")
+		return of != repository || name == manifest || had.mayHaveDigest(digest)
+	})
+	if len(came) == 1 { // with more of them, they are of two downloads
+		return came[0], a.images.addIndex(id, manifest, came[0])
+	}
+	index, err := a.images.indexOf(id, manifest)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(had.Names, index) {
+		return index, nil
+	}
+	return manifest, nil
+}
+
+// unsettledError means that a registry does not have the digest that Podman says of an image
+// that it has just downloaded from there.
+type unsettledError struct{ tagged, exact, registry string }
+
+func (e unsettledError) Error() string {
+	return fmt.Sprintf("the registry %s gives the image %s, but not by its digest, as %s, so an app could not keep that version", e.registry, e.tagged, e.exact)
 }
 
 // keptImage returns the image of an order, if it is on the machine and the project had it
@@ -245,10 +315,11 @@ func isSame(ctx context.Context, got image, exact string) bool {
 
 // inspected is what Podman says of an image.
 type inspected struct {
-	ID           string `json:"Id"`
-	Digest       string `json:"Digest"`
-	OS           string `json:"Os"`
-	Architecture string `json:"Architecture"`
+	ID           string   `json:"Id"`
+	Digest       string   `json:"Digest"`      // depends on how Podman was asked: see exactName
+	RepoDigests  []string `json:"RepoDigests"` // each repository of the image with each of its digests
+	OS           string   `json:"Os"`
+	Architecture string   `json:"Architecture"`
 	Config       struct {
 		Entrypoint []string            `json:"Entrypoint"`
 		Command    []string            `json:"Cmd"`
@@ -292,8 +363,8 @@ func (i inspected) dataFolders() ([]string, error) {
 	return slices.Compact(folders), nil
 }
 
-// usable returns an image that was downloaded with a name. It fails if an app cannot run
-// it here.
+// usable returns an image that was downloaded with a name, without its exact one. It fails if
+// an app cannot run it here.
 func usable(ctx context.Context, id, full string) (image, error) {
 	found, err := inspect(ctx, id)
 	if causeIn(err) == Damaged { // the database, which has no image
@@ -313,14 +384,7 @@ func usable(ctx context.Context, id, full string) (image, error) {
 	if err != nil {
 		return image{}, fmt.Errorf("the image %s %w", full, err)
 	}
-	// An image for several architectures has a digest, and each of its versions has
-	// another. This is one of the two, as the version of Podman prefers. Neither ever
-	// means another image, but two digests can mean the same one.
-	exact, err := app.ExactImage(full, found.Digest)
-	if err != nil {
-		return image{}, err
-	}
-	return image{id, exact, found.program(), folders, found.Healthcheck.exists()}, nil
+	return image{id: id, program: found.program(), folders: folders, hasCheck: found.Healthcheck.exists()}, nil
 }
 
 // pull downloads an image, and returns its ID.
@@ -352,6 +416,11 @@ func pull(ctx context.Context, from source) (id string, err error) {
 type unexplainedError struct{ error }
 
 func (e unexplainedError) Unwrap() error { return e.error }
+
+// missingError means that a registry does not have an image.
+type missingError struct{ image string }
+
+func (e missingError) Error() string { return "the image " + e.image + " does not exist" }
 
 func noVersion(image string) error {
 	return fmt.Errorf("the image %s has no version for %s, which is the architecture of the machine", image, runtime.GOARCH)
@@ -394,7 +463,7 @@ func (s source) whyNotDownloaded(err error) error {
 	case says("no image found in image index for architecture", "no image found in manifest list for architecture") != "":
 		return noVersion(s.image)
 	case says("manifest unknown", "name unknown", "repository name not known") != "":
-		return fmt.Errorf("the image %s does not exist", s.image)
+		return missingError{s.image}
 	case says("toomanyrequests", "too many requests") != "":
 		return s.refusedWith(http.StatusTooManyRequests)
 	case says("unauthorized", "authentication required", "invalid username/password", "access to the resource is denied", ": denied: ") != "":

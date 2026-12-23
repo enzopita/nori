@@ -40,6 +40,7 @@ func (c *computer) installPodman(version string) {
 		c.t.Fatal(err)
 	}
 	script := `#!/bin/sh
+` + imageFunctions + `
 echo "$*" >>"$HOME/asked-of-podman"
 [ ! -e "$HOME/podman.sh" ] || . "$HOME/podman.sh"
 case "$*" in
