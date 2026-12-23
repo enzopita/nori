@@ -26,7 +26,7 @@ func newAppCommand() *cobra.Command {
 func newAppCreateCommand() *cobra.Command {
 	var document app.Document
 	var machine string
-	var variables []string
+	var variables, secretFiles []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "create <project>/<app>",
@@ -55,6 +55,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if document.Variables, err = readVariables(variables); err != nil {
 				return err
 			}
+			if document.SecretFiles, err = readSecretFiles(secretFiles); err != nil {
+				return err
+			}
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
 				Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
 			})
@@ -67,6 +70,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringArrayVarP(&variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
+	command.Flags().StringArrayVar(&secretFiles, "secret-file", nil, "file of the app with the value of a secret, as NAME:/path or NAME:/path:user=999,group=999,mode=0400 (repeat it for each one)")
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
 	return command
@@ -122,7 +126,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownVariables(found.Document.Variables)+shownSecretFiles(found.Document.SecretFiles))
 		}),
 	}
 }
@@ -287,6 +291,68 @@ func shownVariables(variables map[string]string) string {
 			value = quoted
 		}
 		fmt.Fprintf(&text, "  %s=%s\n", name, value)
+	}
+	return text.String()
+}
+
+// readSecretFiles reads the files with secrets of a command, each one as NAME:/path, with
+// its owner and its mode after another colon if they are not the usual ones.
+func readSecretFiles(texts []string) ([]app.SecretFile, error) {
+	files := make([]app.SecretFile, 0, len(texts))
+	for _, text := range texts {
+		secret, rest, found := strings.Cut(text, ":")
+		if !found {
+			return nil, usageError{errors.New("a file with a secret needs the name of the secret and its path, as in --secret-file TLS_KEY:/run/secrets/tls.key")}
+		}
+		path, options, given := strings.Cut(rest, ":")
+		file := app.SecretFile{Secret: secret, Path: path}
+		if given {
+			if err := readFileOptions(options, &file); err != nil {
+				return nil, err
+			}
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+// readFileOptions reads the owner and the mode of a file, such as
+// user=999,group=999,mode=0400.
+func readFileOptions(text string, into *app.SecretFile) error {
+	unknown := usageError{errors.New("after its path, a file with a secret can have user, group and mode, as in user=999,group=999,mode=0400")}
+	for option := range strings.SplitSeq(text, ",") {
+		name, value, _ := strings.Cut(option, "=")
+		var err error
+		switch name {
+		case "user":
+			into.User, err = strconv.Atoi(value)
+		case "group":
+			into.Group, err = strconv.Atoi(value)
+		case "mode":
+			into.Mode = value
+			if value == "" {
+				return unknown // it would become the usual one
+			}
+		default:
+			return unknown
+		}
+		if err != nil {
+			return usageError{fmt.Errorf("the %s of a file with a secret is a number, such as 999", name)}
+		}
+	}
+	return nil
+}
+
+// shownSecretFiles is how a person reads the files with secrets of an app, one in each
+// line. The server checked that their paths are safe to show.
+func shownSecretFiles(files []app.SecretFile) string {
+	if len(files) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	text.WriteString("Files with secrets:\n")
+	for _, file := range files {
+		fmt.Fprintf(&text, "  %s has %s (user %d, group %d, mode %s)\n", file.Path, file.Secret, file.User, file.Group, file.ModeOrDefault())
 	}
 	return text.String()
 }

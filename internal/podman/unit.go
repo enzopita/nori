@@ -131,6 +131,7 @@ type configuration struct {
 	app       app.App
 	image     string // exact version
 	variables []variable
+	files     []secretFile
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -165,6 +166,9 @@ func (c configuration) unit() ([]byte, error) {
 			continue
 		}
 		u.setText("Environment", v.name+"="+v.value)
+	}
+	for _, file := range c.files {
+		u.set("Secret", fmt.Sprintf("%s,type=mount,target=%s,uid=%d,gid=%d,mode=%s", file.secret, file.Path, file.User, file.Group, file.ModeOrDefault()))
 	}
 
 	u.section("Service")

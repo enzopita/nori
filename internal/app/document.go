@@ -22,6 +22,8 @@ type Document struct {
 	Image string `json:"image" maxLength:"1024" doc:"Image of the app, written as for Docker, such as nginx:1.29 or ghcr.io/owner/site:2. Without a registry it is of Docker Hub, and without a tag it is latest"`
 	// Variables are as a person wrote them. Environment says what the app receives.
 	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that ${NAME} becomes the value of the secret NAME of the project, and $${ becomes ${. Any other ${ is refused. A variable has at most 128 KiB, with its name and the values of its secrets, and all of them have at most 1 MiB together"`
+	// SecretFiles are for the programs that read a password or a key from a file.
+	SecretFiles []SecretFile `json:"secret_files,omitempty" maxItems:"100" doc:"Files of the app that have the whole value of a secret, and nothing else. The app can read them, and what it writes there is gone when it starts again. All of them have at most 1 MiB together"`
 }
 
 // InvalidError says what is wrong with an option of a document. It never has the
@@ -47,7 +49,10 @@ func (d Document) Check() error {
 		return err
 	}
 	// Without the values of the secrets, only what the person wrote counts.
-	return checkVariables(variables, func(string) (int, bool) { return 0, true })
+	if err := checkVariables(variables, func(string) (int, bool) { return 0, true }); err != nil {
+		return err
+	}
+	return d.checkSecretFiles()
 }
 
 var errNotImage = errors.New("it is not the name of an image, such as nginx:1.29 or ghcr.io/owner/site:2, in lowercase except for the tag")

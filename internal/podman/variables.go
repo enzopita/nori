@@ -70,22 +70,53 @@ func (v variable) sizeInUnit() int {
 	return len(quoted) + 3*strings.Count(quoted, " ")
 }
 
+// secretFile is a file that an app receives, and the secret of Podman that has its
+// content.
+type secretFile struct {
+	app.File
+	secret string
+}
+
+// deliverFiles names the secret of Podman for each file of an order. Podman gives one
+// secret a single owner and mode in a container, so two files never share one.
+func deliverFiles(order app.Order, secrets map[string]app.Hidden) ([]secretFile, error) {
+	received, err := order.Document.Files(secrets)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]secretFile, 0, len(received))
+	for i, file := range received {
+		files = append(files, secretFile{file, fmt.Sprintf("%s%s-file-%d", secretsOf(order.App.ID), order.Operation, i+1)})
+	}
+	return files, nil
+}
+
 // createSecrets gives Podman the values that the unit of an app cannot have.
-func createSecrets(ctx context.Context, of app.App, variables []variable) error {
-	for _, v := range variables {
+func (c configuration) createSecrets(ctx context.Context) error {
+	for _, v := range c.variables {
 		if v.secret == "" {
 			continue
 		}
-		// An agent that stopped in the middle of this operation can have left one. The
-		// value is not an argument, because every user of the machine can read those.
-		_, err := runWith(ctx, strings.NewReader(v.value), nil, "secret", "create", "--replace",
-			"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
-			"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), v.secret, "-")
-		if err != nil {
+		if err := createSecret(ctx, c.app, v.secret, v.value); err != nil {
 			return fmt.Errorf("cannot keep the variable %s: %w", v.name, err)
 		}
 	}
+	for _, file := range c.files {
+		if err := createSecret(ctx, c.app, file.secret, string(file.Content)); err != nil {
+			return fmt.Errorf("cannot keep the file %s: %w", file.Path, err)
+		}
+	}
 	return nil
+}
+
+// createSecret gives Podman a secret for an app. The value is not an argument, because
+// every user of the machine can read those.
+func createSecret(ctx context.Context, of app.App, name, value string) error {
+	// An agent that stopped in the middle of this operation can have left one.
+	_, err := runWith(ctx, strings.NewReader(value), nil, "secret", "create", "--replace",
+		"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
+		"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), name, "-")
+	return err
 }
 
 // secretsOf is how the names of the secrets of an app begin.

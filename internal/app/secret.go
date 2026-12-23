@@ -22,12 +22,16 @@ const (
 var SecretNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ErrUnknownSecret means that a document uses a secret that the project does not have.
-var ErrUnknownSecret = errors.New("the project has no secret with the name that this has between ${ and }")
+var ErrUnknownSecret = errors.New("the project has no secret with this name")
 
 var (
 	errNUL       = errors.New("it has the character NUL, which no variable can have")
 	errReference = errors.New("it has ${ without the name of a secret and } after it. Write $${ where the app has to receive ${")
 )
+
+func isSecretName(text string) bool {
+	return len(text) <= SecretNameMaxLength && SecretNamePattern.MatchString(text)
+}
 
 // CheckSecret returns why a value cannot be a secret, if it cannot.
 func CheckSecret(value Hidden) error {
@@ -49,7 +53,13 @@ func (d Document) Secrets() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	if err := d.checkSecretFiles(); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(d.SecretFiles))
+	for _, file := range d.SecretFiles {
+		names = append(names, file.Secret)
+	}
 	for _, written := range variables {
 		for _, p := range written {
 			if p.secret != "" {
@@ -69,7 +79,16 @@ func (d Document) CheckSecrets(sizes map[string]int) error {
 	if err != nil {
 		return err
 	}
-	return checkVariables(variables, func(name string) (int, bool) { size, found := sizes[name]; return size, found })
+	sizeOf := func(name string) (int, bool) { size, found := sizes[name]; return size, found }
+	if err := checkVariables(variables, sizeOf); err != nil {
+		return err
+	}
+	return d.checkSizeOfFiles(sizeOf)
+}
+
+// sizesOf returns how many bytes each secret has, and which ones there are.
+func sizesOf(secrets map[string]Hidden) func(name string) (int, bool) {
+	return func(name string) (int, bool) { value, found := secrets[name]; return len(value), found }
 }
 
 // template is a text that a person wrote in a document for a program, in its parts.
@@ -101,7 +120,7 @@ func parse(written string) (template, error) {
 			continue
 		}
 		name, rest, closed := strings.Cut(after, "}")
-		if !closed || len(name) > SecretNameMaxLength || !SecretNamePattern.MatchString(name) {
+		if !closed || !isSecretName(name) {
 			return nil, errReference
 		}
 		literal.WriteString(before)
@@ -122,7 +141,7 @@ func (t template) size(sizeOf func(secret string) (int, bool)) (int, error) {
 		}
 		size, found := sizeOf(p.secret)
 		if !found {
-			return 0, ErrUnknownSecret
+			return 0, errUnknownBetween
 		}
 		all += size
 	}

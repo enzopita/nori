@@ -24,6 +24,7 @@ type app struct {
 	Document struct {
 		Image     string            `json:"image"`
 		Variables map[string]string `json:"variables"`
+		Files     []secretFile      `json:"secret_files"`
 	} `json:"document"`
 	Image    string `json:"image"`
 	Revision *struct {

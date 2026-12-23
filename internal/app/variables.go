@@ -51,11 +51,7 @@ func (d Document) Environment(secrets map[string]Hidden) (map[string]Value, erro
 		return nil, err
 	}
 	// The sizes come first, because a short text can ask for the same secret many times.
-	err = checkVariables(variables, func(name string) (int, bool) {
-		value, found := secrets[name]
-		return len(value), found
-	})
-	if err != nil {
+	if err := checkVariables(variables, sizesOf(secrets)); err != nil {
 		return nil, err
 	}
 	received := make(map[string]Value, len(variables))

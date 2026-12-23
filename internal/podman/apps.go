@@ -144,6 +144,10 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err != nil {
 		return "", err
 	}
+	files, err := deliverFiles(order, confidential.Secrets)
+	if err != nil {
+		return "", err
+	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return "", err
 	}
@@ -151,11 +155,12 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err != nil {
 		return "", err
 	}
-	content, err := configuration{app: order.App, image: image, variables: variables}.unit()
+	runs := configuration{app: order.App, image: image, variables: variables, files: files}
+	content, err := runs.unit()
 	if err != nil {
 		return "", err
 	}
-	if err := createSecrets(ctx, order.App, variables); err != nil {
+	if err := runs.createSecrets(ctx); err != nil {
 		return "", err
 	}
 	a.reserving.Lock()
