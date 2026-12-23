@@ -105,10 +105,11 @@ type StartedReplacement struct {
 //
 // It returns access.ErrProjectNotFound and ErrSecretNotFound as Secret does, and changes
 // nothing if it returns an error: a BusyError if the secret is being replaced or if an app
-// that uses it has an operation that did not end and does not run a job, ErrSecretUsesChanged if something else
-// than what was confirmed would happen, ErrMachineOffline if the machine of one is not
-// connected, a DriftError if one is not as Nori recorded it, and a ValueForAppError if the
-// value is too large for one. The audit log has what was accepted or denied.
+// that uses it has an operation that did not end and does not run a job,
+// ErrSecretUsesChanged if something else than what was confirmed would happen,
+// ErrMachineOffline if the machine of one is not connected, a DriftError if one is not as
+// Nori recorded it, and a ValueForAppError if the value is too large for one. The audit log
+// has what was accepted or denied.
 func (m *Manager) ReplaceSecret(ctx context.Context, by access.Identity, project, name string, wanted Replacement) (StartedReplacement, error) {
 	for range attempts {
 		// As in changeApp, asking the machines comes before the transaction.
