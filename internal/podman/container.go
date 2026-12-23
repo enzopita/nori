@@ -75,13 +75,20 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 	}
 	found := map[string][]option{}
 	for _, c := range listed {
-		var variables []string
+		var variables, command []string
 		if text := c.Config["Env"]; text != nil {
 			if err := json.Unmarshal(text, &variables); err != nil {
 				return nil, fmt.Errorf("cannot read the variables of a container: %w", err)
 			}
 		}
-		options := []option{{imageOption, digestOf(c.Image)}, {"CreateCommand", digestOf(string(c.Config["CreateCommand"]))}}
+		if text := c.Config["CreateCommand"]; text != nil {
+			if err := json.Unmarshal(text, &command); err != nil {
+				return nil, fmt.Errorf("cannot read the command that made a container: %w", err)
+			}
+		}
+		// Quadlet writes the same options in another order each time that it reads a unit.
+		slices.Sort(command)
+		options := []option{{imageOption, digestOf(c.Image)}, {"CreateCommand", digestOf(strings.Join(command, "\x00"))}}
 		for _, variable := range variables {
 			if name, _, _ := strings.Cut(variable, "="); !slices.Contains(ofOneContainer, name) {
 				options = append(options, option{nameOf("Environment", variable), digestOf(variable)})

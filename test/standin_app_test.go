@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -253,6 +254,8 @@ func (s systemd) createContainer(unit string) error {
 			variables = append(variables, strings.TrimSuffix(quoted, `"`))
 		}
 	}
+	// Quadlet writes the same options in another order each time that it reads a unit.
+	rand.Shuffle(len(command), func(i, j int) { command[i], command[j] = command[j], command[i] })
 	config, err := json.Marshal(map[string]any{
 		"Env": variables, "CreateCommand": command, "Labels": map[string]string{"nori.app": strings.TrimPrefix(unit, appPrefix)},
 	})
