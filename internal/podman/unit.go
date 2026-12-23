@@ -40,6 +40,18 @@ const LastIDRange = 255
 // idsPerRange is how many user IDs a project has.
 const idsPerRange = 65536
 
+// firewallFile is the configuration of Podman that every app has, beside the folder of
+// the units, and firewallSettings is what it says. Podman reads it last, so it counts
+// more than what the machine says.
+//
+// Podman can also write the rules of the firewall with iptables, and then the end of any
+// isolated network removes the rule that keeps the others apart (seen with netavark
+// 1.16.1). With nftables, that rule stays.
+const (
+	firewallFile     = "nori.conf"
+	firewallSettings = "# Written by nori, which replaces it.\n[network]\nfirewall_driver = \"nftables\"\n"
+)
+
 // unit is a file of Quadlet that is being written. Every value goes through set or
 // setText, so that none can add a line or an option.
 type unit struct {
@@ -160,15 +172,17 @@ type configuration struct {
 	variables []variable
 }
 
-// unit returns the unit of the app. If the app starts with the machine, systemd starts
-// it without the help of Nori (ADR 0003).
-func (c configuration) unit(startsWithMachine bool) ([]byte, error) {
+// unit returns the unit of the app, which does not start with the machine.
+func (c configuration) unit() ([]byte, error) {
 	of := c.app
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
 	u.section("Unit")
 	fmt.Fprintf(&u.text, "Description=Nori app %s\n", of.FullName()) // the names were checked
+	u.set("StartLimitIntervalSec", "0")                              // systemd would give up on an app that keeps failing
+	u.set("Wants", sharedNetworkUnit)
+	u.set("After", sharedNetworkUnit)
 
 	u.section("Container")
 	u.set("ContainerName", name)
@@ -196,17 +210,80 @@ func (c configuration) unit(startsWithMachine bool) ([]byte, error) {
 	}
 
 	u.section("Service")
+	// %E is the folder of the configuration of the user.
+	u.text.WriteString("Environment=CONTAINERS_CONF_OVERRIDE=%E/containers/" + firewallFile + "\n")
 	if len(c.arguments) > 0 {
 		u.text.WriteString(unwritable)
 	}
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
-	if startsWithMachine {
-		u.section("Install")
-		u.set("WantedBy", "default.target")
-	}
+	// An app that ends by itself starts again after 1 second, and then after about
+	// twice as long each time: 2, 4, 8, 15, 30 and 60 seconds, which is the longest.
+	// This needs systemd 254, which nori doctor checks.
+	u.set("Restart", "always")
+	u.set("RestartSec", "1")
+	u.set("RestartSteps", "6")
+	u.set("RestartMaxDelaySec", "60")
 	return u.content()
+}
+
+// installSection is the end of the unit of an app that starts with the machine.
+// systemd then starts it without the help of Nori (ADR 0003).
+const installSection = "\n[Install]\nWantedBy=default.target\n"
+
+// sharedNetworkUnit is the service that holds the network that all the containers of
+// the user share, from before the first app starts until none runs.
+//
+// Podman creates that network for the first container, and removes it when it counts
+// none that uses it. After a container with user IDs of its own ends, Podman cleans up
+// with the mounts that there were when it started. The first container started before
+// the network was mounted, so Podman does not find it, creates another one in its place,
+// and every other container loses the network. An app that finds the network there when
+// it starts does not do that.
+const sharedNetworkUnit = "nori-shared-network.service"
+
+// systemd stops the service with a signal that ends sleep and that Podman ignores, so
+// Podman gives the network back. It then says that it failed on Ubuntu, where AppArmor
+// does not let it stop the program that connects the network, which ends by itself.
+const sharedNetwork = `# Written by nori, which replaces it.
+
+[Unit]
+Description=Network of the Nori apps
+Wants=podman-user-wait-network-online.service
+After=podman-user-wait-network-online.service
+StopWhenUnneeded=true
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=-podman unshare --rootless-netns sh -c "systemd-notify --ready; exec sleep infinity"
+KillSignal=SIGUSR1
+Restart=always
+`
+
+// startWithMachine makes an app start with the machine or not, and reports whether
+// that changed something. The rest of its unit stays as it is.
+func startWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
+	path, err := unitPath(appID)
+	if err != nil {
+		return false, err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("cannot read the unit of the app: %w", err)
+	}
+	rest, did := strings.CutSuffix(string(content), installSection)
+	if did == starts {
+		return false, nil
+	}
+	if strings.Contains(rest, "\n[Install]") {
+		return false, fmt.Errorf("someone changed when the app starts in %s, which Nori does not replace", path)
+	}
+	if starts {
+		rest += installSection
+	}
+	return true, writeUnit(ctx, appID, []byte(rest))
 }
 
 // unitPath returns where Quadlet looks for the unit of an app.
@@ -226,31 +303,48 @@ func unitDirectory() (string, error) {
 	return filepath.Join(config, "containers", "systemd"), nil
 }
 
-// writeUnit replaces the unit of an app as a whole, and makes systemd read it. A
-// container that runs goes on as it is.
+// writeUnit replaces the unit of an app as a whole, with the settings and the service
+// that it needs, and makes systemd read them. A container that runs goes on as it is.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := replace(filepath.Join(config, "systemd", "user", sharedNetworkUnit), []byte(sharedNetwork)); err != nil {
+		return err
+	}
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
-	file, err := private.Create(path)
-	if err != nil {
+	settings := filepath.Join(filepath.Dir(filepath.Dir(path)), firewallFile)
+	if err := replace(settings, []byte(firewallSettings)); err != nil {
 		return err
 	}
-	if err := file.Replace(content); err != nil {
+	if err := replace(path, content); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")
 	return err
 }
 
-// removeUnit undoes writeUnit, whether it worked or not.
+// replace writes a file as a whole.
+func replace(path string, content []byte) error {
+	file, err := private.Create(path)
+	if err != nil {
+		return err
+	}
+	return file.Replace(content)
+}
+
+// removeUnit undoes writeUnit, whether it worked or not. The container has to be
+// stopped already. The settings and the service stay, because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := private.Remove(path); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")

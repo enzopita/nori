@@ -48,7 +48,7 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		started = append(started, readJSON[appOperation](admin, "app", "create", fmt.Sprintf("blog/app-%d", i), "--image", "nginx:1.29", "--no-wait"))
 	}
 	for i := range started {
-		waitAtMost(t, creationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
+		waitAtMost(t, operationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
 	}
 
 	// Nothing tells that memory will not grow any more, so this waits only to

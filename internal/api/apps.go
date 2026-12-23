@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 )
@@ -20,6 +21,12 @@ type AppName string
 // Schema describes the names that the API accepts, besides the ones that Check
 // refuses because a program would take them for an address.
 func (AppName) Schema(huma.Registry) *huma.Schema { return appNameRule.schema() }
+
+// AppID is the ID of an app.
+type AppID string
+
+// Schema describes the IDs that the API accepts.
+func (AppID) Schema(huma.Registry) *huma.Schema { return appIDRule.schema() }
 
 // likeAddress takes the numbers that a program takes for an IP address: 123 is
 // 0.0.0.123, and 0x10 is 0.0.0.16.
@@ -39,7 +46,7 @@ type AppState string
 
 // Schema lists the states.
 func (AppState) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.StateStarting, app.StateRunning, app.StateStopped, app.StateFailed, app.StateUnknown)
+	return enumOf(app.StateStarting, app.StateRunning, app.StateRestarting, app.StateStopped, app.StateFailed, app.StateUnknown)
 }
 
 // enumOf is a text that is one of these values.
@@ -53,7 +60,8 @@ type App struct {
 	Project  ProjectName  `json:"project" doc:"Name of the project of the app"`
 	Name     AppName      `json:"name" doc:"Name of the app, which no other app of the project has. The other apps of the project on the same machine reach it by this name"`
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
-	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time, failed if it ended although nobody stopped it, and unknown if its machine does not answer"`
+	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time, restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
+	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
@@ -70,7 +78,7 @@ type Revision struct {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Document: a.Document,
+		State: AppState(a.State), Failures: a.Failures, Document: a.Document,
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
@@ -164,6 +172,57 @@ func (r routes) registerApps() {
 		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+
+	r.registerAppChange("start", "Start the operation that starts an app",
+		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
+		r.projects.StartApp)
+	r.registerAppChange("stop", "Start the operation that stops an app",
+		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
+	r.registerAppChange("restart", "Start the operation that stops an app and starts it again",
+		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
+
+	register(r.api, huma.Operation{
+		OperationID:   "remove-app",
+		Method:        http.MethodDelete,
+		Path:          ProjectsPath + "/{project}/apps/{app}",
+		Summary:       "Start the operation that removes an app",
+		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, appChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		ID      AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
+	},
+	) (*operationResponse, error) {
+		started, err := r.projects.RemoveApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), string(request.ID))
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+}
+
+// registerAppChange registers an operation that starts one of Nori, on an app that
+// exists.
+func (r routes) registerAppChange(action, summary, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
+	register(r.api, huma.Operation{
+		OperationID:   action + "-app",
+		Method:        http.MethodPost,
+		Path:          ProjectsPath + "/{project}/apps/{app}/" + action,
+		Summary:       summary,
+		Description:   description,
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+	},
+	) (*operationResponse, error) {
+		started, err := start(ctx, identityFrom(ctx), string(request.Project), string(request.App))
 		if err != nil {
 			return nil, err
 		}

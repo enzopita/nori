@@ -24,11 +24,47 @@ type listedApp struct {
 	Image string `json:"image"`
 }
 
+// listedOperation is what "nori operation show" says about an operation.
+type listedOperation struct {
+	ID     string `json:"id"`
+	AppID  string `json:"app_id"`
+	Result string `json:"result"`
+	Reason string `json:"reason"`
+	Steps  []struct {
+		Step string `json:"step"`
+	} `json:"steps"`
+	EndedAt string `json:"ended_at"`
+}
+
+// How nori exits when an operation did not work, and when nobody knows how it goes.
+const (
+	notDone  = 7
+	notKnown = 10
+)
+
 // appsOf is what a test creates on one machine.
 type appsOf struct {
 	web, db   listedApp // of one project
-	ended     listedApp // ended at once, and failed
+	stopped   listedApp // someone stopped it
+	failing   listedApp // someone wants it to run, and it ends at once each time
+	ended     listedApp // ended at once when it was created, so it stays stopped
 	unmanaged string    // ID of a container that has the name of an app, and is none
+}
+
+// endsAtOnce is an image whose container has nothing to do.
+const endsAtOnce = "busybox:1.37"
+
+// startedOperation is what a command says with --no-wait.
+type startedOperation struct {
+	ID string `json:"id"`
+}
+
+// fails waits until an operation ends, which has to fail.
+func (m *machine) fails(t *testing.T, o startedOperation) {
+	t.Helper()
+	if r := m.run(t, "nori operation watch "+o.ID); r.exitCode != notDone {
+		t.Errorf("the operation on an app that ends at once exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
+	}
 }
 
 // create returns the command that creates an app of the project blog on a machine.
@@ -47,17 +83,26 @@ func (m *machine) unmanaged(t *testing.T) string {
 	return strings.TrimSpace(m.must(t, "sudo -iu nori podman container inspect --format {{.Id}} "+m.system+"-web"))
 }
 
-// createApps creates two apps that work and one that does not.
+// createApps creates the apps of a machine. Nori waits 2 minutes for one that ends at
+// once, so the others are created meanwhile.
 func (m *machine) createApps(t *testing.T) appsOf {
 	t.Helper()
 	m.startContainer(t, m.system+"-web")
+	start := func(command string) startedOperation {
+		return answerOf[startedOperation](t, m, strings.TrimPrefix(command, "nori ")+" --no-wait")
+	}
+	ended, failing := start(m.create("ended", endsAtOnce)), start(m.create("failing", endsAtOnce))
 	m.must(t, m.create("web", webImage))
 	m.must(t, m.create("db", webImage)+writtenVariables)
-	const failed = 7 // how nori exits when an operation did not work
-	if r := m.run(t, m.create("ended", "busybox:1.37")); r.exitCode != failed {
-		t.Errorf("creating an app that ends at once exited with %d, want %d: %s", r.exitCode, failed, r.stderr)
+	m.must(t, m.create("stopped", webImage))
+	m.must(t, "nori app stop blog/"+m.system+"-stopped")
+	m.fails(t, ended)
+	m.fails(t, failing)
+	m.fails(t, start("nori app start blog/"+m.system+"-failing"))
+	return appsOf{
+		web: m.app(t, "web"), db: m.app(t, "db"), stopped: m.app(t, "stopped"),
+		failing: m.app(t, "failing"), ended: m.app(t, "ended"), unmanaged: m.unmanaged(t),
 	}
-	return appsOf{web: m.app(t, "web"), db: m.app(t, "db"), ended: m.app(t, "ended"), unmanaged: m.unmanaged(t)}
 }
 
 // checkApps checks, without asking Nori, that the apps of the machine are as
@@ -69,15 +114,25 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 			return m.property(t, "nori-app-"+app.ID, "ActiveState") == "active"
 		})
 	}
-	waitUntil(t, "the apps of "+m.system+" reach each other by name", func() bool {
+	reachable := func() bool {
 		r := m.run(t, "sudo -iu nori podman exec nori-app-"+apps.web.ID+" wget -q -T 2 -O - http://"+m.system+"-db")
 		return strings.Contains(r.stdout, "Welcome to nginx")
-	})
+	}
+	waitUntil(t, "the apps of "+m.system+" reach each other by name", reachable)
 	if got := m.must(t, "sudo -iu nori podman exec nori-app-"+apps.db.ID+" printenv IN_UNIT IN_SECRET"); got != receivedVariables {
 		t.Errorf("the app received the variables %q, want %q", got, receivedVariables)
 	}
-	if state := m.property(t, "nori-app-"+apps.ended.ID, "ActiveState"); state != "inactive" {
-		t.Errorf("the app that failed is %s, want inactive", state)
+	for what, app := range map[string]listedApp{"failed when it was created": apps.ended, "someone stopped": apps.stopped} {
+		if state := m.property(t, "nori-app-"+app.ID, "ActiveState"); state != "inactive" {
+			t.Errorf("the app that %s is %s, want inactive", what, state)
+		}
+	}
+	attempts := func() string { return m.property(t, "nori-app-"+apps.failing.ID, "NRestarts") }
+	before := attempts()
+	waitUntil(t, "the app that keeps failing is started again on "+m.system, func() bool { return attempts() != before })
+	waitUntil(t, "the apps of "+m.system+" still reach each other after another one ended", reachable)
+	if state := m.property(t, "nori-shared-network", "ActiveState"); state != "active" {
+		t.Errorf("the service that holds the network of the apps is %s", state)
 	}
 	if now := m.unmanaged(t); now != apps.unmanaged {
 		t.Errorf("the container that Nori does not manage was %s, and is now %s", apps.unmanaged, now)
@@ -90,6 +145,8 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 	t.Helper()
 	m.must(t, strings.Replace(m.create("web", webImage), "blog/", "shop/", 1))
 	outsider := answerOf[listedApp](t, m, "app show shop/"+m.system+"-web")
+	// The network of a third project comes and goes with its only app.
+	m.must(t, strings.Replace(m.create("web", webImage), "blog/", "docs/", 1)+" && nori app stop docs/"+m.system+"-web")
 	address := strings.TrimSpace(m.must(t, "sudo -iu nori podman container inspect"+
 		" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nori-app-"+apps.db.ID))
 	fetch := func(from listedApp, host string) result {
@@ -105,6 +162,37 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 	}
 }
 
+// changeApps starts the app that was stopped, stops the one that keeps failing, and
+// removes all of them.
+func (m *machine) changeApps(t *testing.T, apps appsOf) {
+	t.Helper()
+	change := func(action, name string) { m.must(t, "nori app "+action+" blog/"+m.system+"-"+name) }
+	change("start", "stopped")
+	change("stop", "failing")
+	for name, want := range map[string]string{"stopped": "running", "failing": "stopped"} {
+		if state := m.app(t, name).State; state != want {
+			t.Errorf("the app %s is %s, want %s", name, state, want)
+		}
+	}
+	for _, name := range []string{"web", "db", "stopped", "failing", "ended"} {
+		change("remove --yes", name)
+	}
+	const ofBlog = `sudo -iu nori sh -c 'cd .config/containers/systemd && grep --files-with-matches "Nori app blog/" *.container
+podman ps --all --format "{{.Names}}"; podman network ls --format "{{.Name}}"'`
+	left := m.run(t, ofBlog).stdout
+	for _, app := range []listedApp{apps.web, apps.db, apps.stopped, apps.failing, apps.ended} {
+		if strings.Contains(left, app.ID) {
+			t.Errorf("the machine still has something of the app %s:\n%s", app.ID, left)
+		}
+	}
+	if networks := strings.Count(left, "nori-project-"); networks != 2 {
+		t.Errorf("the machine has %d networks of projects, want only the ones of shop and docs:\n%s", networks, left)
+	}
+	if now := m.unmanaged(t); now != apps.unmanaged {
+		t.Errorf("the container that Nori does not manage was %s, and is now %s", apps.unmanaged, now)
+	}
+}
+
 func TestAppsComeBack(t *testing.T) {
 	home := machines[0]
 	// Every system starts the apps with a systemd and a Podman of its own.
@@ -114,14 +202,20 @@ func TestAppsComeBack(t *testing.T) {
 			t.FailNow()
 		}
 	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
+	step(t, "prepare", func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		// People who also have Docker are told to do this, and it must not open the projects.
+		m.must(t, `sudo mkdir -p /etc/containers/containers.conf.d &&
+printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/containers.conf.d/99-fix-firewall.conf`)
+	})
 	i := install(t, home, machines...)
 	apps := map[*machine]*appsOf{}
 	for _, m := range machines {
 		i.join(t, m)
 		apps[m] = &appsOf{}
 	}
-	home.must(t, "nori project create blog && nori project create shop")
+	home.must(t, "nori project create blog && nori project create shop && nori project create docs")
 	step(t, "create", func(t *testing.T, m *machine) {
 		*apps[m] = m.createApps(t)
 		m.checkApps(t, *apps[m])
@@ -155,12 +249,15 @@ func TestAppsComeBack(t *testing.T) {
 	step(t, "and the server sees them again", func(t *testing.T, m *machine) {
 		m.must(t, userSystemctl+"enable --now nori-agent")
 		i.waitForMachine(t, m, true)
-		for name, want := range map[string]string{"web": "running", "db": "running", "ended": "failed"} {
+		for name, want := range map[string]string{
+			"web": "running", "db": "running", "stopped": "stopped", "failing": "restarting", "ended": "failed",
+		} {
 			if state := m.app(t, name).State; state != want {
 				t.Errorf("the app %s is %s, want %s", name, state, want)
 			}
 		}
 	})
+	step(t, "and they are started, stopped and removed", func(t *testing.T, m *machine) { m.changeApps(t, *apps[m]) })
 }
 
 func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
@@ -169,24 +266,20 @@ func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
 	i := install(t, home, pair...)
 	i.join(t, other)
 	home.must(t, "nori project create blog")
-	type operation struct {
-		ID     string `json:"id"`
-		Result string `json:"result"`
-		Reason string `json:"reason"`
-		Steps  []struct {
-			Step string `json:"step"`
-		} `json:"steps"`
-	}
-
 	t.Run("the agent goes on while the network fails", func(t *testing.T) {
-		started := answerOf[operation](t, home, strings.TrimPrefix(other.create("web", webImage), "nori ")+" --no-wait")
+		started := answerOf[listedOperation](t, home, strings.TrimPrefix(other.create("web", webImage), "nori ")+" --no-wait")
 		waitUntil(t, "the agent begins", func() bool {
-			return len(answerOf[operation](t, home, "operation show "+started.ID).Steps) > 0
+			return len(answerOf[listedOperation](t, home, "operation show "+started.ID).Steps) > 0
 		})
 		other.must(t, "sudo ip route add blackhole "+home.private)
 		i.waitForMachine(t, other, false)
-		if now := answerOf[operation](t, home, "operation show "+started.ID); now.Result != "running" {
-			t.Errorf("without the machine, the operation has %s (%s), want running", now.Result, now.Reason)
+		if now := answerOf[listedOperation](t, home, "operation show "+started.ID); now.Result != "unknown" {
+			t.Errorf("without the machine, the operation has %s (%s), want unknown", now.Result, now.Reason)
+		}
+		watched := home.run(t, "nori operation watch "+started.ID)
+		t.Logf("following it printed:\n%s", watched.stderr)
+		if watched.exitCode != notKnown {
+			t.Errorf("following it exited with %d, want %d", watched.exitCode, notKnown)
 		}
 		refused := home.run(t, other.create("late", webImage))
 		const offline = 9 // how nori exits when a machine is offline
@@ -195,6 +288,7 @@ func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
 		}
 		other.must(t, "sudo ip route delete blackhole "+home.private)
 		began := time.Now()
+		i.waitForMachine(t, other, true)
 		if said := home.must(t, "nori operation watch "+started.ID); !strings.Contains(said, "Created the app") {
 			t.Errorf("following the operation printed %q", said)
 		}

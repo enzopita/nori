@@ -9,122 +9,155 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
+	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/background"
-	"github.com/enzopita/nori/internal/link"
 	"github.com/enzopita/nori/internal/podman"
 	"github.com/enzopita/nori/internal/private"
 )
 
-// operations are the ones that the server asked of this machine. Each one has a file
-// of its own, written before anything that depends on it happens. The file stays
-// after the operation, so that a late copy of it does nothing.
+// operations are the ones that the server asked of this machine, as link.Apps says.
+// Each one has a folder of its own with a record, written before anything that
+// depends on it happens. The record is what counts, and not what the process knows:
+// the process can stop at any moment, and another agent can have the same folder.
 type operations struct {
 	directory string
 	apps      podman.Apps
 	work      *background.Group
 
-	mu      sync.Mutex
-	records map[string]*record // the ones whose result the server does not have, by ID
+	mu sync.Mutex
+	// working has the operations that this process carries out, by ID. Each channel is
+	// closed when there is something new to tell.
+	working map[string]chan struct{}
 }
 
 // record is what the agent keeps of an operation.
 type record struct {
-	Order   app.Order    `json:"order"`
-	Allowed bool         `json:"allowed"` // whether the server let it begin
-	Steps   []app.Step   `json:"steps"`
+	Order   app.Order  `json:"order"`
+	Allowed bool       `json:"allowed"` // whether the server let it begin
+	Steps   []app.Step `json:"steps"`
+	// Image is the exact version of the image, once the app exists on the machine.
+	Image   string       `json:"image,omitempty"`
 	Outcome *app.Outcome `json:"outcome,omitempty"`
-	// Confirmed says that the server has the result.
-	Confirmed bool `json:"confirmed"`
-
-	changed chan struct{} // closed when there is something new to tell
+	Closed  bool         `json:"closed"` // as link.Apps says
 }
 
-const operationsName = "operations"
+const (
+	operationsName = "operations"
+	recordName     = "record.json"
+)
 
 // openOperations returns the operations that the agent with the data in a directory
-// kept.
+// kept. None of them goes on before Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), work: work, records: map[string]*record{}}
-	files, err := filepath.Glob(filepath.Join(o.directory, "*"+recordSuffix))
-	if err != nil {
+	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]chan struct{}{}}
+	if _, err := o.Kept(); err != nil {
 		return nil, err
-	}
-	for _, file := range files {
-		id := strings.TrimSuffix(filepath.Base(file), recordSuffix)
-		kept, err := o.read(id)
-		if err != nil {
-			return nil, err
-		}
-		if !kept.Confirmed {
-			o.records[id] = kept
-		}
 	}
 	return o, nil
 }
 
-const recordSuffix = ".json"
+func (o *operations) folder(id string) string { return filepath.Join(o.directory, id) }
 
-func (o *operations) path(id string) string { return filepath.Join(o.directory, id+recordSuffix) }
+// all returns every record, by the ID of its operation.
+func (o *operations) all() (map[string]*record, error) {
+	folders, err := os.ReadDir(o.directory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	records := map[string]*record{}
+	for _, folder := range folders {
+		kept, err := o.find(folder.Name())
+		if errors.Is(err, app.ErrUnknownOperation) {
+			continue // the agent stopped before it wrote the record
+		}
+		if err != nil {
+			return nil, err
+		}
+		records[folder.Name()] = &kept
+	}
+	return records, nil
+}
 
-func (o *operations) read(id string) (*record, error) {
-	content, err := os.ReadFile(o.path(id))
+func (o *operations) Kept() (app.Kept, error) {
+	records, err := o.all()
 	if err != nil {
 		return nil, err
 	}
-	kept := &record{changed: make(chan struct{})}
-	if err := json.Unmarshal(content, kept); err != nil {
-		return nil, fmt.Errorf("read %s: %w", o.path(id), err)
+	kept := app.Kept{}
+	for id, r := range records {
+		if !r.Closed {
+			kept[id] = r.Allowed
+		}
 	}
 	return kept, nil
 }
 
-// find returns the record of an operation, or link.ErrUnknownOperation. The caller
-// holds the lock.
-func (o *operations) find(id string) (*record, error) {
+// find returns the record of an operation, or app.ErrUnknownOperation.
+func (o *operations) find(id string) (record, error) {
 	if !app.IsID(id) { // it would be part of a path
-		return nil, link.ErrUnknownOperation
+		return record{}, app.ErrUnknownOperation
 	}
-	if kept, found := o.records[id]; found {
-		return kept, nil
-	}
-	kept, err := o.read(id)
+	content, err := os.ReadFile(filepath.Join(o.folder(id), recordName))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, link.ErrUnknownOperation
+		return record{}, app.ErrUnknownOperation
 	}
-	return kept, err
+	if err != nil {
+		return record{}, err
+	}
+	var kept record
+	if err := json.Unmarshal(content, &kept); err != nil {
+		return record{}, fmt.Errorf("the record of an operation is damaged: %w. Delete %s. "+
+			"If the server then does not accept this machine, an administrator can let it in with nori machine accept", err, o.folder(id))
+	}
+	return kept, nil
 }
 
-// change writes a new version of a record down, and then uses it. The caller holds
-// the lock.
-func (o *operations) change(changed record) error {
+// write replaces the record of an operation, and tells whoever waits for something
+// new. The caller holds the lock.
+func (o *operations) write(changed record) error {
 	content, err := json.Marshal(changed)
 	if err != nil {
 		return err
 	}
 	id := changed.Order.Operation
-	file, err := private.Create(o.path(id))
+	file, err := private.Create(filepath.Join(o.folder(id), recordName))
 	if err != nil {
 		return err
 	}
 	if err := file.Replace(content); err != nil {
 		return err
 	}
-	if before, found := o.records[id]; found {
-		close(before.changed)
+	if news, works := o.working[id]; works {
+		close(news)
+		o.working[id] = make(chan struct{})
 	}
-	if changed.Confirmed {
-		delete(o.records, id) // its file is enough
-		return nil
-	}
-	changed.changed = make(chan struct{})
-	o.records[id] = &changed
 	return nil
+}
+
+// take keeps the other agents with this folder from an operation until the caller
+// releases it. The system releases it if the process ends.
+func (o *operations) take(id string) (release func() error, err error) {
+	folder, err := os.Open(o.folder(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, app.ErrUnknownOperation
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(folder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		err = errors.New("another agent with the same folder is carrying the operation out")
+	}
+	if err != nil {
+		return nil, errors.Join(err, folder.Close())
+	}
+	return folder.Close, nil
 }
 
 func (o *operations) Accept(order app.Order) error {
@@ -134,16 +167,18 @@ func (o *operations) Accept(order app.Order) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(order.Operation)
-	if errors.Is(err, link.ErrUnknownOperation) {
-		return o.change(record{Order: order})
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, app.ErrUnknownOperation):
+		return o.write(record{Order: order})
+	case err != nil:
 		return err
-	}
-	if !reflect.DeepEqual(kept.Order, order) {
+	case kept.Closed && kept.Outcome == nil:
+		return errors.New("the server sent an operation again that it had closed")
+	case !kept.Closed && !reflect.DeepEqual(kept.Order, order):
 		return errors.New("the server sent another order with the ID of an operation that this machine has")
+	default:
+		return nil
 	}
-	return nil
 }
 
 // check returns why an order is not one that this machine carries out. The agent
@@ -151,6 +186,16 @@ func (o *operations) Accept(order app.Order) error {
 func check(order app.Order) error {
 	switch order.Action {
 	case app.Create:
+		if order.Document == nil {
+			return errors.New("the server sent an order to create an app without its configuration")
+		}
+		if err := order.Document.Check(); err != nil {
+			return err
+		}
+	case app.Start, app.Stop, app.Restart, app.Remove:
+		if order.Document != nil {
+			return errors.New("the server sent an order with a configuration that its action does not use")
+		}
 	default:
 		return errors.New("the server sent an order for an action that this agent does not know")
 	}
@@ -162,43 +207,107 @@ func check(order app.Order) error {
 	if order.App.Project.IDRange < 0 || order.App.Project.IDRange > podman.LastIDRange {
 		return errors.New("the server sent an order with a range of user IDs that does not exist")
 	}
-	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check(), order.Document.Check())
+	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check())
 }
 
 func (o *operations) Allow(id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	kept, err := o.find(id)
+	if _, works := o.working[id]; works {
+		return nil
+	}
+	if _, err := o.find(id); err != nil {
+		return err
+	}
+	release, err := o.take(id)
 	if err != nil {
 		return err
 	}
-	if kept.Allowed {
-		return nil
+	begins, err := o.begin(id, release)
+	if !begins {
+		err = errors.Join(err, release())
 	}
-	allowed := *kept
-	allowed.Allowed = true
-	if err := o.change(allowed); err != nil {
-		return err
-	}
-	return o.work.Go(func(ctx context.Context) { o.carryOut(ctx, allowed.Order) })
+	return err
 }
 
-// carryOut does what an order says, and keeps how it ends.
-func (o *operations) carryOut(ctx context.Context, order app.Order) {
-	id := order.Operation
-	outcome := o.apps.Create(ctx, order, func(step app.Step) error {
-		return o.update(id, func(r *record) { r.Steps = append(r.Steps, step) })
+// begin carries an operation out at the same time as the rest, if there is still
+// something to do. It releases the operation after that. The caller holds the lock.
+func (o *operations) begin(id string, release func() error) (begins bool, err error) {
+	// Another agent could change the record until this one took the operation.
+	kept, err := o.find(id)
+	switch {
+	case err != nil:
+		return false, err
+	case kept.Outcome != nil:
+		return false, nil
+	case kept.Closed:
+		return false, app.ErrUnknownOperation
+	}
+	if !kept.Allowed {
+		kept.Allowed = true
+		if err := o.write(kept); err != nil {
+			return false, err
+		}
+	}
+	err = o.work.Go(func(ctx context.Context) {
+		o.finish(ctx, kept.Order)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		close(o.working[id])
+		delete(o.working, id)
+		if err := release(); err != nil {
+			slog.Error("could not release an operation", "operation", id, "error", err)
+		}
 	})
-	if ctx.Err() != nil {
-		// Stopping the agent interrupted it, which is not how the operation ended.
-		slog.Warn("the agent stopped in the middle of an operation", "operation", id)
-		return
+	if err != nil {
+		return false, err
 	}
-	if err := o.update(id, func(r *record) { r.Outcome = &outcome }); err != nil {
-		slog.Error("could not keep the result of an operation", "operation", id, "error", err)
+	o.working[id] = make(chan struct{})
+	return true, nil
+}
+
+// finish carries an order out, and keeps how it ends. If the agent stops first, the
+// operation goes on when the server allows it again.
+func (o *operations) finish(ctx context.Context, order app.Order) {
+	var outcome app.Outcome
+	ended := insist(ctx, order.Operation, func() (err error) {
+		outcome, err = o.carryOut(ctx, order)
+		return err
+	})
+	if ended {
+		// Without its result, the operation would be carried out again.
+		insist(ctx, order.Operation, func() error {
+			return o.update(order.Operation, func(r *record) { r.Outcome = &outcome })
+		})
 	}
 }
 
+// insistWait is how long an operation waits after something kept it from going on.
+const insistWait = 5 * time.Second
+
+// insist calls do until it works, and reports whether it did before the agent stopped.
+func insist(ctx context.Context, id string, do func() error) bool {
+	for {
+		err := do()
+		if err == nil {
+			return true
+		}
+		slog.Warn("an operation was interrupted", "operation", id, "error", err)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(insistWait):
+		}
+	}
+}
+
+// carryOut does what an order says, from where it stopped if it began before. An
+// error means that something interrupted it, and that it can go on later.
+func (o *operations) carryOut(ctx context.Context, order app.Order) (app.Outcome, error) {
+	return o.apps.CarryOut(ctx, order, journal{o, order.Operation})
+}
+
+// update changes the record of an operation that this process carries out.
 func (o *operations) update(id string, do func(*record)) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -206,9 +315,8 @@ func (o *operations) update(id string, do func(*record)) error {
 	if err != nil {
 		return err
 	}
-	changed := *kept
-	do(&changed)
-	return o.change(changed)
+	do(&kept)
+	return o.write(kept)
 }
 
 // progressWait is how long Progress waits for something new. The server gives an
@@ -221,31 +329,128 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 	for {
 		o.mu.Lock()
 		kept, err := o.find(id)
+		news := o.working[id] // nil, which never says anything, if this process does not carry it out
 		o.mu.Unlock()
 		if err != nil {
 			return app.Progress{}, err
+		}
+		if kept.Closed && kept.Outcome == nil {
+			return app.Progress{}, app.ErrUnknownOperation
 		}
 		if len(kept.Steps) > seen || kept.Outcome != nil || ctx.Err() != nil {
 			return app.Progress{Steps: kept.Steps, Outcome: kept.Outcome}, nil
 		}
 		select {
-		case <-kept.changed:
+		case <-news:
 		case <-ctx.Done():
 		}
 	}
 }
 
-func (o *operations) Confirm(id string) error {
+func (o *operations) Close(id string) error {
+	if !app.IsID(id) {
+		return app.ErrUnknownOperation
+	}
 	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, works := o.working[id]; !works {
+		release, err := o.take(id)
+		if err != nil && !errors.Is(err, app.ErrUnknownOperation) {
+			return err
+		}
+		if err == nil {
+			defer release() //nolint:errcheck // nothing was written to the folder that it closes
+		}
+	}
 	kept, err := o.find(id)
-	o.mu.Unlock()
-	if err != nil || kept.Confirmed {
+	if errors.Is(err, app.ErrUnknownOperation) {
+		kept, err = record{Order: app.Order{Operation: id}}, nil // so that a late copy of the order is refused
+	}
+	if err != nil || kept.Closed {
 		return err
 	}
-	if kept.Outcome == nil {
-		return errors.New("the server confirmed the result of an operation that has none")
+	kept.Closed = true
+	kept.Order.Document = nil // nobody needs what the person wrote in it anymore
+	if err := o.write(kept); err != nil {
+		return err
 	}
-	return o.update(id, func(r *record) { r.Confirmed = true })
+	return o.forgetOld()
 }
 
-func (o *operations) States(ctx context.Context) (app.States, error) { return podman.States(ctx) }
+// closedTime is how long the record of a closed operation stays. No copy of an order
+// is that late.
+const closedTime = 30 * 24 * time.Hour
+
+// forgetOld deletes the records of the operations that were closed long ago.
+func (o *operations) forgetOld() error {
+	records, err := o.all()
+	if err != nil {
+		return err
+	}
+	for id, r := range records {
+		if !r.Closed {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(o.folder(id), recordName))
+		if err != nil {
+			return err
+		}
+		if time.Since(info.ModTime()) < closedTime {
+			continue
+		}
+		if err := os.RemoveAll(o.folder(id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o *operations) States(ctx context.Context) (app.Statuses, error) { return podman.States(ctx) }
+
+// journal is where an operation that this process carries out writes down how far it
+// is.
+type journal struct {
+	operations *operations
+	operation  string
+}
+
+func (j journal) read() (record, error) {
+	j.operations.mu.Lock()
+	defer j.operations.mu.Unlock()
+	return j.operations.find(j.operation)
+}
+
+func (j journal) Begin(step app.Step) error {
+	kept, err := j.read()
+	if err != nil {
+		return err
+	}
+	if slices.Contains(kept.Steps, step) {
+		return nil
+	}
+	return j.operations.update(j.operation, func(r *record) { r.Steps = append(r.Steps, step) })
+}
+
+func (j journal) Image() (string, error) {
+	kept, err := j.read()
+	return kept.Image, err
+}
+
+func (j journal) KeepImage(image string) error {
+	return j.operations.update(j.operation, func(r *record) { r.Image = image })
+}
+
+// onlyKept are the operations of an agent that connects only to find out whether the
+// server accepts it. The server can ask what it has, and nothing else.
+type onlyKept struct{ operations *operations }
+
+var errOnlyChecks = errors.New("this agent connected only to find out whether the server accepts it")
+
+func (o onlyKept) Kept() (app.Kept, error) { return o.operations.Kept() }
+func (o onlyKept) Accept(app.Order) error  { return errOnlyChecks }
+func (o onlyKept) Allow(string) error      { return errOnlyChecks }
+func (o onlyKept) Close(string) error      { return errOnlyChecks }
+func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
+	return app.Progress{}, errOnlyChecks
+}
+func (o onlyKept) States(context.Context) (app.Statuses, error) { return nil, errOnlyChecks }

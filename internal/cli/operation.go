@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -47,7 +48,10 @@ func newOperationWatchCommand() *cobra.Command {
 		Use:   "watch <id>",
 		Short: "Follow an operation until it ends",
 		Long: `Follow an operation until it ends. It exits as the command that started the
-operation would. Ctrl+C stops only the watching: the operation goes on.`,
+operation would. Ctrl+C stops only the watching: the operation goes on.
+
+If the machine does not answer, it stops with the exit code 10. The machine
+finishes the operation on its own, and the server has the result once it is back.`,
 		Args: cobra.ExactArgs(1),
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
 			o, err := c.Operation(command.Context(), args[0])
@@ -96,6 +100,12 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 			return answer(command, o, doneText(o))
 		case api.OperationFailed:
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
+		case api.OperationUnknown:
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
+				"To follow it once the machine is back: %s", o.Machine, watchCommand(o))}
+		case api.OperationAbandoned:
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. "+
+				"To see what the app is now: nori app show %s", o.Reason, fullName(o.Project, o.App))}
 		default:
 			return fmt.Errorf("%w: the operation %s has a result that only a newer version of it knows", client.ErrUnexpectedAnswer, o.ID)
 		}
@@ -143,7 +153,12 @@ func report(command *cobra.Command, text string) {
 func stepText(o api.Operation, step api.OperationStep) string {
 	switch step {
 	case api.StepDownloading:
+		if o.Document == nil {
+			return "Downloading the image on " + string(o.Machine)
+		}
 		return fmt.Sprintf("Downloading %s on %s", o.Document.Image, o.Machine)
+	case api.StepStopping:
+		return "Stopping the container"
 	case api.StepStarting:
 		return "Starting the container"
 	case api.StepChecking:
@@ -156,13 +171,42 @@ func stepText(o api.Operation, step api.OperationStep) string {
 // doneText and failedText say how an operation ended. A new action has words of its
 // own in both.
 func doneText(o api.Operation) string {
-	return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine)
+	where := fmt.Sprintf("the app %s on %s", fullName(o.Project, o.App), o.Machine)
+	switch app.Action(o.Action) {
+	case app.Create:
+		return "Created " + where + ", and it is running\n"
+	case app.Start:
+		return "Started " + where + ", and it is running\n"
+	case app.Stop:
+		return "Stopped " + where + ". It stays stopped until someone starts it\n"
+	case app.Restart:
+		return "Restarted " + where + ", and it is running\n"
+	case app.Remove:
+		return fmt.Sprintf("Removed the app %s from %s\n", fullName(o.Project, o.App), o.Machine)
+	default:
+		return "Did what was asked of " + where + "\n" // only a newer server knows what
+	}
 }
 
 func failedText(o api.Operation) string {
 	name := fullName(o.Project, o.App)
-	if slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting }) {
+	tried := slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting || s.Step == api.StepChecking })
+	switch action := app.Action(o.Action); {
+	case action == app.Create && tried:
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
+	case action == app.Create:
+		return fmt.Sprintf("the app %s was not created", name)
+	case action == app.Stop:
+		return fmt.Sprintf("the app %s was not stopped", name)
+	case action == app.Remove:
+		return fmt.Sprintf("the app %s was not removed", name)
+	case (action == app.Start || action == app.Restart) && tried:
+		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Start:
+		return fmt.Sprintf("the app %s was not started", name)
+	case action == app.Restart:
+		return fmt.Sprintf("the app %s was not restarted", name)
+	default:
+		return fmt.Sprintf("the operation on the app %s failed", name)
 	}
-	return fmt.Sprintf("the app %s was not created", name)
 }

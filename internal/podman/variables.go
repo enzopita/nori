@@ -3,7 +3,6 @@ package podman
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -50,7 +49,7 @@ func deliver(order app.Order) ([]variable, error) {
 		default:
 			// Nobody uses the ID of the operation again, so the secrets of a new
 			// revision never replace the ones of the revision that still runs.
-			v.secret = fmt.Sprintf("%s-%s-%d", containerName(order.App.ID), order.Operation, i+1)
+			v.secret = fmt.Sprintf("%s%s-%d", secretsOf(order.App.ID), order.Operation, i+1)
 		}
 	}
 	slices.SortFunc(variables, func(a, b variable) int { return strings.Compare(a.name, b.name) })
@@ -68,8 +67,7 @@ func (v variable) sizeInUnit() int {
 	return len(quoted) + 3*strings.Count(quoted, " ")
 }
 
-// createSecrets gives Podman the values that the unit of an app cannot have. If it
-// fails, Podman has none of them.
+// createSecrets gives Podman the values that the unit of an app cannot have.
 func createSecrets(ctx context.Context, of app.App, variables []variable) error {
 	for _, v := range variables {
 		if v.secret == "" {
@@ -81,25 +79,32 @@ func createSecrets(ctx context.Context, of app.App, variables []variable) error 
 			"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
 			"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), v.secret, "-")
 		if err != nil {
-			err = fmt.Errorf("cannot keep the variable %s: %w", v.name, err)
-			return errors.Join(err, removeSecrets(context.WithoutCancel(ctx), variables))
+			return fmt.Errorf("cannot keep the variable %s: %w", v.name, err)
 		}
 	}
 	return nil
 }
 
-// removeSecrets undoes createSecrets, whether it worked or not.
-func removeSecrets(ctx context.Context, variables []variable) error {
+// secretsOf is how the names of the secrets of an app begin.
+func secretsOf(appID string) string { return containerName(appID) + "-" }
+
+// removeSecrets removes the secrets whose name begins like this. Podman lists them
+// without their labels, and nobody else gives them a name with the ID of an app.
+func removeSecrets(ctx context.Context, beginning string) error {
+	listed, err := run(ctx, "secret", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return err
+	}
 	command := []string{"secret", "rm", "--ignore"}
 	nothing := len(command)
-	for _, v := range variables {
-		if v.secret != "" {
-			command = append(command, v.secret)
+	for name := range strings.FieldsSeq(string(listed)) {
+		if strings.HasPrefix(name, beginning) {
+			command = append(command, name)
 		}
 	}
 	if len(command) == nothing {
 		return nil
 	}
-	_, err := run(ctx, command...)
+	_, err = run(ctx, command...)
 	return err
 }

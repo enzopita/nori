@@ -22,6 +22,9 @@ type App struct {
 	// is the one that the app will have.
 	Document app.Document
 	Revision *Revision // the current one, or nil while the app is being created
+	// Changing is the action of the operation that did not end, or empty if there is
+	// none.
+	Changing app.Action
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -38,7 +41,8 @@ const (
 	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
 		machines.architecture, apps.should_run,
 		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
-		revisions.number, revisions.image, revisions.ready, revisions.operation_id, revisions.created_at`
+		revisions.number, revisions.image, revisions.ready, revisions.operation_id, revisions.created_at,
+		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), '')`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
@@ -54,6 +58,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &ready, &operation, &createdAt,
+		&a.Changing,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
@@ -83,7 +88,16 @@ func (v View) AppsOfProject(ctx context.Context, project string) ([]App, error) 
 // App returns the app with a name of the project with an ID. It returns
 // ErrNotFound if there is none, or if the project is not covered.
 func (v View) App(ctx context.Context, project, name string) (App, error) {
-	found, err := apps(ctx, v.db, `apps.removed_at IS NULL AND projects.id = ?2 AND apps.name = ?3 AND `+coveredByToken, v.by, project, name)
+	return findApp(ctx, v.db, `apps.removed_at IS NULL AND projects.id = ?2 AND apps.name = ?3 AND `+coveredByToken, v.by, project, name)
+}
+
+// App returns the app of the project with a name, or ErrNotFound if there is none.
+func (c *ProjectChange) App(ctx context.Context, name string) (App, error) {
+	return findApp(ctx, c.tx, `apps.removed_at IS NULL AND projects.id = ? AND apps.name = ?`, c.Project.ID, name)
+}
+
+func findApp(ctx context.Context, db querier, condition string, args ...any) (App, error) {
+	found, err := apps(ctx, db, condition, args...)
 	if err != nil {
 		return App{}, err
 	}
@@ -136,5 +150,5 @@ func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha
 	if !added {
 		return Operation{}, ErrNameTaken
 	}
-	return c.startOperation(ctx, id, app.Create, document)
+	return c.StartOperation(ctx, id, app.Create, &document)
 }

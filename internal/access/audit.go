@@ -24,6 +24,10 @@ const (
 	ActionReadProject   = "read-project"
 	ActionCreateApp     = "create-app"
 	ActionReadApp       = "read-app"
+	ActionStartApp      = "start-app"
+	ActionStopApp       = "stop-app"
+	ActionRestartApp    = "restart-app"
+	ActionRemoveApp     = "remove-app"
 	ActionReadOperation = "read-operation"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
