@@ -1,7 +1,7 @@
 package main
 
 import (
-	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,15 +14,13 @@ const (
 	otherLargeImage = "postgres:16"
 )
 
-// contentOf returns a command that prints every file of an image, with a hash of what is
-// in it, as a user has the image. Podman names the same image alike for all of them.
-func contentOf(user, image string) string {
-	return fmt.Sprintf(`sudo -iu %s podman unshare sh -c '
-set -e
-cd "$(podman image mount %s)"
-find . -type f -exec sha256sum {} +
-find . -type l -printf "%%p -> %%l\n"
-find . -type d -printf "%%p %%m\n"' | LC_ALL=C sort`, user, image)
+// contentOf returns every file of an image, with a hash of what is in it, and every link
+// and folder, as one of the users of the machine has the image. The command starts a shell
+// in which that user can read them all.
+func (m *machine) contentOf(t *testing.T, shell, image string) []string {
+	t.Helper()
+	return strings.Split(m.must(t, shell+` -c 'cd "$(podman image mount `+image+`)" && find . -type f -exec sha256sum {} + && `+
+		`find . -type l -printf "%p -> %l\n" && find . -type d -printf "%p %m\n"'`), "\n")
 }
 
 // checkImage checks that the image of an app has all its files, by downloading it again
@@ -30,26 +28,20 @@ find . -type d -printf "%%p %%m\n"' | LC_ALL=C sort`, user, image)
 func (m *machine) checkImage(t *testing.T, name string) {
 	t.Helper()
 	exact := m.app(t, name).Image
-	got := m.must(t, contentOf("nori", exact))
+	got := map[string]bool{}
+	for _, file := range m.contentOf(t, "sudo -iu nori podman unshare sh", exact) {
+		got[file] = true
+	}
 	m.must(t, "sudo podman pull --quiet "+exact)
-	want := m.must(t, contentOf("root", exact))
-	if strings.Count(want, "\n") < 1000 {
-		t.Fatalf("the image %s has only these files:\n%s", exact, want)
+	want := m.contentOf(t, "sudo sh", exact)
+	m.must(t, "sudo podman image unmount "+exact+" && sudo podman rmi "+exact)
+	if len(want) < 1000 {
+		t.Fatalf("the image %s has only these files:\n%s", exact, strings.Join(want, "\n"))
 	}
-	if got == want {
-		return
+	missing := slices.DeleteFunc(want, func(file string) bool { return got[file] })
+	if len(missing) > 0 {
+		t.Errorf("%d files of the image %s are not as the registry has them, such as:\n%s", len(missing), exact, strings.Join(missing[:min(len(missing), 5)], "\n"))
 	}
-	has := map[string]bool{}
-	for line := range strings.Lines(got) {
-		has[line] = true
-	}
-	var missing []string
-	for line := range strings.Lines(want) {
-		if !has[line] {
-			missing = append(missing, line)
-		}
-	}
-	t.Errorf("%d files of the image %s are not as the registry has them, such as:\n%s", len(missing), exact, strings.Join(missing[:min(len(missing), 5)], ""))
 }
 
 // Linux writes the files of an image up to a minute after Podman says that it has it.
@@ -71,12 +63,13 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 		const password = " -e POSTGRES_PASSWORD=x"
 
 		t.Run("right after Podman downloaded it", func(t *testing.T) {
-			// Nothing else writes meanwhile: the operation waits for a job that does not end.
-			_, job := start(t, m.create("endless", webImage)+" --job -- sleep 600")
+			// Podman writes nothing else: the operation waits for a job, whose web server never ends.
+			_, job := start(t, m.create("endless", webImage)+" --job")
 			waitUntil(t, "the job runs", func() bool { return job() == "running" })
 			waits, waiting := start(t, m.create("waits", largeImage)+password+" --depends-on "+m.system+"-endless=ended-well")
 			waitUntil(t, "the operation has the image", func() bool { return waiting() == "waiting" })
 			m.losePower(t)
+			i.waitForMachine(t, m, true)
 			i.wantEnd(t, waits, "failed") // because the job was interrupted
 
 			m.must(t, m.create("after", largeImage)+password)
@@ -98,6 +91,7 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 				t.Fatalf("the operation is %s, want downloading", now)
 			}
 			m.losePower(t)
+			i.waitForMachine(t, m, true)
 			i.wantEnd(t, halfway, "succeeded")
 			m.checkImage(t, "halfway")
 		})
