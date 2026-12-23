@@ -32,7 +32,7 @@ func TestAgentEndsAChangeWithoutTheServerAfterItsMachineRestarted(t *testing.T) 
 
 				i.web.restartsMachine(release)
 				i.web.startAgentOffline()
-				i.checkEndsAlone(started, created, test.result)
+				i.checkEndsAlone(started.ID, created, test.result)
 				if now := i.web.unitOfApp(created.ID); test.result == "succeeded" {
 					checkUnitHas(t, now, `Environment="`+test.variable+`"`)
 				} else if now != before {
@@ -40,6 +40,25 @@ func TestAgentEndsAChangeWithoutTheServerAfterItsMachineRestarted(t *testing.T) 
 				}
 			})
 		}
+	}
+}
+
+// Going back and updating the image stop the app as a change does, so the app does not wait
+// for the server then either.
+func TestAgentMakesARevisionWithoutTheServerAfterItsMachineRestarted(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"go-back", "update-image"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.hasAppFor(action)
+			release := i.startsChange(action, created.ID)
+			i.stopsBothSides()
+
+			i.web.restartsMachine(release)
+			i.web.startAgentOffline()
+			i.checkEndsAlone(i.operation, created, "succeeded")
+		})
 	}
 }
 
@@ -57,7 +76,7 @@ func TestAgentGoesBackWithoutTheServerAfterItsMachineRestartedMeanwhile(t *testi
 
 	i.web.restartsMachine(release)
 	i.web.startAgentOffline()
-	i.checkEndsAlone(started, created, "undone")
+	i.checkEndsAlone(started.ID, created, "undone")
 	if now := i.web.unitOfApp(created.ID); now != before {
 		t.Errorf("the unit of the app is\n%s\nwant the one from before:\n%s", now, before)
 	}
@@ -78,7 +97,7 @@ func TestGoingBackHasItsTimeAgainAfterTheMachineRestarted(t *testing.T) {
 	i.web.checksAppsWith(`echo >>"$HOME/checked"; [ "$(wc -l <"$HOME/checked")" -gt 1 ]`)
 	i.web.restartsMachine(func() {})
 	i.web.startAgentOffline()
-	i.checkEndsAlone(started, created, "undone")
+	i.checkEndsAlone(started.ID, created, "undone")
 }
 
 // stopsBothSides ends the agent and the server at once. What the agent asked of systemd
@@ -92,15 +111,15 @@ func (i *interruption) stopsBothSides() {
 
 // checkEndsAlone checks that an operation ends without the server, and that the app then
 // runs. The server hears of the result once it is back.
-func (i *interruption) checkEndsAlone(started appOperation, changed app, result string) {
+func (i *interruption) checkEndsAlone(operation string, changed app, result string) {
 	i.t.Helper()
-	i.web.waitForRecord(started.ID, `"outcome"`)
+	i.web.waitForRecord(operation, `"outcome"`)
 	if state := i.web.systemd().appState(appPrefix + changed.ID); state.Active != "active" {
 		i.t.Errorf("without the server, the app is %+v, want it to run", state)
 	}
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
-	waitUntil(i.t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	if o := i.admin.operation(started.ID); o.Result != result {
+	waitUntil(i.t, "the operation ends", func() bool { return i.admin.operation(operation).EndedAt != "" })
+	if o := i.admin.operation(operation); o.Result != result {
 		i.t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, result)
 	}
 }
@@ -140,7 +159,7 @@ func TestAgentFinishesAnOperationWhoseAppStopsLater(t *testing.T) {
 			i.stopsBothSides()
 			i.web.startAgentOffline().waitForMessage("not connected to the server")
 			release()
-			i.checkEndsAlone(started, created, "succeeded")
+			i.checkEndsAlone(started.ID, created, "succeeded")
 			if got := i.web.containersOf(created.ID); got != 2 {
 				t.Errorf("the app had %d containers, want the one from before and another one", got)
 			}
