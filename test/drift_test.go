@@ -600,3 +600,26 @@ func TestApplyingAgainGivesTheAppItsValuesAgain(t *testing.T) {
 		t.Errorf("the unit does not use the secret %s:\n%s", name, web.unitOfApp(created.ID))
 	}
 }
+
+func TestAppWithDriftCanBeRemoved(t *testing.T) {
+	t.Parallel()
+	for name, happens := range driftOfApp {
+		t.Run("after "+name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--variable", "LEVEL=info")
+			happens(web, created.ID)
+
+			admin.changed("remove", "blog/web")
+			if traces := web.traces(); len(traces) != 0 {
+				t.Errorf("the machine still has %v", traces)
+			}
+			if left, err := filepath.Glob(filepath.Join(web.systemd().units(), appPrefix+"*")); err != nil || len(left) != 0 {
+				t.Errorf("systemd still has %v (%v), want nothing of the app", left, err)
+			}
+			if apps := admin.apps(); len(apps) != 0 {
+				t.Errorf("the server still has %+v", apps)
+			}
+		})
+	}
+}

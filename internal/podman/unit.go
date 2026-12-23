@@ -379,14 +379,17 @@ func dropAdditions(ctx context.Context, appID string) error {
 	return err
 }
 
-// removeUnit undoes writeUnit, whether it worked or not. The container has to be
-// stopped already. The settings and the service stay, because the other apps need them.
+// removeUnit undoes writeUnit, whether it worked or not, and what someone else added to
+// the unit. The container has to be stopped already. The settings and the service stay, because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
 	if err := private.Remove(path); err != nil {
+		return err
+	}
+	if err := dropAdditions(ctx, appID); err != nil {
 		return err
 	}
 	if err := removeFiles(appID); err != nil {
