@@ -398,8 +398,11 @@ func TestInstallingARefusedAgentWarns(t *testing.T) {
 	if r.exitCode != 0 {
 		t.Errorf("agent install exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if !strings.Contains(r.stderr, "Warning: ") || !strings.Contains(r.stderr, "nori machine accept web") {
-		t.Errorf("printed %q, want a warning that says how to let the agent in", r.stderr)
+	if want := "Warning: "; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	if want := "nori machine accept web"; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
 	}
 	admin.nori("", "machine", "accept", "web", "--yes")
 	admin.waitLongerForMachine(lettingIn, "web", true)

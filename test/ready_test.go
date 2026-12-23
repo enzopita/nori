@@ -109,8 +109,12 @@ func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	const want = "it did not run for 200ms in a row within 3s. It ended by itself once, with the exit code 1."
-	if o := admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, want) {
-		t.Errorf("the operation has %s (%s), want it to have failed and to say %q", o.Result, o.Reason, want)
+	o := admin.operation(started.ID)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 }
 
@@ -123,18 +127,35 @@ func TestAppThatDoesNotGoBackStaysAtTheNewRevision(t *testing.T) {
 
 	r := admin.change("change", "blog/web", "--variable", "BROKEN=1", "--stay-after-failure", "--json")
 	refused := checkFailure(t, r, "failed", "the app blog/web did not become ready with the revision 2, and stays at it", "It ended by itself")
-	if o := admin.operation(refused.Operation); slices.Contains(o.steps(), "going-back") || o.Made != 2 {
-		t.Errorf("the operation is %+v, want it not to go back, and to make the revision 2", o)
+	o := admin.operation(refused.Operation)
+	if want := "going-back"; slices.Contains(o.steps(), want) {
+		t.Errorf("the steps are %q, want them not to have %q", o.steps(), want)
+	}
+	if o.Made != 2 {
+		t.Errorf("the operation made the revision %d, want 2", o.Made)
 	}
 	now := admin.appNow()
-	if now.State != "restarting" || now.Revision.Number != 2 || !now.Revision.Tried || now.Revision.Ready {
-		t.Errorf("the app is %+v with the revision %+v, want it restarting, with the revision 2 not ready", now, now.Revision)
+	if now.State != "restarting" {
+		t.Errorf("the app is %s, want restarting", now.State)
+	}
+	if now.Revision.Number != 2 {
+		t.Errorf("the app has the revision %d, want 2", now.Revision.Number)
+	}
+	if !now.Revision.Tried {
+		t.Error("nobody tried the revision of the app")
+	}
+	if now.Revision.Ready {
+		t.Error("the revision of the app is ready")
 	}
 	if !web.startsWithMachine(before.ID) {
 		t.Error("the app does not start with its machine")
 	}
-	if got := web.secretsOfPodman(); len(got) != 1 || slices.Equal(got, secrets) {
-		t.Errorf("the machine has the secrets %v, want only the one of the new revision, and not %v", got, secrets)
+	got := web.secretsOfPodman()
+	if len(got) != 1 {
+		t.Errorf("the machine has the secrets %q, want one", got)
+	}
+	if slices.Equal(got, secrets) {
+		t.Errorf("the machine has the secrets %v of before, want only the one of the new revision", got)
 	}
 
 	// The option counts for the next change too, until someone takes it away.

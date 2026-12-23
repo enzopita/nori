@@ -204,8 +204,12 @@ func TestEveryRevisionThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *tes
 				}
 				return
 			}
-			if now := admin.appNow(); *now.Revision != *before.Revision || now.Document.Image != before.Document.Image {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if now.Document.Image != before.Document.Image {
+				t.Errorf("the app has the image %s, want %s", now.Document.Image, before.Document.Image)
 			}
 			if got := web.unitOfApp(before.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
@@ -296,8 +300,11 @@ func TestAppWithARelaxedProtectionIsControlledAsAnyOther(t *testing.T) {
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 	start := len(admin.auditLog())
 	r := client.change("change", "blog/web", "--image", "nginx:1.29")
-	if want := "The app blog/web is like that already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("app change exited with %d and printed %q, want %q: %s", r.exitCode, r.stdout, want, r.stderr)
+	if r.exitCode != 0 {
+		t.Errorf("app change exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "The app blog/web is like that already, so nothing changed\n"; r.stdout != want {
+		t.Errorf("app change printed %q, want %q", r.stdout, want)
 	}
 	for _, e := range admin.auditLog()[start:] {
 		if e.Relaxed != "" {
@@ -349,8 +356,12 @@ func TestAppGoesBackByItselfToARevisionThatRelaxesAProtection(t *testing.T) {
 
 	r := client.change("change", "blog/web", "--variable", "BAD=1", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false", "--json")
 	checkFailure(t, r, "undone", "Nori went back to the revision that it had, and it runs")
-	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 	if got := web.unitOfApp(before.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
@@ -448,8 +459,12 @@ func TestCancelOfAnOperationThatRelaxesAProtectionNeedsAdminOverTheInstallation(
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "client", Action: "cancel-operation", Target: "blog/web", Result: "denied"},
 	})
-	if o := admin.operation(started.ID); o.Result != "running" || o.CancelRequested {
-		t.Errorf("the operation is %+v, want it to go on", o)
+	o := admin.operation(started.ID)
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.CancelRequested {
+		t.Error("the operation says that someone cancelled it")
 	}
 
 	if r := admin.cancel(started.ID); r.exitCode != 0 {

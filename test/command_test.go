@@ -35,11 +35,19 @@ func TestAppHasTheEntrypointAndTheCommandOfItsDocument(t *testing.T) {
 			t.Parallel()
 			s, admin, _ := startServerWithMachine(t)
 			created := admin.createdApp("blog/web", test.args...)
-			if got := created.Document.Entrypoint; !slices.Equal(got, test.entrypoint) || (got == nil) != (test.entrypoint == nil) {
+			got := created.Document.Entrypoint
+			if !slices.Equal(got, test.entrypoint) {
 				t.Errorf("the entrypoint is %q, want %q", got, test.entrypoint)
 			}
-			if got := created.Document.Command; !slices.Equal(got, test.command) || (got == nil) != (test.command == nil) {
-				t.Errorf("the command is %q, want %q", got, test.command)
+			if (got == nil) != (test.entrypoint == nil) {
+				t.Errorf("that the entrypoint is missing is %t, want %t", got == nil, test.entrypoint == nil)
+			}
+			found := created.Document.Command
+			if !slices.Equal(found, test.command) {
+				t.Errorf("the command is %q, want %q", found, test.command)
+			}
+			if (found == nil) != (test.command == nil) {
+				t.Errorf("that the command is missing is %t, want %t", found == nil, test.command == nil)
 			}
 			if got := newTool(t, s).document("web"); got != test.document {
 				t.Errorf("the API shows the document %s, want %s", got, test.document)

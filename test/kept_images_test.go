@@ -62,15 +62,23 @@ func TestGoingBackOnceNeedsNoRegistry(t *testing.T) {
 	if strings.Contains(r.stderr, "Downloading") {
 		t.Errorf("app go-back showed the progress %q, and nothing was downloaded", r.stderr)
 	}
-	if now := admin.appNow(); now.State != "running" || now.Image != created.Image {
-		t.Errorf("the app is %+v, want it running, with the version %s", now, created.Image)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image != created.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, created.Image)
 	}
 	if got := web.downloads(); got != asked {
 		t.Errorf("Podman was asked for %d images to go back, want none", got-asked)
 	}
 	admin.changed("go-back", "blog/web", "2") // which is the previous one now
-	if now := admin.appNow(); now.State != "running" || now.Image != movedImage {
-		t.Errorf("the app is %+v, want it running, with the version %s", now, movedImage)
+	shown := admin.appNow()
+	if shown.State != "running" {
+		t.Errorf("the app is %s, want running", shown.State)
+	}
+	if shown.Image != movedImage {
+		t.Errorf("the app has the image %s, want %s", shown.Image, movedImage)
 	}
 }
 
@@ -100,8 +108,12 @@ func TestAppWhoseUnitNamesNoPreviousImageIsAppliedAgain(t *testing.T) {
 	web.editsUnit(created.ID, "nori.previous-image=", `nori.previous-image=%h "`)
 
 	admin.changed("apply", "blog/web")
-	if now := admin.appNow(); now.State != "running" || len(now.Drift) != 0 {
-		t.Errorf("the app is %+v, want it running and without drift", now)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 }
 
@@ -114,8 +126,12 @@ func TestGoingBackFurtherAsksTheRegistry(t *testing.T) {
 	web.waitForImages(version2, version3)
 
 	admin.changed("go-back", "blog/web", "1")
-	if now := admin.appNow(); now.State != "running" || now.Image != created.Image {
-		t.Errorf("the app is %+v, want it running, with the version %s", now, created.Image)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image != created.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, created.Image)
 	}
 	downloaded := web.downloaded()
 	if got := downloaded[len(downloaded)-1]; got != created.Image {
@@ -136,8 +152,15 @@ func TestGoingBackToAnImageThatNobodyHasIsRefused(t *testing.T) {
 
 	r := admin.change("go-back", "blog/web", "1", "--json")
 	checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", "the image "+created.Image+" does not exist")
-	if now := admin.appNow(); now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image != before.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 	if got := web.containersOf(created.ID); got != 3 {
 		t.Errorf("the app had %d containers, want the ones from before", got)
@@ -161,8 +184,12 @@ func TestGoingBackDoesNotUseAnImageThatOnlyAnotherAppHas(t *testing.T) {
 
 	r := admin.change("go-back", "blog/web", "1", "--json")
 	checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", "the project blog has no credential")
-	if now := admin.appNow(); now.State != "running" || now.Image == created.Image {
-		t.Errorf("the app is %+v, want it running as it was", now)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image == created.Image {
+		t.Errorf("the app has the image %s, want another one than %s", now.Image, created.Image)
 	}
 }
 
@@ -210,8 +237,12 @@ func TestImageStaysWhileAnOperationUsesIt(t *testing.T) {
 	web.waitForImages(version1, version2)
 	web.pullsWith("echo 'Error: connection refused' >&2; exit 125")
 	admin.changed("go-back", "blog/web", "1")
-	if now := admin.appNow(); now.State != "running" || now.Image != created.Image {
-		t.Errorf("the app is %+v, want it running, with the version %s", now, created.Image)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image != created.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, created.Image)
 	}
 }
 

@@ -42,8 +42,11 @@ func TestOperationThatWaitsForAnotherAppIsCancelled(t *testing.T) {
 					t.Errorf("the operation began the steps %v, want %v", o.steps(), want)
 				}
 				w.checkUntouched(action)
-				if volumes, kept := w.admin.volumes(), w.machine().keptVolumes(); len(volumes) != 0 || len(kept) != 0 {
-					t.Errorf("the server has the volumes %+v and the machine has %v, want none", volumes, kept)
+				if volumes := w.admin.volumes(); len(volumes) != 0 {
+					t.Errorf("the server has the volumes %+v, want none", volumes)
+				}
+				if kept := w.machine().keptVolumes(); len(kept) != 0 {
+					t.Errorf("the machine has the volumes %q, want none", kept)
 				}
 				w.machine().checksAppsWith("true")
 				if len(started.Ports) > 0 {

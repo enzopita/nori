@@ -238,8 +238,11 @@ func TestOneRequestForLogsHasALimitOfBytes(t *testing.T) {
 	response := newTool(t, s).call(http.MethodGet, "/api/v1/projects/blog/apps/web/logs?lines=100", "Bearer "+s.token())
 	answered := parseLogs(t, readAll(t, response))
 	size := len(strings.Join(answered.texts(), ""))
-	if size > mostText || size < mostText/2 {
-		t.Errorf("the answer has %d bytes of text, want up to %d", size, mostText)
+	if size > mostText {
+		t.Errorf("the answer has %d bytes of text, want at most %d", size, mostText)
+	}
+	if size < mostText/2 {
+		t.Errorf("the answer has %d bytes of text, want at least %d", size, mostText/2)
 	}
 	if answered.Older == "" {
 		t.Error("the answer does not say that there are older lines")
@@ -397,8 +400,12 @@ func TestLogsInJSONSayWhereEachLineComesFrom(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("app logs answered %+v, want 3 lines", got)
 	}
-	if age := time.Since(got[0].At); age < time.Hour || age > time.Hour+patience {
-		t.Errorf("the first line is %s old, want an hour", age)
+	age := time.Since(got[0].At)
+	if age < time.Hour {
+		t.Errorf("the first line is from %s ago, want at least %s", age, time.Hour)
+	}
+	if age > time.Hour+patience {
+		t.Errorf("the first line is from %s ago, want at most %s", age, time.Hour+patience)
 	}
 	for i := range got {
 		got[i].At = time.Time{}

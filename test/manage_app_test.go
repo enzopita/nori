@@ -88,8 +88,14 @@ func TestAppIsStoppedStartedAndRestarted(t *testing.T) {
 		if now.State != step.state {
 			t.Errorf("after app %s, the app is %s, want %s", step.action, now.State, step.state)
 		}
-		if now.ID != created.ID || now.Revision == nil || *now.Revision != *created.Revision {
-			t.Errorf("after app %s, the app is %+v, want the same one with the same revision", step.action, now)
+		if now.ID != created.ID {
+			t.Errorf("after app %s, the app has the ID %s, want %s", step.action, now.ID, created.ID)
+		}
+		if now.Revision == nil {
+			t.Fatalf("after app %s, the app has no revision", step.action)
+		}
+		if *now.Revision != *created.Revision {
+			t.Errorf("after app %s, the app has the revision %+v, want %+v", step.action, *now.Revision, *created.Revision)
 		}
 		if got := web.startsWithMachine(created.ID); got != step.startsWithMachine {
 			t.Errorf("after app %s, that the app starts with the machine is %t, want %t", step.action, got, step.startsWithMachine)
@@ -171,16 +177,23 @@ func TestAppThatDoesNotBecomeReadyGoesOnBeingStarted(t *testing.T) {
 				}
 			}
 			failing := admin.appNow()
-			if failing.State != "restarting" || failing.Failures != 1 {
-				t.Errorf("the app is %s and failed %d times, want restarting and once", failing.State, failing.Failures)
+			if failing.State != "restarting" {
+				t.Errorf("the app is %s, want restarting", failing.State)
+			}
+			if failing.Failures != 1 {
+				t.Errorf("the app failed %d times, want 1", failing.Failures)
 			}
 			if !web.startsWithMachine(created.ID) {
 				t.Error("the app does not start with the machine, although someone wants it to run")
 			}
 
 			admin.changed("stop", "blog/web")
-			if now := admin.appNow(); now.State != "stopped" || now.Failures != 0 {
-				t.Errorf("the app is %s and failed %d times, want stopped and none", now.State, now.Failures)
+			now := admin.appNow()
+			if now.State != "stopped" {
+				t.Errorf("the app is %s, want stopped", now.State)
+			}
+			if now.Failures != 0 {
+				t.Errorf("the app failed %d times, want 0", now.Failures)
 			}
 		})
 	}
@@ -193,8 +206,12 @@ func TestStartingAnAppThatIsRestartingTriesAtOnce(t *testing.T) {
 	web.endsApp(created.ID, 7)
 
 	admin.changed("start", "blog/web")
-	if now := admin.appNow(); now.State != "running" || now.Failures != 0 {
-		t.Errorf("the app is %s and failed %d times, want running and none", now.State, now.Failures)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Failures != 0 {
+		t.Errorf("the app failed %d times, want 0", now.Failures)
 	}
 }
 
@@ -212,8 +229,14 @@ func TestRevisionIsReadyOnceTheAppStartsWithIt(t *testing.T) {
 	if started.State != "running" {
 		t.Errorf("the app is %s, want running", started.State)
 	}
-	if started.Revision == nil || started.Revision.Number != 1 || !started.Revision.Ready {
-		t.Errorf("the revision is %+v, want the first one, ready", started.Revision)
+	if started.Revision == nil {
+		t.Fatal("there is no revision")
+	}
+	if started.Revision.Number != 1 {
+		t.Errorf("the revision is %d, want 1", started.Revision.Number)
+	}
+	if !started.Revision.Ready {
+		t.Error("the revision is not ready")
 	}
 }
 
@@ -399,8 +422,12 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) { //nolint:tparallel /
 	web.startAgent("agent")
 	admin.waitForMachine("web", true)
 	admin.createdApp("blog/later")
-	if now := admin.appNow(); now.State != "running" || now.ID != created.ID {
-		t.Errorf("the app is %+v, want the same one, running", now)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.ID != created.ID {
+		t.Errorf("the app has the ID %s, want %s", now.ID, created.ID)
 	}
 }
 

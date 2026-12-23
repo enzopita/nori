@@ -27,8 +27,12 @@ func TestCommandDoesNotWaitWhenAsked(t *testing.T) {
 		t.Fatalf("app create printed %q, want it to say how to follow the operation", r.stdout)
 	}
 	admin.waitForStep(said[1], "downloading")
-	if o := admin.operation(said[1]); o.Result != "running" || o.EndedAt != "" {
-		t.Errorf("the operation is %+v, want it to be running", o)
+	o := admin.operation(said[1])
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.EndedAt != "" {
+		t.Errorf("the operation ended at %s, want it to go on", o.EndedAt)
 	}
 	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "starting" {
 		t.Errorf("the app is %s while it is being created, want starting", state)
@@ -47,8 +51,20 @@ func TestOperationInJSONIsTheOnlyAnswer(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	started := admin.startsApp()
-	if started.Result != "running" || started.Action != "create" || started.Project != "blog" || started.App != "web" || started.Machine != "web" {
-		t.Errorf("with --no-wait, the operation is %+v, want it to be running and to say what it is about", started)
+	if started.Result != "running" {
+		t.Errorf("with --no-wait, the operation has %s (%s), want running", started.Result, started.Reason)
+	}
+	if started.Action != "create" {
+		t.Errorf("with --no-wait, the operation has the action %q, want create", started.Action)
+	}
+	if started.Project != "blog" {
+		t.Errorf("with --no-wait, the operation has the project %q, want blog", started.Project)
+	}
+	if started.App != "web" {
+		t.Errorf("with --no-wait, the operation has the app %q, want web", started.App)
+	}
+	if started.Machine != "web" {
+		t.Errorf("with --no-wait, the operation has the machine %q, want web", started.Machine)
 	}
 
 	r := admin.nori("", "operation", "watch", started.ID, "--json")
@@ -56,8 +72,12 @@ func TestOperationInJSONIsTheOnlyAnswer(t *testing.T) {
 		t.Errorf("printed %q besides the answer", r.stderr)
 	}
 	ended := admin.operation(started.ID)
-	if got := parseJSON(t, r.stdout); got["id"] != started.ID || got["result"] != "succeeded" {
-		t.Errorf("answered %v, want the operation, which succeeded", got)
+	got := parseJSON(t, r.stdout)
+	if got["id"] != started.ID {
+		t.Errorf("the id is %q, want %q", got["id"], started.ID)
+	}
+	if got["result"] != "succeeded" {
+		t.Errorf("the result is %q, want succeeded", got["result"])
 	}
 	if want := []string{"downloading", "starting", "checking"}; !slices.Equal(ended.steps(), want) {
 		t.Errorf("the operation has the steps %v, want %v", ended.steps(), want)
@@ -113,8 +133,11 @@ func TestInterruptStopsOnlyTheWatching(t *testing.T) {
 			}
 			if inJSON {
 				stopped := parseFailure(t, creating.stderr.String())
-				if stopped.Code != "running" || stopped.Operation != id {
-					t.Errorf("the error has the code %q and the operation %q, want running and %s", stopped.Code, stopped.Operation, id)
+				if stopped.Code != "running" {
+					t.Errorf("the code is %q, want running", stopped.Code)
+				}
+				if stopped.Operation != id {
+					t.Errorf("the operation is %q, want %q", stopped.Operation, id)
 				}
 			}
 			release()
@@ -237,8 +260,15 @@ func TestResultThatAMachineCannotSayIsNotShown(t *testing.T) {
 			// the step either. Asking a few times lets a server that believes it show it.
 			for range 5 {
 				time.Sleep(100 * time.Millisecond)
-				if o := admin.operation(started.ID); o.Result != "running" || len(o.Steps) != 0 || o.Reason != "" {
-					t.Fatalf("the operation is %+v, want it to be running and to say nothing", o)
+				o := admin.operation(started.ID)
+				if o.Result != "running" {
+					t.Fatalf("the operation has %s (%s), want running", o.Result, o.Reason)
+				}
+				if len(o.Steps) != 0 {
+					t.Fatalf("the steps are %+v, want none", o.Steps)
+				}
+				if o.Reason != "" {
+					t.Fatalf("the reason is %q, want none", o.Reason)
 				}
 			}
 		})
@@ -265,8 +295,12 @@ func TestCreationWithoutAnImageIsRefused(t *testing.T) {
 	if tries := "could not record how an operation goes"; strings.Contains(s.stderr.String(), tries) {
 		t.Errorf("the server tried to record the result:\n%s", s.stderr.String())
 	}
-	if o := admin.operation(started.ID); o.Result != "running" || len(o.Steps) != 0 {
-		t.Errorf("the operation is %+v, want it to be running and to say nothing", o)
+	o := admin.operation(started.ID)
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if len(o.Steps) != 0 {
+		t.Errorf("the steps are %+v, want none", o.Steps)
 	}
 }
 
