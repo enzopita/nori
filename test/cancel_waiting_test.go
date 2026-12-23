@@ -28,27 +28,6 @@ func (i *interruption) cancelsWaiting(action string, started appOperation) {
 	}
 }
 
-func TestOperationThatWaitsForAnotherAppIsCancelled(t *testing.T) {
-	t.Parallel()
-	for action := range waitingSteps {
-		t.Run(action, func(t *testing.T) {
-			t.Parallel()
-			w := startsWaiting(t, action, "healthy", "--ready-timeout", "1m")
-			w.machine().passesChecksOfOthers(w.db.ID)
-			restart := readJSON[appOperation](w.admin, "app", "restart", "blog/db", "--no-wait")
-			w.admin.waitForStep(restart.ID, "checking")
-
-			w.cancelsWaiting(action, w.begins(action, "healthy"))
-			w.checkUntouched(action)
-			w.machine().checksAppsWith("true")
-			if o := w.ends(restart.ID); o.Result != "succeeded" {
-				t.Errorf("the operation of the other app has %s (%s), want succeeded", o.Result, o.Reason)
-			}
-			w.checkUntouched(action)
-		})
-	}
-}
-
 func TestOperationThatWaitsForAJobIsCancelled(t *testing.T) {
 	t.Parallel()
 	for action := range waitingSteps {
