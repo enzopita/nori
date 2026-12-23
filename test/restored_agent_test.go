@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // moments are where an agent can be while it replaces the container of an app, by what
@@ -65,8 +64,7 @@ func TestRestoredAgentDoesNotRepeatAChange(t *testing.T) {
 					i.restoresAgent(backup)
 					if isAway {
 						i.server.stop()
-						i.web.startAgentOffline().waitForMessage("not connected to the server")
-						time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+						i.checkWaitsForServer(i.web.startAgentOffline(), first.ID)
 					} else {
 						i.web.startAgent("agent")
 						i.web.waitForRecord(first.ID, `"closed":true`)
@@ -116,8 +114,7 @@ func TestRestoredAgentDoesNotApplyAnAppAgain(t *testing.T) {
 
 				i.restoresAgent(backup)
 				i.server.stop()
-				i.web.startAgentOffline().waitForMessage("not connected to the server")
-				time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+				i.checkWaitsForServer(i.web.startAgentOffline(), first.ID)
 				if got := i.web.containersOf(created.ID); got != containers {
 					t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
 				}
@@ -154,8 +151,7 @@ func TestRestoredAgentDoesNotUndoAChangeThatWorked(t *testing.T) {
 			i.restoresAgent(backup)
 			if isAway {
 				i.server.stop()
-				i.web.startAgentOffline().waitForMessage("not connected to the server")
-				time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+				i.checkWaitsForServer(i.web.startAgentOffline(), first.ID)
 			} else {
 				i.web.startAgent("agent")
 				i.web.waitForRecord(first.ID, `"closed":true`)
@@ -186,12 +182,7 @@ func TestRestoredAgentKeepsTheSecretsThatWereReplacedSince(t *testing.T) {
 
 	i.restoresAgent(backup)
 	i.server.stop()
-	agent := i.web.startAgentOffline()
-	agent.waitForMessage("not connected to the server") // which it prints after it began what it does alone
-	if agent.said(saysGoesOn) {
-		t.Errorf("without the server, the agent printed %q, want it to wait", agent.stderr.String())
-		i.web.waitForRecord(first.ID, `"outcome"`) // so that the rest of the test sees what it did
-	}
+	i.checkWaitsForServer(i.web.startAgentOffline(), first.ID)
 	if len(secrets) != 1 {
 		t.Errorf("before the backup was restored, the machine had the secrets %v, want only the one that the app uses", secrets)
 	}
@@ -221,8 +212,7 @@ func TestAgentThatWasRefusedDoesNothingWithoutTheServer(t *testing.T) {
 	agent := i.web.startAgentOffline()
 	agent.waitForMessage(saysOldNumber)
 	i.server.stop()
-	agent.waitForMessage("cannot connect")
-	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+	i.checkWaitsForServer(agent, first.ID)
 	if got := i.web.containersOf(created.ID); got != containers {
 		t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
 	}
@@ -275,8 +265,7 @@ func TestAgentThatWasRefusedStillWaitsAfterItStartsAgain(t *testing.T) {
 			i.server.stop()
 			release()
 
-			i.web.startAgentOffline().waitForMessage("cannot connect")
-			time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
+			i.checkWaitsForServer(i.web.startAgentOffline(), started.ID)
 			if got := i.web.containersOf(created.ID); got != containers {
 				t.Errorf("the app had %d containers, want still %d", got, containers)
 			}
@@ -428,8 +417,7 @@ func TestRestoredAgentLeavesALaterRunOfAJob(t *testing.T) {
 			i.restoresAgent(backup)
 			if isAway {
 				i.server.stop()
-				i.web.startAgentOffline().waitForMessage("not connected to the server")
-				time.Sleep(500 * time.Millisecond) // time to stop the job, if it did not wait
+				i.checkWaitsForServer(i.web.startAgentOffline(), first.ID)
 			} else {
 				i.web.startAgentOffline().waitForMessage(saysMissingOperation)
 				if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {

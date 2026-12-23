@@ -3,11 +3,21 @@ package test
 import (
 	"slices"
 	"testing"
-	"time"
 )
 
 // saysGoesOn is what an agent prints before it goes on with an operation without its server.
 const saysGoesOn = "going on with an operation"
+
+// checkWaitsForServer checks that an agent without its server does not go on with an
+// operation. The agent begins what it does alone before it prints that it cannot connect.
+func (i *interruption) checkWaitsForServer(agent *process, operation string) {
+	i.t.Helper()
+	agent.waitForMessage("cannot connect")
+	if agent.said(saysGoesOn) {
+		i.t.Errorf("without the server, the agent printed %q, want it to wait", agent.stderr.String())
+		i.web.waitForRecord(operation, `"outcome"`) // so that the rest of the test sees what it did
+	}
+}
 
 // The agent goes on alone only with a replacement that already interrupted an app. These
 // are the operations that look like one, and the ones that the agent knows to be over.
@@ -31,12 +41,7 @@ func TestAgentAsksTheServerBeforeItGoesOn(t *testing.T) {
 			left := test.leaves(i)
 			traces, containers, downloads := i.web.traces(), i.web.containersOf(left.AppID), i.web.downloads()
 
-			agent := i.web.startAgentOffline()
-			agent.waitForMessage("not connected to the server")
-			time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
-			if agent.said(saysGoesOn) {
-				t.Errorf("without the server, the agent printed %q, want it to wait", agent.stderr.String())
-			}
+			i.checkWaitsForServer(i.web.startAgentOffline(), left.ID)
 			if got := i.web.containersOf(left.AppID); got != containers {
 				t.Errorf("without the server, the app had %d containers, want still %d", got, containers)
 			}

@@ -143,8 +143,7 @@ func TestAgentWaitsForTheServerWhileTheAppFromBeforeRuns(t *testing.T) {
 			i.web.waitForRecord(started.ID, `"stopping"`)
 			i.stopsBothSides()
 			release()
-			i.web.startAgentOffline().waitForMessage("not connected to the server")
-			time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+			i.checkWaitsForServer(i.web.startAgentOffline(), started.ID)
 			if got := i.web.containersOf(created.ID); got != 1 {
 				t.Errorf("without the server, the app had %d containers, want only the one from before", got)
 			}

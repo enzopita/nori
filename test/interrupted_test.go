@@ -13,7 +13,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func TestOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
@@ -919,9 +918,7 @@ func TestAgentWaitsForTheServerBeforeItGoesOn(t *testing.T) {
 	<-i.agent.exited
 	i.server.stop()
 	release()
-	agent := i.web.startAgentOffline()
-	agent.waitForMessage("not connected to the server")
-	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+	i.checkWaitsForServer(i.web.startAgentOffline(), started.ID)
 	if downloads := i.web.downloads(); downloads != 1 {
 		t.Errorf("without the server, the machine downloaded the image %d times, want only the one from before", downloads)
 	}
@@ -1118,9 +1115,7 @@ func TestAgentWaitsForTheServerBeforeItReplacesAContainer(t *testing.T) {
 	<-i.agent.exited
 	i.server.stop()
 	release()
-	agent := i.web.startAgentOffline()
-	agent.waitForMessage("not connected to the server")
-	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+	i.checkWaitsForServer(i.web.startAgentOffline(), started.ID)
 	if got := i.web.containersOf(created.ID); got != 1 {
 		t.Errorf("without the server, the app had %d containers, want only the one from before", got)
 	}
