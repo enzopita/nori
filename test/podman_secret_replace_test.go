@@ -31,9 +31,7 @@ func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
 	first := rand.Text()
 	admin.createSecret("blog/PASSWORD", first)
 	admin.createSecret("blog/OTHER", secretValue)
-	db := admin.createdApp("blog/db", "-e", "A="+asSecret("PASSWORD"), "--image", registry.push("db", appImage{
-		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
-	}))
+	db := admin.createdApp("blog/db", "-e", "A="+asSecret("PASSWORD"), "--image", registry.push("db", servingWithCheck("hello")))
 	web := admin.createdApp("blog/web", "--image", plain, "--depends-on", "db=healthy", "-e", "URL=db://me:"+asSecret("PASSWORD")+"@db",
 		"-e", "B="+asSecret("OTHER"), "--secret-file", "PASSWORD:/run/secrets/password")
 	stopped := admin.createdApp("blog/stopped", "--image", plain, "-e", "A="+asSecret("PASSWORD"))

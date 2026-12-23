@@ -51,7 +51,7 @@ func (m *podmanMachine) inspect(created app, format string) string {
 // unitOf returns the unit of an app.
 func (m *podmanMachine) unitOf(id string) string {
 	m.t.Helper()
-	content, err := os.ReadFile(filepath.Join(m.units(), appPrefix+id+".container"))
+	content, err := os.ReadFile(m.quadletOf(app{ID: id}))
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestPodmanAppThatEndsBeforeItIsReadyFails(t *testing.T) {
 			if failed.Revision.Ready {
 				t.Error("the revision is ready")
 			}
-			state := strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=ActiveState", "--value", appPrefix+failed.ID))
+			state := m.property(failed, "ActiveState")
 			if state != "failed" && state != "inactive" {
 				t.Errorf("the service of the app is %s", state)
 			}

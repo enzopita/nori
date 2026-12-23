@@ -225,7 +225,7 @@ func TestPodmanFilesOfSomeoneElseForAnAppAreDrift(t *testing.T) {
 	if left := m.traces(m.projects[0]); left != "" {
 		t.Errorf("the machine still has:\n%s", left)
 	}
-	if left := m.run("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", service); left != "" {
+	if left := m.servicesOf(web); left != "" {
 		t.Errorf("systemd still has %s", left)
 	}
 }
@@ -270,9 +270,7 @@ func TestPodmanAppThatWasTakenApartIsRemoved(t *testing.T) {
 	if left := m.traces(m.projects[0]); left != "" {
 		t.Errorf("the machine still has:\n%s", left)
 	}
-	for _, removed := range []app{first, second} {
-		if left := m.run("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", appPrefix+removed.ID+"*"); left != "" {
-			t.Errorf("systemd still has %s", left)
-		}
+	if left := m.servicesOf(first, second); left != "" {
+		t.Errorf("systemd still has %s", left)
 	}
 }

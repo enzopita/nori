@@ -263,9 +263,7 @@ func TestPodmanAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
 	_, admin, _ := m.joinWithProjects("blog")
 	registry := m.startRegistry()
 	plain := registry.push("plain", appImage{command: []string{"serve", "hello"}})
-	db := admin.createdApp("blog/db", "--image", registry.push("db", appImage{
-		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
-	}))
+	db := admin.createdApp("blog/db", "--image", registry.push("db", servingWithCheck("hello")))
 	admin.createSecret("blog/PASSWORD", secretValue)
 	waits := func() appOperation {
 		t.Helper()

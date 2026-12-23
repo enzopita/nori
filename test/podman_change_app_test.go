@@ -149,7 +149,7 @@ func TestPodmanAppKeepsTheExactVersionOfItsImage(t *testing.T) {
 
 func TestPodmanChangeThatDoesNotWorkGoesBack(t *testing.T) {
 	t.Parallel()
-	checked := appImage{command: []string{"serve", "before"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true}
+	checked := servingWithCheck("before")
 	for name, test := range map[string]struct {
 		before, after appImage
 		state         string // before, and after going back
@@ -281,9 +281,9 @@ func TestPodmanAppIsHealthyOnceTheCheckOfItsImagePasses(t *testing.T) {
 			t.Parallel()
 			m := newPodmanMachine(t)
 			_, admin, _ := m.joinWithProjects("blog")
-			image := m.startRegistry().push("1", appImage{
-				command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: test.ofDocker,
-			})
+			checked := servingWithCheck("hello")
+			checked.ofDocker = test.ofDocker
+			image := m.startRegistry().push("1", checked)
 			start := time.Now()
 			created := admin.createdApp("blog/web", "--image", image)
 			if took := time.Since(start); took < test.atLeast {
@@ -300,9 +300,7 @@ func TestPodmanAppThatBecomesUnhealthyIsNotRestarted(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
-	created := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", appImage{
-		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
-	}))
+	created := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", servingWithCheck("hello")))
 	container := m.container(created)
 	becomes := func(want string) {
 		t.Helper()

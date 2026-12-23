@@ -9,6 +9,13 @@ import (
 // serving is an image whose app answers with a text.
 func serving(text string) appImage { return appImage{command: []string{"serve", text}} }
 
+// servingWithCheck is the same with a health check, which fails after "break" until "mend".
+func servingWithCheck(text string) appImage {
+	image := serving(text)
+	image.healthCheck, image.ofDocker = []string{"CMD", "/" + appProgram, "check"}, true
+	return image
+}
+
 // waitForImages waits until the machine has this many images of the test. Nori deletes
 // what nothing needs right after an operation.
 func (m *podmanMachine) waitForImages(want int) {

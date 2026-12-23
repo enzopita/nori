@@ -255,10 +255,8 @@ func TestPodmanRemovedAppLeavesNothing(t *testing.T) {
 	if left := m.traces(m.projects[0]); left != "" {
 		t.Errorf("the machine still has:\n%s", left)
 	}
-	for _, removed := range []app{web, api, second} {
-		if left := m.run("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", appPrefix+removed.ID+"*"); left != "" {
-			t.Errorf("systemd still has %s", left)
-		}
+	if left := m.servicesOf(web, api, second); left != "" {
+		t.Errorf("systemd still has %s", left)
 	}
 }
 

@@ -3,7 +3,6 @@ package test
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -64,7 +63,7 @@ func TestPodmanMachineThatWasForgottenKeepsWhatItHas(t *testing.T) {
 
 	// As the guide says.
 	m.run("systemctl", "--user", "stop", appPrefix+forgotten.ID)
-	if err := os.Remove(filepath.Join(m.units(), unit)); err != nil {
+	if err := os.Remove(m.quadletOf(forgotten)); err != nil {
 		t.Fatal(err)
 	}
 	m.run("systemctl", "--user", "daemon-reload")

@@ -35,9 +35,7 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			defer release()
 			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
 			admin.waitForStep(started.ID, step)
-			startOf := func() string {
-				return strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=InvocationID", "--value", appPrefix+started.AppID))
-			}
+			startOf := func() string { return m.property(app{ID: started.AppID}, "InvocationID") }
 			before := startOf()
 
 			m.restartAgent(agent)
@@ -200,7 +198,7 @@ func TestPodmanOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) 
 	if err := os.MkdirAll(m.units(), 0o700); err != nil { // no app was created here yet
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(m.units(), appPrefix+started.AppID+".container"), []byte(unit), 0o600); err != nil {
+	if err := os.WriteFile(m.quadletOf(app{ID: started.AppID}), []byte(unit), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	registry.withdraw()
