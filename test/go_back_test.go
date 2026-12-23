@@ -11,6 +11,12 @@ import (
 	"testing"
 )
 
+// saysWhatGoesBack is what going back does to an app, also when nobody asked for it.
+const saysWhatGoesBack = "Going back restores the configuration and image using current secret values. It never restores data"
+
+// leftTheData is what nori app go-back says once it worked.
+const leftTheData = "Nori restored the configuration and image using current secret values. It left the data as it was.\n"
+
 // movedDigest is of another version of an image than digestOfImage.
 const movedDigest = "sha256:bb0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
@@ -26,7 +32,7 @@ func TestAppGoesBackToAnOlderRevision(t *testing.T) {
 	if r.exitCode != 0 {
 		t.Fatalf("app go-back exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3, and it is running\n"; r.stdout != want {
+	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3, and it is running\n" + leftTheData; r.stdout != want {
 		t.Errorf("app go-back printed %q, want %q", r.stdout, want)
 	}
 	now := admin.appNow()
@@ -78,7 +84,7 @@ func TestStoppedAppStaysStoppedWhenItGoesBack(t *testing.T) {
 	admin.changed("stop", "blog/web")
 
 	r := admin.change("go-back", "blog/web", "1")
-	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3. It is stopped, so nobody tried that revision yet\n"; r.stdout != want {
+	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3. It is stopped, so nobody tried that revision yet\n" + leftTheData; r.stdout != want {
 		t.Errorf("app go-back printed %q, want %q", r.stdout, want)
 	}
 	if now := admin.appNow(); now.State != "stopped" || now.Revision.Number != 3 || now.Revision.Tried {

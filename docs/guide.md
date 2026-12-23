@@ -172,7 +172,7 @@ Change several options of an app at once, with a single interruption. It needs `
 nori app change blog/web --image nginx:1.30 -e LEVEL=debug --remove-variable TZ
 ```
 
-The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. That restores the configuration and the image, but never data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
+The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. Going back restores the configuration and image using current secret values. It never restores data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
 
 The options of how the app runs change in the same way, and what follows `--` is its new command. An empty value takes an option out, `--init=false` turns one off, and an option that you can repeat changes only what has the same name in the app:
 
@@ -480,6 +480,8 @@ An outdated app goes on as it is, also after a restart. `nori app list`, `nori a
 ```sh
 nori app apply blog/web
 ```
+
+While an outdated app is set to run, changing its configuration or image or going back to a different revision stops with `app-outdated`. The existing container stays as it is. If a password leaked, replacing it in Nori alone does not revoke it at the database. Coordinate the change there and apply the app when the new password works. If you need to keep the app from using the old value in the meantime, stop it. Applying a stopped app leaves it stopped.
 
 All the machines of these apps have to be online. If one is not, nothing changes, the error names it, and the command exits with 9. With `--skip-offline`, the apps on those machines become outdated, and the others get the new value.
 

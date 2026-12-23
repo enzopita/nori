@@ -294,7 +294,7 @@ func (r routes) registerApps() {
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, appOutdated, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -320,7 +320,7 @@ func (r routes) registerApps() {
 			"It cannot if a volume or a secret of that revision was deleted, if something else has one of its ports, or if the app cannot wait for the apps that it depended on. " +
 			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, drift, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, drift, appOutdated, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    BackToRevision
@@ -339,7 +339,7 @@ func (r routes) registerApps() {
 			"Otherwise, the operation succeeds without a revision, and nothing changed. " +
 			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, drift, dependencyGone, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, drift, appOutdated, dependencyGone, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    SeenApp
