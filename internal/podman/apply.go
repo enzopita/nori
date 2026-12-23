@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
-	"regexp"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -90,22 +89,20 @@ func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential a
 	})
 }
 
-// previousImage returns the ID of the image of the revision from before, as the unit of an
-// app says it, so that the app can still go back to it without the registry. It is empty if
-// the unit does not say one, for example because someone removed the unit.
+// previousImage returns the ID of the image of the revision from before, so that the app can
+// still go back to it without the registry. What the machine keeps of the unit says it, also
+// if someone removed the unit or changed it. It is empty if nothing says one.
 func previousImage(appID string) (string, error) {
+	kept, err := readWritten(appID)
+	if err != nil || kept.Images.Previous != "" {
+		return kept.Images.Previous, err
+	}
 	unit, err := readUnit(appID)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	previous := labelsIn(unit)[previousImageLabel]
-	if !imageID.MatchString(previous) { // someone can have changed it too
-		return "", nil
-	}
-	return previous, nil
+	return imagesOf(unit).Previous, nil
 }
-
-var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 // clearAgain removes what prepareAgain left of an order that will not happen, except for
 // the image and the volumes.

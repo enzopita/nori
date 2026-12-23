@@ -91,6 +91,25 @@ func TestAppliedAppKeepsTheImageThatItCanGoBackTo(t *testing.T) {
 	admin.changed("go-back", "blog/web", "1")
 }
 
+func TestAppWhoseUnitIsGoneKeepsItsImages(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.updatesTo(admin, version2)
+	web.deletesUnit(created.ID)
+
+	web.downloadsVersion(version3, runtime.GOARCH)
+	admin.createdApp("blog/other")
+	admin.changed("remove", "blog/other")
+	web.waitForImages(version1, version2) // without the one of the other app, so Nori deleted what nothing needs
+	web.pullsWith(noRegistry)
+	admin.changed("apply", "blog/web")
+	admin.changed("go-back", "blog/web", "1")
+	if now := admin.appNow(); now.State != "running" || now.Image != created.Image {
+		t.Errorf("the app is %+v, want it running, with the version %s", now, created.Image)
+	}
+}
+
 // Someone can write anything in a unit, and that must not keep the app from being repaired.
 func TestAppWhoseUnitNamesNoPreviousImageIsAppliedAgain(t *testing.T) {
 	t.Parallel()

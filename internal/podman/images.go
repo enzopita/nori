@@ -231,8 +231,8 @@ func (a *Apps) DeleteUnusedImages(ctx context.Context, unfinished func() ([]Made
 }
 
 // neededImages returns the IDs of the images that an app has in its current or in its
-// previous revision, or that an operation gives to one. It fails if a unit does not say
-// which one it has.
+// previous revision, or that an operation gives to one. An app needs them also while its
+// unit is gone. It fails if a unit does not say which one it has.
 func neededImages(operations []Made) (map[string]bool, error) {
 	needed := map[string]bool{}
 	add := func(labels map[string]string) {
@@ -252,6 +252,13 @@ func neededImages(operations []Made) (map[string]bool, error) {
 			return nil, fmt.Errorf("the unit %s does not say which image it has", unit.name)
 		}
 		add(unit.labels)
+	}
+	kept, err := imagesOfApps()
+	if err != nil {
+		return nil, err
+	}
+	for _, images := range kept {
+		needed[images.Current], needed[images.Previous] = true, true
 	}
 	return needed, nil
 }
