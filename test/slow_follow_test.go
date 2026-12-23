@@ -151,6 +151,13 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 			t.Errorf("app logs said %q, want it to say %q", said.String(), want)
 		}
 	})
+	// The server also hangs up on the caller that has a connection of its own.
+	if err := conn.SetReadDeadline(time.Now().Add(patience)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Errorf("after the reason, the connection goes on: %v", err)
+	}
 	waitUntil(t, "the log of the server says it", func() bool {
 		return strings.Contains(s.stderr.String(), "stopped sending a log to a caller that does not read it")
 	})
