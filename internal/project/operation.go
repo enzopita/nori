@@ -344,7 +344,9 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 
 // settle changes what the server keeps of the app or of the volume to what an operation
 // left. Each action decides here what its outcomes mean. Nobody knows what an abandoned
-// operation left, so its outcome says that it was applied, without an image.
+// operation left, so its outcome says that it was applied, without an image. The server
+// then keeps what a person wanted, but it never forgets an app or a volume that a machine
+// can still have.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
@@ -369,13 +371,13 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		}
 		return change.SetShouldRun(ctx, false)
 	case app.Remove:
-		if !outcome.Applied {
-			return nil // what is left of it can be removed again
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // what is left of it, if anything, can be removed again
 		}
 		return change.RemoveApp(ctx)
 	case app.DeleteVolume:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
-			return nil // nobody would see data that is still there, and deleting it again works if it is gone
+			return nil // it can be deleted again, also if the machine does not have it
 		}
 		return change.RemoveDeletedVolume(ctx)
 	default:
