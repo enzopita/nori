@@ -326,19 +326,28 @@ func TestPodmanJournalSaysWhyAnAppWithASecretInItsHealthCheckDoesNotStart(t *tes
 }
 
 // checkLogsHaveNot fails the test if a secret is where what a program did stays: in the
-// journal, in the log of the app blog/web, or in the audit log and the reason of the last
-// operation. The test looks by itself for its secrets in all that nori prints.
+// journal, in the log of the app, in the audit log, or in the reason of the last operation,
+// which did not end well. The test looks by itself for its secrets in all that nori prints.
 func (m *podmanMachine) checkLogsHaveNot(mark string, admin *computer, of app) {
 	m.t.Helper()
-	if strings.Contains(m.journalWith(of), mark) {
-		m.t.Error("the journal has the secret")
-	}
 	entries := admin.auditLog()
-	last := admin.operation(entries[len(entries)-1].Operation)
-	if last.Reason == "" {
-		m.t.Errorf("the last operation is %+v, want one that did not end well", last)
+	m.checkLogsOfOperation(mark, admin, admin.operation(entries[len(entries)-1].Operation), of)
+}
+
+// checkLogsOfOperation does the same for an operation.
+func (m *podmanMachine) checkLogsOfOperation(mark string, admin *computer, o appOperation, of app) {
+	m.t.Helper()
+	if journal := m.journalWith(of); strings.Contains(journal, mark) {
+		for line := range strings.Lines(journal) {
+			if strings.Contains(line, mark) {
+				m.t.Errorf("after %q, the journal has the secret: %.300s", o.Reason, strings.ReplaceAll(line, mark, "<secret>"))
+			}
+		}
 	}
-	admin.logsOf("blog/web", "--operation", last.ID)
+	if o.Reason == "" {
+		m.t.Errorf("the operation is %+v, want one that did not end well", o)
+	}
+	admin.logsOf(o.Project+"/"+o.App, "--operation", o.ID)
 }
 
 // If a program cannot run, Podman and what it uses write its name to the journal, and to
@@ -400,4 +409,51 @@ func TestPodmanLogsHaveNoSecretThatAProgramWouldReceiveIfItRan(t *testing.T) {
 			waitUntilForgotten(t, m.data)
 		})
 	}
+}
+
+// If the program of a health check cannot run, some versions of Podman write its name to the
+// journal each time that they try. So Nori takes no secret there, and what is left to check
+// is that Podman writes nothing else of the check.
+func TestPodmanLogsHaveNoSecretOfAHealthCheckThatFails(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	mark := rand.Text()
+	admin.createSecret("blog/PASSWORD", mark)
+	admin.createSecret("blog/BROKEN", "not a program")
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
+	create := func(name, test string) *http.Response {
+		return tool.send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+token, strings.NewReader(
+			`{"name":"`+name+`","document":{"image":"`+image+`","ready_timeout":"10s","variables":{"EXPECTED":"another"},`+
+				`"secret_files":[{"secret":"BROKEN","path":"/run/broken","mode":"0555"},{"secret":"BROKEN","path":"/run/text","mode":"0444"}],`+
+				`"health_check":{"test":`+test+`,"interval":"1s"}}}`))
+	}
+	checkRefusedOption(t, create("web", `["CMD","/missing/${PASSWORD}","x"]`), "body.document.health_check.test", "Give it the secret in an argument", mark)
+
+	started := map[string]appOperation{} // all at the same time, because each one takes the whole limit
+	for name, test := range map[string]string{
+		"fails":     `["CMD","/` + appProgram + `","same","${PASSWORD}"]`,
+		"missing":   `["CMD","/missing","${PASSWORD}"]`,
+		"broken":    `["CMD","/run/broken","${PASSWORD}"]`,
+		"text":      `["CMD","/run/text","${PASSWORD}"]`,
+		"shell-out": `["CMD-SHELL","check ${PASSWORD}"]`, // the image has no shell
+	} {
+		answered := readAll(t, create(name, test))
+		var o appOperation
+		if err := json.Unmarshal([]byte(answered), &o); err != nil || o.AppID == "" {
+			t.Fatalf("the server answered %s (%v), want an operation", answered, err)
+		}
+		exposesSecrets(t, o.AppID)
+		started[name] = o
+	}
+	for name, o := range started {
+		waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(o.ID).EndedAt != "" })
+		o = admin.operation(o.ID)
+		if want := "its health check did not pass within 10s"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
+			t.Errorf("%s: the operation has %s because %q, want failed and %q", name, o.Result, o.Reason, want)
+		}
+		m.checkLogsOfOperation(mark, admin, o, readJSON[app](admin, "app", "show", "blog/"+name))
+	}
+	waitUntilForgotten(t, m.data)
 }
