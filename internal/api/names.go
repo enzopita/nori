@@ -5,6 +5,8 @@ import (
 	"regexp"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // textRule is what a text needs to be for the API to accept it. The text ends up
@@ -62,6 +64,7 @@ var (
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
 	projectNameRule     = textRule{"the name of a project", projectPattern, projectDescription, projectMaxLength}
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
+	volumeNameRule      = textRule{"the name of a volume", app.VolumeNames, nameDescription, app.VolumeNameMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", regexp.MustCompile("^[a-z0-9]+$"), "made of lowercase letters and digits", shortMaxLength}
 	podmanVersionRule   = textRule{
 		"a version of Podman",

@@ -1,0 +1,288 @@
+package test
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// volume is what nori says about one volume.
+type volume struct {
+	ID      string   `json:"id"`
+	Project string   `json:"project"`
+	Name    string   `json:"name"`
+	Machine string   `json:"machine"`
+	Apps    []string `json:"apps"`
+}
+
+// placedVolume is what nori says about a volume in a folder of an app.
+type placedVolume struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Folder    string `json:"folder"`
+	FromImage bool   `json:"from_image"`
+	Created   bool   `json:"created"` // only in an operation
+}
+
+func (c *computer) volumes() []volume {
+	c.t.Helper()
+	return readJSON[struct {
+		Volumes []volume `json:"volumes"`
+	}](c, "volume", "list").Volumes
+}
+
+// volumeNamed returns a volume, such as blog/data, as it is now, or nothing if there
+// is none.
+func (c *computer) volumeNamed(name string) volume {
+	c.t.Helper()
+	list := c.volumes()
+	i := slices.IndexFunc(list, func(v volume) bool { return v.Project+"/"+v.Name == name })
+	if i < 0 {
+		return volume{}
+	}
+	return list[i]
+}
+
+// volumePrefix is how the name of a volume of Nori begins on a machine.
+const volumePrefix = "nori-volume-"
+
+// keptVolumes returns the names of the volumes that the stand-in for Podman has.
+func (c *computer) keptVolumes() []string {
+	c.t.Helper()
+	files, err := filepath.Glob(filepath.Join(c.home, "volume-*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		names = append(names, strings.TrimPrefix(filepath.Base(file), "volume-"))
+	}
+	return names
+}
+
+func TestVolumeIsCreatedWhenAnAppFirstNamesIt(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+
+	r := admin.createApp("blog/db", "--image", "nginx:1.29", "--volume", "data:/var/lib/data")
+	if r.exitCode != 0 {
+		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Created the app blog/db on web, and it is running\nCreated the volume data for /var/lib/data\n"; r.stdout != want {
+		t.Errorf("app create printed %q, want %q", r.stdout, want)
+	}
+	created := admin.volumeNamed("blog/data")
+	if created.Machine != "web" {
+		t.Errorf("the volume is on %q, want web", created.Machine)
+	}
+	if want := []string{"db"}; !slices.Equal(created.Apps, want) {
+		t.Errorf("the apps %v use the volume, want %v", created.Apps, want)
+	}
+	if got, want := web.keptVolumes(), []string{volumePrefix + created.ID}; !slices.Equal(got, want) {
+		t.Errorf("the machine has the volumes %v, want %v", got, want)
+	}
+	shown := readJSON[app](admin, "app", "show", "blog/db")
+	if want := []placedVolume{{ID: created.ID, Name: "data", Folder: "/var/lib/data"}}; !slices.Equal(shown.Volumes, want) {
+		t.Errorf("the app has the volumes %+v, want %+v", shown.Volumes, want)
+	}
+}
+
+func TestAppsOfAProjectShareAVolume(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web", "--volume", "data:/data")
+	before := admin.volumeNamed("blog/data")
+
+	r := admin.createApp("blog/worker", "--image", "nginx:1.29", "--volume", "data:/other/folder")
+	if r.exitCode != 0 {
+		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if strings.Contains(r.stdout, "Created the volume") {
+		t.Errorf("app create printed %q, although the volume existed", r.stdout)
+	}
+	after := admin.volumeNamed("blog/data")
+	if after.ID != before.ID {
+		t.Errorf("the volume was %s, and is %s", before.ID, after.ID)
+	}
+	if want := []string{"web", "worker"}; !slices.Equal(after.Apps, want) {
+		t.Errorf("the apps %v use the volume, want %v", after.Apps, want)
+	}
+	if kept := web.keptVolumes(); len(kept) != 1 {
+		t.Errorf("the machine has the volumes %v, want only one", kept)
+	}
+	checkLines(t, admin.nori("", "volume", "list").stdout,
+		`^NAME +MACHINE +USED BY$`,
+		`^blog/data +web +web, worker$`,
+	)
+}
+
+func TestAppHasTheSameVolumeInTwoFolders(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--volume", "data:/a", "--volume", "data:/b")
+	if len(created.Volumes) != 2 || created.Volumes[0].ID != created.Volumes[1].ID {
+		t.Errorf("the app has the volumes %+v, want the same one twice", created.Volumes)
+	}
+	if kept := web.keptVolumes(); len(kept) != 1 {
+		t.Errorf("the machine has the volumes %v, want only one", kept)
+	}
+}
+
+func TestVolumeOfAnotherMachineIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	newMachine(t, "5.4.2").join(admin, "db")
+	admin.createdApp("blog/web", "--machine", "web", "--volume", "data:/data")
+
+	refused := parseFailure(t, admin.createApp("blog/db", "--machine", "db", "--image", "nginx", "--volume", "data:/data", "--json").stderr)
+	if want := "volume-on-another-machine"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if want := "the volume data is on the machine web"; !strings.Contains(refused.Error, want) {
+		t.Errorf("printed %q, want it to say %q", refused.Error, want)
+	}
+	if apps := admin.apps(); len(apps) != 1 {
+		t.Errorf("the server has the apps %+v, want only blog/web", apps)
+	}
+}
+
+func TestVolumesOfTwoProjectsCanHaveTheSameName(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createProject("shop")
+	blog := admin.createdApp("blog/web", "--volume", "data:/data")
+	shop := admin.createdApp("shop/web", "--volume", "data:/data")
+	if len(blog.Volumes) != 1 || len(shop.Volumes) != 1 || blog.Volumes[0].ID == shop.Volumes[0].ID {
+		t.Errorf("the apps have the volumes %+v and %+v, want two", blog.Volumes, shop.Volumes)
+	}
+	if kept := web.keptVolumes(); len(kept) != 2 {
+		t.Errorf("the machine has the volumes %v, want two", kept)
+	}
+}
+
+func TestVolumesOfOtherProjectsAreNotSeen(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	admin.createProject("shop")
+	admin.createdApp("blog/web", "--volume", "hidden:/data")
+	admin.createdApp("shop/web", "--volume", "seen:/data")
+	client := signedInWith(t, admin.createProjectToken("client", "read", "shop"), s)
+	if list := client.volumes(); len(list) != 1 || list[0].Name != "seen" {
+		t.Errorf("the access token sees the volumes %+v, want only shop/seen", list)
+	}
+}
+
+func TestVolumeFollowsTheRules(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const name, folder = "body.document.volumes[0].name", "body.document.volumes[0].folder"
+	number := 0
+	for text, blamed := range map[string]string{
+		"data:/data":                         "",
+		"Data_2.old-1:/var/lib/data":         "",
+		strings.Repeat("a", 64) + ":/data":   "",
+		"comma:/with,comma":                  "",
+		"trailing:/trailing/":                "", // as Docker takes it
+		strings.Repeat("a", 65) + ":/data":   name,
+		"/srv/data:/data":                    name,
+		"./data:/data":                       name,
+		"my data:/data":                      name,
+		":/data":                             name,
+		"data:data":                          folder,
+		"data:":                              folder,
+		"data:/":                             folder,
+		"data:/data:ro":                      folder,
+		"data:/my data":                      folder,
+		"data:/data\nImage=other":            folder,
+		"data:/%h":                           folder,
+		"data:/" + strings.Repeat("a", 1024): folder,
+	} {
+		number++
+		app := fmt.Sprintf("blog/app-%d", number)
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).createApp(app, "--image", "nginx", "--volume", text, "--json")
+			if blamed == "" {
+				if r.exitCode != 0 {
+					t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
+				}
+				return
+			}
+			refused := parseFailure(t, r.stderr)
+			if want := "invalid-request"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if got, want := locationsOf(refused), []string{blamed}; !slices.Equal(got, want) {
+				t.Errorf("blames %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestTwoVolumesInTheSameFolderAreRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	refused := parseFailure(t, admin.createApp("blog/web", "--image", "nginx", "--volume", "a:/data", "--volume", "b:/data/", "--json").stderr)
+	if got, want := locationsOf(refused), []string{"body.document.volumes[1].folder"}; !slices.Equal(got, want) {
+		t.Errorf("blames %q, want %q", got, want)
+	}
+}
+
+func TestVolumeNeedsAFolder(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	r := admin.createApp("blog/web", "--image", "nginx", "--volume", "a-secret", "--json")
+	if got, want := parseFailure(t, r.stderr).Code, "invalid-command"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	if strings.Contains(r.stderr, "a-secret") {
+		t.Errorf("repeats what was written: %s", r.stderr)
+	}
+}
+
+func TestVolumeOfAnAppThatWasNotCreatedIsNotKept(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	shared := admin.createdApp("blog/web", "--volume", "shared:/data").Volumes[0]
+	web.pullsWith("echo 'Error: manifest unknown' >&2; exit 125")
+
+	r := admin.createApp("blog/db", "--image", "nginx", "--volume", "shared:/shared", "--volume", "data:/data")
+	if r.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if list := admin.volumes(); len(list) != 1 || list[0].ID != shared.ID || !slices.Equal(list[0].Apps, []string{"web"}) {
+		t.Errorf("the server has the volumes %+v, want only blog/shared, which only web uses", list)
+	}
+	if got, want := web.keptVolumes(), []string{volumePrefix + shared.ID}; !slices.Equal(got, want) {
+		t.Errorf("the machine has the volumes %v, want %v", got, want)
+	}
+}
+
+func TestVolumeThatAnOperationIsCreatingIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	release := web.holdsDownloads()
+	creating := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx", "--volume", "data:/data", "--no-wait")
+	if len(creating.Volumes) != 1 || !creating.Volumes[0].Created {
+		t.Errorf("the operation has the volumes %+v, want the one that it creates", creating.Volumes)
+	}
+
+	r := admin.createApp("blog/db", "--image", "nginx", "--volume", "data:/data", "--json")
+	if r.exitCode != exitConflict {
+		t.Errorf("app create exited with %d, want %d", r.exitCode, exitConflict)
+	}
+	refused := parseFailure(t, r.stderr)
+	if want := "operation-running"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if refused.Operation != creating.ID {
+		t.Errorf("the operation is %q, want %q", refused.Operation, creating.ID)
+	}
+	release()
+	if r := admin.nori("", "operation", "watch", creating.ID); r.exitCode != 0 {
+		t.Fatalf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+	admin.createdApp("blog/db", "--volume", "data:/data")
+}

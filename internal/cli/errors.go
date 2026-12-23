@@ -83,7 +83,7 @@ type shownError struct {
 
 func show(err error) shownError {
 	if refused, ok := errors.AsType[*api.Error](err); ok {
-		return shownError{Text: err.Error(), Code: refused.Code, Error: refused}
+		return shownError{Text: err.Error(), Code: refused.Code, Operation: refused.Operation, Error: refused}
 	}
 	if e, ok := errors.AsType[operationError](err); ok {
 		return shownError{Text: err.Error(), Code: e.code, Operation: e.id}

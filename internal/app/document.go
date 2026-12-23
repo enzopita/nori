@@ -20,6 +20,8 @@ import (
 // podman package writes, and a flag of nori app create.
 type Document struct {
 	Image string `json:"image" maxLength:"1024" doc:"Image of the app, written as for Docker, such as nginx:1.29 or ghcr.io/owner/site:2. Without a registry it is of Docker Hub, and without a tag it is latest"`
+	// Volumes can be more than one in different folders, also the same one twice.
+	Volumes []UsedVolume `json:"volumes,omitempty" doc:"Volumes of the project that the app uses, each one in a folder of its own. A volume outlives the app, and other apps of the project on the same machine can use it too"`
 }
 
 // InvalidError says what is wrong with an option of a document. It never has the
@@ -40,7 +42,7 @@ func (d Document) Check() error {
 	if _, err := FullImage(d.Image); err != nil {
 		return InvalidError{"image", err}
 	}
-	return nil
+	return checkVolumes(d.Volumes)
 }
 
 var errNotImage = errors.New("it is not the name of an image, such as nginx:1.29 or ghcr.io/owner/site:2, in lowercase except for the tag")

@@ -74,7 +74,7 @@ func (m *Manager) resume(ctx context.Context, operation Operation) {
 // that it can go on. So until then, whatever fails is known to have changed nothing.
 func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 	machine := operation.App.Machine
-	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
+	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document, Volumes: mountsOf(operation.Volumes)}
 	if err := m.agents.Accept(ctx, machine.Fingerprint, order); err != nil {
 		if ctx.Err() != nil {
 			return // the server ends the operation when it starts again
@@ -173,8 +173,8 @@ func (m *Manager) end(ctx context.Context, operation Operation, outcome app.Outc
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
-		if !outcome.Applied {
-			return change.RemoveApp(ctx) // it never existed on the machine
+		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
+			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
 		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
 	default:

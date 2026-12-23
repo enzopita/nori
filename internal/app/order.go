@@ -42,6 +42,7 @@ type Order struct {
 	Action    Action   `json:"action"`
 	App       App      `json:"app"`
 	Document  Document `json:"document"`
+	Volumes   []Mount  `json:"volumes,omitempty"` // the ones that the app has, in every folder that the server knows
 }
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")

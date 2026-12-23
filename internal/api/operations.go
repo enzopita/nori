@@ -57,24 +57,25 @@ type BegunStep struct {
 
 // Operation describes an operation.
 type Operation struct {
-	ID        string          `json:"id" doc:"Text that no other operation ever has"`
-	Action    OperationAction `json:"action" doc:"What the operation does to the app"`
-	Project   ProjectName     `json:"project" doc:"Name of the project of the app"`
-	App       AppName         `json:"app" doc:"Name of the app"`
-	AppID     string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
-	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
-	Document  app.Document    `json:"document" doc:"What the operation gives to the app"`
-	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not"`
-	Reason    string          `json:"reason,omitempty" doc:"Why the operation failed, for a person"`
-	Steps     []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
-	CreatedAt time.Time       `json:"created_at" doc:"When the operation was accepted"`
-	EndedAt   *time.Time      `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing while the operation runs"`
+	ID        string            `json:"id" doc:"Text that no other operation ever has"`
+	Action    OperationAction   `json:"action" doc:"What the operation does to the app"`
+	Project   ProjectName       `json:"project" doc:"Name of the project of the app"`
+	App       AppName           `json:"app" doc:"Name of the app"`
+	AppID     string            `json:"app_id" doc:"ID of the app. Another app can have the name later"`
+	Machine   MachineName       `json:"machine" doc:"Name of the machine where the app is"`
+	Document  app.Document      `json:"document" doc:"What the operation gives to the app"`
+	Volumes   []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends"`
+	Result    OperationResult   `json:"result" doc:"How the operation ended, or running while it did not"`
+	Reason    string            `json:"reason,omitempty" doc:"Why the operation failed, for a person"`
+	Steps     []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
+	CreatedAt time.Time         `json:"created_at" doc:"When the operation was accepted"`
+	EndedAt   *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing while the operation runs"`
 }
 
 func operationOf(o project.Operation) Operation {
 	described := Operation{
 		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
-		Machine: MachineName(o.App.Machine.Name), Document: o.Document, Result: OperationResult(o.Result), Reason: o.Reason,
+		Machine: MachineName(o.App.Machine.Name), Document: o.Document, Volumes: each(o.Volumes, operationVolumeOf), Result: OperationResult(o.Result), Reason: o.Reason,
 		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),

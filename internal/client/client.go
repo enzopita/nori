@@ -245,6 +245,11 @@ func appsOf(project string) (string, error) {
 	return api.ProjectsPath + "/" + url.PathEscape(project) + "/apps", nil
 }
 
+// Volumes lists the volumes of every project that the access token covers.
+func (c *Client) Volumes(ctx context.Context) (api.Volumes, error) {
+	return fetch[api.Volumes](ctx, c, http.MethodGet, api.VolumesPath, nil)
+}
+
 // Operation returns the operation with an ID, as it is now.
 func (c *Client) Operation(ctx context.Context, id string) (api.Operation, error) {
 	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {

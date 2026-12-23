@@ -26,7 +26,16 @@ const podmanForApps = `"pull --quiet "*)
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
 	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":null}}]' ;;
-"volume ls --format json") echo "[]" ;;
+"volume ls --format json")
+	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
+	echo "[$list]" ;;
+"volume create --label "*)
+	labels=
+	while [ "$3" = --label ]; do
+		labels="$labels,\"${4%%=*}\":\"${4#*=}\""
+		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
+	done
+	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;

@@ -23,7 +23,8 @@ type app struct {
 	Document struct {
 		Image string `json:"image"`
 	} `json:"document"`
-	Image    string `json:"image"`
+	Image    string         `json:"image"`
+	Volumes  []placedVolume `json:"volumes"`
 	Revision *struct {
 		Number    int    `json:"number"`
 		Ready     bool   `json:"ready"`
@@ -44,7 +45,8 @@ type appOperation struct {
 	Steps   []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
-	EndedAt string `json:"ended_at"`
+	Volumes []placedVolume `json:"volumes"`
+	EndedAt string         `json:"ended_at"`
 }
 
 func (o appOperation) steps() []string {

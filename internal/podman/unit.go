@@ -29,6 +29,8 @@ const (
 	appLabel     = "nori.app"      // ID of the app
 	projectLabel = "nori.project"  // ID of the project
 	rangeLabel   = "nori.id-range" // number of the range of user IDs
+	// ID of the operation that created it
+	operationLabel = "nori.operation"
 )
 
 // LastIDRange is the number of the last range of user IDs that a project can have
@@ -69,9 +71,10 @@ func (u *unit) content() ([]byte, error) {
 	return []byte(u.text.String()), nil
 }
 
-// appUnit returns the unit of an app that runs the exact version of an image. If it
-// starts with the machine, systemd starts it without the help of Nori (ADR 0003).
-func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
+// appUnit returns the unit of an app that runs the exact version of an image, with
+// these volumes. If it starts with the machine, systemd starts it without the help of
+// Nori (ADR 0003).
+func appUnit(of app.App, image string, mounts []app.Mount, startsWithMachine bool) ([]byte, error) {
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
@@ -92,6 +95,9 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
+	for _, mount := range mounts {
+		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
+	}
 
 	u.section("Service")
 	// The first start copies the files of the image for the user IDs of the project,

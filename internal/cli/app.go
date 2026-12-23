@@ -20,6 +20,7 @@ func newAppCommand() *cobra.Command {
 func newAppCreateCommand() *cobra.Command {
 	var document app.Document
 	var machine string
+	var volumes []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "create <project>/<app>",
@@ -45,6 +46,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 					return err
 				}
 			}
+			if document.Volumes, err = readVolumes(volumes); err != nil {
+				return err
+			}
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
 				Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
 			})
@@ -57,6 +61,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
+	command.Flags().StringArrayVar(&volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data. Repeat it for more")
 	following.addTo(command)
 	return command
 }
@@ -76,7 +81,8 @@ not answer. An app that nobody stopped, and that ended, is failed.`,
 				return err
 			}
 			rows := [][]string{{"NAME", "MACHINE", "STATE", "IMAGE"}}
-			for _, a := range list.Apps {
+			for i := range list.Apps {
+				a := &list.Apps[i]
 				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), string(a.State), a.Document.Image})
 			}
 			return answer(command, list, table(rows))

@@ -32,6 +32,8 @@ const (
 	// AppsPath is where the apps of every project are listed. The ones of a project
 	// are created and listed in its own path.
 	AppsPath = "/api/v1/apps"
+	// VolumesPath is where the volumes of every project are listed.
+	VolumesPath = "/api/v1/volumes"
 	// OperationsPath is where operations are followed.
 	OperationsPath = "/api/v1/operations"
 	// ContainersPath is where containers are listed.
@@ -72,6 +74,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerMachines()
 	r.registerProjects()
 	r.registerApps()
+	r.registerVolumes()
 	r.registerOperations()
 	r.registerContainers()
 	r.registerCertificateAuthority()

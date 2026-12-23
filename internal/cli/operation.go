@@ -156,7 +156,7 @@ func stepText(o api.Operation, step api.OperationStep) string {
 // doneText and failedText say how an operation ended. A new action has words of its
 // own in both.
 func doneText(o api.Operation) string {
-	return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine)
+	return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine) + createdVolumesText(o)
 }
 
 func failedText(o api.Operation) string {

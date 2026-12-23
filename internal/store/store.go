@@ -155,6 +155,27 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+	// A volume belongs to a project, and not to the apps that use it. The volumes of an
+	// operation are the ones that it reserves while it runs, each one in a folder of its
+	// app. Afterwards, the revision that it made has them. They are kept by their IDs,
+	// so that no old revision ever has another volume that got the same name.
+	`CREATE TABLE volumes (
+		id         TEXT PRIMARY KEY,
+		project_id TEXT NOT NULL REFERENCES projects (id),
+		machine_id INTEGER NOT NULL REFERENCES machines (id),
+		name       TEXT NOT NULL,
+		removed_at INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX volume_names ON volumes (project_id, name) WHERE removed_at IS NULL;
+	CREATE TABLE operation_volumes (
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		folder       TEXT NOT NULL,
+		volume_id    TEXT NOT NULL REFERENCES volumes (id),
+		created      INTEGER NOT NULL, -- whether the operation created it
+		from_image   INTEGER NOT NULL, -- whether it is there only because the image keeps data in the folder
+		PRIMARY KEY (operation_id, folder)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX operations_of_volumes ON operation_volumes (volume_id);`,
 }
 
 // Store is an open database.

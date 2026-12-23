@@ -15,8 +15,9 @@ import (
 type Operation struct {
 	ID       string
 	Action   app.Action
-	App      App          // as it is now
-	Document app.Document // the one that the operation gives to the app
+	App      App            // as it is now
+	Document app.Document   // the one that the operation gives to the app
+	Volumes  []PlacedVolume // the ones that the operation uses
 	Steps    []BegunStep
 	Result   app.Result
 	Reason   string // why it failed, if it did
@@ -33,7 +34,7 @@ type BegunStep struct {
 }
 
 const operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
-	operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at`
+	operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id)`
 
 const operationTables = appTables + ` JOIN operations ON operations.app_id = apps.id`
 
@@ -47,14 +48,15 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps string
+		var document, steps, volumes string
 		var createdAt int64
 		var endedAt sql.NullInt64
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt, &volumes)
 		if err != nil {
 			return nil, err
 		}
-		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps)); err != nil {
+		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
+			json.Unmarshal([]byte(volumes), &o.Volumes)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -95,9 +97,10 @@ func (s *Store) UnfinishedOperations(ctx context.Context) ([]Operation, error) {
 // other entry has the one of the operation.
 const accepted = "accepted"
 
-// startOperation starts an operation on an app of the project. The entry of the
-// change in the audit log then names it, and says that it was accepted.
-func (c *ProjectChange) startOperation(ctx context.Context, appID string, action app.Action, document app.Document) (Operation, error) {
+// startOperation starts an operation on an app of the project, which uses these
+// volumes from now on. The entry of the change in the audit log then names it, and
+// says that it was accepted.
+func (c *ProjectChange) startOperation(ctx context.Context, appID string, action app.Action, document app.Document, volumes []PlacedVolume) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
 		return Operation{}, err
@@ -106,6 +109,11 @@ func (c *ProjectChange) startOperation(ctx context.Context, appID string, action
 	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
 		VALUES (?, ?, ?, ?, '[]', ?, '', unixepoch())`, id, appID, action, string(written), app.Running); err != nil {
 		return Operation{}, err
+	}
+	for _, volume := range volumes {
+		if err := useVolume(ctx, c.tx, id, volume); err != nil {
+			return Operation{}, err
+		}
 	}
 	c.entry.Operation, c.entry.Result = id, accepted
 	return findOperation(ctx, c.tx, `operations.id = ?`, id)

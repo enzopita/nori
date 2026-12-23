@@ -1,0 +1,165 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// Volume is what the store keeps of a volume.
+type Volume struct {
+	ID      string // set by the store, and never the one of another volume
+	Name    string // no other volume of the project has it at the same time
+	Project app.Project
+	Machine Machine
+	// Apps are the names of the apps that use it: the ones whose current revision has
+	// it, and the ones whose operation, which did not end, gives it to them.
+	Apps []string
+}
+
+// PlacedVolume is a volume in a folder of an app.
+type PlacedVolume struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Folder    string `json:"folder"`
+	Created   bool   `json:"created"`    // whether the operation created the volume
+	FromImage bool   `json:"from_image"` // whether it is there only because the image keeps data in the folder
+}
+
+// placedVolumes are the volumes of the operation whose ID follows, in JSON. An app
+// has the ones of the operation that made its revision.
+const placedVolumes = `SELECT json_group_array(json_object('id', volumes.id, 'name', volumes.name, 'folder', operation_volumes.folder,
+		'created', json(iif(operation_volumes.created, 'true', 'false')), 'from_image', json(iif(operation_volumes.from_image, 'true', 'false')))
+		ORDER BY operation_volumes.folder)
+	FROM operation_volumes JOIN volumes ON volumes.id = operation_volumes.volume_id WHERE operation_volumes.operation_id = `
+
+// volumeUses are the times that an app used a volume, until a moment that is NULL if
+// it still does. An app uses the volumes of its current revision, and an operation
+// that did not end uses the ones that it gives to its app.
+const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.name AS app, iif(operations.ended_at IS NULL, NULL,
+		coalesce((SELECT min(later.created_at) FROM revisions AS later WHERE later.app_id = apps.id AND later.number > revisions.number), apps.removed_at)) AS until
+	FROM operation_volumes
+	JOIN operations ON operations.id = operation_volumes.operation_id
+	JOIN apps ON apps.id = operations.app_id
+	LEFT JOIN revisions ON revisions.operation_id = operations.id
+	WHERE operations.ended_at IS NULL OR revisions.number IS NOT NULL`
+
+const (
+	volumeColumns = `volumes.id, volumes.name, projects.id, projects.name, projects.id_range,
+		machines.name, machines.fingerprint, machines.architecture,
+		(SELECT json_group_array(DISTINCT uses.app ORDER BY uses.app) FROM (` + volumeUses + `) AS uses
+			WHERE uses.volume_id = volumes.id AND uses.until IS NULL)`
+	volumeTables = `volumes JOIN projects ON projects.id = volumes.project_id JOIN machines ON machines.id = volumes.machine_id`
+)
+
+func scanVolume(scan func(...any) error) (Volume, error) {
+	var v Volume
+	var apps string
+	if err := scan(&v.ID, &v.Name, &v.Project.ID, &v.Project.Name, &v.Project.IDRange,
+		&v.Machine.Name, (*scannedFingerprint)(&v.Machine.Fingerprint), &v.Machine.Architecture, &apps); err != nil {
+		return Volume{}, err
+	}
+	if err := json.Unmarshal([]byte(apps), &v.Apps); err != nil {
+		return Volume{}, err
+	}
+	return v, nil
+}
+
+// Volumes returns every volume that is covered and was not deleted, by project and by
+// name.
+func (v View) Volumes(ctx context.Context) ([]Volume, error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT `+volumeColumns+` FROM `+volumeTables+`
+		WHERE volumes.removed_at IS NULL AND `+coveredByToken+` ORDER BY projects.name, volumes.name`, v.by)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var volumes []Volume
+	for rows.Next() {
+		volume, err := scanVolume(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		volumes = append(volumes, volume)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return volumes, nil
+}
+
+// VolumeElsewhereError means that a volume with the name is on another machine than
+// the app.
+type VolumeElsewhereError struct{ Volume, Machine string } // names
+
+func (e VolumeElsewhereError) Error() string {
+	return fmt.Sprintf("the volume %s is on the machine %s", e.Volume, e.Machine)
+}
+
+// BusyVolumeError means that an operation that did not end is creating a volume, so
+// that nothing else can use it yet.
+type BusyVolumeError struct {
+	Volume    string // its name
+	Operation string // ID of the operation
+}
+
+func (e BusyVolumeError) Error() string {
+	return fmt.Sprintf("the operation %s has the volume %s", e.Operation, e.Volume)
+}
+
+// volumeCreator is the ID of the operation that is creating a volume, or NULL.
+const volumeCreator = `(SELECT operations.id FROM operation_volumes JOIN operations ON operations.id = operation_volumes.operation_id
+	WHERE operation_volumes.volume_id = volumes.id AND operation_volumes.created AND operations.ended_at IS NULL)`
+
+// placeVolumes returns the volumes of a document for an app on a machine. It creates
+// the ones that the project does not have. It returns a VolumeElsewhereError if one is
+// on another machine, and a BusyVolumeError if another operation is creating one.
+func (c *ProjectChange) placeVolumes(ctx context.Context, machineID int64, document app.Document) ([]PlacedVolume, error) {
+	placed := make([]PlacedVolume, 0, len(document.Volumes))
+	created := map[string]bool{} // by ID, because an app can have the same one twice
+	for _, wanted := range document.Volumes {
+		volume := PlacedVolume{Name: wanted.Name, Folder: wanted.Folder}
+		var machine, creator string
+		var sameMachine bool
+		err := c.tx.QueryRowContext(ctx, `SELECT volumes.id, machines.name, machines.id = ?, coalesce(`+volumeCreator+`, '') FROM `+volumeTables+`
+			WHERE volumes.project_id = ? AND volumes.name = ? AND volumes.removed_at IS NULL`,
+			machineID, c.Project.ID, wanted.Name).Scan(&volume.ID, &machine, &sameMachine, &creator)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			volume.ID = newID()
+			created[volume.ID] = true
+			if _, err := c.tx.ExecContext(ctx, `INSERT INTO volumes (id, project_id, machine_id, name) VALUES (?, ?, ?, ?)`,
+				volume.ID, c.Project.ID, machineID, wanted.Name); err != nil {
+				return nil, err
+			}
+		case err != nil:
+			return nil, err
+		case !sameMachine:
+			return nil, VolumeElsewhereError{Volume: wanted.Name, Machine: machine}
+		case creator != "":
+			return nil, BusyVolumeError{Volume: wanted.Name, Operation: creator}
+		}
+		volume.Created = created[volume.ID]
+		placed = append(placed, volume)
+	}
+	return placed, nil
+}
+
+// useVolume records that an operation puts a volume in a folder of its app.
+func useVolume(ctx context.Context, tx *sql.Tx, operation string, volume PlacedVolume) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO operation_volumes (operation_id, folder, volume_id, created, from_image) VALUES (?, ?, ?, ?, ?)`,
+		operation, volume.Folder, volume.ID, volume.Created, volume.FromImage)
+	return err
+}
+
+// RemoveCreatedVolumes removes the volumes that the operation created. No other
+// operation uses them, because none can before this one ends.
+func (c *OperationChange) RemoveCreatedVolumes(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE volumes SET removed_at = unixepoch()
+		WHERE id IN (SELECT volume_id FROM operation_volumes WHERE operation_id = ? AND created)`, c.Operation.ID)
+	return err
+}

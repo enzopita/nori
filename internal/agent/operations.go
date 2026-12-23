@@ -162,7 +162,7 @@ func check(order app.Order) error {
 	if order.App.Project.IDRange < 0 || order.App.Project.IDRange > podman.LastIDRange {
 		return errors.New("the server sent an order with a range of user IDs that does not exist")
 	}
-	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check(), order.Document.Check())
+	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check(), order.Document.Check(), order.CheckMounts())
 }
 
 func (o *operations) Allow(id string) error {

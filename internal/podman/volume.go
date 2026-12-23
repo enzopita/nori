@@ -1,0 +1,58 @@
+package podman
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// volumeName is what Podman calls a volume. As with an app, the ID makes sure that
+// nothing has the name by accident.
+func volumeName(id string) string { return "nori-volume-" + id }
+
+// createVolumes creates the new volumes of an order on the machine, which has these
+// ones. What an attempt before left of the same order is not in the way. It fails if
+// the machine does not have one of the others: Podman would create an empty one in its
+// place each time that the app starts, and it would look as if the data was lost.
+func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount, kept []thing) error {
+	project := order.App.Project
+	created := map[string]bool{} // by ID, because an app can have the same one twice
+	for _, mount := range mounts {
+		name := volumeName(mount.Volume)
+		i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
+		found := i >= 0
+		switch {
+		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != order.Operation):
+			return fmt.Errorf("the machine has %s, which Nori did not create for this app", kept[i])
+		case found || created[mount.Volume]:
+			continue
+		case !mount.New:
+			return fmt.Errorf("the machine does not have the volume %s anymore, which the app keeps in %s", name, mount.Folder)
+		}
+		if _, err := run(ctx, "volume", "create", "--label", projectLabel+"="+project.ID,
+			"--label", rangeLabel+"="+strconv.Itoa(project.IDRange), "--label", operationLabel+"="+order.Operation, name); err != nil {
+			return err
+		}
+		created[mount.Volume] = true
+	}
+	return nil
+}
+
+// removeVolumesOf removes the volumes that an operation created, which no app used.
+func removeVolumesOf(ctx context.Context, operation string) error {
+	kept, err := volumes(ctx)
+	if err != nil {
+		return err
+	}
+	for _, volume := range kept {
+		if volume.labels[operationLabel] == operation {
+			_, removeErr := run(ctx, "volume", "rm", volume.name)
+			err = errors.Join(err, removeErr)
+		}
+	}
+	return err
+}

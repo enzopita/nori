@@ -104,18 +104,14 @@ func list(ctx context.Context, into any, args ...string) error {
 }
 
 // reserve makes sure that a new app has its name and its range of user IDs for
-// itself, and that its project has its network, which it reports whether it
-// created.
-func reserve(ctx context.Context, a app.App) (created bool, err error) {
+// itself on a machine with these volumes, and that its project has its network, which
+// it reports whether it created.
+func reserve(ctx context.Context, a app.App, kept []thing) (created bool, err error) {
 	containers, err := listContainers(ctx)
 	if err != nil {
 		return false, err
 	}
 	written, err := units()
-	if err != nil {
-		return false, err
-	}
-	kept, err := volumes(ctx)
 	if err != nil {
 		return false, err
 	}

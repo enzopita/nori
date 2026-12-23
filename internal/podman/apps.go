@@ -39,7 +39,7 @@ func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step)
 		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
 	}
 	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: image}
-	if err := a.startFirst(ctx, order.App, image, begin); err != nil {
+	if err := a.startFirst(ctx, order, image, begin); err != nil {
 		outcome.Result, outcome.Reason = app.Failed, app.Printable(err.Error())
 		if ctx.Err() != nil {
 			return outcome // the agent is stopping, and the app can still become ready
@@ -61,20 +61,28 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 	if err != nil {
 		return "", err
 	}
-	content, err := appUnit(order.App, image, false)
+	content, err := appUnit(order.App, image, order.Volumes, false)
 	if err != nil {
 		return "", err
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	created, err := reserve(ctx, order.App)
+	kept, err := volumes(ctx)
 	if err != nil {
 		return "", err
 	}
-	if err := writeUnit(ctx, order.App.ID, content); err != nil {
+	created, err := reserve(ctx, order.App, kept)
+	if err != nil {
+		return "", err
+	}
+	err = createVolumes(ctx, order, order.Volumes, kept)
+	if err == nil {
+		err = writeUnit(ctx, order.App.ID, content)
+	}
+	if err != nil {
 		// Whatever stopped the agent must not leave half of an app.
 		unstoppable := context.WithoutCancel(ctx)
-		err = errors.Join(err, removeUnit(unstoppable, order.App.ID))
+		err = errors.Join(err, removeUnit(unstoppable, order.App.ID), removeVolumesOf(unstoppable, order.Operation))
 		if created {
 			_, removeErr := run(unstoppable, "network", "rm", networkName(order.App.Project.ID))
 			err = errors.Join(err, removeErr)
@@ -86,10 +94,11 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 
 // startFirst starts the container of a new app, and returns why the app did not
 // become ready, if it did not. The app starts with the machine only once it is.
-func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin func(app.Step) error) error {
+func (a *Apps) startFirst(ctx context.Context, order app.Order, image string, begin func(app.Step) error) error {
 	if err := begin(app.Starting); err != nil {
 		return err
 	}
+	of := order.App
 	if _, err := systemd.Control(ctx, "start", service(of.ID)); err != nil {
 		slog.Error("could not start the container of an app", "app", of.ID, "error", err)
 		return fmt.Errorf("the container could not start, and the machine says why: journalctl --user --unit %s", service(of.ID))
@@ -100,7 +109,7 @@ func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin f
 	if err := waitUntilReady(ctx, of.ID); err != nil {
 		return err
 	}
-	content, err := appUnit(of, image, true)
+	content, err := appUnit(of, image, order.Volumes, true)
 	if err != nil {
 		return err
 	}
