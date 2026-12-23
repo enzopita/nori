@@ -21,28 +21,28 @@ func newMachineCommand() *cobra.Command {
 }
 
 func newMachineAddCommand() *cobra.Command {
-	return &cobra.Command{
+	return changes(&cobra.Command{
 		Use:   "add",
 		Short: "Print the command that joins a new machine",
 		Args:  cobra.NoArgs,
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
-			created, err := c.CreateJoinToken(command.Context())
-			if err != nil {
-				return err
-			}
-			warning := unreachableWarning(c.Address(), created.ListensOn)
-			warn(command, warning)
-			join := fmt.Sprintf("nori agent install --server %s --join-token %s", c.Address(), created.Secret)
-			return answer(command, struct {
-				Command   string    `json:"command"`
-				JoinToken string    `json:"join_token"`
-				ExpiresAt time.Time `json:"expires_at"`
-				Warning   string    `json:"warning,omitempty"`
-			}{join, created.Secret, created.ExpiresAt, warning},
-				fmt.Sprintf("Run this on the new machine as the user nori, before %s. It works only once:\n\n  %s\n",
-					created.ExpiresAt.UTC().Format(time.RFC3339), join))
-		}),
-	}
+	}, func(command *cobra.Command, _ *client.Client, with *client.Change, _ []string) (api.CreatedJoinToken, error) {
+		return with.CreateJoinToken(command.Context())
+	}, func(command *cobra.Command, c *client.Client, _ []string, created api.CreatedJoinToken) error {
+		expires := created.ExpiresAt.UTC().Format(time.RFC3339)
+		if created.Secret == "" {
+			return fmt.Errorf("nobody has the join token: %w. It expires by itself at %s. To get another, use nori machine add without the key", errTokenLost, expires)
+		}
+		warning := unreachableWarning(c.Address(), created.ListensOn)
+		warn(command, warning)
+		join := fmt.Sprintf("nori agent install --server %s --join-token %s", c.Address(), created.Secret)
+		return answer(command, struct {
+			Command   string    `json:"command"`
+			JoinToken string    `json:"join_token"`
+			ExpiresAt time.Time `json:"expires_at"`
+			Warning   string    `json:"warning,omitempty"`
+		}{join, created.Secret, created.ExpiresAt, warning},
+			fmt.Sprintf("Run this on the new machine as the user nori, before %s. It works only once:\n\n  %s\n", expires, join))
+	})
 }
 
 // unreachableWarning is empty unless other machines cannot reach the server at
@@ -137,53 +137,47 @@ server refuses the agent that was connected before.
 It shows the reason and asks first. If the agent or the reason changes meanwhile,
 it accepts nothing, and asks again.`,
 		Args: cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			accepted, err := acceptMachine(command, c, args[0], yes)
-			if err != nil {
-				return err
-			}
-			return answer(command, struct {
-				Name   api.MachineName   `json:"name"`
-				Reason api.RefusalReason `json:"reason"`
-			}{accepted.Name, accepted.Refusal.Reason},
-				fmt.Sprintf("Accepted the agent of %s, which connects by itself within half a minute.\n", accepted.Name))
-		}),
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "accept the agent without asking")
-	return command
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.AcceptedAgent, error) {
+		return acceptMachine(command, c, with, args[0], yes)
+	}, func(command *cobra.Command, _ *client.Client, _ []string, accepted api.AcceptedAgent) error {
+		return answer(command, struct {
+			Name   api.MachineName   `json:"name"`
+			Reason api.RefusalReason `json:"reason"`
+		}{accepted.Machine, accepted.Reason},
+			fmt.Sprintf("Accepted the agent of %s, which connects by itself within half a minute.\n", accepted.Machine))
+	})
 }
 
 // acceptMachine shows why the server refused the agent of a machine, and accepts
-// that agent if the person says so. It returns the machine as it was shown.
-func acceptMachine(command *cobra.Command, c *client.Client, name string, yes bool) (api.Machine, error) {
+// that agent if the person says so.
+func acceptMachine(command *cobra.Command, c *client.Client, with *client.Change, name string, yes bool) (api.AcceptedAgent, error) {
 	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
-		return api.Machine{}, err
+		return api.AcceptedAgent{}, err
 	}
 	for {
 		machine, err := refusedMachine(command.Context(), c, name)
 		if err != nil {
-			return api.Machine{}, err
+			return api.AcceptedAgent{}, err
 		}
 		if yes {
 			warn(command, refusalText(machine))
 		} else {
 			accepts, err := confirm(command, fmt.Sprintf("Warning: %s.\nAccept it?", refusalText(machine)))
 			if err != nil {
-				return api.Machine{}, err
+				return api.AcceptedAgent{}, err
 			}
 			if !accepts {
-				return api.Machine{}, errNotConfirmed
+				return api.AcceptedAgent{}, errNotConfirmed
 			}
 		}
-		err = c.AcceptMachine(command.Context(), name, machine.Refusal.ID)
+		accepted, err := with.AcceptMachine(command.Context(), name, machine.Refusal.ID)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "refusal-changed" && !yes {
 			fmt.Fprintln(command.ErrOrStderr(), "Nothing was accepted: meanwhile, the server refused another agent, or for another reason.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
-		if err != nil {
-			return api.Machine{}, err
-		}
-		return machine, nil
+		return accepted, err
 	}
 }
 
@@ -212,7 +206,7 @@ func refusedMachine(ctx context.Context, c *client.Client, name string) (api.Mac
 }
 
 func newMachineRemoveCommand() *cobra.Command {
-	return &cobra.Command{
+	return changes(&cobra.Command{
 		Use:   "remove <name>",
 		Short: "Remove a machine, which loses access at once",
 		Long: `Remove a machine, which loses access at once.
@@ -220,13 +214,11 @@ func newMachineRemoveCommand() *cobra.Command {
 Its agent is disconnected and cannot connect again. Its containers stay as they
 are. To join the machine again, use nori machine add.`,
 		Args: cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			if err := c.RemoveMachine(command.Context(), args[0]); err != nil {
-				return err
-			}
-			return answer(command, struct {
-				Name string `json:"name"`
-			}{args[0]}, fmt.Sprintf("Removed the machine %s.\n", args[0]))
-		}),
-	}
+	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (struct{}, error) {
+		return struct{}{}, with.RemoveMachine(command.Context(), args[0])
+	}, func(command *cobra.Command, _ *client.Client, args []string, _ struct{}) error {
+		return answer(command, struct {
+			Name string `json:"name"`
+		}{args[0]}, fmt.Sprintf("Removed the machine %s.\n", args[0]))
+	})
 }

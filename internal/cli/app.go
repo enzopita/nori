@@ -34,31 +34,26 @@ If the app does not become ready, it stays stopped, and the command exits with 7
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
 		Args:    cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitFullName(args[0])
-			if err != nil {
-				return err
-			}
-			if command.Flags().Changed("machine") {
-				// An empty name would otherwise ask the server to choose.
-				if err := api.InvalidField("body.machine", api.MachineName(machine).Check()); err != nil {
-					return err
-				}
-			}
-			started, err := c.CreateApp(command.Context(), project, api.NewApp{
-				Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
-			})
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitFullName(args[0])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		if command.Flags().Changed("machine") {
+			// An empty name would otherwise ask the server to choose.
+			if err := api.InvalidField("body.machine", api.MachineName(machine).Check()); err != nil {
+				return api.Operation{}, err
+			}
+		}
+		return with.CreateApp(command.Context(), project, api.NewApp{
+			Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
+		})
+	}, following.follow)
 }
 
 func newAppListCommand() *cobra.Command {

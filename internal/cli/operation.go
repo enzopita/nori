@@ -69,7 +69,7 @@ func (f *followFlags) addTo(command *cobra.Command) {
 
 // follow answers a command that started an operation. Every command that starts one
 // ends with this.
-func (f *followFlags) follow(command *cobra.Command, c *client.Client, started api.Operation) error {
+func (f *followFlags) follow(command *cobra.Command, c *client.Client, _ []string, started api.Operation) error {
 	if f.noWait {
 		return answer(command, started, fmt.Sprintf("The operation %s started. To follow it: %s\n", started.ID, watchCommand(started)))
 	}
