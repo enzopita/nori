@@ -1,0 +1,71 @@
+//go:build probe
+
+package memory
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"runtime"
+	"runtime/debug"
+	"runtime/pprof"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Extra is what the store says of SQLite.
+var Extra func() string
+
+var gaveBack []string
+
+var mu sync.Mutex
+
+func init() {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGUSR2)
+	go func() {
+		for began := time.Now(); ; time.Sleep(500 * time.Millisecond) {
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			line := fmt.Sprintf("time %.1f inuse=%.2f alloc=%.2f free=%.2f stack=%.2f gc=%d goal=%.2f", time.Since(began).Seconds(), float64(m.HeapInuse)/1e6,
+				float64(m.HeapAlloc)/1e6, float64(m.HeapIdle-m.HeapReleased)/1e6, float64(m.StackInuse)/1e6, m.NumGC, float64(m.NextGC)/1e6)
+			mu.Lock()
+			if gaveBack = append(gaveBack, line); len(gaveBack) > 26 {
+				gaveBack = gaveBack[1:]
+			}
+			mu.Unlock()
+		}
+	}()
+	go func() {
+		for range c {
+			mu.Lock()
+			out := os.Getenv("HOME") + "/probe"
+			f, _ := os.Create(out + ".txt")
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			fmt.Fprintf(f, "before: inuse=%d alloc=%d idle=%d released=%d stackinuse=%d mspan=%d/%d gcsys=%d other=%d buckhash=%d heapobjects=%d gor=%d numgc=%d\n",
+				m.HeapInuse, m.HeapAlloc, m.HeapIdle, m.HeapReleased, m.StackInuse, m.MSpanInuse, m.MSpanSys, m.GCSys, m.OtherSys, m.BuckHashSys, m.HeapObjects, runtime.NumGoroutine(), m.NumGC)
+			fmt.Fprintln(f, chunks())
+			if Extra != nil {
+				fmt.Fprintln(f, "sqlite:", Extra())
+			}
+			runtime.GC()
+			debug.FreeOSMemory()
+			runtime.ReadMemStats(&m)
+			fmt.Fprintf(f, "after:  inuse=%d alloc=%d idle=%d released=%d stackinuse=%d\n", m.HeapInuse, m.HeapAlloc, m.HeapIdle, m.HeapReleased, m.StackInuse)
+			fmt.Fprintln(f, chunks())
+			for _, g := range gaveBack {
+				fmt.Fprintln(f, g)
+			}
+			f.Close()
+			mu.Unlock()
+			h, _ := os.Create(out + ".heap")
+			pprof.WriteHeapProfile(h)
+			h.Close()
+			g, _ := os.Create(out + ".gor")
+			pprof.Lookup("goroutine").WriteTo(g, 1)
+			g.Close()
+		}
+	}()
+}

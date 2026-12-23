@@ -1,0 +1,30 @@
+//go:build probe
+
+package memory
+
+import (
+	"fmt"
+	_ "unsafe"
+)
+
+type probeChunk struct {
+	Base                       uintptr
+	InUse, FreeResident, Above uint
+	Empty                      bool
+}
+
+//go:linkname probeScavenger runtime.ProbeScavenger
+func probeScavenger(out []probeChunk) (n int, force uintptr, cached uint)
+
+var chunkBuffer [512]probeChunk
+
+func chunks() string {
+	n, force, cached := probeScavenger(chunkBuffer[:])
+	out := fmt.Sprintf("chunks=%d force=%x cached=%d", n, force, cached)
+	for _, c := range chunkBuffer[:n] {
+		if c.FreeResident > 0 {
+			out += fmt.Sprintf(" {%x inuse=%d stuck=%d above=%d empty=%v}", c.Base, c.InUse, c.FreeResident, c.Above, c.Empty)
+		}
+	}
+	return out
+}

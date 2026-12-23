@@ -1,0 +1,143 @@
+//go:build probe
+
+package test
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+var mapping = regexp.MustCompile(`^([0-9a-f]+)-[0-9a-f]+ (\S+) \S+ \S+ (\d+)\s*(.*)$`)
+
+func splitMemory(t *testing.T, pid int) (parts map[string]int, raw string) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/smaps", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts = map[string]int{}
+	kind := ""
+	in := bufio.NewScanner(strings.NewReader(string(b)))
+	for in.Scan() {
+		l := in.Text()
+		if m := mapping.FindStringSubmatch(l); m != nil {
+			start, _ := strconv.ParseUint(m[1], 16, 64)
+			name := m[4]
+			switch {
+			case strings.Contains(name, "nori.db"):
+				kind = "db"
+			case strings.HasPrefix(name, "/"):
+				kind = "program:" + m[2]
+			case strings.HasPrefix(name, "[anon: Go:"):
+				kind = strings.TrimSuffix(strings.TrimPrefix(name, "[anon: "), "]")
+			case start>>32 == 0xc0:
+				kind = "Go: heap"
+			case name == "" && m[2] == "rw-p":
+				kind = "anon"
+			default:
+				kind = name
+			}
+			continue
+		}
+		var k int
+		if _, err := fmt.Sscanf(l, "Rss: %d kB", &k); err == nil {
+			parts[kind] += k
+			parts["TOTAL"] += k
+		}
+		if _, err := fmt.Sscanf(l, "Swap: %d kB", &k); err == nil {
+			parts["swap"] += k
+		}
+		if _, err := fmt.Sscanf(l, "AnonHugePages: %d kB", &k); err == nil {
+			parts["huge"] += k
+		}
+	}
+	return parts, string(b)
+}
+
+func TestProbe(t *testing.T) {
+	prepare := map[string]func(*testing.T) (*server, *process){
+		"idle": startIdle, "document": startAfterTheLargestDocument, "followers": startWithSlowFollowers, "secrets": startWithLargeSecrets,
+	}[os.Getenv("PROBE_CASE")]
+	if prepare == nil {
+		t.Skip()
+	}
+	if b := os.Getenv("PROBE_BINARY"); b != "" {
+		noriBinary = b
+	}
+	n, _ := strconv.Atoi(os.Getenv("PROBE_N"))
+	out := os.Getenv("PROBE_OUT")
+	for i := range n {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			s, agent := prepare(t)
+			pid := s.cmd.Process.Pid
+			// as checkMemory does, with the value of each half second
+			top, agentTop, series := 0, 0, ""
+			for i, end := 0, time.Now().Add(10*time.Second); time.Now().Before(end); i++ {
+				now := s.residentMemory()
+				top, agentTop = max(top, now), max(agentTop, agent.residentMemory())
+				if i%5 == 0 {
+					series += fmt.Sprintf(" %.1f", float64(now)/1e6)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			fmt.Printf("READING %s server=%.2f agent=%.2f series%s\n", os.Getenv("PROBE_CASE"), float64(top)/1e6, float64(agentTop)/1e6, series)
+			probeOne(t, "server", pid, out)
+			probeOne(t, "agent", agent.cmd.Process.Pid, out)
+		})
+	}
+}
+
+func probeOne(t *testing.T, what string, pid int, out string) {
+	parts, raw := splitMemory(t, pid)
+	line := fmt.Sprintf("PROBE %s %s total=%d swap=%d heap=%d anon=%d", os.Getenv("PROBE_CASE"), what, parts["TOTAL"], parts["swap"], parts["Go: heap"], parts["anon"])
+	for _, k := range []string{"program:r-xp", "program:r--p", "program:rw-p", "db", "[stack]", "huge"} {
+		line += fmt.Sprintf(" %s=%d", k, parts[k])
+		delete(parts, k)
+	}
+	for k, v := range parts {
+		if strings.HasPrefix(k, "Go: ") && k != "Go: heap" && v > 100 {
+			line += fmt.Sprintf(" [%s]=%d", strings.TrimPrefix(k, "Go: "), v)
+		}
+	}
+	if out != "" {
+		os.WriteFile(filepath.Join(out, fmt.Sprintf("%s-%d.smaps", what, pid)), []byte(raw), 0o600)
+	}
+	if os.Getenv("PROBE_SIGNAL") != "" {
+		syscall.Kill(pid, syscall.SIGUSR2)
+		env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+		home := ""
+		for _, e := range strings.Split(string(env), "\x00") {
+			if v, ok := strings.CutPrefix(e, "HOME="); ok {
+				home = v
+			}
+		}
+		for range 100 { // the last file is written after the others
+			time.Sleep(100 * time.Millisecond)
+			if info, err := os.Stat(home + "/probe.gor"); err == nil && info.Size() > 0 {
+				break
+			}
+		}
+		for _, ext := range []string{"txt", "heap", "gor"} {
+			b, _ := os.ReadFile(home + "/probe." + ext)
+			if ext == "txt" {
+				for _, l := range strings.Split(string(b), "\n") {
+					if strings.HasPrefix(l, "before") || strings.HasPrefix(l, "after") || strings.HasPrefix(l, "sqlite") || strings.HasPrefix(l, "chunks") || strings.HasPrefix(l, "time") {
+						line += "\nINSIDE " + what + " " + l
+					}
+				}
+			}
+			if out != "" {
+				os.WriteFile(filepath.Join(out, fmt.Sprintf("%s-%d.%s", what, pid, ext)), b, 0o600)
+			}
+		}
+	}
+	fmt.Printf("%s pid=%d\n", line, pid)
+}
