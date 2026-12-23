@@ -31,6 +31,11 @@ type Apps interface {
 	States(ctx context.Context) (app.States, error)
 	// Logs returns the newest lines that a query allows, or app.ErrLogsUnreadable.
 	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
+	// FollowLogs gives what an app writes after a position to each, until ctx is done
+	// or one of the functions fails. Without a position, it begins now. It calls pause
+	// once it began, and then whenever it has nothing else to give yet. Before that, it
+	// can fail with app.ErrLogsUnreadable.
+	FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition, each func(app.LogLine) error, pause func() error) error
 }
 
 // ErrUnknownOperation means that an agent has no record of an operation. That never

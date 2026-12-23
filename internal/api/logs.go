@@ -75,6 +75,10 @@ func (s LogSource) check() error {
 	return nil
 }
 
+func (s LogSource) source() project.LogSource {
+	return project.LogSource{Revision: s.Revision, Operation: string(s.Operation)}
+}
+
 // logFailures are the ways in which nobody gets a log.
 var logFailures = []failure{projectNotFound, appNotFound, revisionNotFound, operationNotFound, machineOffline, logsUnreadable}
 
@@ -97,8 +101,8 @@ func (r routes) registerLogs() {
 			return nil, err
 		}
 		found, err := r.projects.Logs(ctx, identityFrom(ctx), string(request.Project), string(request.App), project.LogQuery{
-			Operation: string(request.Operation), Revision: request.Revision,
-			Since: request.Since, Before: app.LogPosition(request.Before), Lines: request.Lines,
+			LogSource: request.source(),
+			Since:     request.Since, Before: app.LogPosition(request.Before), Lines: request.Lines,
 		})
 		if err != nil {
 			return nil, err

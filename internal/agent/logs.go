@@ -23,6 +23,18 @@ func (o *operations) Logs(ctx context.Context, query app.LogQuery) (app.Logs, er
 	return podman.Logs(ctx, query)
 }
 
+func (o *operations) FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition, each func(app.LogLine) error, pause func() error) error {
+	if err := checkSource(source); err != nil {
+		return err
+	}
+	if after != "" {
+		if err := after.Check(); err != nil {
+			return err
+		}
+	}
+	return podman.FollowLogs(ctx, source, after, each, pause)
+}
+
 // checkSource returns why no log is of a source that the server asked for, if none
 // can be. The agent trusts nothing that the server says.
 func checkSource(source app.LogSource) error {

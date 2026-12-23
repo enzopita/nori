@@ -44,12 +44,12 @@ func Before(ctx context.Context, query Query, cursor string, limit int, each fun
 	if cursor != "" {
 		options = append(options, "--after-cursor="+cursor) // in the direction of reading
 	}
-	err := read(ctx, query, options, func(entry Entry, _ bool) error {
+	err := read(ctx, query, options, func(entry Entry) error {
 		if !each(entry) {
 			return errStopped
 		}
 		return nil
-	})
+	}, func() error { return nil })
 	if errors.Is(err, errStopped) {
 		return nil
 	}
@@ -59,9 +59,20 @@ func Before(ctx context.Context, query Query, cursor string, limit int, each fun
 // errStopped is how a reader says that it needs no more.
 var errStopped = errors.New("stopped reading")
 
-// read runs journalctl and gives each entry that it prints, with whether another one
-// is here already. It ends with journalctl, or with the first error of each.
-func read(ctx context.Context, query Query, options []string, each func(entry Entry, more bool) error) error {
+// After reads the entries of a query that come after a cursor, the oldest first, and
+// goes on with the new ones until ctx is done. It gives them to each one by one, and
+// calls pause whenever no other one is here yet. If one of them fails, it stops and
+// returns that error. While they take their time, the entries stay in the journal.
+func After(ctx context.Context, query Query, cursor string, each func(Entry) error, pause func() error) error {
+	if err := read(ctx, query, []string{"--follow", "--no-tail", "--after-cursor=" + cursor}, each, pause); err != nil {
+		return err
+	}
+	return errors.New("journalctl stopped following the journal")
+}
+
+// read runs journalctl, and gives what it prints to each and pause, as After does. It
+// ends with journalctl.
+func read(ctx context.Context, query Query, options []string, each func(Entry) error, pause func() error) error {
 	ctx, stop := context.WithCancel(ctx) // journalctl changes nothing, so it can be killed at any moment
 	defer stop()
 	args := append([]string{"--user", "--quiet", "--no-pager", "--output=export", "--output-fields=" + strings.Join(query.Fields, ",")}, options...)
@@ -76,7 +87,7 @@ func read(ctx context.Context, query Query, options []string, each func(entry En
 	if err := command.Start(); err != nil {
 		return err
 	}
-	if err := readEntries(bufio.NewReader(output), each); err != nil {
+	if err := readEntries(bufio.NewReader(output), each, pause); err != nil {
 		stop()
 		_ = command.Wait() //nolint:errcheck // it was killed
 		return err
@@ -91,7 +102,7 @@ func read(ctx context.Context, query Query, options []string, each func(entry En
 }
 
 // readEntries reads the Journal Export Format, which keeps every byte of a field.
-func readEntries(r *bufio.Reader, each func(entry Entry, more bool) error) error {
+func readEntries(r *bufio.Reader, each func(Entry) error, pause func() error) error {
 	entry := Entry{Fields: map[string][]byte{}}
 	for {
 		name, value, err := readField(r)
@@ -106,8 +117,13 @@ func readEntries(r *bufio.Reader, each func(entry Entry, more bool) error) error
 			if entry.Cursor == "" {
 				continue
 			}
-			if err := each(entry, r.Buffered() > 0); err != nil {
+			if err := each(entry); err != nil {
 				return err
+			}
+			if r.Buffered() == 0 {
+				if err := pause(); err != nil {
+					return err
+				}
 			}
 			entry = Entry{Fields: map[string][]byte{}}
 		case "__CURSOR":

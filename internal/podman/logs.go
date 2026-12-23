@@ -78,6 +78,31 @@ func Logs(ctx context.Context, query app.LogQuery) (app.Logs, error) {
 	return found, nil
 }
 
+// FollowLogs gives what an app writes after a position to each, line by line, until ctx
+// is done. Without a position, it begins now. It calls pause once it began, and then
+// whenever it has nothing else to give yet. If one of them fails, it stops and returns
+// that error. It returns app.ErrLogsUnreadable before it calls either if the user
+// cannot read the log.
+func FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition, each func(app.LogLine) error, pause func() error) error {
+	if after == "" {
+		end, err := endOfLogs(ctx)
+		if err != nil {
+			return err
+		}
+		after = end
+	}
+	if err := pause(); err != nil {
+		return err
+	}
+	return journal.After(ctx, entriesOf(source), string(after), func(entry journal.Entry) error {
+		line, ok := lineOf(entry)
+		if !ok {
+			return nil
+		}
+		return each(line)
+	}, pause)
+}
+
 // checkPatience is how long the journal has to show a line that Nori wrote.
 const checkPatience = 5 * time.Second
 

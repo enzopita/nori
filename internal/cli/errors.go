@@ -61,6 +61,7 @@ func codeOf(err error) api.Code {
 		{errNotConfirmed, "not-confirmed"},
 		{trust.ErrUntrustedServer, "server-untrusted"},
 		{errNotReady, "machine-not-ready"},
+		{errOutputNotRead, "too-slow"}, // as the server says it if it still can
 		{client.ErrAnswerLost, "answer-lost"},
 		{client.ErrUnreachable, "server-unreachable"},
 		{client.ErrUnexpectedAnswer, "unexpected-answer"},

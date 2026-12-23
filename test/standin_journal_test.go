@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -193,7 +194,13 @@ func (q *journalQuery) answer() error {
 	if err := out.Flush(); err != nil {
 		return err
 	}
-	for seen := len(entries); q.follow; time.Sleep(10 * time.Millisecond) {
+	if !q.follow {
+		return nil
+	}
+	if err := os.WriteFile(q.systemd.follower(os.Getpid()), nil, 0o600); err != nil {
+		return err
+	}
+	for seen := len(entries); ; time.Sleep(10 * time.Millisecond) {
 		added, err := q.systemd.readJournal(seen)
 		if err != nil {
 			return err
@@ -211,7 +218,29 @@ func (q *journalQuery) answer() error {
 			return nil // whoever asked is gone
 		}
 	}
-	return nil
+}
+
+// follower is a file that says that a process follows the journal, or did.
+func (s systemd) follower(pid int) string { return s.state(fmt.Sprint("follower-", pid)) }
+
+// followers returns how many processes follow the journal of the computer.
+func (c *computer) followers() int {
+	c.t.Helper()
+	files, err := filepath.Glob(c.systemd().state("follower-*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	follow := 0
+	for _, file := range files {
+		pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(file), "follower-"))
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		if syscall.Kill(pid, 0) == nil {
+			follow++
+		}
+	}
+	return follow
 }
 
 // asksFor reports whether an entry has what the matches say: one of the values of

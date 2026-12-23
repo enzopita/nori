@@ -127,7 +127,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
-	return serve(ctx, listener, &http.Server{
+	httpServer := &http.Server{
 		Handler:   handler,
 		TLSConfig: tlsConfig,
 		Protocols: protocols,
@@ -141,7 +141,10 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		// end otherwise.
 		HTTP2:       &http.HTTP2Config{WriteByteTimeout: answerTimeout},
 		IdleTimeout: idleTimeout,
-	})
+	}
+	// Stopping waits for the requests to end, and these would not.
+	httpServer.RegisterOnShutdown(control.EndLasting)
+	return serve(ctx, listener, httpServer)
 }
 
 func listen(ctx context.Context, address string) (net.Listener, error) {

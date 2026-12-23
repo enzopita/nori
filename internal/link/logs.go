@@ -1,8 +1,13 @@
 package link
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,7 +17,8 @@ import (
 )
 
 const (
-	logsPath = appsPath + "/{app}/logs"
+	logsPath   = appsPath + "/{app}/logs"
+	followPath = logsPath + "/new"
 	// logsTimeout is how long an agent has to find the lines that the server asks for.
 	// The journal can be large, and the disk slow.
 	logsTimeout = 15 * time.Second
@@ -23,6 +29,7 @@ const (
 	operationParameter = "operation"
 	sinceParameter     = "since"
 	beforeParameter    = "before"
+	afterParameter     = "after"
 	linesParameter     = "lines"
 )
 
@@ -40,6 +47,25 @@ func offerLogs(mux *http.ServeMux, apps Apps) {
 			return
 		}
 		answer(w, r, func(context.Context) (app.Logs, error) { return found, nil })
+	})
+	mux.HandleFunc("GET "+followPath, func(w http.ResponseWriter, r *http.Request) {
+		parameters := r.URL.Query()
+		source := app.LogSource{App: r.PathValue("app"), Operation: parameters.Get(operationParameter)}
+		began, controller, lines := false, http.NewResponseController(w), json.NewEncoder(w)
+		// A server that takes no more makes this wait, and then nothing reads the journal.
+		err := apps.FollowLogs(r.Context(), source, app.LogPosition(parameters.Get(afterParameter)),
+			func(line app.LogLine) error { return lines.Encode(line) },
+			func() error {
+				began = true
+				return controller.Flush()
+			})
+		if !began {
+			answerLogsFailure(w, err)
+			return
+		}
+		if r.Context().Err() == nil { // otherwise, the server hung up
+			slog.Error("could not go on following a log", "error", err)
+		}
 	})
 }
 
@@ -109,4 +135,62 @@ func (a *Agent) Logs(ctx context.Context, query app.LogQuery) (app.Logs, error) 
 		return app.Logs{}, err
 	}
 	return logs, nil
+}
+
+// LogStream gives the lines of a log as the agent sends them.
+type LogStream struct {
+	body io.ReadCloser
+	read *bufio.Reader
+	stop context.CancelFunc
+}
+
+// maxRecord is more than a line takes on its way from the agent: a third more than its
+// text, and the other fields.
+const maxRecord = 2 * app.MaxLineText
+
+// FollowLogs asks the agent for what an app writes after a position, or from now on
+// without one. The caller closes the stream. It returns app.ErrLogsUnreadable if the
+// agent says so.
+func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition) (*LogStream, error) {
+	ctx, stop := context.WithCancel(ctx)
+	late := time.AfterFunc(logsTimeout, stop) // only the beginning has a limit
+	parameters := url.Values{operationParameter: {source.Operation}, afterParameter: {string(after)}}
+	response, err := a.call(ctx, http.MethodGet, pathOfLogs(source)+"/new?"+parameters.Encode(), http.NoBody) //nolint:bodyclose // Close of the stream does it
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	stream := &LogStream{body: response.Body, read: bufio.NewReaderSize(response.Body, maxRecord), stop: stop}
+	if response.StatusCode != http.StatusOK {
+		stream.Close()
+		return nil, logsFailure(answeredError{response.StatusCode})
+	}
+	if !late.Stop() {
+		stream.Close()
+		return nil, errors.New("the agent took too long to begin to follow a log")
+	}
+	return stream, nil
+}
+
+// Next waits for the next line, and says whether something after it is here already.
+// The text of the line can be anything. The rest is safe to show, even if someone else
+// controls the machine. It fails once the stream ends, because the agent never ends it.
+func (s *LogStream) Next() (line app.LogLine, more bool, err error) {
+	record, err := s.read.ReadSlice('\n')
+	if err != nil {
+		return app.LogLine{}, false, fmt.Errorf("the agent does not go on with a log: %w", err)
+	}
+	if err := json.Unmarshal(record, &line); err != nil {
+		return app.LogLine{}, false, err
+	}
+	if err := line.Check(); err != nil {
+		return app.LogLine{}, false, err
+	}
+	return line, s.read.Buffered() > 0, nil
+}
+
+// Close tells the agent to stop.
+func (s *LogStream) Close() {
+	s.stop()
+	_ = s.body.Close() //nolint:errcheck // nothing else comes
 }

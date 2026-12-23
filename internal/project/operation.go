@@ -37,6 +37,18 @@ type Agents interface {
 	// Logs returns lines of the log of an app of the machine. It returns
 	// app.ErrLogsUnreadable if the machine cannot read them.
 	Logs(ctx context.Context, machine trust.Fingerprint, query app.LogQuery) (app.Logs, error)
+	// FollowLogs begins to follow the log of an app of the machine after a position, or
+	// from now on without one. It fails as Logs does, and so does the stream. The caller
+	// closes it.
+	FollowLogs(ctx context.Context, machine trust.Fingerprint, source app.LogSource, after app.LogPosition) (LogStream, error)
+}
+
+// LogStream gives the lines of a log as an app writes them.
+type LogStream interface {
+	// Next waits for the next line, and says whether something after it is here already.
+	// It always fails in the end, because an app can always write more.
+	Next() (line app.LogLine, more bool, err error)
+	Close()
 }
 
 // Operation describes the operation with an ID. It returns ErrOperationNotFound if

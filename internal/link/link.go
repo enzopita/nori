@@ -40,6 +40,10 @@ const (
 	// maxAnswer is far more than an answer takes, and far less than what would
 	// fill the memory of the server.
 	maxAnswer = 1 << 20
+	// maxUnread is how much of an answer the server keeps in memory until it reads it.
+	// The agent waits with the rest. Many people can follow logs at the same time, and
+	// some of them slowly.
+	maxUnread = 128 << 10
 	// refusalTimeout is how long an agent that is refused can take to hear it.
 	refusalTimeout = 2 * time.Second
 	// silence is how long one side lets the other be silent before it asks for a
@@ -251,9 +255,11 @@ type Agent struct {
 // closes the connection.
 func Open(ctx context.Context, conn net.Conn) (*Agent, error) {
 	watched := watch(conn)
+	settings := signsOfLife()
+	settings.MaxReceiveBufferPerStream = maxUnread
 	transport := &http.Transport{
 		Protocols:   http2Only(),
-		HTTP2:       signsOfLife(),
+		HTTP2:       settings,
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return watched, nil },
 	}
 	client, err := transport.NewClientConn(ctx, "http", "agent:80")

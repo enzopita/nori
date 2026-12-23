@@ -215,22 +215,59 @@ func (a *connectedAgents) Logs(ctx context.Context, machine trust.Fingerprint, q
 		return app.Logs{}, err
 	}
 	logs, err := agent.Logs(ctx, query)
-	return logs, logsFailure(agent, err)
+	if err != nil {
+		return app.Logs{}, logsFailure(ctx.Done(), agent, err)
+	}
+	return logs, nil
+}
+
+// FollowLogs asks the agent of a machine for what an app writes from now on, or after
+// a position.
+func (a *connectedAgents) FollowLogs(ctx context.Context, machine trust.Fingerprint, source app.LogSource, after app.LogPosition) (project.LogStream, error) {
+	agent, err := a.of(machine)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := agent.FollowLogs(ctx, source, after)
+	if err != nil {
+		return nil, logsFailure(ctx.Done(), agent, err)
+	}
+	return logStream{stream, agent, ctx.Done()}, nil
+}
+
+// logStream is a log that an agent follows.
+type logStream struct {
+	*link.LogStream
+	agent *connectedAgent
+	ended <-chan struct{} // closed once nobody wants the log anymore
+}
+
+func (s logStream) Next() (line app.LogLine, more bool, err error) {
+	line, more, err = s.LogStream.Next()
+	if err != nil {
+		return app.LogLine{}, false, logsFailure(s.ended, s.agent, err)
+	}
+	return line, more, nil
 }
 
 // logsFailure is why the agent of a machine did not give a log. It keeps what a
-// person can do something about.
-func logsFailure(agent *connectedAgent, err error) error {
+// person can do something about. Nobody asks why once ended is closed.
+func logsFailure(ended <-chan struct{}, agent *connectedAgent, err error) error {
 	if errors.Is(err, app.ErrLogsUnreadable) {
 		return err
 	}
 	select {
 	case <-agent.Disconnected():
 		return project.ErrMachineOffline
-	default:
-		return briefly(err)
+	case <-ended:
+	case <-time.After(endOfConnection):
 	}
+	return briefly(err)
 }
+
+// endOfConnection is more than it takes to notice that a connection ended, once what
+// went over it failed.
+const endOfConnection = time.Second
 
 // briefly returns an error that says of another one what brief does, for whoever
 // writes it to the log later.

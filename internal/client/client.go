@@ -385,10 +385,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 	changes := method != http.MethodGet
 	response, err := c.http.Do(request)
 	if err != nil {
-		if e, ok := errors.AsType[*url.Error](err); ok {
-			err = e.Err // without the method and the URL, which mean nothing to a person
-		}
-		return c.disconnected(changes && connected.Load(), err)
+		return c.disconnected(changes && connected.Load(), withoutURL(err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusMultipleChoices {
@@ -408,6 +405,15 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 		return fmt.Errorf("%w: %s sent it", ErrUnexpectedAnswer, c.address)
 	}
 	return nil
+}
+
+// withoutURL returns why a request failed without its method and its URL, which mean
+// nothing to a person.
+func withoutURL(err error) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		return e.Err
+	}
+	return err
 }
 
 // disconnected explains why there is no answer. If the request was a change that
@@ -435,7 +441,12 @@ func (c *Client) refusal(response *http.Response) error {
 	if err := json.NewDecoder(response.Body).Decode(refused); err != nil || refused.Code == "" {
 		return fmt.Errorf("%w: %s answered %s", ErrUnexpectedAnswer, c.address, response.Status)
 	}
-	switch response.StatusCode {
+	return c.explain(refused)
+}
+
+// explain says in the words of a person why the server did not do what it was asked.
+func (c *Client) explain(refused *api.Error) error {
+	switch refused.Status {
 	case http.StatusUnauthorized:
 		return explainedError{fmt.Sprintf("the server refused the access token: %s does not know it, or it was revoked", c.address), refused}
 	case http.StatusForbidden:
