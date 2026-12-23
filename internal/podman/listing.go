@@ -1,0 +1,83 @@
+package podman
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+)
+
+// listingLimit is how long Podman has to list the containers when Nori only checks that it
+// can. The tests set a shorter one when they build nori.
+var listingLimit = "10s"
+
+// ListingCause is why Podman cannot list the containers.
+type ListingCause int
+
+// The causes that Nori tells apart.
+const (
+	UnknownCause  ListingCause = iota
+	Damaged                    // the database of Podman is damaged
+	Denied                     // the user cannot read or write a file of Podman
+	Misconfigured              // Podman cannot read its configuration
+	TimedOut                   // Podman did not answer in time
+)
+
+// ListingError means that Podman cannot list the containers, which whatever Nori does with
+// an app needs. It has nothing of what Podman said, which can name anything that the
+// machine has.
+type ListingError struct{ Cause ListingCause }
+
+func (e ListingError) Error() string {
+	if e.Cause == Damaged {
+		return "Podman reports database damage. See “If Podman reports database damage” in the Nori guide."
+	}
+	return "Podman could not list containers. Run nori doctor as nori on the machine that runs the app."
+}
+
+// CheckListing returns a ListingError if Podman cannot list the containers of the user who
+// runs nori. It opens no file of Podman itself. Podman creates its storage if there is none.
+func CheckListing(ctx context.Context) error {
+	limit, err := time.ParseDuration(listingLimit)
+	if err != nil {
+		return err
+	}
+	return checkListingWithin(ctx, limit)
+}
+
+func checkListingWithin(ctx context.Context, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if _, err := run(ctx, "ps", "--all", "--quiet"); err != nil {
+		return ListingError{CauseOf(ctx, err)}
+	}
+	return nil
+}
+
+// CauseOf returns why a command that only asks the Podman of this machine failed, which
+// ran with ctx. A command that downloads can fail with the words of a registry, and one
+// that runs a container with the ones of an app, so this is not for them.
+func CauseOf(ctx context.Context, err error) ListingCause {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return TimedOut // whatever it said until then
+	}
+	failed, ok := errors.AsType[commandError](err)
+	if !ok {
+		return UnknownCause
+	}
+	for line := range strings.Lines(failed.said) {
+		// The log of Podman has what it went past, before the error that ended it.
+		if strings.HasPrefix(line, "time=") {
+			continue
+		}
+		switch {
+		case strings.Contains(line, "database disk image is malformed"):
+			return Damaged
+		case strings.Contains(line, "permission denied"):
+			return Denied
+		case strings.Contains(line, "Failed to obtain podman configuration"):
+			return Misconfigured
+		}
+	}
+	return UnknownCause
+}

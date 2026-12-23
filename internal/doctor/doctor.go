@@ -1,5 +1,6 @@
-// Package doctor checks whether a machine is ready to run Nori. It changes nothing,
-// besides writing a line in the journal.
+// Package doctor checks whether a machine is ready to run Nori. It asks Podman for the
+// containers, for which Podman may initialize its storage on first use, and writes a line
+// in the journal, to check that it can read it back.
 package doctor
 
 import (

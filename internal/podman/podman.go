@@ -108,7 +108,7 @@ func runWith(ctx context.Context, input io.Reader, files []*os.File, args ...str
 	command.ExtraFiles = files
 	output, err := command.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && len(exit.Stderr) > 0 {
-		return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+		return nil, commandError{exit, string(bytes.TrimSpace(exit.Stderr))}
 	}
 	if err != nil {
 		return nil, err
@@ -116,13 +116,35 @@ func runWith(ctx context.Context, input io.Reader, files []*os.File, args ...str
 	return output, nil
 }
 
-// Version asks Podman for its version.
+// commandError is how a command of Podman ended that failed.
+type commandError struct {
+	exit *exec.ExitError
+	said string // what it wrote as its errors, which can be the words of anyone
+}
+
+func (e commandError) Error() string { return e.exit.Error() + ": " + e.said }
+
+func (e commandError) Unwrap() error { return e.exit }
+
+// VersionError means that Podman is installed and did not say its version.
+type VersionError struct {
+	Cause ListingCause // the reason for which it cannot list the containers either
+	err   error
+}
+
+func (e VersionError) Error() string {
+	return "cannot run Podman, which every machine needs: " + e.err.Error()
+}
+
+func (e VersionError) Unwrap() error { return e.err }
+
+// Version asks Podman for its version. It returns a VersionError if Podman fails.
 func Version(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	output, err := run(ctx, "--version")
 	if err != nil {
-		return "", fmt.Errorf("cannot run Podman, which every machine needs: %w", err)
+		return "", VersionError{CauseOf(ctx, err), err}
 	}
 	version, found := strings.CutPrefix(strings.TrimSpace(string(output)), "podman version ")
 	if !found {
