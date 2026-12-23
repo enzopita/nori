@@ -1,0 +1,449 @@
+package compose
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// secret is a secret of the plan while it is being made. The texts that have it point
+// to it, so it can get its name at the end.
+type secret struct {
+	name     string // in the project
+	variable string // which gives it that name, unless another secret has it
+	value    string
+	from     Origin
+	why      string
+}
+
+// secretFile is a secret that an app has as a file.
+type secretFile struct {
+	service string
+	index   int // in Document.SecretFiles
+	use     *secret
+}
+
+// secretWords are in the name of a variable that looks like a secret.
+var secretWords = []string{"PASSWORD", "PASSWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL"}
+
+const (
+	becauseOfName    = "its name looks like the one of a secret"
+	becauseOfPerson  = "--secret says so"
+	becauseOfUse     = "it gives its whole value to a variable that looks like a secret"
+	becauseOfCopy    = "it has the value of another secret in it"
+	becauseOfAddress = "it has an address with a password"
+	becauseOfFile    = "the Compose file has it as one"
+)
+
+func (c *converter) isSecret(name string) bool { return c.whySecret(name) != "" }
+
+// whySecret returns why the value of a variable becomes a secret, if it does.
+func (c *converter) whySecret(name string) string {
+	upper := strings.ToUpper(name)
+	switch {
+	case slices.Contains(c.choices.Secrets, name):
+		return becauseOfPerson
+	case slices.Contains(c.choices.NotSecrets, name):
+		return ""
+	case slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(upper, word) }):
+		return becauseOfName
+	case c.promoted[name]:
+		return becauseOfUse
+	default:
+		return ""
+	}
+}
+
+func (c *converter) variables() variables {
+	return variables{given: c.given, own: c.own, secret: c.isSecret, keep: func(name, value string) *secret {
+		from := FromComposeFile
+		if given, isGiven := c.given[name]; isGiven && given == value {
+			from = c.origins[name]
+		}
+		return c.keep(name, value, from, c.whySecret(name))
+	}}
+}
+
+// keep returns the secret of a variable with a value. The same name with another value
+// is another secret.
+func (c *converter) keep(variable, value string, from Origin, why string) *secret {
+	for _, known := range c.secrets {
+		if known.variable == variable && known.value == value {
+			return known
+		}
+	}
+	made := &secret{name: variable, variable: variable, value: value, from: from, why: why}
+	c.secrets = append(c.secrets, made)
+	return made
+}
+
+// asSecret makes the whole value of a variable of an app a secret. If only another
+// variable gives it, the secret is that one, which others can use too.
+func (c *converter) asSecret(variable string, text Text, why string) Text {
+	if text.isOneSecret() {
+		return text
+	}
+	from := FromComposeFile
+	if only, isOne := text.only(); isOne && only.kind == givenPart {
+		from = FromEnvFile
+		if origin, isGiven := c.origins[only.name]; isGiven {
+			from = origin
+			if !slices.Contains(c.choices.NotSecrets, only.name) {
+				variable = only.name
+			}
+		}
+	}
+	use := c.keep(variable, text.Value(), from, why)
+	return Text{[]part{{kind: secretPart, name: variable, value: use.value, use: use}}}
+}
+
+func (t Text) only() (part, bool) {
+	if len(t.parts) != 1 {
+		return part{}, false
+	}
+	return t.parts[0], true
+}
+
+// promote finds the variables that are secrets because of where they are used. In
+// POSTGRES_PASSWORD: ${DB_PASS}, the secret is DB_PASS, which an address can have too.
+func (c *converter) promote() {
+	accepted := map[string]bool{} // variables that would be promoted
+	refused := map[string]bool{}  // used where Nori takes no secret
+	expander := variables{given: c.given, own: c.own, secret: func(string) bool { return false }}
+	for _, name := range c.names {
+		for key, value := range c.services[name] {
+			if key == "environment" {
+				for _, variable := range environmentOf(value) {
+					text, err := expander.expand(variable.value)
+					only, isOne := text.only()
+					if err == nil && isOne && only.name != "" && c.isSecret(variable.name) {
+						accepted[only.name] = true
+					}
+				}
+				continue
+			}
+			if rule, isKnown := serviceKeys[key]; !isKnown || rule.convert == nil || rule.takesSecrets {
+				continue
+			}
+			for _, text := range textsIn(value) {
+				found, err := expander.expand(text)
+				if err != nil {
+					continue
+				}
+				for _, p := range found.parts {
+					refused[p.name] = true
+				}
+			}
+		}
+	}
+	for name := range accepted {
+		if !refused[name] && !slices.Contains(c.choices.NotSecrets, name) {
+			c.promoted[name] = true
+		}
+	}
+}
+
+// textsIn returns every text in a value of a Compose file, without the keys.
+func textsIn(value any) []string {
+	switch value := value.(type) {
+	case string:
+		return []string{value}
+	case map[string]any:
+		var texts []string
+		for _, key := range slices.Sorted(maps.Keys(value)) {
+			texts = append(texts, textsIn(value[key])...)
+		}
+		return texts
+	case []any:
+		var texts []string
+		for _, item := range value {
+			texts = append(texts, textsIn(item)...)
+		}
+		return texts
+	default:
+		return nil
+	}
+}
+
+// shortestCopy is how long a secret has to be for Nori to look for copies of it. A
+// shorter one, such as "admin", is in texts that have nothing to do with it.
+const shortestCopy = 8
+
+// addressPassword finds the password of an address, such as postgres://user:password@db.
+var addressPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
+
+// hasAddressPassword reports whether a text has an address with a password that is not
+// a secret already.
+func (t Text) hasAddressPassword() bool {
+	const mark = "\x00"
+	var text strings.Builder
+	for _, p := range t.parts {
+		if p.kind == secretPart {
+			text.WriteString(mark)
+			continue
+		}
+		text.WriteString(p.value)
+	}
+	for _, found := range addressPassword.FindAllStringSubmatch(text.String(), -1) {
+		if strings.ReplaceAll(found[1], mark, "") != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// protectCopies finds the values of secrets in texts that would show them.
+func (c *converter) protectCopies() {
+	for _, name := range c.names {
+		document := &c.apps[name].Document
+		for i := range document.Variables {
+			v := &document.Variables[i]
+			if v.Value.isOneSecret() || slices.Contains(c.choices.NotSecrets, v.Name) {
+				continue
+			}
+			switch {
+			case v.Value.hasAddressPassword():
+				v.Value = c.asSecret(v.Name, v.Value, becauseOfAddress)
+			case c.hasCopy(v.Value), !v.Value.isWritable():
+				v.Value = c.asSecret(v.Name, v.Value, becauseOfCopy)
+			}
+		}
+	}
+	for _, name := range c.names {
+		document := &c.apps[name].Document
+		for _, text := range document.withSecrets() {
+			*text = c.withoutCopies(*text, true)
+		}
+		for _, text := range document.withoutSecrets() {
+			*text = c.withoutCopies(*text, false)
+		}
+	}
+}
+
+// withSecrets returns the texts of a document that can have a secret in them.
+func (d *Document) withSecrets() []*Text {
+	var texts []*Text
+	for i := range d.Variables {
+		texts = append(texts, &d.Variables[i].Value)
+	}
+	return append(texts, d.arguments()...)
+}
+
+// arguments returns the texts of a document that everyone on the machine can read
+// while the app runs.
+func (d *Document) arguments() []*Text {
+	var texts []*Text
+	for i := range d.Entrypoint {
+		texts = append(texts, &d.Entrypoint[i])
+	}
+	for i := range d.Command {
+		texts = append(texts, &d.Command[i])
+	}
+	if d.HealthCheck != nil {
+		for i := range d.HealthCheck.Test {
+			texts = append(texts, &d.HealthCheck.Test[i])
+		}
+	}
+	return texts
+}
+
+// withoutSecrets returns the other texts of a document.
+func (d *Document) withoutSecrets() []*Text {
+	texts := []*Text{&d.Image, &d.User, &d.WorkingDirectory, &d.StopSignal}
+	for i := range d.Volumes {
+		texts = append(texts, &d.Volumes[i].Folder)
+	}
+	for i := range d.Files {
+		texts = append(texts, &d.Files[i].Path, &d.Files[i].From)
+	}
+	for i := range d.SecretFiles {
+		texts = append(texts, &d.SecretFiles[i].Path)
+	}
+	for i := range d.Tmpfs {
+		texts = append(texts, &d.Tmpfs[i].Folder)
+	}
+	for i := range d.ExtraHosts {
+		texts = append(texts, &d.ExtraHosts[i].Name, &d.ExtraHosts[i].Address)
+	}
+	return texts
+}
+
+func (c *converter) hasCopy(text Text) bool {
+	return slices.ContainsFunc(text.parts, func(p part) bool {
+		_, _, found := c.findCopy(p)
+		return found
+	})
+}
+
+// findCopy returns the longest secret that is in a part of a text, and where.
+func (c *converter) findCopy(p part) (*secret, int, bool) {
+	var longest *secret
+	if p.kind == literalPart || p.kind == givenPart {
+		for _, known := range c.secrets {
+			isLonger := longest == nil || len(known.value) > len(longest.value)
+			if len(known.value) >= shortestCopy && isLonger && strings.Contains(p.value, known.value) {
+				longest = known
+			}
+		}
+	}
+	if longest == nil {
+		return nil, 0, false
+	}
+	return longest, strings.Index(p.value, longest.value), true
+}
+
+// withoutCopies puts secrets in the place of their values. Where Nori takes no secret,
+// the text only hides them.
+func (c *converter) withoutCopies(text Text, takesSecrets bool) Text {
+	var parts []part
+	for _, p := range text.parts {
+		for {
+			found, at, hasOne := c.findCopy(p)
+			if !hasOne {
+				break
+			}
+			before, copied := p, part{kind: givenPart, name: found.variable, value: found.value}
+			before.value = p.value[:at]
+			if takesSecrets {
+				copied = part{kind: secretPart, name: found.variable, value: found.value, use: found}
+			}
+			parts = append(parts, before, copied)
+			p.value = p.value[at+len(found.value):]
+		}
+		parts = append(parts, p)
+	}
+	return Text{slices.DeleteFunc(parts, func(p part) bool { return p.value == "" && p.kind != missingPart })}
+}
+
+// withoutSecrets hides the values of secrets in what the plan says to a person.
+func (c *converter) withoutSecrets(text string) string {
+	var shown strings.Builder
+	for _, p := range c.withoutCopies(literal(text), false).parts {
+		if p.kind == givenPart {
+			shown.WriteString("${" + p.name + "}")
+			continue
+		}
+		shown.WriteString(p.value)
+	}
+	return shown.String()
+}
+
+var notInSecretName = regexp.MustCompile(`[^A-Za-z0-9_]`)
+
+// secretName turns a text into the name of a secret, which ${} can have.
+func secretName(text string) string {
+	name := notInSecretName.ReplaceAllString(text, "_")
+	if name == "" || isDigit(rune(name[0])) {
+		name = "_" + name
+	}
+	return name
+}
+
+// nameSecrets names the secrets that the apps use, puts them in the plan, and says what
+// a person has to know about each.
+func (c *converter) nameSecrets() {
+	users := map[*secret][]string{}
+	uses := func(app string, used *secret) {
+		if !slices.Contains(users[used], app) {
+			users[used] = append(users[used], app)
+		}
+	}
+	for _, name := range c.names {
+		for _, text := range c.apps[name].Document.withSecrets() {
+			for _, p := range text.parts {
+				if p.kind == secretPart {
+					uses(name, p.use)
+				}
+			}
+		}
+	}
+	for _, file := range c.secretFiles {
+		uses(file.service, file.use)
+	}
+	c.secrets = slices.DeleteFunc(c.secrets, func(s *secret) bool { return len(users[s]) == 0 })
+	// The one of the .env comes first, so that it keeps its name.
+	slices.SortStableFunc(c.secrets, func(a, b *secret) int {
+		if byOrigin := cmp.Compare(c.rank(a), c.rank(b)); byOrigin != 0 {
+			return byOrigin
+		}
+		return cmp.Compare(a.variable, b.variable)
+	})
+	taken := map[string]bool{}
+	for _, s := range c.secrets {
+		wanted := secretName(s.variable)
+		s.name = wanted
+		if taken[wanted] {
+			s.name = strings.ToUpper(secretName(users[s][0])) + "_" + wanted
+		}
+		for i := 2; taken[s.name]; i++ {
+			s.name = fmt.Sprintf("%s_%s_%d", strings.ToUpper(secretName(users[s][0])), wanted, i)
+		}
+		taken[s.name] = true
+	}
+	slices.SortFunc(c.secrets, func(a, b *secret) int { return cmp.Compare(a.name, b.name) })
+	for _, s := range c.secrets {
+		if len(s.value) > maxSecret {
+			c.stop(users[s][0], "", fmt.Sprintf("%s is a secret, and it has more than 256 KiB", s.name))
+		}
+		text := fmt.Sprintf("%s is a secret, because %s", s.name, s.why)
+		if s.name != s.variable {
+			text = fmt.Sprintf("%s, of %s, is a secret with the name %s, because %s", s.variable, users[s][0], s.name, s.why)
+		}
+		if s.why == becauseOfFile {
+			c.choose("", "secrets", text)
+		} else {
+			c.choose("", "secrets", text, "--not-secret "+s.variable)
+		}
+		c.plan.Secrets = append(c.plan.Secrets, Secret{Name: s.name, Value: hidden(s.name, s.value), From: s.from, Apps: users[s]})
+	}
+	for _, file := range c.secretFiles {
+		c.apps[file.service].Document.SecretFiles[file.index].Secret = file.use.name
+	}
+	c.checkArguments()
+}
+
+// rank says which of the secrets with the same name keeps it.
+func (c *converter) rank(s *secret) int {
+	if value, isGiven := c.given[s.variable]; isGiven && value == s.value {
+		return 0
+	}
+	return 1
+}
+
+// checkArguments says which secrets end up where every user of the machine can read
+// them, and refuses what the document cannot write.
+func (c *converter) checkArguments() {
+	for _, name := range c.names {
+		document := &c.apps[name].Document
+		for _, place := range []struct {
+			key   string
+			texts []Text
+		}{{"entrypoint", document.Entrypoint}, {"command", document.Command}, {"healthcheck.test", document.HealthCheck.test()}} {
+			var secrets []string
+			for _, text := range place.texts {
+				for _, secret := range text.Secrets() {
+					if !slices.Contains(secrets, secret) {
+						secrets = append(secrets, secret)
+					}
+				}
+				if !text.isWritable() {
+					c.stop(name, place.key, "it has a $ right before a secret, which an app of Nori cannot have. Put the text in a variable of the service")
+				}
+			}
+			if len(secrets) != 0 {
+				c.warn(name, place.key, fmt.Sprintf(
+					"every user of the machine who can list its processes can read %s here, as with Docker", strings.Join(secrets, ", ")))
+			}
+		}
+	}
+}
+
+func (h *HealthCheck) test() []Text {
+	if h == nil {
+		return nil
+	}
+	return h.Test
+}
