@@ -25,22 +25,32 @@ func newAuditListCommand() *cobra.Command {
 
 When someone that the server does not accept keeps trying, the first attempt is
 listed as any other. The ones that follow share one line per hour, which says how
-many there were.`,
+many there were.
+
+COVERS says what the access token covered at that moment: the installation, or
+only some projects.`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			log, err := c.AuditLog(command.Context(), limit)
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"TIME", "USER", "ACCESS TOKEN", "TOKEN ID", "ACTION", "TARGET", "RESULT"}}
-			for _, e := range log.Entries {
-				id := "-"
+			rows := [][]string{{"TIME", "USER", "ACCESS TOKEN", "TOKEN ID", "COVERS", "ACTION", "TARGET", "RESULT"}}
+			for i := range log.Entries {
+				e := &log.Entries[i]
+				id, covers, target := "-", "-", cmp.Or(e.Target, "-")
 				if e.AccessTokenID != 0 {
 					id = strconv.FormatInt(e.AccessTokenID, 10)
 				}
+				if e.AccessTokenScope != nil {
+					covers = scopeText(*e.AccessTokenScope)
+				}
+				if e.GrantedScope != nil {
+					target += " (covers " + scopeText(*e.GrantedScope) + ")"
+				}
 				rows = append(rows, []string{
 					e.Time.UTC().Format(time.RFC3339),
-					cmp.Or(e.User, "-"), cmp.Or(e.AccessTokenName, "-"), id, e.Action, cmp.Or(e.Target, "-"), resultOf(e),
+					cmp.Or(e.User, "-"), cmp.Or(e.AccessTokenName, "-"), id, covers, e.Action, target, resultOf(*e),
 				})
 			}
 			return answer(command, log, table(rows))

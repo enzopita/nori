@@ -37,17 +37,22 @@ type AccessToken struct {
 	ID         int64           `json:"id" doc:"Number that no other access token ever has, not even one that gets the name of this one once it is revoked"`
 	Name       AccessTokenName `json:"name" doc:"Name that tells the access token apart from the others"`
 	User       string          `json:"user" doc:"Name of the user the access token acts for"`
-	Permission Permission      `json:"permission" doc:"What the access token allows"`
+	Permission Permission      `json:"permission" doc:"What the access token allows, over what its scope covers"`
+	Scope      Scope           `json:"scope" doc:"What the access token covers"`
 }
 
 func accessTokenOf(token access.Token) AccessToken {
-	return AccessToken{ID: token.ID, Name: AccessTokenName(token.Name), User: token.User, Permission: Permission(token.Permission)}
+	return AccessToken{
+		ID: token.ID, Name: AccessTokenName(token.Name), User: token.User,
+		Permission: Permission(token.Permission), Scope: scopeOf(token.Scope),
+	}
 }
 
 // NewAccessToken is what a caller chooses when creating an access token.
 type NewAccessToken struct {
 	Name       AccessTokenName `json:"name" doc:"Name that tells the access token apart from the others"`
-	Permission Permission      `json:"permission" doc:"What the access token allows"`
+	Permission Permission      `json:"permission" doc:"What the access token allows, over what its scope covers"`
+	Scope      NewScope        `json:"scope" doc:"What the access token covers"`
 }
 
 // CreatedAccessToken is a new access token, along with its only copy.
@@ -83,8 +88,15 @@ func (r routes) registerAccessTokens() {
 		Path:          AccessTokensPath,
 		Summary:       "Create an access token",
 		DefaultStatus: http.StatusCreated,
-	}, []failure{permissionDenied, accessTokenNameTaken}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
-		token, secret, err := r.control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), access.Permission(request.Body.Permission))
+	}, []failure{permissionDenied, projectNotFound, accessTokenNameTaken}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
+		if err := request.Body.Scope.check(); err != nil {
+			return nil, err
+		}
+		token, secret, err := r.control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), access.Grant{
+			Permission:   access.Permission(request.Body.Permission),
+			Installation: request.Body.Scope.Kind == ScopeInstallation,
+			Projects:     each(request.Body.Scope.Projects, func(name ProjectName) string { return string(name) }),
+		})
 		if err != nil {
 			return nil, err
 		}

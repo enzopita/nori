@@ -26,56 +26,24 @@ const freeIDRange = `WITH RECURSIVE ranges (number) AS (SELECT 0 UNION ALL SELEC
 	GROUP BY number HAVING count(projects.id) = count(projects.removed_at) -- each one that had it was removed
 	ORDER BY max(projects.removed_at) NULLS FIRST, number LIMIT 1`
 
-// CreateProject creates a project, on behalf of the access token with the id by,
-// and adds entry to the audit log. It returns ErrRevoked if by was revoked,
-// ErrNoIDRange if there is no range for it, and ErrNameTaken if another project has
-// the same name.
-func (s *Store) CreateProject(ctx context.Context, by int64, name string, entry AuditEntry) (Project, error) {
+// CreateProject creates a project. It returns ErrNoIDRange if there is no range for
+// it, and ErrNameTaken if another project has the same name.
+func (c *InstallationChange) CreateProject(ctx context.Context, name string) (Project, error) {
 	project := Project{Name: name}
-	err := s.inTransaction(ctx, func(tx *sql.Tx) error {
-		if err := requireActive(ctx, tx, by); err != nil {
-			return err
-		}
-		err := tx.QueryRowContext(ctx, freeIDRange).Scan(&project.IDRange)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNoIDRange
-		}
-		if err != nil {
-			return err
-		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO projects (name, id_range) VALUES (?, ?)
-			ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`, project.Name, project.IDRange).Scan(&project.ID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNameTaken
-		}
-		if err != nil {
-			return err
-		}
-		return addAuditEntry(ctx, tx, entry)
-	})
+	err := c.tx.QueryRowContext(ctx, freeIDRange).Scan(&project.IDRange)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Project{}, ErrNoIDRange
+	}
+	if err != nil {
+		return Project{}, err
+	}
+	err = c.tx.QueryRowContext(ctx, `INSERT INTO projects (name, id_range) VALUES (?, ?)
+		ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`, project.Name, project.IDRange).Scan(&project.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Project{}, ErrNameTaken
+	}
 	if err != nil {
 		return Project{}, err
 	}
 	return project, nil
-}
-
-// Projects returns every project that was not removed, by name.
-func (s *Store) Projects(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, id_range FROM projects WHERE removed_at IS NULL ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var projects []Project
-	for rows.Next() {
-		var project Project
-		if err := rows.Scan(&project.ID, &project.Name, &project.IDRange); err != nil {
-			return nil, err
-		}
-		projects = append(projects, project)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return projects, nil
 }

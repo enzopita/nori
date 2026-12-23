@@ -127,9 +127,8 @@ func (c *Client) WhoAmI(ctx context.Context) (api.Identity, error) {
 }
 
 // CreateToken creates an access token for the user of this client.
-func (c *Client) CreateToken(ctx context.Context, name string, permission api.Permission) (api.CreatedAccessToken, error) {
-	return fetch[api.CreatedAccessToken](ctx, c, http.MethodPost, api.AccessTokensPath,
-		api.NewAccessToken{Name: api.AccessTokenName(name), Permission: permission})
+func (c *Client) CreateToken(ctx context.Context, token api.NewAccessToken) (api.CreatedAccessToken, error) {
+	return fetch[api.CreatedAccessToken](ctx, c, http.MethodPost, api.AccessTokensPath, token)
 }
 
 // Tokens lists the access tokens.
@@ -189,7 +188,15 @@ func (c *Client) CreateProject(ctx context.Context, name string) (api.Project, e
 	return fetch[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})
 }
 
-// Projects lists the projects.
+// Project returns the project with a name.
+func (c *Client) Project(ctx context.Context, name string) (api.Project, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+		return api.Project{}, err
+	}
+	return fetch[api.Project](ctx, c, http.MethodGet, api.ProjectsPath+"/"+url.PathEscape(name), nil)
+}
+
+// Projects lists the projects that the access token covers.
 func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
 	return fetch[api.Projects](ctx, c, http.MethodGet, api.ProjectsPath, nil)
 }

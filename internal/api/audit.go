@@ -12,14 +12,40 @@ import (
 
 // AuditEntry says who did what, and when.
 type AuditEntry struct {
-	Time            time.Time `json:"time" doc:"When it happened. In an entry with repeats, when they were counted, which is up to an hour after they happened"`
-	User            string    `json:"user,omitempty" doc:"Name of the user, unless nobody could be identified"`
-	AccessTokenName string    `json:"access_token_name,omitempty" doc:"Name of the access token that was used, if any. For a machine that joins, the one that created its join token"`
-	AccessTokenID   int64     `json:"access_token_id,omitempty" doc:"ID of that access token, which tells it apart from another one with the same name"`
-	Action          string    `json:"action" doc:"What was done, or attempted"`
-	Target          string    `json:"target,omitempty" doc:"What the action was about, if anything"`
-	Result          string    `json:"result" enum:"success,denied" doc:"Whether it was done, or denied"`
-	Repeats         int64     `json:"repeats,omitempty" doc:"How many more times it was denied since the entry before that says the same. A caller that the server does not accept, and that keeps trying, leaves one of these entries per hour, and one when the server stops. An entry about a single time does not have it"`
+	Time             time.Time `json:"time" doc:"When it happened. In an entry with repeats, when they were counted, which is up to an hour after they happened"`
+	User             string    `json:"user,omitempty" doc:"Name of the user, unless nobody could be identified"`
+	AccessTokenName  string    `json:"access_token_name,omitempty" doc:"Name of the access token that was used, if any. For a machine that joins, the one that created its join token"`
+	AccessTokenID    int64     `json:"access_token_id,omitempty" doc:"ID of that access token, which tells it apart from another one with the same name"`
+	AccessTokenScope *Scope    `json:"access_token_scope,omitempty" doc:"What that access token covered then"`
+	Action           string    `json:"action" doc:"What was done, or attempted"`
+	Target           string    `json:"target,omitempty" doc:"What the action was about, if anything"`
+	GrantedScope     *Scope    `json:"granted_scope,omitempty" doc:"What the new access token covers, if the action created one"`
+	Result           string    `json:"result" enum:"success,denied" doc:"Whether it was done, or denied"`
+	Repeats          int64     `json:"repeats,omitempty" doc:"How many more times it was denied since the entry before that says the same. A caller that the server does not accept, and that keeps trying, leaves one of these entries per hour, and one when the server stops. An entry about a single time does not have it"`
+}
+
+func auditEntryOf(e access.AuditEntry) (AuditEntry, error) {
+	entry := AuditEntry{
+		Time: e.Time, User: e.User, AccessTokenName: e.AccessTokenName, AccessTokenID: e.AccessTokenID,
+		Action: e.Action, Target: e.Target, Result: e.Result, Repeats: e.Repeats,
+	}
+	acting, err := e.AccessTokenScope.Read()
+	if err != nil {
+		return AuditEntry{}, err
+	}
+	if acting != nil {
+		scope := scopeOf(*acting)
+		entry.AccessTokenScope = &scope
+	}
+	granted, err := e.GrantedScope.Read()
+	if err != nil {
+		return AuditEntry{}, err
+	}
+	if granted != nil {
+		scope := scopeOf(*granted)
+		entry.GrantedScope = &scope
+	}
+	return entry, nil
 }
 
 // AuditLogMaxEntries is how many entries of the audit log the API gives at a
@@ -49,9 +75,14 @@ func (r routes) registerAuditLog() {
 		if err != nil {
 			return nil, err
 		}
-		return &listResponse{Body: AuditLog{
-			Entries: each(page.Entries, func(e access.AuditEntry) AuditEntry { return AuditEntry(e) }),
-			Older:   page.Older,
-		}}, nil
+		log := AuditLog{Entries: []AuditEntry{}, Older: page.Older} // an empty list is [] in JSON, not null
+		for i := range page.Entries {
+			entry, err := auditEntryOf(page.Entries[i])
+			if err != nil {
+				return nil, err
+			}
+			log.Entries = append(log.Entries, entry)
+		}
+		return &listResponse{Body: log}, nil
 	})
 }

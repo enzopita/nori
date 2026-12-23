@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -18,19 +19,40 @@ func newTokenCommand() *cobra.Command {
 
 func newTokenCreateCommand() *cobra.Command {
 	var permission string
+	var projects []string
 	command := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create an access token for a person or a tool",
+		Long: `Create an access token for a person or a tool.
+
+With --project, it covers only the projects that you name, and sees nothing of the
+others. Without it, the access token covers the whole installation, also the
+projects that you create later. What belongs to no project, such as machines,
+access tokens and the audit log, needs admin over the whole installation.
+
+A new project with the name of one that was removed is another project, which the
+access token does not cover.`,
 		Example: "  nori token create assistant\n" +
-			"  nori token create deploy-script --permission operate",
+			"  nori token create deploy-script --permission operate\n" +
+			"  nori token create client --permission admin --project blog --project shop",
 		Args: cobra.ExactArgs(1),
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			created, err := c.CreateToken(command.Context(), args[0], api.Permission(permission))
+			scope := api.NewScope{Kind: api.ScopeInstallation}
+			// An empty list, as from a variable of a script that has nothing, never
+			// means the whole installation.
+			if command.Flags().Changed("project") {
+				scope = api.NewScope{Kind: api.ScopeProjects, Projects: make([]api.ProjectName, 0, len(projects))}
+				for _, project := range projects {
+					scope.Projects = append(scope.Projects, api.ProjectName(project))
+				}
+			}
+			created, err := c.CreateToken(command.Context(),
+				api.NewAccessToken{Name: api.AccessTokenName(args[0]), Permission: api.Permission(permission), Scope: scope})
 			if err != nil {
 				return err
 			}
-			err = answer(command, created, fmt.Sprintf("The access token %s, with %s permission, shown only this once:\n\n  %s\n",
-				created.Name, created.Permission, created.Secret))
+			err = answer(command, created, fmt.Sprintf("The access token %s, with %s permission over %s, shown only this once:\n\n  %s\n",
+				created.Name, created.Permission, scopeText(created.Scope), created.Secret))
 			if err == nil {
 				return nil
 			}
@@ -43,7 +65,24 @@ func newTokenCreateCommand() *cobra.Command {
 		}),
 	}
 	command.Flags().StringVar(&permission, "permission", "read", "what the access token allows: read, operate or admin")
+	command.Flags().StringSliceVar(&projects, "project", nil, "cover only the project with this name. Repeat it to cover more")
 	return command
+}
+
+// scopeText says what an access token covers. No project can have a name with a
+// space, so nobody takes a project for the whole installation.
+func scopeText(scope api.Scope) string {
+	if scope.Kind == api.ScopeInstallation {
+		return "the whole installation"
+	}
+	if len(scope.Projects) == 0 {
+		return "no project"
+	}
+	names := make([]string, 0, len(scope.Projects))
+	for _, project := range scope.Projects {
+		names = append(names, string(project.Name))
+	}
+	return strings.Join(names, ", ")
 }
 
 func newTokenListCommand() *cobra.Command {
@@ -56,9 +95,11 @@ func newTokenListCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "ID", "USER", "PERMISSION"}}
+			rows := [][]string{{"NAME", "ID", "USER", "PERMISSION", "COVERS"}}
 			for _, token := range list.AccessTokens {
-				rows = append(rows, []string{string(token.Name), strconv.FormatInt(token.ID, 10), token.User, string(token.Permission)})
+				rows = append(rows, []string{
+					string(token.Name), strconv.FormatInt(token.ID, 10), token.User, string(token.Permission), scopeText(token.Scope),
+				})
 			}
 			return answer(command, list, table(rows))
 		}),

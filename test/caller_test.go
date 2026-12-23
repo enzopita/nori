@@ -203,7 +203,7 @@ func TestServerWaitsForASlowRequestUntilTheLimit(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()
 
-	got := newTool(t, s).postWhile("/api/v1/access-tokens", "Bearer "+s.token(), `{"name":"slow","permission":"read"}`, func() {
+	got := newTool(t, s).postWhile("/api/v1/access-tokens", "Bearer "+s.token(), `{"name":"slow","permission":"read","scope":{"kind":"installation"}}`, func() {
 		// Nothing shows that the server still waits. This only gives it the time to
 		// give up too early.
 		time.Sleep(requestLimit * 7 / 10)

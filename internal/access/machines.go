@@ -36,7 +36,8 @@ type Agents interface {
 	Disconnect(machine trust.Fingerprint)
 }
 
-// Machines describes every machine, for anyone with an access token.
+// Machines describes every machine, for anyone with an access token. A machine
+// belongs to no project, so an access token for some projects sees all of them.
 func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 	// The store has when a machine was last seen before its agent leaves the
 	// connected ones. Asking the store last never shows an older time for a machine
@@ -119,7 +120,12 @@ func (c *Control) AuthenticateJoinToken(ctx context.Context, joinToken string) (
 	case err != nil:
 		return Joining{}, err
 	}
-	joining.by = Identity{User: found.User, AccessTokenName: found.AccessTokenName, accessTokenID: found.AccessTokenID}
+	joining.by = Identity{
+		User:            found.User,
+		Scope:           Scope{Installation: true}, // creating a join token needs it
+		AccessTokenName: found.AccessTokenName,
+		accessTokenID:   found.AccessTokenID,
+	}
 	if !found.Usable {
 		return Joining{}, c.refuse(ctx, joining.by, actionJoinMachine)
 	}

@@ -202,7 +202,7 @@ func TestLoginAnswersInJSON(t *testing.T) {
 	s := c.startServer()
 
 	r := c.nori(s.token(), "login", s.address, "--json")
-	want := map[string]string{"address": s.address, "user": "admin", "permission": "admin"}
+	want := map[string]string{"address": s.address, "user": "admin", "permission": "admin", "scope": "map[kind:installation]"}
 	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
 		t.Errorf("login answered %v, want %v", got, want)
 	}
@@ -213,7 +213,7 @@ func TestWhoAmIAnswersInJSON(t *testing.T) {
 	_, admin := startServerAndSignIn(t)
 
 	r := admin.nori("", "whoami", "--json")
-	want := map[string]string{"user": "admin", "permission": "admin"}
+	want := map[string]string{"user": "admin", "permission": "admin", "scope": "map[kind:installation]"}
 	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
 		t.Errorf("whoami answered %v, want %v", got, want)
 	}

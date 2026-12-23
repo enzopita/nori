@@ -68,7 +68,7 @@ func TestEveryErrorOfTheAPIHasItsCode(t *testing.T) {
 		},
 		"a method that the path does not have": {"PUT", "/api/v1/machines", bearer, "", 405, "method-not-allowed"},
 		"the name of another access token": {
-			"POST", "/api/v1/access-tokens", bearer, `{"name":"reader","permission":"read"}`, 409, "access-token-name-taken",
+			"POST", "/api/v1/access-tokens", bearer, `{"name":"reader","permission":"read","scope":{"kind":"installation"}}`, 409, "access-token-name-taken",
 		},
 		"the last access token of an administrator": {"DELETE", "/api/v1/access-tokens/first", bearer, "", 409, "last-admin-token"},
 		"the name of another machine": {
@@ -214,6 +214,8 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		"delete /api/v1/access-tokens/{name} 409": {"last-admin-token"},
 		"post /api/v1/access-tokens 409":          {"access-token-name-taken"},
 		"post /api/v1/access-tokens 422":          {"invalid-request"},
+		"post /api/v1/access-tokens 404":          {"project-not-found"},
+		"get /api/v1/projects/{project} 404":      {"project-not-found"},
 		"post /api/v1/projects 409":               {"project-name-taken", "too-many-projects"},
 		"get /api/v1/machines 401":                {"unauthenticated"},
 		"get /api/v1/machines 500":                {"internal-error"},
@@ -243,10 +245,10 @@ func TestRefusedValueIsNotRepeated(t *testing.T) { //nolint:tparallel // the che
 
 	t.Run("in the answer", func(t *testing.T) {
 		for name, test := range map[string]struct{ method, path, body, location string }{
-			"in a name":                      {"POST", tokens, `{"name":"` + secret + `","permission":"read"}`, "body.name"},
-			"in a choice":                    {"POST", tokens, `{"name":"x","permission":"` + secret + `"}`, "body.permission"},
-			"in a field of another type":     {"POST", tokens, `{"name":["` + secret + `"],"permission":"read"}`, "body.name"},
-			"in a field that is not known":   {"POST", tokens, `{"name":"x","permission":"read","password":"` + secret + `"}`, "body.password"},
+			"in a name":                      {"POST", tokens, `{"name":"` + secret + `","permission":"read","scope":{"kind":"installation"}}`, "body.name"},
+			"in a choice":                    {"POST", tokens, `{"name":"x","scope":{"kind":"installation"},"permission":"` + secret + `"}`, "body.permission"},
+			"in a field of another type":     {"POST", tokens, `{"name":["` + secret + `"],"permission":"read","scope":{"kind":"installation"}}`, "body.name"},
+			"in a field that is not known":   {"POST", tokens, `{"name":"x","permission":"read","scope":{"kind":"installation"},"password":"` + secret + `"}`, "body.password"},
 			"beside a field that is missing": {"POST", tokens, `{"name":"x","password":"` + secret + `"}`, "body"},
 			"as the whole body":              {"POST", tokens, `"` + secret + `"`, "body"},
 			"in a body that is not JSON":     {"POST", tokens, secret, ""},
@@ -310,7 +312,7 @@ func TestFieldThatIsNotKnownIsRefusedWithTheReason(t *testing.T) {
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
 	for name, test := range map[string]struct{ method, path, body, location string }{
-		"in the body":  {"POST", "/api/v1/access-tokens", `{"name":"x","permission":"read","expires":"never"}`, "body.expires"},
+		"in the body":  {"POST", "/api/v1/access-tokens", `{"name":"x","permission":"read","scope":{"kind":"installation"},"expires":"never"}`, "body.expires"},
 		"in the query": {"GET", "/api/v1/machines?online=true", "", "query.online"},
 	} {
 		t.Run(name, func(t *testing.T) {
