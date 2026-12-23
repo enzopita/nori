@@ -58,6 +58,7 @@ func (m *machine) deleteApp(t *testing.T, id string) {
 	m.must(t, userSystemctl+"stop nori-app-"+id)
 	m.must(t, "sudo -iu nori rm .config/containers/systemd/nori-app-"+id+".container")
 	m.must(t, userSystemctl+"daemon-reload")
+	m.must(t, "sudo -iu nori rm -rf .local/share/nori-apps/"+id)
 }
 
 func (m *machine) hasVolume(t *testing.T, id string) bool {
