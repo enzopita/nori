@@ -49,14 +49,16 @@ func TestGoingBackToASecretThatIsGoneIsRefused(t *testing.T) {
 		"in a variable":          {[]string{"-e", "A=" + asSecret("PASSWORD")}, []string{"-e", "A=x"}, false},
 		"in a file":              {[]string{"--secret-file", "PASSWORD:/run/a"}, []string{"--remove-secret-file", "/run/a"}, false},
 		"in a command":           {[]string{"--", "run", asSecret("PASSWORD")}, []string{"--", "run"}, false},
+		"in a health check":      {[]string{"--health-cmd", "check " + asSecret("PASSWORD")}, []string{"--health-cmd", "check"}, false},
 		"whose name another has": {[]string{"-e", "A=" + asSecret("PASSWORD")}, []string{"-e", "A=x"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
+			web.checksAppsWith("")
 			admin.createSecret("blog/PASSWORD", secretValue)
 			created := admin.createdApp("blog/web", test.uses...)
-			exposesSecrets(t, created.ID) // in one of the cases
+			exposesSecrets(t, created.ID) // in some of the cases
 			admin.changed("change", "blog/web", test.then...)
 			if r := admin.nori("", "secret", "delete", "blog/PASSWORD", "--yes"); r.exitCode != 0 {
 				t.Fatalf("secret delete exited with %d: %s", r.exitCode, r.stderr)

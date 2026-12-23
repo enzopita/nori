@@ -108,7 +108,7 @@ func TestNoriWarnsBeforeItExposesASecret(t *testing.T) {
 		{"changing its health check", change(hidden...), nil},
 		{"changing it back", change(exposed...), []string{"PASSWORD", "USER"}},
 		{"changing its command too", change(append(hidden, "--", "run", asSecret("PASSWORD"))...), []string{"PASSWORD"}},
-		{"changing its entrypoint", change("--entrypoint", asSecret("USER"), "--", "run"), []string{"USER"}},
+		{"changing its entrypoint", change("--entrypoint", "run", "--entrypoint", asSecret("USER"), "--", "x"), []string{"USER"}},
 		{"creating an app that hides them", create("blog/db", append(hidden, "--", "run", "$"+asSecret("USER"))...), nil},
 	} {
 		want, exposes := "", len(step.exposes) != 0

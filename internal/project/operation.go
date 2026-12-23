@@ -376,7 +376,7 @@ func orderOf(operation Operation) app.Order {
 		Apps: operation.Removes, DeleteVolumes: operation.DeletesVolumes,
 		Images: slices.Sorted(maps.Keys(operation.Images)),
 	}
-	if isOfImport(operation) && operation.Action == app.Create {
+	if isOfImport(operation) {
 		order.Import, order.Image = operation.PartOf, operation.Image
 	}
 	if operation.Document != nil {

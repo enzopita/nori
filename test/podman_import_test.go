@@ -20,11 +20,11 @@ type podmanImport struct {
 }
 
 // preparesPodmanImport starts a server that the machine joined, and a registry with the
-// image. The job runs until the test ends it.
-func preparesPodmanImport(t *testing.T) *podmanImport {
+// image. The test makes that many imports. The job runs until the test ends it.
+func preparesPodmanImport(t *testing.T, imports int) *podmanImport {
 	t.Helper()
 	m := newPodmanMachine(t)
-	s, admin, _ := m.startServerWithRanges(1)
+	s, admin, _ := m.startServerWithRanges(imports) // also one that creates nothing takes the next range
 	i := &podmanImport{siteImport: &siteImport{interruption: &interruption{t: t, admin: admin, web: m.computer, server: s}}, m: m}
 	i.agent = m.join(admin)
 	i.registry = m.startRegistry()
@@ -68,7 +68,12 @@ func (i *podmanImport) starts() {
 // waitForJob waits until the job of the import runs, and returns it.
 func (i *podmanImport) waitForJob() app {
 	i.t.Helper()
-	waitAtMost(i.t, operationPatience, "the job runs", func() bool { return slices.Contains(i.stepsOf("migrate"), "running") })
+	waitAtMost(i.t, operationPatience, "the job runs", func() bool {
+		if now := i.admin.importNow(i.id); now.EndedAt != "" {
+			i.t.Fatalf("the import has %s (%s) before its job runs", now.Result, now.Reason)
+		}
+		return slices.Contains(i.stepsOf("migrate"), "running")
+	})
 	job := i.app("migrate")
 	waitUntil(i.t, "the job has a container", func() bool { return i.m.container(job) != "" })
 	return job
@@ -92,7 +97,7 @@ func (c *computer) projectNamed(name string) project {
 
 func TestPodmanImportRunsAProject(t *testing.T) {
 	t.Parallel()
-	i := preparesPodmanImport(t)
+	i := preparesPodmanImport(t, 1)
 	i.starts()
 	job := i.waitForJob()
 	if units := i.m.unitsOf(i.m.projects[0]); len(units) != 2 {
@@ -132,7 +137,7 @@ func TestPodmanImportGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	for _, when := range []string{"during the downloads", "during the job"} {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
-			i := preparesPodmanImport(t)
+			i := preparesPodmanImport(t, 1)
 			if when == "during the downloads" {
 				release := i.registry.hold()
 				defer release()
@@ -163,7 +168,7 @@ func TestPodmanImportGoesOnAfterItsAgentWasKilled(t *testing.T) {
 
 func TestPodmanImportIsCancelled(t *testing.T) {
 	t.Parallel()
-	i := preparesPodmanImport(t)
+	i := preparesPodmanImport(t, 2)
 	release := i.registry.hold()
 	defer release()
 	i.starts()
@@ -204,7 +209,7 @@ func TestPodmanImportIsCancelled(t *testing.T) {
 
 func TestPodmanImportWithoutAnImageLeavesNothing(t *testing.T) {
 	t.Parallel()
-	i := preparesPodmanImport(t)
+	i := preparesPodmanImport(t, 1)
 	i.file = strings.Replace(i.file, "command: [need", "image: "+strings.TrimSuffix(i.image, "1")+"absent\n    command: [need", 1)
 	i.file = strings.Replace(i.file, "  web:\n    image: "+i.image+"\n", "  web:\n", 1)
 	release := i.registry.hold()
@@ -226,7 +231,7 @@ func TestPodmanImportWithoutAnImageLeavesNothing(t *testing.T) {
 func TestPodmanImportDownloadsPrivateImages(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
-	_, admin, _ := m.startServerWithRanges(1)
+	_, admin, _ := m.startServerWithRanges(3) // one for each import
 	m.join(admin)
 	asks := login{password: rand.Text()}
 	registry := m.startPrivateRegistry(asks)

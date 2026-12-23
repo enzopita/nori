@@ -86,8 +86,8 @@ type Order struct {
 	Image string `json:"image,omitempty"`
 	// Images are the complete names of the ones that Download downloads.
 	Images []string `json:"images,omitempty"`
-	// Import is the ID of the import that a Create is a part of, or empty. Such an app is
-	// also created if one that it depends on does not get where the document says, or if
+	// Import is the ID of the import that a Download or a Create is a part of, or empty. Such
+	// an app is also created if one that it depends on does not get where the document says, or if
 	// someone cancels the import before the app starts. Then it is not started.
 	Import string `json:"import,omitempty"`
 	// Stopped says that nobody wants the app to run, or that the job does not run now. It

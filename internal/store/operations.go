@@ -235,7 +235,7 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		return Operation{}, BusyError{cmp.Or(busy.PartOf, busy.ID)}
 	}
 	if document != nil && document.Relaxed().Any() { // one that relaxes nothing hides no other
-		c.relax(document.Relaxed())
+		c.relax(c.relaxed.With(document.Relaxed())) // an import starts one for each app
 	}
 	return c.accept(ctx, id)
 }
