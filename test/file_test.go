@@ -1,10 +1,10 @@
 package test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -125,12 +125,17 @@ func TestFileThatTheCommandCannotReadIsRefused(t *testing.T) {
 	}
 }
 
-// createLarge creates an app with a large document, and waits until it is ready and the
-// machine has nothing left to do for it. It looks for that on the machine, because every
-// answer about the operation has the whole document.
+// createLarge creates an app with a large document, and waits until it is ready.
 func (tool *tool) createLarge(machine *computer, name, document string) {
 	tool.t.Helper()
-	response := tool.createWith(name, document)
+	tool.waitForLarge(machine, tool.createWith(name, document))
+}
+
+// waitForLarge waits until the app of an operation that began is ready with a large
+// document, and the machine has nothing left to do for it. It looks for that on the
+// machine, because every answer about the operation has the whole document.
+func (tool *tool) waitForLarge(machine *computer, response *http.Response) {
+	tool.t.Helper()
 	answered := readAll(tool.t, response)
 	if response.StatusCode != http.StatusAccepted {
 		tool.t.Fatalf("the server answered %s: %.300s", response.Status, answered)
@@ -195,8 +200,12 @@ func largestDocumentOf(t *testing.T) string {
 
 func TestAPITakesTheLargestDocument(t *testing.T) {
 	t.Parallel()
-	s, _, web := startServerWithMachine(t)
-	newTool(t, s).createLarge(web, "web", largestDocumentOf(t))
+	s, admin, web := startServerWithMachine(t)
+	created, tool := admin.createdApp("blog/web"), newTool(t, s)
+	document := largestDocumentOf(t)
+
+	tool.waitForLarge(web, tool.replace(created, document))
+	tool.createLarge(web, "copy", document)
 }
 
 func TestAPIRefusesADocumentThatIsTooLarge(t *testing.T) {
@@ -231,30 +240,40 @@ func (b *slowBody) Read(p []byte) (int, error) {
 func TestAPIWaitsForALargeDocument(t *testing.T) {
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
-	body := `{"name":"web","document":{"image":"nginx:1.29"}}`
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	// Nothing tells that the server still waits, except for what it does after the pause.
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+s.address+"/api/v1/projects/blog/apps",
-		&slowBody{strings.NewReader(body[:20]), bytes.NewReader([]byte(body[20:])), 13 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+s.token())
-	request.Header.Set("Content-Type", "application/json")
-	transport := newHTTP2Transport()
-	defer transport.CloseIdleConnections()
+	created := admin.createdApp("blog/web")
+	for name, test := range map[string]struct{ method, path, body string }{
+		"of a new app": {http.MethodPost, "", `{"name":"slow","document":{"image":"nginx:1.29"}}`},
+		"of a change": {
+			http.MethodPut, "/web", fmt.Sprintf(`{"id":%q,"revision":1,"document":{"image":"nginx:1.30"}}`, created.ID),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			// Nothing tells that the server still waits, except for what it does after the pause.
+			request, err := http.NewRequestWithContext(ctx, test.method, "https://"+s.address+"/api/v1/projects/blog/apps"+test.path,
+				&slowBody{strings.NewReader(test.body[:20]), strings.NewReader(test.body[20:]), 13 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+s.token())
+			request.Header.Set("Content-Type", "application/json")
+			transport := newHTTP2Transport()
+			defer transport.CloseIdleConnections()
 
-	response, err := transport.RoundTrip(request)
-	if err != nil {
-		t.Fatal(err)
+			response, err := transport.RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			answered := readAll(t, response)
+			if response.StatusCode != http.StatusAccepted {
+				t.Fatalf("the server answered %s: %s", response.Status, answered)
+			}
+			waitForSuccess(t, admin.in(t), answered)
+		})
 	}
-	defer response.Body.Close()
-	answered := readAll(t, response)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("the server answered %s: %s", response.Status, answered)
-	}
-	waitForSuccess(t, admin, answered)
 }
 
 func TestFilesGoWithTheirApp(t *testing.T) {
