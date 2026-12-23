@@ -84,6 +84,7 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.keepsDataIn("/data")
+	conf := admin.personFile("app.conf", "a", 0o600)
 	first := admin.createdApp("blog/web", "--volume", "files:/files").Volumes
 	if got, want := placed(first), []string{"/data web-data", "/files files"}; !slices.Equal(got, want) {
 		t.Fatalf("the app has the volumes %q, want %q", got, want)
@@ -101,6 +102,8 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 		{"nothing in its place anymore", nil, []string{"--remove-volume", "/data"}, []string{"/data web-data", "/files files"}},
 		{"a folder in memory in its place", []string{"/data"}, []string{"--tmpfs", "/data"}, []string{"/files files"}},
 		{"nothing in memory anymore", []string{"/data"}, []string{"--remove-tmpfs", "/data"}, []string{"/data web-data", "/files files"}},
+		{"a config file in its place", []string{"/data"}, []string{"--file", conf + ":/data"}, []string{"/files files"}},
+		{"no config file anymore", []string{"/data"}, []string{"--remove-file", "/data"}, []string{"/data web-data", "/files files"}},
 	} {
 		web.keepsDataIn(step.folders...)
 		admin.changed("change", "blog/web", step.args...)
