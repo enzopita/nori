@@ -142,6 +142,16 @@ func (o appOperation) part(appName string) (result string, steps []string) {
 	return "", nil
 }
 
+// partOf returns the ID of the part of an app in an operation.
+func (o appOperation) partOf(appName string) string {
+	for _, p := range o.Parts {
+		if p.App == appName {
+			return p.ID
+		}
+	}
+	return ""
+}
+
 // waitForPartOf waits until the part of an app in an operation began a step.
 func (c *computer) waitForPartOf(id, appName, step string) {
 	c.t.Helper()
@@ -152,9 +162,9 @@ func (c *computer) waitForPartOf(id, appName, step string) {
 }
 
 // startsReplacement replaces the secret PASSWORD without waiting for its end.
-func (c *computer) startsReplacement(args ...string) appOperation {
+func (c *computer) startsReplacement() appOperation {
 	c.t.Helper()
-	r := c.replaceSecret("PASSWORD", newSecretValue, append([]string{"--no-wait", "--json"}, args...)...)
+	r := c.replaceSecret("PASSWORD", newSecretValue, "--no-wait", "--json")
 	if r.exitCode != 0 {
 		c.t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
 	}
@@ -297,7 +307,7 @@ func TestGeneratedValueOfAReplacementIsShownOnce(t *testing.T) {
 			if got := web.variablesInSecrets(site.ID)["A"]; got != value {
 				t.Error("the app receives another value than the first time")
 			}
-			for _, args := range [][]string{{"secret", "list", "blog"}, {"operation", "show", admin.lastOperation("blog/PASSWORD")}, {"app", "show", "blog/web"}} {
+			for _, args := range [][]string{{"secret", "list", "blog"}, {"operation", "show", admin.lastReplacement()}, {"app", "show", "blog/web"}} {
 				if r := admin.nori("", args...); r.exitCode != 0 {
 					t.Errorf("%v exited with %d: %s", args, r.exitCode, r.stderr)
 				}
@@ -306,12 +316,13 @@ func TestGeneratedValueOfAReplacementIsShownOnce(t *testing.T) {
 	}
 }
 
-// lastOperation returns the ID of the last operation that the audit log has about something.
-func (c *computer) lastOperation(target string) string {
+// lastReplacement returns the ID of the last operation that the audit log has about the
+// secret PASSWORD of the project blog.
+func (c *computer) lastReplacement() string {
 	c.t.Helper()
-	about := slices.DeleteFunc(c.auditLog(), func(e entry) bool { return e.Target != target || e.Operation == "" })
+	about := slices.DeleteFunc(c.auditLog(), func(e entry) bool { return e.Target != "blog/PASSWORD" || e.Operation == "" })
 	if len(about) == 0 {
-		c.t.Fatalf("the audit log has no operation about %s", target)
+		c.t.Fatal("the audit log has no replacement of the secret")
 	}
 	return about[len(about)-1].Operation
 }
@@ -491,5 +502,105 @@ func TestSecretOfAnAppWithARunningOperationIsNotReplaced(t *testing.T) {
 				t.Errorf("the machine has the values %q, want none from before", got)
 			}
 		})
+	}
+}
+
+func TestAppThatIsNotReadyWithTheNewValueKeepsIt(t *testing.T) {
+	t.Parallel()
+	admin, db, web := startServerWithTwoMachines(t)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	db.checksAppsWith("true")
+	api := admin.createdApp("blog/api", "--machine", "db", "--health-cmd", "check", "--ready-timeout", "10s", "-e", "A="+asSecret("PASSWORD"))
+	admin.createdApp("blog/web", "--machine", "web", "-e", "A="+asSecret("PASSWORD"))
+	db.checksAppsWith("false")
+
+	r := admin.replaceSecret("PASSWORD", newSecretValue)
+	if r.exitCode != exitNotDone {
+		t.Errorf("secret replace exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	for _, want := range []string{
+		"  api on db: not ready. It has the new value, and its machine goes on starting it\n", "  web on web: updated, and running with the new value\n",
+		"the secret blog/PASSWORD was replaced, and not every app that uses it works with the new value: for api on db, ",
+	} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("secret replace printed:\n%s\nwant it to say %q", r.stderr, want)
+		}
+	}
+	o := admin.operation(admin.lastReplacement())
+	if want := map[string]string{"api": "not-ready", "web": "updated"}; o.Result != "failed" || !maps.Equal(o.results(), want) {
+		t.Errorf("the operation has %s and %v, want failed and %v", o.Result, o.results(), want)
+	}
+	if got, want := db.valuesInPodman(), []string{newSecretValue}; !slices.Equal(got, want) {
+		t.Errorf("db has the values %q, want nothing to be undone: %q", got, want)
+	}
+	if got := web.valuesInPodman(); !slices.Equal(got, []string{newSecretValue}) {
+		t.Errorf("web has the values %q, want only the new one", got)
+	}
+	shown := readJSON[outdatedApp](admin, "app", "show", "blog/api")
+	if shown.State == "stopped" || len(shown.Outdated) != 0 || shown.ID != api.ID {
+		t.Errorf("api is %+v, want it to run without anything outdated", shown)
+	}
+}
+
+// outdatedApp is an app with the secrets of which it has an older value.
+type outdatedApp struct {
+	app
+	Outdated []string `json:"outdated"`
+}
+
+func TestAppsOfAnOfflineMachineAreOutdatedOnlyIfSomeoneSaysSo(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	db := newMachine(t, "5.4.2")
+	agent := db.join(admin, "db")
+	admin.createSecret("blog/PASSWORD", secretValue)
+	api := admin.createdApp("blog/api", "--machine", "db", "-e", "A="+asSecret("PASSWORD"))
+	site := admin.createdApp("blog/web", "--machine", "web", "-e", "A="+asSecret("PASSWORD"))
+	agent.stop()
+	admin.waitForMachine("db", false)
+
+	r := admin.replaceSecret("PASSWORD", newSecretValue)
+	if r.exitCode != exitOffline {
+		t.Errorf("secret replace exited with %d, want %d", r.exitCode, exitOffline)
+	}
+	if want := "apps on db use the secret, and db is not online, so nothing changed. To leave those apps with the value that they have, use --skip-offline"; !strings.Contains(r.stderr, want) {
+		t.Errorf("secret replace printed %q, want %q", r.stderr, want)
+	}
+	if got := web.valuesInPodman(); !slices.Equal(got, []string{secretValue}) {
+		t.Errorf("web has the values %q, want nothing to have changed", got)
+	}
+
+	r = admin.replaceSecret("PASSWORD", newSecretValue, "--skip-offline")
+	want := "Replaced the secret PASSWORD of the project blog:\n" +
+		"  api on db: outdated. It has the value from before until someone applies it again: nori app apply blog/api\n" +
+		"  web on web: updated, and running with the new value\n"
+	if r.exitCode != 0 || r.stdout != want {
+		t.Errorf("secret replace exited with %d and printed:\n%s\nwant:\n%s", r.exitCode, r.stdout+r.stderr, want)
+	}
+	if got := web.variablesInSecrets(site.ID)["A"]; got != newSecretValue {
+		t.Errorf("web receives %q, want the new value", got)
+	}
+
+	db.startAgent("agent")
+	admin.waitForMachine("db", true)
+	if got := readJSON[outdatedApp](admin, "app", "show", "blog/api"); !slices.Equal(got.Outdated, []string{"PASSWORD"}) || got.State != "running" || len(got.Drift) != 0 {
+		t.Errorf("api is %+v, want it to run without drift, and to have an outdated PASSWORD", got)
+	}
+	if list, want := admin.nori("", "app", "list").stdout, "running, outdated"; strings.Count(list, want) != 1 {
+		t.Errorf("app list printed:\n%s\nwant it to say %q once", list, want)
+	}
+	if got := admin.nori("", "secret", "list", "blog").stdout; !strings.Contains(got, "api (outdated), web") {
+		t.Errorf("secret list printed:\n%s\nwant it to say that api is outdated", got)
+	}
+	admin.changed("restart", "blog/api") // which gives it what it has
+	if got := db.variablesInSecrets(api.ID)["A"]; got != secretValue {
+		t.Errorf("before it is applied again, api receives %q, want the value from before", got)
+	}
+	admin.changed("apply", "blog/api")
+	if got := db.variablesInSecrets(api.ID)["A"]; got != newSecretValue {
+		t.Errorf("once it is applied again, api receives %q, want the new value", got)
+	}
+	if got := readJSON[outdatedApp](admin, "app", "show", "blog/api"); len(got.Outdated) != 0 {
+		t.Errorf("once it is applied again, api has the outdated secrets %v", got.Outdated)
 	}
 }

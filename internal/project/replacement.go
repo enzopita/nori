@@ -232,7 +232,8 @@ func offlineOf(users []SecretUser) []string {
 type offlineUsersError struct{ machines []string }
 
 func (e offlineUsersError) Error() string {
-	return fmt.Sprintf("apps on %s use the secret, and %s not online, so nothing changed", strings.Join(e.machines, " and "), isOrAre(e.machines))
+	machines := strings.Join(e.machines, " and ")
+	return fmt.Sprintf("apps on %s use the secret, and %s %s not online, so nothing changed", machines, machines, isOrAre(e.machines))
 }
 
 // Is reports whether target is ErrMachineOffline.

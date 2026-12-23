@@ -72,6 +72,7 @@ type appOperation struct {
 	Apps  []replacedApp `json:"apps"`
 	Value string        `json:"value"` // of a secret, only if someone asked to see it
 	Parts []struct {
+		ID      string `json:"id"`
 		App     string `json:"app"`
 		Machine string `json:"machine"`
 		Result  string `json:"result"`

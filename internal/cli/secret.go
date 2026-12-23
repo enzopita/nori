@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,7 +137,7 @@ func newSecretListCommand() *cobra.Command {
 			}
 			rows := [][]string{{"NAME", "USED BY", "CHANGED"}}
 			for _, secret := range list.Secrets {
-				rows = append(rows, []string{string(secret.Name), cmp.Or(appNames(secret.Apps), "-"), secret.ChangedAt.Format(time.RFC3339)})
+				rows = append(rows, []string{string(secret.Name), cmp.Or(usersOf(secret), "-"), secret.ChangedAt.Format(time.RFC3339)})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -203,10 +204,15 @@ func deleteSecret(command *cobra.Command, c *client.Client, with *client.Change,
 }
 
 // appNames lists the names of apps, for a person.
-func appNames(apps []api.AppName) string {
-	names := make([]string, 0, len(apps))
-	for _, name := range apps {
-		names = append(names, string(name))
+// usersOf names the apps that use a secret, and says which ones have the value from before.
+func usersOf(secret api.Secret) string {
+	names := make([]string, 0, len(secret.Apps))
+	for _, name := range secret.Apps {
+		shown := string(name)
+		if slices.Contains(secret.Outdated, name) {
+			shown += " (outdated)"
+		}
+		names = append(names, shown)
 	}
 	return strings.Join(names, ", ")
 }
