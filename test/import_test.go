@@ -321,6 +321,39 @@ func TestEverythingThatStopsAnImportIsListedAtOnce(t *testing.T) {
 	})
 }
 
+// Without its rule, an address is the path of a file that is not there, and a mount of it
+// becomes an empty volume.
+func TestImportStopsAtFilesOfAnAddress(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  web:
+    image: nginx
+    env_file: https://example.com/app.env
+    volumes: [{type: bind, source: "https://example.com/nginx.conf", target: /etc/nginx/nginx.conf}]
+    configs: [site]
+    secrets: [key]
+configs: {site: {file: "https://example.com/site.conf"}}
+secrets: {key: {file: "https://example.com/key"}}
+`, nil)
+
+	plan := admin.planOf(path)
+	places := placesOf(plan.Stops)
+	slices.Sort(places)
+	if want := []string{"web configs.site.file", "web env_file", "web secrets.key.file", "web volumes"}; !slices.Equal(places, want) {
+		t.Errorf("the stops are about %q, want %q", places, want)
+	}
+	for _, stop := range plan.Stops {
+		if want := "it is at an address"; !strings.Contains(stop.Text, want) {
+			t.Errorf("%s says %q, want it to say %q", stop.Option, stop.Text, want)
+		}
+	}
+	if len(plan.Volumes) != 0 {
+		t.Errorf("the plan has the volumes %+v, want none", plan.Volumes)
+	}
+}
+
 func TestImportStopsAtTheNameOfAProjectThatExists(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)

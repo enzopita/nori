@@ -72,6 +72,26 @@ func TestStops(t *testing.T) {
 			file: "services: {web: {image: nginx, volumes: ['./a/../../nginx.conf:/etc/nginx/nginx.conf']}}",
 			want: finding{"web", "volumes", "it is outside", ""},
 		},
+		"variables at an address": {
+			file: "services: {web: {image: nginx, env_file: 'https://example.com/app.env'}}",
+			want: finding{"web", "env_file", "https://example.com/app.env: it is at an address", ""},
+		},
+		"optional variables at an address": {
+			file: "services: {web: {image: nginx, env_file: [{path: 'https://example.com/app.env', required: false}]}}",
+			want: finding{"web", "env_file", "it is at an address", ""},
+		},
+		"a mount of an address": {
+			file: "services: {web: {image: nginx, volumes: [{type: bind, source: 'https://example.com/nginx.conf', target: /etc/nginx/nginx.conf}]}}",
+			want: finding{"web", "volumes", "it is at an address", ""},
+		},
+		"a configuration at an address": {
+			file: "{services: {web: {image: nginx, configs: [site]}}, configs: {site: {file: 'https://example.com/site.conf'}}}",
+			want: finding{"web", "configs.site.file", "it is at an address", ""},
+		},
+		"a secret at an address": {
+			file: "{services: {web: {image: nginx, secrets: [key]}}, secrets: {key: {file: 'https://example.com/key'}}}",
+			want: finding{"web", "secrets.key.file", "it is at an address", ""},
+		},
 		"the folder of the file itself": {
 			file: "services: {web: {image: nginx, volumes: ['.:/app']}}",
 			want: finding{"web", "volumes", "the folder of the Compose file itself", ""},
