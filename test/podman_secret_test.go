@@ -411,8 +411,10 @@ func TestPodmanLogsHaveNoNameOfTheProgramOfAHealthCheck(t *testing.T) {
 	mark := rand.Text()
 	admin.createSecret("blog/PASSWORD", mark)
 
-	answered := readAll(t, newTool(t, s).createWith("web", `{"image":"`+image+`","ready_timeout":"10s",`+
-		`"health_check":{"test":["CMD","/missing/${PASSWORD}","x"],"interval":"1s"}}`))
+	document := `{"image":"` + image + `","ready_timeout":"10s",` +
+		`"health_check":{"test":["CMD","/missing/${PASSWORD}","x"],"interval":"1s"}}`
+	answered := readAll(t, newTool(t, s).send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+admin.createToken("tool", "admin"),
+		strings.NewReader(`{"name":"web","document":`+document+`}`)))
 	var started appOperation
 	if err := json.Unmarshal([]byte(answered), &started); err != nil || started.AppID == "" {
 		t.Fatalf("the server answered %s (%v), want an operation", answered, err)
