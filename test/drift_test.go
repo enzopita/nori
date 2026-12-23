@@ -438,30 +438,33 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 			}
 
 			for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart"} {
-				start := len(admin.auditLog())
-				r := admin.change(action, "blog/web", append(slices.Clone(argumentsOf[action]), "--json")...)
-				if r.exitCode != exitConflict {
-					t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitConflict)
-				}
-				var refused struct {
-					Text  string  `json:"error"`
-					Code  string  `json:"code"`
-					Drift []drift `json:"drift"`
-				}
-				if err := json.Unmarshal([]byte(r.stderr), &refused); err != nil {
-					t.Fatal(err)
-				}
-				if refused.Code != "drift" {
-					t.Errorf("the code of app %s is %q, want drift", action, refused.Code)
-				}
-				if got, want := kindsOf(refused.Drift), []string{test.kind}; !slices.Equal(got, want) {
-					t.Errorf("app %s was refused with the drift %v, want %v", action, got, want)
-				}
-				if want := "nori app apply blog/web"; !strings.Contains(refused.Text, want) {
-					t.Errorf("app %s was refused with %q, want it to say what to do: %s", action, refused.Text, want)
-				}
-				checkEntries(t, admin.auditLog()[start:], []entry{
-					{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"},
+				t.Run(action, func(t *testing.T) {
+					admin := admin.in(t)
+					start := len(admin.auditLog())
+					r := admin.change(action, "blog/web", append(slices.Clone(argumentsOf[action]), "--json")...)
+					if r.exitCode != exitConflict {
+						t.Errorf("exited with %d, want %d", r.exitCode, exitConflict)
+					}
+					var refused struct {
+						Text  string  `json:"error"`
+						Code  string  `json:"code"`
+						Drift []drift `json:"drift"`
+					}
+					if err := json.Unmarshal([]byte(r.stderr), &refused); err != nil {
+						t.Fatal(err)
+					}
+					if refused.Code != "drift" {
+						t.Errorf("the code is %q, want drift", refused.Code)
+					}
+					if got, want := kindsOf(refused.Drift), []string{test.kind}; !slices.Equal(got, want) {
+						t.Errorf("it was refused with the drift %v, want %v", got, want)
+					}
+					if want := "nori app apply blog/web"; !strings.Contains(refused.Text, want) {
+						t.Errorf("it was refused with %q, want it to say what to do: %s", refused.Text, want)
+					}
+					checkEntries(t, admin.auditLog()[start:], []entry{
+						{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"},
+					})
 				})
 			}
 

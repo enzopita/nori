@@ -318,33 +318,47 @@ func TestAppThatIsBeingCreatedHasTheRevisionZero(t *testing.T) {
 	}
 }
 
-func TestSameDocumentAtTheRevisionThatSomeoneRead(t *testing.T) {
+func TestSameDocumentAtTheRevisionThatSomeoneRead(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	created := admin.createdApp("blog/migrate", "--job")
 	same := []string{"app", "change", "blog/migrate", "--image", created.Document.Image, created.seen()}
 
-	r := admin.operate(same...)
-	if want := "The app blog/migrate is like that already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("exited with %d and printed %q, want %q: %s", r.exitCode, r.stdout, want, r.stderr)
-	}
-	r = admin.operate(append(same, "--run")...)
-	if r.exitCode != 0 {
-		t.Fatalf("with --run, it exited with %d: %s", r.exitCode, r.stderr)
-	}
-	now := readJSON[app](admin, "app", "show", "blog/migrate")
-	if now.Revision.Number != 1 {
-		t.Errorf("the job is at the revision %d, want 1", now.Revision.Number)
-	}
-	if ran := readJSON[appOperation](admin, "operation", "show", now.LastRun.Operation); ran.Action != "run" || ran.Result != "succeeded" {
-		t.Errorf("the job ran last because of %+v, want an operation that ran it", ran)
-	}
-
-	admin.changed("change", "blog/migrate", "-e", "A=1")
-	refused := parseFailure(t, admin.operate(append(same, "--run", "--json")...).stderr)
-	if want := "revision-changed"; refused.Code != want {
-		t.Errorf("after a change, the code is %q, want %q", refused.Code, want)
-	}
+	t.Run("changes nothing", func(t *testing.T) { //nolint:paralleltest // each case needs the job as the one before left it
+		r := admin.in(t).operate(same...)
+		if r.exitCode != 0 {
+			t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
+		}
+		if want := "The app blog/migrate is like that already, so nothing changed\n"; r.stdout != want {
+			t.Errorf("printed %q, want %q", r.stdout, want)
+		}
+	})
+	t.Run("runs the job if asked", func(t *testing.T) { //nolint:paralleltest // each case needs the job as the one before left it
+		admin := admin.in(t)
+		r := admin.operate(append(same, "--run")...)
+		if r.exitCode != 0 {
+			t.Fatalf("exited with %d: %s", r.exitCode, r.stderr)
+		}
+		now := readJSON[app](admin, "app", "show", "blog/migrate")
+		if now.Revision.Number != 1 {
+			t.Errorf("the job is at the revision %d, want 1", now.Revision.Number)
+		}
+		ran := readJSON[appOperation](admin, "operation", "show", now.LastRun.Operation)
+		if ran.Action != "run" {
+			t.Errorf("the job ran last because of the action %q, want run", ran.Action)
+		}
+		if ran.Result != "succeeded" {
+			t.Errorf("the operation that ran the job has %s (%s), want succeeded", ran.Result, ran.Reason)
+		}
+	})
+	t.Run("is refused after a change", func(t *testing.T) { //nolint:paralleltest // each case needs the job as the one before left it
+		admin := admin.in(t)
+		admin.changed("change", "blog/migrate", "-e", "A=1")
+		refused := parseFailure(t, admin.operate(append(same, "--run", "--json")...).stderr)
+		if want := "revision-changed"; refused.Code != want {
+			t.Errorf("the code is %q, want %q", refused.Code, want)
+		}
+	})
 }
 
 func TestRevisionThatSomeoneReadIsPartOfTheCommandOfAKey(t *testing.T) {
@@ -367,10 +381,20 @@ func TestRevisionThatSomeoneReadIsPartOfTheCommandOfAKey(t *testing.T) {
 				"another revision": append(args, "--if-revision", read.ID+":1"),
 				"no revision":      args,
 			} {
-				r := admin.operate(other...)
-				if got, want := parseFailure(t, r.stderr), "request-key-reused"; got.Code != want || got.Status != http.StatusUnprocessableEntity || r.exitCode != exitFailure {
-					t.Errorf("with %s, it exited with %d: %s", name, r.exitCode, r.stderr)
-				}
+				t.Run("with "+name, func(t *testing.T) {
+					admin := admin.in(t)
+					r := admin.operate(other...)
+					if r.exitCode != exitFailure {
+						t.Errorf("exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+					}
+					refused := parseFailure(t, r.stderr)
+					if want := "request-key-reused"; refused.Code != want {
+						t.Errorf("the code is %q, want %q", refused.Code, want)
+					}
+					if want := http.StatusUnprocessableEntity; refused.Status != want {
+						t.Errorf("the status is %d, want %d", refused.Status, want)
+					}
+				})
 			}
 			if made := admin.madeChanges() - start; made != 0 {
 				t.Errorf("the audit log has %d more changes", made)

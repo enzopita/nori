@@ -193,7 +193,7 @@ func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	}
 }
 
-func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
+func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	i := startsInterruption(t)
 	i.admin.createdApp("blog/web")
@@ -203,20 +203,26 @@ func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
 	kill(i.agent.cmd)
 	i.admin.waitForMachine("web", false)
 
-	for name, arguments := range map[string][]string{
+	for name, arguments := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"another change":                   {"change", "blog/web", "--variable", "A=1"},
 		"the document that it has already": {"change", "blog/web"}, // which needs no machine
 		"a start":                          {"start", "blog/web"},
 		"a stop":                           {"stop", "blog/web"},
 		"a removal":                        {"remove", "blog/web"},
 	} {
-		r := i.admin.change(arguments[0], arguments[1], append(arguments[2:], "--json")...)
-		if r.exitCode != exitConflict {
-			t.Errorf("%s exited with %d, want %d", name, r.exitCode, exitConflict)
-		}
-		if refused := parseFailure(t, r.stderr); refused.Code != "operation-running" || refused.Operation != unknown.ID {
-			t.Errorf("%s was answered with the code %q and the operation %q, want operation-running and %q", name, refused.Code, refused.Operation, unknown.ID)
-		}
+		t.Run(name, func(t *testing.T) {
+			r := i.admin.in(t).change(arguments[0], arguments[1], append(arguments[2:], "--json")...)
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != "operation-running" {
+				t.Errorf("the code is %q, want operation-running", refused.Code)
+			}
+			if refused.Operation != unknown.ID {
+				t.Errorf("the operation is %q, want %s", refused.Operation, unknown.ID)
+			}
+		})
 	}
 
 	release()

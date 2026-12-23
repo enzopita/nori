@@ -42,18 +42,24 @@ func TestChangeAddsMovesAndRemovesPorts(t *testing.T) {
 	admin.checkFree([]appPort{openPort(first, 80)})
 }
 
-func TestPortIsRemovedAsTheAppHasIt(t *testing.T) {
+func TestPortIsRemovedAsTheAppHasIt(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--port", "80")
-	for name, test := range map[string]struct{ port, says string }{
+	for name, test := range map[string]struct{ port, says string }{ //nolint:paralleltest // the cases share a server
 		"that the app does not have": {"443", "the app does not open its port 443"},
 		"that is no number":          {"8080:80", "a port to remove is written as the app has it, such as 80"},
 	} {
-		refused := parseFailure(t, admin.change("change", "blog/web", "--remove-port", test.port, "--json").stderr)
-		if refused.Code != "invalid-command" || !strings.Contains(refused.Error, test.says) {
-			t.Errorf("removing a port %s printed %+v, want invalid-command and %q", name, refused, test.says)
-		}
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			refused := parseFailure(t, admin.change("change", "blog/web", "--remove-port", test.port, "--json").stderr)
+			if refused.Code != "invalid-command" {
+				t.Errorf("the code is %q, want invalid-command", refused.Code)
+			}
+			if !strings.Contains(refused.Error, test.says) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, test.says)
+			}
+		})
 	}
 	if now := admin.appNow(); *now.Revision != *created.Revision {
 		t.Errorf("the revision is %+v, want %+v", now.Revision, created.Revision)
