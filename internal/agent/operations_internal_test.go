@@ -134,7 +134,7 @@ func TestLateCopyOfAnOperationThatWasClosedDoesNothing(t *testing.T) {
 			if err := o.Accept(validOrder); err == nil {
 				t.Error("the agent accepts the operation again")
 			}
-			if err := o.Allow(validOrder.Operation); !errors.Is(err, app.ErrUnknownOperation) {
+			if err := o.Allow(validOrder.Operation, app.Confidential{}); !errors.Is(err, app.ErrUnknownOperation) {
 				t.Errorf("the answer to its permission is %v, want %v", err, app.ErrUnknownOperation)
 			}
 			kept, err := o.Kept()

@@ -164,6 +164,15 @@ var migrations = []string{
 	// list of IDs in JSON.
 	`ALTER TABLE machines ADD COLUMN refused_without TEXT;`,
 
+	// A credential is deleted for good, because nothing that is left could use it.
+	`CREATE TABLE registry_credentials (
+		project_id      TEXT NOT NULL REFERENCES projects (id),
+		registry        TEXT NOT NULL,
+		user_name       TEXT NOT NULL,
+		sealed_password BLOB NOT NULL,
+		PRIMARY KEY (project_id, registry)
+	) STRICT, WITHOUT ROWID;`,
+
 	// A port of a machine belongs to one app, whether the app runs or not. One that
 	// Nori chose stays with the app until the app is removed, also while no revision
 	// that the app has uses it, so that going back finds it again.

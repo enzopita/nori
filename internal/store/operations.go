@@ -145,6 +145,7 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 // makes it on its own, because of what someone was allowed to start.
 type OperationChange struct {
 	tx        *sql.Tx
+	sealer    sealer
 	Operation Operation
 }
 
@@ -153,16 +154,16 @@ type OperationChange struct {
 // changes if that is an error.
 func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		return changeOperation(ctx, tx, id, do)
+		return changeOperation(ctx, tx, s.sealer, id, do)
 	})
 }
 
-func changeOperation(ctx context.Context, tx *sql.Tx, id string, do func(*OperationChange) error) error {
+func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, do func(*OperationChange) error) error {
 	operation, err := findOperation(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
 	if err != nil {
 		return err
 	}
-	return do(&OperationChange{tx, operation})
+	return do(&OperationChange{tx, sealer, operation})
 }
 
 // Allow records that the machine can change something from now on.
