@@ -18,29 +18,29 @@ import (
 // Until the unit is replaced, a failure leaves the app as it was. After that, the app is
 // as Nori recorded it, and there is nothing to go back to: if it does not become ready,
 // systemd goes on trying.
-func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
-	made, err := journal.Made()
+func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
+	made, err := notes.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if made.Image == "" {
-		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
+		if err := a.prepareAgain(ctx, order, confidential, notes); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
 			return outcomeOf(ctx, false, withCleanup(err, clearAgain(ctx, order)))
 		}
-		if made, err = journal.Made(); err != nil {
+		if made, err = notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
 	}
 	if !made.Replaced {
-		if err := a.replaceAll(ctx, order, made, journal); err != nil {
+		if err := a.replaceAll(ctx, order, made, notes); err != nil {
 			return outcomeOf(ctx, false, err)
 		}
 	}
 	if !order.Stopped {
-		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
+		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, notes)
 	}
 	outcome, err := outcomeOf(ctx, true, err)
 	if err != nil {
@@ -56,11 +56,11 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 // image keeps data, because it never heard how the creation ended, this gives each one the
 // volume that the creation gave it. Such a volume can have data, so it stays also if this
 // fails.
-func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := a.obtain(ctx, order, confidential, journal)
+	prepared, err := a.obtain(ctx, order, confidential, notes)
 	if err != nil {
 		return err
 	}
@@ -83,7 +83,7 @@ func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential a
 			return err
 		}
 	}
-	return journal.Keep(func(m *Made) {
+	return notes.Keep(func(m *Made) {
 		prepared.keepIn(m)
 		m.Next = string(next)
 	})
@@ -112,12 +112,12 @@ func clearAgain(ctx context.Context, order app.Order) error {
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has. Once
 // systemd stopped the app, nothing that Podman cannot do keeps it from starting again.
-func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journal Journal) error {
+func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, notes Notes) error {
 	content := []byte(made.Next)
 	if !order.Stopped {
 		content = startingWithMachine(made.Next)
 	}
-	if err := a.replaceUnit(ctx, order, content, journal); err != nil {
+	if err := a.replaceUnit(ctx, order, content, notes); err != nil {
 		return err
 	}
 	if err := stopUnit(ctx, order.App.ID); err != nil {
@@ -130,15 +130,15 @@ func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journ
 		}
 		slog.Warn("could not remove what is left of the containers of an app, which its next start does", "app", order.App.ID, "error", err)
 	}
-	return journal.Keep(func(m *Made) { m.Replaced = true })
+	return notes.Keep(func(m *Made) { m.Replaced = true })
 }
 
 // replaceUnit replaces the unit of an app and what someone added to it. The app gets the
 // network of its project too, which goes with the last unit that uses it.
-func (a *Apps) replaceUnit(ctx context.Context, order app.Order, content []byte, journal Journal) error {
+func (a *Apps) replaceUnit(ctx context.Context, order app.Order, content []byte, notes Notes) error {
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := journal.Begin(app.Stopping); err != nil {
+	if err := notes.Begin(app.Stopping); err != nil {
 		return err
 	}
 	if err := reserve(ctx, order.App, true); err != nil {

@@ -270,7 +270,7 @@ type configuration struct {
 	dataFolders []string
 	// dependencies are the apps for which this one waits.
 	dependencies []app.Awaited
-	// unmet is for the journal, as Made.Unmet says.
+	// unmet is for the notes, as Made.Unmet says.
 	unmet string
 }
 

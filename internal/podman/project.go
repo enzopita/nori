@@ -14,9 +14,9 @@ import (
 // volumes and its network. It looks for them by itself, because the server does not know what an
 // operation left whose end nobody knows. What it finds out before the first step keeps it
 // from changing anything. Doing it again after it failed removes what is left.
-func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
+func (a *Apps) removeProject(ctx context.Context, order app.Order, notes Notes) (applied bool, err error) {
 	project := order.App.Project
-	made, err := journal.Made()
+	made, err := notes.Made()
 	if err != nil {
 		return false, err
 	}
@@ -39,7 +39,7 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 	if err != nil {
 		return false, err
 	}
-	if err := journal.Begin(app.Stopping); err != nil {
+	if err := notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
 	if err := stopUnits(ctx, apps); err != nil {
@@ -51,10 +51,10 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 		}
 	}
 	if len(kept)+len(lost) > 0 {
-		if err := journal.Begin(app.Deleting); err != nil {
+		if err := notes.Begin(app.Deleting); err != nil {
 			return false, err
 		}
-		if err := doom(journal, kept...); err != nil {
+		if err := doom(notes, kept...); err != nil {
 			return false, err
 		}
 		for _, volume := range kept {

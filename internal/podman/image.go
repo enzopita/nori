@@ -45,10 +45,10 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 
 // downloadAll downloads the images of an import, and keeps them on the machine until its
 // apps have them. If one of them cannot be downloaded, it says why.
-func (a *Apps) downloadAll(ctx context.Context, order app.Order, credentials map[string]app.RegistryCredential, journal Journal) (app.Outcome, error) {
+func (a *Apps) downloadAll(ctx context.Context, order app.Order, credentials map[string]app.RegistryCredential, notes Notes) (app.Outcome, error) {
 	a.images.getting.RLock()
 	defer a.images.getting.RUnlock()
-	if err := journal.Begin(app.Downloading); err != nil {
+	if err := notes.Begin(app.Downloading); err != nil {
 		return outcomeOf(ctx, false, err)
 	}
 	exact, ids := map[string]string{}, []string{}

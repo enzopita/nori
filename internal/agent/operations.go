@@ -43,7 +43,7 @@ type attempt struct {
 	// cancel stops what the operation does, once its record is cancelled. It is nil until
 	// the operation reads its record for the first time.
 	cancel context.CancelFunc
-	// stopped is closed once the operation has to start nothing else, as podman.Journal says.
+	// stopped is closed once the operation has to start nothing else, as podman.Notes says.
 	stopped chan struct{}
 	// awaits says that the server sends the credential of the registry later. It is false
 	// again once the credential came, and then came is closed. The credential is nil if the
@@ -60,8 +60,8 @@ type record struct {
 	// Cancelled says that the operation is never carried out, and only undone. It is
 	// written only before a step that replaces what runs, and no such step comes after.
 	Cancelled bool         `json:"cancelled,omitempty"`
-	Committed bool         `json:"committed,omitempty"` // as podman.Journal says
-	Stopped   bool         `json:"stopped,omitempty"`   // as podman.Journal says
+	Committed bool         `json:"committed,omitempty"` // as podman.Notes says
+	Stopped   bool         `json:"stopped,omitempty"`   // as podman.Notes says
 	Steps     []app.Step   `json:"steps"`
 	Made      podman.Made  `json:"made"`
 	Outcome   *app.Outcome `json:"outcome,omitempty"`
@@ -673,7 +673,7 @@ func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confid
 	}
 	if !cancelled {
 		outcome, err := o.carryOut(untilCancelled, order, confidential)
-		if kept, readErr := (journal{o, order.Operation}).read(); readErr != nil || !kept.Cancelled {
+		if kept, readErr := (notes{o, order.Operation}).read(); readErr != nil || !kept.Cancelled {
 			return outcome, errors.Join(err, readErr)
 		}
 	}
@@ -696,7 +696,7 @@ func (o *operations) heed(id string, cancel context.CancelFunc) (cancelled bool,
 // carryOut does what an order says, from where it stopped if it began before. An
 // error means that something interrupted it, and that it can go on later.
 func (o *operations) carryOut(ctx context.Context, order app.Order, confidential app.Confidential) (app.Outcome, error) {
-	return o.apps.CarryOut(ctx, order, confidential, journal{o, order.Operation})
+	return o.apps.CarryOut(ctx, order, confidential, notes{o, order.Operation})
 }
 
 // errCancelled means that an operation cannot go on, because it was cancelled.
@@ -856,37 +856,37 @@ func (o *operations) States(ctx context.Context, recorded app.Recorded) (app.Sta
 	return podman.States(ctx, recorded)
 }
 
-// journal is where an operation that this process carries out writes down how far it
+// notes are where an operation that this process carries out writes down how far it
 // is.
-type journal struct {
+type notes struct {
 	operations *operations
 	operation  string
 }
 
-func (j journal) read() (record, error) {
-	j.operations.mu.Lock()
-	defer j.operations.mu.Unlock()
-	return j.operations.find(j.operation)
+func (n notes) read() (record, error) {
+	n.operations.mu.Lock()
+	defer n.operations.mu.Unlock()
+	return n.operations.find(n.operation)
 }
 
-func (j journal) Begin(step app.Step) error {
-	kept, err := j.read()
+func (n notes) Begin(step app.Step) error {
+	kept, err := n.read()
 	if err != nil {
 		return err
 	}
 	if slices.Contains(kept.Steps, step) {
 		return nil
 	}
-	return j.operations.goOn(j.operation, func(r *record) { r.Steps = append(r.Steps, step) })
+	return n.operations.goOn(n.operation, func(r *record) { r.Steps = append(r.Steps, step) })
 }
 
-func (j journal) Commit() error {
-	return j.operations.goOn(j.operation, func(r *record) { r.Committed = true })
+func (n notes) Commit() error {
+	return n.operations.goOn(n.operation, func(r *record) { r.Committed = true })
 }
 
-func (j journal) Start(boot string) error {
+func (n notes) Start(boot string) error {
 	stopped := false
-	err := j.operations.goOn(j.operation, func(r *record) {
+	err := n.operations.goOn(n.operation, func(r *record) {
 		if !r.Made.Began.IsZero() {
 			return
 		}
@@ -904,16 +904,16 @@ func (j journal) Start(boot string) error {
 	return err
 }
 
-func (j journal) Stopped() <-chan struct{} {
-	j.operations.mu.Lock()
-	defer j.operations.mu.Unlock()
-	return j.operations.working[j.operation].stopped
+func (n notes) Stopped() <-chan struct{} {
+	n.operations.mu.Lock()
+	defer n.operations.mu.Unlock()
+	return n.operations.working[n.operation].stopped
 }
 
-func (j journal) Credential(ctx context.Context) (*app.RegistryCredential, error) {
-	j.operations.mu.Lock()
-	working := j.operations.working[j.operation]
-	j.operations.mu.Unlock()
+func (n notes) Credential(ctx context.Context) (*app.RegistryCredential, error) {
+	n.operations.mu.Lock()
+	working := n.operations.working[n.operation]
+	n.operations.mu.Unlock()
 	select {
 	case <-working.came:
 		return working.credential, nil // which nothing changes anymore
@@ -922,31 +922,31 @@ func (j journal) Credential(ctx context.Context) (*app.RegistryCredential, error
 	}
 }
 
-func (j journal) Made() (podman.Made, error) {
-	kept, err := j.read()
+func (n notes) Made() (podman.Made, error) {
+	kept, err := n.read()
 	return kept.Made, err
 }
 
-func (j journal) Keep(change func(*podman.Made)) error {
-	return j.operations.update(j.operation, func(r *record) { change(&r.Made) })
+func (n notes) Keep(change func(*podman.Made)) error {
+	return n.operations.update(n.operation, func(r *record) { change(&r.Made) })
 }
 
-func (j journal) Others() (map[string][]app.Step, error) {
-	records, err := j.operations.all()
+func (n notes) Others() (map[string][]app.Step, error) {
+	records, err := n.operations.all()
 	if err != nil {
 		return nil, err
 	}
 	others := map[string][]app.Step{}
 	for id, r := range records {
-		if id != j.operation && r.Allowed && !r.Closed && r.Outcome == nil && !r.Order.Stopped {
+		if id != n.operation && r.Allowed && !r.Closed && r.Outcome == nil && !r.Order.Stopped {
 			others[r.Order.App.ID] = r.Steps
 		}
 	}
 	return others, nil
 }
 
-func (j journal) LastRun(job string, after int64) (*app.Outcome, error) {
-	records, err := j.operations.all()
+func (n notes) LastRun(job string, after int64) (*app.Outcome, error) {
+	records, err := n.operations.all()
 	if err != nil {
 		return nil, err
 	}
@@ -960,8 +960,8 @@ func (j journal) LastRun(job string, after int64) (*app.Outcome, error) {
 	return last, nil
 }
 
-func (j journal) Arrived(operation string) (bool, error) {
-	kept, err := j.operations.find(operation)
+func (n notes) Arrived(operation string) (bool, error) {
+	kept, err := n.operations.find(operation)
 	if errors.Is(err, app.ErrUnknownOperation) {
 		return false, nil
 	}

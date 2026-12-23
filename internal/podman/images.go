@@ -18,7 +18,7 @@ type images struct {
 	path string
 
 	// getting is held for reading from before an operation gets an image until its
-	// journal says which one. No image is deleted meanwhile, because nothing would say
+	// notes say which one. No image is deleted meanwhile, because nothing would say
 	// yet that it is needed.
 	getting sync.RWMutex
 	// deleting is held by the only one that deletes images.

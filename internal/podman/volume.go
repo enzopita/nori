@@ -208,8 +208,8 @@ func finishDeleting(ctx context.Context, order app.Order, name string) error {
 }
 
 // doom writes down that an operation deletes volumes from now on.
-func doom(journal Journal, names ...string) error {
-	return journal.Keep(func(m *Made) {
+func doom(notes Notes, names ...string) error {
+	return notes.Keep(func(m *Made) {
 		m.Doomed = append(m.Doomed, names...)
 		slices.Sort(m.Doomed)
 		m.Doomed = slices.Compact(m.Doomed)
@@ -237,9 +237,9 @@ func removeVolumesOf(ctx context.Context, operation string) error {
 // The unit of an app can have a volume that the server believes unused, after a change
 // that was abandoned or that could not go back. While the app is between two attempts,
 // it has no container, and Podman would delete its data.
-func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
+func deleteVolume(ctx context.Context, order app.Order, notes Notes) (applied bool, err error) {
 	project, name := order.App.Project, volumeName(order.Volume)
-	if err := journal.Begin(app.Deleting); err != nil {
+	if err := notes.Begin(app.Deleting); err != nil {
 		return false, err
 	}
 	kept, err := volumes(ctx)
@@ -248,7 +248,7 @@ func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applie
 	}
 	i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
 	if i < 0 {
-		return deleteUnlisted(ctx, order, name, journal)
+		return deleteUnlisted(ctx, order, name, notes)
 	}
 	if hasLostLabels(kept[i]) {
 		return false, lostVolumesError{[]string{name}}
@@ -266,7 +266,7 @@ func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applie
 				project.Name, unit.app)
 		}
 	}
-	if err := doom(journal, name); err != nil {
+	if err := doom(notes, name); err != nil {
 		return false, err
 	}
 	if err := deleteData(ctx, name); err != nil {
@@ -276,7 +276,7 @@ func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applie
 }
 
 // deleteUnlisted does what deleteVolume does for a volume that Podman does not list.
-func deleteUnlisted(ctx context.Context, order app.Order, name string, journal Journal) (applied bool, err error) {
+func deleteUnlisted(ctx context.Context, order app.Order, name string, notes Notes) (applied bool, err error) {
 	hasFiles, err := hasFilesOf(ctx, name)
 	if err != nil {
 		return false, err
@@ -284,7 +284,7 @@ func deleteUnlisted(ctx context.Context, order app.Order, name string, journal J
 	if !hasFiles {
 		return true, nil
 	}
-	made, err := journal.Made()
+	made, err := notes.Made()
 	if err != nil {
 		return false, err
 	}
