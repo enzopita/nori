@@ -10,7 +10,9 @@ mise run build   # static binaries for Linux, in dist/
 mise run test
 mise run test:race   # the same tests, on a nori that stops at a data race
 mise run test:memory   # whether an idle server and agent stay within the memory budget
-mise run test:machines   # on new virtual machines
+mise run test:podman   # with the real Podman and systemd of your user
+mise run test:podman:machine   # the same, on a new virtual machine
+mise run test:machines   # on new virtual machines of each system
 mise run vulnerabilities   # known ones that Nori reaches, in Go and in the modules
 mise run lint
 ```
@@ -21,7 +23,9 @@ The build works from any system. The tests need Linux, so on Windows run them in
 
 `test:memory` measures the binary that `mise run build` makes, and fails when an idle server or agent is above its limit. The limits are at the top of `test/memory_test.go`. The summary of a run of CI shows both values, except when the run skips the checks because the same code already passed.
 
-`mise run test:machines` runs on any system with [Multipass](https://multipass.run), Windows included. It creates a virtual machine with Debian 13, one with Ubuntu 26.04 and one with Fedora 45, each with 1 vCPU and 1 GB, uses Nori on them with real services, restarts and Podman, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
+`mise run test:podman` runs the tests that use the real Podman and systemd. CI runs them on Ubuntu 26.04 on every push that changes code, and a pull request cannot be merged without them. On your computer, they run as you and need what a machine of Nori needs. If something is missing, the command fails and shows what `nori doctor` says. Each test removes what it created, unless something kills it: then remove what has a name that starts with `nori-test-`. To leave your computer as it is, use `mise run test:podman:machine`, which needs [Multipass](https://multipass.run). It creates a virtual machine with Ubuntu 26.04, prepares it, runs the same tests there and deletes it. In WSL, it uses the Multipass of Windows. How to write these tests is in [Real Podman and systemd](docs/agents/real-podman.md).
+
+`mise run test:machines` runs on any system with Multipass, Windows included. It creates a virtual machine with Debian 13, one with Ubuntu 26.04 and one with Fedora 45, each with 1 vCPU and 1 GB, uses Nori on them with real services, restarts and Podman, and deletes them, even when a test fails. It never touches a virtual machine that it did not create.
 
 ## Before you write
 

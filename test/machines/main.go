@@ -3,7 +3,11 @@
 //
 //	go run ./test/machines [flags of go test]
 //
-// It needs Multipass, and runs on every system that Multipass does.
+// With podman before the flags, it runs instead, on one new machine, the tests
+// that use the real Podman and systemd.
+//
+// It needs Multipass, and runs on every system that Multipass does. In WSL, it
+// uses the Multipass of Windows.
 package main
 
 import (
@@ -18,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,8 +42,9 @@ const (
 
 // Files of a run.
 const (
-	noriFile = "nori" // built for the machines
-	keyFile  = "key"  // of a user who can sign in to the machines
+	noriFile  = "nori"      // built for the machines
+	keyFile   = "key"       // of a user who can sign in to the machines
+	relayFile = "relay.exe" // reaches the machines from WSL
 )
 
 func main() {
@@ -49,7 +55,11 @@ func main() {
 func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := testOnNewMachines(ctx, os.Args[1:]); err != nil {
+	test, flags := testOnNewMachines, os.Args[1:]
+	if len(flags) > 0 && flags[0] == "podman" {
+		test, flags = testPodman, flags[1:]
+	}
+	if err := test(ctx, flags); err != nil {
 		fmt.Fprintln(os.Stderr, "machines:", err)
 		return 1
 	}
@@ -62,13 +72,12 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(files)) }()
-	publicKey, err := createKey(filepath.Join(files, keyFile))
+	publicKey, err := prepareFiles(ctx, files)
 	if err != nil {
 		return err
 	}
 
-	// Runs can overlap, and other people name their machines as they like.
-	id := strings.ToLower(rand.Text()[:10])
+	id := newRun()
 	built := make(chan error, 1)
 	go func() { built <- buildNori(ctx, filepath.Join(files, noriFile)) }()
 	created, err := createMachines(ctx, id, publicKey)
@@ -86,6 +95,21 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 		return fmt.Errorf("the tests failed: %w", errors.Join(err, ctx.Err()))
 	}
 	return nil
+}
+
+// newRun returns a name for a run. Runs can overlap, and other people name their
+// machines as they like.
+func newRun() string { return strings.ToLower(rand.Text()[:10]) }
+
+// prepareFiles creates what a run needs to reach its machines, and returns the
+// key that lets it sign in to them.
+func prepareFiles(ctx context.Context, files string) (string, error) {
+	if onWSL() {
+		if err := buildRelay(ctx, filepath.Join(files, relayFile)); err != nil {
+			return "", err
+		}
+	}
+	return createKey(filepath.Join(files, keyFile))
 }
 
 // createKey creates a key to sign in to the machines, keeps its private half in
@@ -112,10 +136,15 @@ func createKey(path string) (string, error) {
 // buildNori builds nori for the machines, which have the architecture of this
 // computer.
 func buildNori(ctx context.Context, path string) error {
-	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", path, "github.com/enzopita/nori/cmd/nori")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
-	if output, err := build.CombinedOutput(); err != nil {
-		return fmt.Errorf("cannot build nori: %w\n%s", err, output)
+	return build(ctx, "linux", "build", "-trimpath", "-o", path, "github.com/enzopita/nori/cmd/nori")
+}
+
+// build runs a command of Go that builds a program for a system.
+func build(ctx context.Context, system string, args ...string) error {
+	command := exec.CommandContext(ctx, "go", args...)
+	command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+system, "GOARCH="+runtime.GOARCH)
+	if output, err := command.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w\n%s", command, err, output)
 	}
 	return nil
 }
@@ -136,7 +165,7 @@ func createMachines(ctx context.Context, id, publicKey string) ([]string, error)
 	for system, image := range images {
 		go func() {
 			name := machineName(id, system)
-			created, err := createMachine(ctx, name, image, publicKey)
+			created, err := createMachine(ctx, name, image, publicKey, 1)
 			creations <- creation{name, created, err}
 		}()
 	}
@@ -153,11 +182,12 @@ func createMachines(ctx context.Context, id, publicKey string) ([]string, error)
 }
 
 // createMachine reports whether Multipass may have created the machine, which
-// it also does before it fails.
-func createMachine(ctx context.Context, name, image, publicKey string) (bool, error) {
+// it also does before it fails. The machine has this many processors, and as
+// many GB of memory.
+func createMachine(ctx context.Context, name, image, publicKey string, size int) (bool, error) {
 	fmt.Printf("Creating %s. If this run is killed, delete it with: multipass delete --purge %[1]s\n", name)
-	launch := exec.CommandContext(ctx, "multipass", "launch", image, "--name", name,
-		"--cpus", "1", "--memory", "1G", "--disk", "8G", "--timeout", "600", "--cloud-init", "-")
+	launch := multipass(ctx, "launch", image, "--name", name,
+		"--cpus", strconv.Itoa(size), "--memory", strconv.Itoa(size)+"G", "--disk", "8G", "--timeout", "600", "--cloud-init", "-")
 	launch.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + publicKey)
 	output, err := launch.CombinedOutput()
 	if err != nil {
@@ -187,7 +217,7 @@ func deleteMachine(ctx context.Context, name string) error {
 	// know the machine. What interrupts the run can interrupt this as well.
 	for range 10 {
 		attempt, cancel := context.WithTimeout(ctx, time.Minute)
-		output, err = exec.CommandContext(attempt, "multipass", "delete", "--purge", name).CombinedOutput()
+		output, err = multipass(attempt, "delete", "--purge", name).CombinedOutput()
 		cancel()
 		if err == nil {
 			fmt.Println("Deleted", name)

@@ -1,17 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,13 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
-
-// patience is for what a machine with one processor takes its time to do, such
-// as installing packages or starting again.
-const patience = 3 * time.Minute
 
 // machines are the ones of this run, one of each system. The tests share them,
 // and find them as the test before left them.
@@ -62,7 +52,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	for i, system := range slices.Sorted(maps.Keys(images)) {
-		m := &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1)}
+		m := &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1), files: os.Getenv(directoryVariable)}
 		machines = append(machines, m)
 		if system == "debian" || system == "ubuntu" {
 			pair = append(pair, m)
@@ -125,14 +115,6 @@ func step(t *testing.T, name string, do func(*testing.T, *machine)) {
 	}
 }
 
-// machine is a virtual machine that this run created.
-type machine struct {
-	system     string // a key of images
-	name       string // what Multipass calls it
-	private    string // its address in the private network, which never changes
-	connection *ssh.Client
-}
-
 // prepareToTest connects to the machine, and copies there what the tests use.
 func (m *machine) prepareToTest() error {
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
@@ -141,19 +123,11 @@ func (m *machine) prepareToTest() error {
 		return err
 	}
 	for source, command := range map[string]string{
-		filepath.Join(os.Getenv(directoryVariable), noriFile): "cat >nori && " + installNori,
-		"../../scripts/prepare-machine.sh":                    "cat >prepare-machine.sh",
+		filepath.Join(m.files, noriFile):   "cat >nori && " + installNori,
+		"../../scripts/prepare-machine.sh": "cat >prepare-machine.sh",
 	} {
-		content, err := os.ReadFile(source)
-		if err != nil {
+		if err := m.copyFile(ctx, source, command); err != nil {
 			return err
-		}
-		r, err := m.execute(ctx, command, bytes.NewReader(content), nil)
-		if err != nil {
-			return fmt.Errorf("cannot copy %s: %w", source, err)
-		}
-		if r.exitCode != 0 {
-			return fmt.Errorf("cannot copy %s: %s exited with %d: %s", source, command, r.exitCode, r.stderr)
 		}
 	}
 	return m.joinPrivateNetwork(ctx)
@@ -186,96 +160,6 @@ WantedBy=multi-user.target
 		return fmt.Errorf("cannot join the private network: exited with %d: %s", r.exitCode, r.stderr)
 	}
 	return nil
-}
-
-// connect waits until the machine lets this run sign in. Its address can change
-// each time it starts.
-func (m *machine) connect(ctx context.Context) error {
-	key, err := os.ReadFile(filepath.Join(os.Getenv(directoryVariable), keyFile))
-	if err != nil {
-		return err
-	}
-	signer, err := ssh.ParsePrivateKey(key)
-	if err != nil {
-		return err
-	}
-	config := &ssh.ClientConfig{
-		User: "ubuntu", // Multipass gives this user to every system
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		// The machine is new, on a network inside this computer, and gets no secret.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
-	}
-	for {
-		address, err := m.address(ctx)
-		if err == nil {
-			m.connection, err = ssh.Dial("tcp", net.JoinHostPort(address, "22"), config)
-		}
-		if err == nil {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("cannot sign in: %w", err)
-		case <-time.After(time.Second):
-		}
-	}
-}
-
-// address returns the address that the other machines reach this one at.
-func (m *machine) address(ctx context.Context) (string, error) {
-	output, err := exec.CommandContext(ctx, "multipass", "info", "--format", "json", m.name).Output()
-	if err != nil {
-		return "", fmt.Errorf("multipass info: %w", err)
-	}
-	var answer struct {
-		Info map[string]struct {
-			IPv4 []string `json:"ipv4"`
-		} `json:"info"`
-	}
-	if err := json.Unmarshal(output, &answer); err != nil {
-		return "", fmt.Errorf("multipass info: %w", err)
-	}
-	addresses := answer.Info[m.name].IPv4
-	if len(addresses) == 0 {
-		return "", errors.New("it has no address yet")
-	}
-	return addresses[0], nil // the ones of container networks follow
-}
-
-type result struct {
-	stdout, stderr string
-	exitCode       int
-}
-
-// execute runs a command to its end, as a user who can use sudo. With a
-// terminal, it types the answer there instead.
-func (m *machine) execute(ctx context.Context, command string, stdin, terminal io.Reader) (result, error) {
-	session, err := m.connection.NewSession()
-	if err != nil {
-		return result{}, err
-	}
-	defer session.Close()
-	var stdout, stderr bytes.Buffer
-	session.Stdin, session.Stdout, session.Stderr = stdin, &stdout, &stderr
-	if terminal != nil {
-		session.Stdin = terminal
-		if err := session.RequestPty("xterm", 40, 200, nil); err != nil {
-			return result{}, err
-		}
-	}
-	defer context.AfterFunc(ctx, func() { session.Close() })()
-
-	err = session.Run(command)
-	var exit *ssh.ExitError
-	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		return result{}, fmt.Errorf("%s: %w\n%s%s", command, errors.Join(err, ctx.Err()), stdout.String(), stderr.String())
-	}
-	r := result{stdout: stdout.String(), stderr: stderr.String()}
-	if exit != nil {
-		r.exitCode = exit.ExitStatus()
-	}
-	return r, nil
 }
 
 // run runs a shell command as a user who can use sudo.
