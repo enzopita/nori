@@ -94,6 +94,12 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 			[]string{"app", "create", "blog/web", "--image", "nginx"},
 			"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx"}}`, exitFailure,
 		},
+		"an unknown registry credential": {
+			admin, []string{"registry", "remove", "blog", "ghcr.io"}, "DELETE", "/api/v1/projects/blog/registry-credentials/ghcr.io", "", exitFailure,
+		},
+		"a registry without a name": {
+			admin, []string{"registry", "remove", "blog", secret}, "DELETE", "/api/v1/projects/blog/registry-credentials/" + unclear, "", exitFailure,
+		},
 		"an unknown operation":       {admin, []string{"operation", "show", "nothing"}, "GET", "/api/v1/operations/nothing", "", exitFailure},
 		"an operation without an ID": {admin, []string{"operation", "show", secret}, "GET", "/api/v1/operations/" + unclear, "", exitFailure},
 		"a limit that is not valid":  {admin, []string{"audit", "list", "--limit", "0"}, "GET", "/api/v1/audit-log?limit=0", "", exitFailure},

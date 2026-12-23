@@ -99,7 +99,7 @@ An app is one image that runs as one container on one machine. Creating one need
 nori app create blog/web --image nginx:1.29
 ```
 
-If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet. Private images do not work yet either.
+If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet.
 
 Give the app variables with `--variable`, or `-e`, once for each one:
 
@@ -148,6 +148,31 @@ An app has one operation at a time. Another one is refused with the code `operat
 An app that ends by itself is `restarting`, and `nori app list` says how many times it failed. The machine starts it again after 1 second, then after about twice as long each time, up to 1 minute. It never gives up, so an app comes back by itself after a database that it needs does. Once the app ran for 10 minutes in a row, the count and the wait start over. `nori app start` tries again at once, and `nori app stop` ends the attempts.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Private images
+
+To use images from a private registry, give the project a credential for it, which needs `admin` over the project. `nori` asks for the password without showing it:
+
+```sh
+nori registry add blog ghcr.io --user octocat
+nori app create blog/site --image ghcr.io/octocat/site:1
+```
+
+In a script, send the password through the standard input, so that it is in no list of processes and no history: `nori registry add blog ghcr.io --user octocat <password.txt`. If the registry has access tokens that can only read, use one of them instead of your password.
+
+The registry is the first part of the name of the image, with its port if it has one, and `docker.io` for an image without that part. A project has one credential for each registry, and only its apps use it. When the password changes, replace it:
+
+```sh
+nori registry list blog
+nori registry replace blog ghcr.io
+nori registry remove blog ghcr.io
+```
+
+The server keeps the password encrypted, and no command shows it. A machine receives it only to download an image, in memory, and keeps nothing of it. A download always asks the registry, so another project cannot use a private image just because the machine has it, and what you did with `podman login` on a machine does not count. The apps that exist go on without the credential and without the registry, also when they restart with their machine.
+
+If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer.
+
+### Access tokens and the audit log
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 
