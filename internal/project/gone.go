@@ -43,36 +43,41 @@ func (m *Manager) AsNow(ctx context.Context, by access.Identity, o Operation) (E
 	if o.EndedAt.IsZero() {
 		return found, nil
 	}
-	view, of := m.control.View(by), o.App.Project
+	return m.control.View(by).AtOneMoment(ctx, func(view store.View) (EndedOperation, error) { return found.asIn(ctx, view) })
+}
+
+// asIn adds to an operation that ended what a view has of what it is about.
+func (o EndedOperation) asIn(ctx context.Context, view store.View) (EndedOperation, error) {
+	of := o.App.Project
 	withName, err := view.Project(ctx, of.Name)
 	if err != nil && !errors.Is(err, store.ErrProjectNotFound) {
 		return EndedOperation{}, err
 	}
-	found.exists[withName.ID] = err == nil
+	o.exists[withName.ID] = err == nil
 	apps, err := view.AppsOfProject(ctx, of.ID)
 	if err != nil {
 		return EndedOperation{}, err
 	}
-	named := map[string]bool{"": found.exists[of.ID]} // for a command about the project
+	named := map[string]bool{"": o.exists[of.ID]} // for a command about the project
 	for i := range apps {
-		found.exists[apps[i].ID], named[apps[i].Name] = true, true
+		o.exists[apps[i].ID], named[apps[i].Name] = true, true
 	}
 	if o.Deletes.ID != "" {
 		volume, err := view.Volume(ctx, of.ID, o.Deletes.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return EndedOperation{}, err
 		}
-		found.exists[volume.ID] = err == nil
+		o.exists[volume.ID] = err == nil
 	}
 	if o.ReplacesSecret() {
 		secret, err := view.Secret(ctx, of.ID, o.Replaces.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return EndedOperation{}, err
 		}
-		found.exists[secret.ID] = err == nil
+		o.exists[secret.ID] = err == nil
 	}
-	dropAdvice(&found.Operation, named)
-	return found, nil
+	dropAdvice(&o.Operation, named)
+	return o, nil
 }
 
 // dropAdvice drops from the reasons of an operation the advice about each app that is not

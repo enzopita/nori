@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -178,4 +179,34 @@ func TestRevisionIsOfOneMoment(t *testing.T) {
 			t.Errorf("deleted is %t for the volume and %t for the secret, and both always change together", found.Volumes[0].Deleted, found.Secrets[0].Deleted)
 		}
 	})
+}
+
+func TestViewOfOneMomentStaysAsItWasWhileOthersWrite(t *testing.T) {
+	t.Parallel()
+	d := newProject(t)
+	if err := d.change(t, func(change *store.ProjectChange) error {
+		_, err := change.CreateSecret(t.Context(), "PASSWORD", "hunter2")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	found, err := d.View(d.by).InProject(t.Context(), "blog", func(view store.View, project store.Project) ([]store.Secret, error) {
+		if err := d.changeInstallation(t, func(change *store.InstallationChange) error {
+			_, err := change.RemoveProject(t.Context(), project, nil, true)
+			return err
+		}); err != nil {
+			t.Errorf("the project could not be removed while the view was open: %v", err)
+		}
+		return view.Secrets(t.Context(), project.ID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 {
+		t.Errorf("the view has the secrets %v, want the one that the project had when it opened", found)
+	}
+	if _, err := d.View(d.by).Project(t.Context(), "blog"); !errors.Is(err, store.ErrProjectNotFound) {
+		t.Errorf("another view returned %v, want %v", err, store.ErrProjectNotFound)
+	}
 }

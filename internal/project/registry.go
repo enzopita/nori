@@ -30,11 +30,12 @@ func credentialTarget(project, registry string) string { return project + "/" + 
 // permission over the project. It returns access.ErrProjectNotFound if there is no
 // such project that the access token covers.
 func (m *Manager) RegistryCredentials(ctx context.Context, by access.Identity, project string) ([]RegistryCredential, error) {
-	found, err := m.control.ProjectNeeding(ctx, by, access.PermissionAdmin, access.ActionListRegistryCredentials, project, project)
-	if err != nil {
+	if _, err := m.control.ProjectNeeding(ctx, by, access.PermissionAdmin, access.ActionListRegistryCredentials, project, project); err != nil {
 		return nil, err
 	}
-	return m.control.View(by).RegistryCredentials(ctx, found.ID)
+	return m.control.InProject(ctx, by, access.ActionListRegistryCredentials, project, project, func(view store.View, found store.Project) ([]RegistryCredential, error) {
+		return view.RegistryCredentials(ctx, found.ID)
+	})
 }
 
 // AddRegistryCredential gives a project the credential of a registry, with which its

@@ -57,6 +57,16 @@ func (c *Control) Project(ctx context.Context, by Identity, action, name, target
 	return project, err
 }
 
+// InProject calls read with the project with a name and with what the access token covers,
+// both as they were at one moment, as store.View.InProject does. It fails as Project does.
+func (c *Control) InProject[T any](ctx context.Context, by Identity, action, name, target string, read func(store.View, store.Project) (T, error)) (T, error) {
+	found, err := c.View(by).InProject(ctx, name, read)
+	if errors.Is(err, store.ErrProjectNotFound) {
+		return found, c.NotFound(ctx, by, action, target, ErrProjectNotFound)
+	}
+	return found, err
+}
+
 // ProjectNeeding returns the project with a name, as Project does, to read something
 // of it that not every permission can. It returns a DeniedError, and records it in the
 // audit log, if the permission is not enough.

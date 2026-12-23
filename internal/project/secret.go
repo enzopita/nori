@@ -67,11 +67,9 @@ func useSecrets(ctx context.Context, change *store.ProjectChange, operation Oper
 // Secrets describes the ones of the project with a name. It returns
 // access.ErrProjectNotFound if there is no such project that the access token covers.
 func (m *Manager) Secrets(ctx context.Context, by access.Identity, project string) ([]Secret, error) {
-	found, err := m.control.Project(ctx, by, access.ActionListSecrets, project, project)
-	if err != nil {
-		return nil, err
-	}
-	return m.control.View(by).Secrets(ctx, found.ID)
+	return m.control.InProject(ctx, by, access.ActionListSecrets, project, project, func(view store.View, found store.Project) ([]Secret, error) {
+		return view.Secrets(ctx, found.ID)
+	})
 }
 
 // NewSecret is a secret that was created.

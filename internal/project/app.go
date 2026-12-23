@@ -119,11 +119,11 @@ func (m *Manager) Apps(ctx context.Context, by access.Identity) ([]App, error) {
 // AppsOfProject describes every app of the project with a name. It returns
 // access.ErrProjectNotFound if there is none that the access token covers.
 func (m *Manager) AppsOfProject(ctx context.Context, by access.Identity, project string) ([]App, error) {
-	found, err := m.control.Project(ctx, by, access.ActionReadProject, project, project)
-	if err != nil {
-		return nil, err
-	}
-	return m.withStates(ctx, func() ([]store.App, error) { return m.control.View(by).AppsOfProject(ctx, found.ID) })
+	return m.withStates(ctx, func() ([]store.App, error) {
+		return m.control.InProject(ctx, by, access.ActionReadProject, project, project, func(view store.View, found store.Project) ([]store.App, error) {
+			return view.AppsOfProject(ctx, found.ID)
+		})
+	})
 }
 
 // App describes an app of the project with a name. It returns
