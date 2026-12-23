@@ -193,7 +193,10 @@ func onlyHeader(headers http.Header, name string, rule textRule) (value string, 
 	case 0:
 		return "", false, nil
 	case 1:
-		return values[0], true, InvalidField("header."+name, rule.check(values[0]))
+		if err := InvalidField("header."+name, rule.check(values[0])); err != nil {
+			return "", false, err
+		}
+		return values[0], true, nil
 	default:
 		return "", false, InvalidField("header."+name, errors.New("the request has it more than once"))
 	}

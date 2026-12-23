@@ -464,7 +464,10 @@ func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (con
 	if err != nil {
 		return app.Confidential{}, false, err
 	}
-	return confidential, cancelled, unread
+	if unread != nil {
+		return app.Confidential{}, false, unread
+	}
+	return confidential, cancelled, nil
 }
 
 // unreadableError means that the server cannot read something that an operation needs,
@@ -512,8 +515,10 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 	}
 	confidential := app.Confidential{Secrets: secrets}
 	if operation.Action == app.Download {
-		confidential.Registries, err = credentialsForImages(ctx, change)
-		return confidential, err
+		if confidential.Registries, err = credentialsForImages(ctx, change); err != nil {
+			return app.Confidential{}, err
+		}
+		return confidential, nil
 	}
 	if !operation.Action.Downloads() && !operation.RunsAnew {
 		return confidential, nil
@@ -527,10 +532,13 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		return app.Confidential{}, err
 	}
 	credential, found, err := credentialFor(ctx, change, registry)
+	if err != nil {
+		return app.Confidential{}, err
+	}
 	if found {
 		confidential.Registry = &credential
 	}
-	return confidential, err
+	return confidential, nil
 }
 
 // credentialFor returns the credential that the project of an operation has for a
