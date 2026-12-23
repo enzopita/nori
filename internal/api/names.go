@@ -21,6 +21,9 @@ const (
 	// shortMaxLength is enough for a name that a person chooses, and for what
 	// Podman says in a word, such as its version.
 	shortMaxLength = 64
+	// projectMaxLength is how long a part of a host name can be. The name of an app
+	// is one, and the names of projects and apps follow the same rule.
+	projectMaxLength = 63
 	// podmanMaxLength is far more than the name or the image of a container takes.
 	// Podman itself does not limit the name.
 	podmanMaxLength = 1024
@@ -52,7 +55,13 @@ const nameDescription = "made of letters, digits, dots, hyphens and underscores,
 var (
 	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription, shortMaxLength}
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
-	podmanVersionRule   = textRule{
+	projectNameRule     = textRule{
+		"the name of a project",
+		regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$"),
+		"made of lowercase letters, digits, hyphens and underscores, and to start with a letter or a digit",
+		projectMaxLength,
+	}
+	podmanVersionRule = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
 		"made of letters, digits, dots, hyphens, + and ~, and to start with a digit",

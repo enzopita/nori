@@ -47,6 +47,7 @@ func TestEveryErrorOfTheAPIHasItsCode(t *testing.T) {
 	s, admin := startServerAndSignIn(t)
 	bearer, reader := "Bearer "+s.token(), "Bearer "+admin.createToken("reader", "read")
 	admin.joinByHand(s, "web")
+	admin.createProject("blog")
 	_, sameName := joinRequest(t, func(r map[string]any) { r["name"] = "web" })
 
 	for name, test := range map[string]struct {
@@ -73,8 +74,9 @@ func TestEveryErrorOfTheAPIHasItsCode(t *testing.T) {
 		"the name of another machine": {
 			"POST", "/api/v1/join", "Bearer " + admin.addMachine().JoinToken, sameName.String(), 409, "machine-name-taken",
 		},
-		"no body":                {"POST", "/api/v1/access-tokens", bearer, "", 400, "malformed-request"},
-		"a body that ends early": {"POST", "/api/v1/access-tokens", bearer, `{"name":"x"`, 400, "malformed-request"},
+		"the name of another project": {"POST", "/api/v1/projects", bearer, `{"name":"blog"}`, 409, "project-name-taken"},
+		"no body":                     {"POST", "/api/v1/access-tokens", bearer, "", 400, "malformed-request"},
+		"a body that ends early":      {"POST", "/api/v1/access-tokens", bearer, `{"name":"x"`, 400, "malformed-request"},
 		"a body that is too large": {
 			"POST", "/api/v1/access-tokens", bearer, strings.Repeat(" ", 2<<20), 413, "request-too-large",
 		},
@@ -212,6 +214,7 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		"delete /api/v1/access-tokens/{name} 409": {"last-admin-token"},
 		"post /api/v1/access-tokens 409":          {"access-token-name-taken"},
 		"post /api/v1/access-tokens 422":          {"invalid-request"},
+		"post /api/v1/projects 409":               {"project-name-taken", "too-many-projects"},
 		"get /api/v1/machines 401":                {"unauthenticated"},
 		"get /api/v1/machines 500":                {"internal-error"},
 	} {
@@ -254,6 +257,7 @@ func TestRefusedValueIsNotRepeated(t *testing.T) { //nolint:tparallel // the che
 			"in a query":                     {"GET", "/api/v1/containers?machine=" + url.QueryEscape(secret), "", "query.machine"},
 			"in a number":                    {"GET", "/api/v1/audit-log?limit=" + url.QueryEscape(secret), "", "query.limit"},
 			"in a query that is not known":   {"GET", "/api/v1/audit-log?password=" + url.QueryEscape(secret), "", "query.password"},
+			"in the name of a project":       {"POST", "/api/v1/projects", `{"name":"` + secret + `"}`, "body.name"},
 			"in the name of a machine":       {"POST", "/api/v1/join", joinWith("name"), "body.name"},
 			"in an architecture":             {"POST", "/api/v1/join", joinWith("architecture"), "body.architecture"},
 			"in a certificate request":       {"POST", "/api/v1/join", joinWith("certificate_request"), "body.certificate_request"},
