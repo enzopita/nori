@@ -77,8 +77,9 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 		})
 		refused = refused || errors.Is(err, ErrNotAccepted)
 		// The server says which operations still count. An agent that it refused can be a
-		// copy, so it does nothing alone after that, not even once the server is away.
-		if errors.Is(err, errAway) && !refused {
+		// copy, so it does nothing alone after that, not even once the server is away, or
+		// once the agent starts again.
+		if errors.Is(err, errAway) && !refused && !m.wasRefused() {
 			apps.resume(ctx)
 		}
 		return err
@@ -155,6 +156,11 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 		Describe: podman.Describe, Containers: podman.Containers, Number: m.number, KeepNumber: m.keepNumber, Apps: apps,
 	}
 	err = link.Serve(ctx, conn, machine, func() error { return connected(m.machine()) })
+	if errors.Is(err, ErrRefused) || errors.Is(err, ErrNotAccepted) {
+		if errKeep := m.keepRefusal(); errKeep != nil {
+			slog.Error("could not write down that the server refused this agent, so it does not know that once it starts again", "error", errKeep)
+		}
+	}
 	switch {
 	case errors.Is(err, link.ErrUndecided):
 		return fmt.Errorf("%w: %w", errAway, err)

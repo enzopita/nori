@@ -526,7 +526,7 @@ func (o *operation) start(ctx context.Context) (applied bool, err error) {
 	if now.phase == running {
 		return true, o.checkUntilReady(ctx, o.order.ReadyTimeout)
 	}
-	if now.phase == waiting && made.Tried.IsZero() {
+	if now.phase == waiting && made.Began.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
@@ -706,6 +706,9 @@ func stopUnit(ctx context.Context, appID string) error {
 // startUnit starts the container of an app that does not run, and returns why the
 // app did not become ready in its time, if it did not. systemd goes on trying then.
 func (o *operation) startUnit(ctx context.Context, timeout string) error {
+	if err := o.findFirstAttempt(ctx); err != nil {
+		return err
+	}
 	boot, err := bootID()
 	if err != nil {
 		return err
@@ -717,6 +720,33 @@ func (o *operation) startUnit(ctx context.Context, timeout string) error {
 		return err
 	}
 	return o.checkUntilReady(ctx, timeout)
+}
+
+// findFirstAttempt writes Made.Tried down if an interruption came before the end of the first
+// attempt to start an app, and that attempt ended since. systemd goes on with an app without
+// Nori, and the time that the app has must not start over because of that.
+func (o *operation) findFirstAttempt(ctx context.Context) error {
+	made, err := o.notes.Made()
+	if err != nil || made.Began.IsZero() || !made.Tried.IsZero() {
+		return err
+	}
+	now, err := look(ctx, o.order.App.ID)
+	if err != nil {
+		return err
+	}
+	boot, err := bootID()
+	if err != nil {
+		return err
+	}
+	tried := made.Began
+	switch {
+	case boot != made.Boot, now.phase == waiting:
+	case now.phase == ended, now.failures == 0 && now.phase != running:
+		return nil // systemd never heard of it, or the attempt goes on
+	case now.failures == 0:
+		tried = time.Now().Add(-now.ran)
+	}
+	return o.notes.Keep(func(m *Made) { m.Tried = tried })
 }
 
 // tried is Made.Tried, for keptTime.
@@ -754,6 +784,9 @@ func (o *operation) checkUntilReady(ctx context.Context, timeout string) error {
 	}
 	made, err := o.notes.Made()
 	if err != nil || made.Stays {
+		return err
+	}
+	if err := o.findFirstAttempt(ctx); err != nil {
 		return err
 	}
 	since, err := o.keptTime(tried)

@@ -221,6 +221,80 @@ func TestAgentThatWasRefusedDoesNothingWithoutTheServer(t *testing.T) {
 	}
 }
 
+// refusesAgent begins a change, and ends with a server that refused the agent in the middle
+// of it. No agent runs then, and the app waits for a new container.
+func (i *interruption) refusesAgent(isRefused func(*interruption)) (created app, started appOperation, release func()) {
+	i.t.Helper()
+	created = i.admin.createdApp("blog/web")
+	started, release = i.changesUntil("starts-held", "--variable", "A=2")
+	backup := i.web.backUpAgent()
+	i.agent.stop()
+	i.agent = i.web.startAgent("agent") // which gets a new number
+	i.restoresAgent(backup)
+	isRefused(i)
+	return created, started, release
+}
+
+// hearsThatItIsOld makes the server refuse the agent for its number.
+func (i *interruption) hearsThatItIsOld() {
+	i.t.Helper()
+	agent := i.web.startAgentOffline()
+	agent.waitForMessage(saysOldNumber)
+	agent.stop()
+}
+
+func TestAgentThatWasRefusedStillWaitsAfterItStartsAgain(t *testing.T) {
+	t.Parallel()
+	for name, isRefused := range map[string]func(*interruption){
+		"for its number": (*interruption).hearsThatItIsOld,
+		"for its number, while it was installed": func(i *interruption) {
+			if r := i.web.nori("", "agent", "install"); !strings.Contains(r.stderr, saysOldNumber) {
+				i.t.Errorf("agent install printed %q, want it to say %q", r.stderr, saysOldNumber)
+			}
+		},
+		"because its machine was removed": func(i *interruption) {
+			if r := i.admin.nori("", "machine", "forget", "web", "--yes"); r.exitCode != 0 {
+				i.t.Fatalf("machine forget exited with %d: %s", r.exitCode, r.stderr)
+			}
+			agent := i.web.startAgentOffline()
+			checkRefusedMachine(i.t, agent.exitCode(), agent.stderr.String())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created, started, release := i.refusesAgent(isRefused)
+			containers := i.web.containersOf(created.ID)
+			i.server.stop()
+			release()
+
+			i.web.startAgentOffline().waitForMessage("cannot connect")
+			time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
+			if got := i.web.containersOf(created.ID); got != containers {
+				t.Errorf("the app had %d containers, want still %d", got, containers)
+			}
+			if record := i.web.record(started.ID); strings.Contains(record, `"outcome"`) {
+				t.Errorf("the agent ended the operation:\n%s", record)
+			}
+		})
+	}
+}
+
+func TestAgentThatWasAcceptedGoesOnWithoutTheServerAgain(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created, started, release := i.refusesAgent((*interruption).hearsThatItIsOld)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.agent = i.web.startAgent("agent")
+	i.stopsBothSides()
+	release()
+
+	i.web.startAgentOffline()
+	i.checkEndsAlone(started.ID, created, "succeeded")
+}
+
 // The server is from a backup, and does not know the change. So it closes the operation while
 // the agent still carries it out.
 func TestClosedOperationGivesAnAppBackWhatItHad(t *testing.T) {

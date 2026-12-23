@@ -93,6 +93,55 @@ func TestTimeToBecomeReadyNeverStartsOver(t *testing.T) {
 	}
 }
 
+// The agent is killed while the container of the app starts for the first time, and is back
+// an hour later. Meanwhile, systemd goes on with the app, which has a minute to become ready.
+func TestTimeToBecomeReadyGoesOnAfterAnInterruptionOfTheFirstStart(t *testing.T) {
+	t.Parallel()
+	const away = time.Hour
+	since := map[string]func(i *interruption, id, operation string){
+		"the app runs":                    func(i *interruption, id, _ string) { i.web.ranFor(id, away) },
+		"the app ended and started again": func(i *interruption, id, _ string) { i.web.startsAppAgain(id, 3) },
+		"the app waits to start again":    func(i *interruption, id, _ string) { i.web.endsApp(id, 3) },
+		"the machine started again": func(i *interruption, id, operation string) {
+			i.web.ranFor(id, 0)
+			i.web.changesMade(operation, "boot", "another")
+		},
+	}
+	for name, happens := range since {
+		for action, want := range map[string]string{"change": "undone", "start": "failed"} {
+			t.Run(name+", in a "+action, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				i.web.checksAppsWith("")
+				created := i.admin.createdApp("blog/web", "--health-cmd", "true", "--ready-timeout", "1m")
+				if action == "start" {
+					i.admin.changed("stop", "blog/web")
+				}
+				release := i.web.makesSystemd("starts-held")
+				started := readJSON[appOperation](i.admin, append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)...)
+				waitUntil(t, "systemd is asked to start the app", func() bool { return i.web.systemd().makesWait("starts-held") })
+				kill(i.agent.cmd)
+				<-i.agent.exited
+				release()
+				waitUntil(t, "systemd starts the app", func() bool { return i.web.systemd().appState(appPrefix+created.ID).Active == "active" })
+				i.web.changesMade(started.ID, "began", time.Now().Add(-away).Format(time.RFC3339Nano))
+				happens(i, created.ID, started.ID)
+
+				// The revision from before works, and has a time of its own.
+				check := "exit 1"
+				if action == "change" {
+					check = `! grep -q CHANGED "$HOME/.config/containers/systemd/$3.container"`
+				}
+				i.web.checksAppsWith(check)
+				i.web.startAgent("agent")
+				if o := i.admin.ended(started.ID); o.Result != want || !strings.Contains(o.Reason, "within 1m") {
+					t.Errorf("the operation has %s (%s), want %s because the minute was over", o.Result, o.Reason, want)
+				}
+			})
+		}
+	}
+}
+
 // The container is gone between two attempts, and that is no reason that a person can use.
 func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
 	t.Parallel()
