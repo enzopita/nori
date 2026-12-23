@@ -249,12 +249,12 @@ func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.
 		}
 		select {
 		case <-ctx.Done():
-			return api.Operation{}, stoppedWatching(o, errors.New("stopped watching"))
+			return api.Operation{}, stoppedWatching(o, errStoppedWatching)
 		case <-time.After(watchInterval):
 		}
 		next, err := c.Operation(ctx, o.ID)
-		if ctx.Err() != nil {
-			return api.Operation{}, stoppedWatching(o, errors.New("stopped watching"))
+		if err != nil && ctx.Err() != nil {
+			return api.Operation{}, stoppedWatching(o, errStoppedWatching)
 		}
 		if err != nil {
 			return api.Operation{}, stoppedWatching(o, err)
@@ -262,6 +262,9 @@ func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.
 		o = next
 	}
 }
+
+// errStoppedWatching means that the person ended the command, and not the operation.
+var errStoppedWatching = errors.New("stopped watching")
 
 // reportWaiting shows why an operation does not go on now, if there is a reason.
 func reportWaiting(command *cobra.Command, reason string) {

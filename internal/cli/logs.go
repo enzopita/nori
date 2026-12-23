@@ -197,10 +197,10 @@ type waitingWriter struct {
 func (w *waitingWriter) Write(text []byte) (int, error) {
 	began := time.Now()
 	n, err := w.to.Write(text)
-	w.longest = max(w.longest, time.Since(began))
 	if errors.Is(err, syscall.EPIPE) {
 		err = errOutputClosed
 	}
+	w.longest = max(w.longest, time.Since(began))
 	return n, err
 }
 

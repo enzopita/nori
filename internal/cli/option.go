@@ -359,16 +359,21 @@ func withoutPath(err error) error {
 	return fmt.Errorf("cannot read the file: %w", err)
 }
 
+var errUlimit = errors.New("it is not a limit with its values, as in nofile=1024:2048 or core=0")
+
 func readUlimit(text string) (app.Ulimit, error) {
-	name, value, found := strings.Cut(text, "=")
+	name, value, _ := strings.Cut(text, "=") // without a =, the value is no number
 	softText, hardText, both := strings.Cut(value, ":")
 	if !both {
 		hardText = softText
 	}
-	soft, softErr := strconv.ParseInt(softText, 10, 64)
-	hard, hardErr := strconv.ParseInt(hardText, 10, 64)
-	if !found || softErr != nil || hardErr != nil {
-		return app.Ulimit{}, errors.New("it is not a limit with its values, as in nofile=1024:2048 or core=0")
+	soft, err := strconv.ParseInt(softText, 10, 64)
+	if err != nil {
+		return app.Ulimit{}, errUlimit
+	}
+	hard, err := strconv.ParseInt(hardText, 10, 64)
+	if err != nil {
+		return app.Ulimit{}, errUlimit
 	}
 	return app.Ulimit{Name: name, Soft: soft, Hard: hard}, nil
 }

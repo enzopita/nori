@@ -105,17 +105,17 @@ registry add does. The user stays, unless you give another one.`,
 	command.Flags().StringVar(&user, "user", "", "name of the user of the registry (the one before, if it is missing)")
 	return changesWith(command, func(command *cobra.Command, args []string) (app.Hidden, error) {
 		registry := api.RegistryName(args[1])
-		var userErr error
-		if command.Flags().Changed("user") {
-			// An empty name would otherwise keep the user that is there.
-			userErr = api.InvalidField("body.user", api.RegistryUser(user).Check())
-		}
 		if err := cmp.Or(
 			api.InvalidField("path.project", api.ProjectName(args[0]).Check()),
 			api.InvalidField("path.registry", registry.Check()),
-			userErr,
 		); err != nil {
 			return "", err
+		}
+		if command.Flags().Changed("user") {
+			// An empty name would otherwise keep the user that is there.
+			if err := api.InvalidField("body.user", api.RegistryUser(user).Check()); err != nil {
+				return "", err
+			}
 		}
 		return readRegistryPassword(command, user, registry)
 	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, password app.Hidden) (api.RegistryCredential, error) {
