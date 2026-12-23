@@ -60,24 +60,26 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 }
 
 // holdsStartOf makes systemd wait before it starts the container of the app with an ID,
-// until the test calls release. systemd knows it from when it next reads its units.
+// until the test calls release. systemd knows it from when it next reads its units. Nori
+// refuses to start an app if someone changed only its service, so this changes the ones of
+// all apps, and the others do not wait.
 func (m *podmanMachine) holdsStartOf(id string) (release func()) {
 	m.t.Helper()
 	config, err := os.UserConfigDir()
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	held := filepath.Join(m.t.TempDir(), "held")
-	folder := filepath.Join(config, "systemd", "user", appPrefix+id+".service.d")
+	held := filepath.Join(m.t.TempDir(), appPrefix+id)
+	file := filepath.Join(config, "systemd", "user", appPrefix+".service.d", m.name+".conf")
 	m.t.Cleanup(func() {
-		if err := os.RemoveAll(folder); err != nil {
+		if err := os.Remove(file); err != nil {
 			m.t.Error(err)
 		}
 	})
 	if err := errors.Join(
 		os.WriteFile(held, nil, 0o600),
-		os.MkdirAll(folder, 0o700),
-		os.WriteFile(filepath.Join(folder, "held.conf"), []byte("[Service]\nExecStartPre=/bin/sh -c 'while [ -e "+held+" ]; do sleep 0.1; done'\n"), 0o600),
+		os.MkdirAll(filepath.Dir(file), 0o700),
+		os.WriteFile(file, []byte("[Service]\nExecStartPre=/bin/sh -c 'while [ -e "+filepath.Dir(held)+"/%N ]; do sleep 0.1; done'\n"), 0o600),
 	); err != nil {
 		m.t.Fatal(err)
 	}
