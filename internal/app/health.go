@@ -2,7 +2,10 @@ package app
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // HealthCheck is a command that says whether an app works. Podman runs it in the app
@@ -33,6 +36,8 @@ var (
 	errDisabledCheck = errors.New("a health check that is disabled has no other option")
 	errNoTest        = errors.New("a health check needs a command to run, also to change only the times of the one of the image")
 	errTest          = errors.New("it is not a health check, which is CMD with a program and its arguments, or CMD-SHELL with one text for the shell of the app")
+	errPodmanWord    = errors.New("a program with this name needs its path, because Podman takes the words CMD, CMD-SHELL and NONE for something else")
+	errSpaceInTest   = errors.New("a program without arguments cannot have a space in its name, because Podman takes what follows it for an argument")
 	errLongTest      = errors.New("it has more than 16 KiB. A longer one has to be a script in the image")
 	errCheckTime     = errors.New("it is not a time, such as 1m30s, in whole seconds, from 1 second to 1 day")
 	errStartPeriod   = errors.New("it is not a time, such as 1m30s, in whole seconds, up to 1 day")
@@ -67,6 +72,12 @@ func (h HealthCheck) Command() ([]string, error) {
 	}
 	if size > maxTest {
 		return nil, InvalidError{option, errLongTest}
+	}
+	if kind == program && slices.Contains([]string{"CMD", "CMD-SHELL", "NONE"}, strings.ToUpper(command[0])) {
+		return nil, InvalidError{option, errPodmanWord}
+	}
+	if len(command) == 1 && strings.ContainsFunc(command[0], unicode.IsSpace) {
+		return nil, InvalidError{option, errSpaceInTest}
 	}
 	return command, nil
 }

@@ -244,37 +244,43 @@ func TestPodmanAppThatBecomesUnhealthyIsNotRestarted(t *testing.T) {
 	becomes("healthy")
 }
 
+// The images of the tests have no shell.
 func TestPodmanHealthCheckReceivesItsArgumentsExactly(t *testing.T) {
 	t.Parallel()
-	m := newPodmanMachine(t)
-	s, admin, _ := m.joinWithProjects("blog")
-	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	created := admin.createdApp("blog/web", "--image", image)
-
 	written := `%h 100%% $HOME $$ $(id) "x" 'y' \ \\n $${NAME} , [ ]` + "\n[Service]\tnão há 👩‍👩‍👧\x01"
-	document, err := json.Marshal(map[string]any{
-		"image": image, "variables": map[string]string{"EXPECTED": written}, "ready_timeout": "20s",
-		"health_check": map[string]any{"test": []string{"CMD", "/" + appProgram, "same", written}, "interval": "1s"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := newTool(t, s).send(http.MethodPut, "/api/v1/projects/blog/apps/web", "Bearer "+admin.createToken("tool", "admin"),
-		strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":%d,"document":%s}`, created.ID, created.Revision.Number, document)))
-	answered := readAll(t, response)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("the server answered %s: %s", response.Status, answered)
-	}
-	var started appOperation
-	if err := json.Unmarshal([]byte(answered), &started); err != nil {
-		t.Fatal(err)
-	}
-	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s: %s", o.Result, o.Reason)
-	}
-	if got := admin.appNow().State; got != "healthy" {
-		t.Errorf("the app is %s, want healthy", got)
+	for name, arguments := range map[string][]string{"with some": {"same", written}, "with none": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			s, admin, _ := m.joinWithProjects("blog")
+			image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+			created := admin.createdApp("blog/web", "--image", image)
+
+			document, err := json.Marshal(map[string]any{
+				"image": image, "variables": map[string]string{"EXPECTED": written}, "ready_timeout": "20s",
+				"health_check": map[string]any{"test": append([]string{"CMD", "/" + appProgram}, arguments...), "interval": "1s"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := newTool(t, s).send(http.MethodPut, "/api/v1/projects/blog/apps/web", "Bearer "+admin.createToken("tool", "admin"),
+				strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":%d,"document":%s}`, created.ID, created.Revision.Number, document)))
+			answered := readAll(t, response)
+			if response.StatusCode != http.StatusAccepted {
+				t.Fatalf("the server answered %s: %s", response.Status, answered)
+			}
+			var started appOperation
+			if err := json.Unmarshal([]byte(answered), &started); err != nil {
+				t.Fatal(err)
+			}
+			waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			if o := admin.operation(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s: %s", o.Result, o.Reason)
+			}
+			if got := admin.appNow().State; got != "healthy" {
+				t.Errorf("the app is %s, want healthy", got)
+			}
+		})
 	}
 }
 

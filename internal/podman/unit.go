@@ -233,13 +233,18 @@ func (c configuration) writeHealthCheck(u *unit) error {
 		u.set("HealthCmd", "none")
 		return nil
 	}
-	// Podman reads a list in JSON as a program with its arguments, and gives any other
-	// text to a shell. Quadlet does not take a text with quotes in HealthCmd.
+	// Podman reads a list in JSON as a program with its arguments. It gives a list with
+	// only a program to a shell, as any other text that does not start with CMD.
 	list, err := json.Marshal(command)
 	if err != nil {
 		return err
 	}
-	u.setText("PodmanArgs", "--health-cmd="+string(list))
+	test := string(list)
+	if len(command) == 1 {
+		test = "CMD " + command[0]
+	}
+	// Quadlet does not take a text with quotes in HealthCmd.
+	u.setText("PodmanArgs", "--health-cmd="+test)
 	times, err := check.Times()
 	if err != nil {
 		return err

@@ -142,6 +142,26 @@ func TestHealthCheckReachesPodmanAsItIsWritten(t *testing.T) {
 	}
 }
 
+// Podman gives a list with only a program to a shell, which an image does not need
+// to have.
+func TestHealthCheckOfAProgramHasNoShell(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ check, want string }{
+		"without arguments": {`["CMD","/bin/100%"]`, `CMD /bin/100%%`},
+		"with arguments":    {`["CMD","/bin/check"," a","b"]`, `[\"/bin/check\",\" a\",\"b\"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			web.checksAppsWith("")
+			document := `{"image":"nginx:1.29","health_check":{"test":` + test.check + `}}`
+			waitForSuccess(t, admin, readAll(t, newTool(t, s).createWith("web", document)))
+
+			checkUnitHas(t, web.unitOfApp(admin.appNow().ID), `PodmanArgs="--health-cmd=`+test.want+`"`)
+		})
+	}
+}
+
 // checkUnitHas checks that a unit has each of these lines.
 func checkUnitHas(t *testing.T, unit string, lines ...string) {
 	t.Helper()
@@ -162,6 +182,8 @@ func TestHealthCheckThatIsNotValidIsRefused(t *testing.T) {
 		"without a kind":                       {`{"test":["hunter2"]}`, ".test", "CMD-SHELL with one text"},
 		"without a program":                    {`{"test":["CMD"]}`, ".test", "CMD with a program"},
 		"with an empty program":                {`{"test":["CMD","","hunter2"]}`, ".test", "CMD with a program"},
+		"with a word of Podman as a program":   {`{"test":["CMD","None","hunter2"]}`, ".test", "needs its path"},
+		"with a program alone with a space":    {`{"test":["CMD","/hunter2 b"]}`, ".test", "without arguments"},
 		"with two texts for the shell":         {`{"test":["CMD-SHELL","a","hunter2"]}`, ".test", "CMD-SHELL with one text"},
 		"with only a time":                     {`{"interval":"10s"}`, ".test", "needs a command to run"},
 		"with a large text":                    {`{"test":["CMD","` + strings.Repeat("hunter2", 3000) + `"]}`, ".test", "more than 16 KiB"},
