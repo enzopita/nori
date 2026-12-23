@@ -38,11 +38,10 @@ type operations struct {
 
 // record is what the agent keeps of an operation.
 type record struct {
-	Order   app.Order  `json:"order"`
-	Allowed bool       `json:"allowed"` // whether the server let it begin
-	Steps   []app.Step `json:"steps"`
-	// Image is the exact version of the image, once the app exists on the machine.
-	Image   string       `json:"image,omitempty"`
+	Order   app.Order    `json:"order"`
+	Allowed bool         `json:"allowed"` // whether the server let it begin
+	Steps   []app.Step   `json:"steps"`
+	Made    podman.Made  `json:"made"`
 	Outcome *app.Outcome `json:"outcome,omitempty"`
 	Closed  bool         `json:"closed"` // as link.Apps says
 }
@@ -434,13 +433,13 @@ func (j journal) Begin(step app.Step) error {
 	return j.operations.update(j.operation, func(r *record) { r.Steps = append(r.Steps, step) })
 }
 
-func (j journal) Image() (string, error) {
+func (j journal) Made() (podman.Made, error) {
 	kept, err := j.read()
-	return kept.Image, err
+	return kept.Made, err
 }
 
-func (j journal) KeepImage(image string) error {
-	return j.operations.update(j.operation, func(r *record) { r.Image = image })
+func (j journal) Keep(change func(*podman.Made)) error {
+	return j.operations.update(j.operation, func(r *record) { change(&r.Made) })
 }
 
 // onlyKept are the operations of an agent that connects only to find out whether the

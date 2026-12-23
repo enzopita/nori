@@ -131,6 +131,27 @@ func (s systemd) keepAppState(unit string, state appState) error {
 	return os.WriteFile(s.state(unit), content, 0o600)
 }
 
+// countContainer remembers that the app of a unit has one more container.
+func (s systemd) countContainer(unit string) error {
+	file, err := os.OpenFile(s.state("containers-of-"+unit), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString("+")
+	return errors.Join(err, file.Close())
+}
+
+// containersOf returns how many containers the app with an ID had since it was created,
+// without the ones that systemd started again by itself.
+func (c *computer) containersOf(id string) int {
+	c.t.Helper()
+	counted, err := os.ReadFile(c.systemd().state("containers-of-" + appPrefix + id))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return len(counted)
+}
+
 // waitWhile waits as long as a test makes systemd behave in a way.
 func (s systemd) waitWhile(behavior string) {
 	for _, err := os.Stat(s.state(behavior)); err == nil; _, err = os.Stat(s.state(behavior)) {
@@ -150,6 +171,9 @@ func (s systemd) runForApp(command, unit string) error {
 		s.waitWhile("starts-held")
 		if s.appState(unit).Active == "active" {
 			return nil
+		}
+		if err := s.countContainer(unit); err != nil {
+			return err
 		}
 		if _, err := os.Stat(s.state("apps-fail")); err == nil {
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
@@ -271,6 +295,15 @@ func (c *computer) endsApp(id string, times int) {
 func (c *computer) startsAppAgain(id string, times int) {
 	c.t.Helper()
 	if err := c.systemd().keepAppState(appPrefix+id, runningApp(times)); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// losesApp leaves the app with an ID as it is right after its machine started again,
+// before systemd starts anything.
+func (c *computer) losesApp(id string) {
+	c.t.Helper()
+	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
 		c.t.Fatal(err)
 	}
 }
