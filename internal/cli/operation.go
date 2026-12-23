@@ -178,6 +178,12 @@ func doneText(o api.Operation) string {
 	case app.Create:
 		return "Created " + where + ", and it is running\n"
 	case app.Change:
+		if o.Revision == 0 {
+			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", fullName(o.Project, o.App))
+		}
+		if !began(o, api.StepStarting) {
+			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision)
+		}
 		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision)
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
@@ -192,14 +198,27 @@ func doneText(o api.Operation) string {
 	}
 }
 
+// began reports whether an operation began a step.
+func began(o api.Operation, step api.OperationStep) bool {
+	return slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == step })
+}
+
 func failedText(o api.Operation) string {
 	name := fullName(o.Project, o.App)
-	tried := slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting || s.Step == api.StepChecking })
+	tried := began(o, api.StepStarting) || began(o, api.StepChecking)
 	switch action := app.Action(o.Action); {
 	case action == app.Create && tried:
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	case action == app.Create:
 		return fmt.Sprintf("the app %s was not created", name)
+	case o.Result == api.OperationUndone:
+		return fmt.Sprintf("the app %s did not become ready, so Nori went back to the revision that it had, and it runs. "+
+			"That restored its configuration and its image, but no data", name)
+	case action == app.Change && began(o, api.StepGoingBack):
+		return fmt.Sprintf("the app %s did not become ready, and the revision that it had did not either after Nori went back to it. "+
+			"That restored its configuration and its image, but no data. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Change:
+		return fmt.Sprintf("the app %s was not changed, and is as it was", name)
 	case action == app.Stop:
 		return fmt.Sprintf("the app %s was not stopped", name)
 	case action == app.Remove:

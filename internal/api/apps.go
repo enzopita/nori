@@ -198,7 +198,8 @@ func (r routes) registerApps() {
 		Summary:     "Start the operation that changes an app",
 		Description: "The document replaces the whole one of the app. The ID and the revision are the ones that the app had when the caller read it. " +
 			"If they are not the current ones anymore, nothing changes, and the answer says which ones are. " +
-			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had.",
+			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had. " +
+			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {

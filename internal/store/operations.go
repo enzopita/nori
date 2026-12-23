@@ -143,6 +143,16 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 	return findOperation(ctx, c.tx, `operations.id = ?`, id)
 }
 
+// EndAtOnce ends an operation that this change started, because there is nothing to do.
+// The audit log has only the entry of the change, with the result.
+func (c *ProjectChange) EndAtOnce(ctx context.Context, operation Operation) (Operation, error) {
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, ended_at = unixepoch() WHERE id = ?`, app.Succeeded, operation.ID); err != nil {
+		return Operation{}, err
+	}
+	c.entry.Result = string(app.Succeeded)
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
 // OperationChange is an open change to an operation that did not end. The server
 // makes it on its own, because of what someone was allowed to start.
 type OperationChange struct {

@@ -276,13 +276,19 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // ChangeApp starts the operation that gives an app another document, as StartApp does.
 // It needs admin permission over the project, and the revision from which whoever asks
 // made the document. If the app is not at that one, it returns an OtherRevisionError.
+// If the app has that document already, the operation ended when it returns, and did
+// nothing.
 func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (Operation, error) {
 	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
 			}
-			return change.StartOperation(ctx, found.ID, app.Change, &document)
+			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
+			if err == nil && document.Is(found.Document) {
+				return change.EndAtOnce(ctx, started)
+			}
+			return started, err
 		})
 }
 
@@ -331,6 +337,9 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 		if err != nil {
 			return err
 		}
+		if !started.EndedAt.IsZero() {
+			return nil
+		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
 		}
@@ -339,7 +348,9 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 	if err != nil {
 		return Operation{}, err
 	}
-	m.begin(started)
+	if started.EndedAt.IsZero() {
+		m.begin(started)
+	}
 	return started, nil
 }
 

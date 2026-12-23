@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ const podmanForApps = `"pull --quiet "*)
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
+	cat "$HOME/image.json" 2>/dev/null ||
 	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":null}}]' ;;
 "secret create --replace --label "*)
 	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
@@ -129,6 +131,17 @@ func (s systemd) keepAppState(unit string, state appState) error {
 	return os.WriteFile(s.state(unit), content, 0o600)
 }
 
+// failsToRun reports whether a test makes the app of a unit end at once: every one
+// whose service has a text.
+func (s systemd) failsToRun(unit string) bool {
+	text, err := os.ReadFile(s.state("apps-fail"))
+	if err != nil {
+		return false
+	}
+	service, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	return err == nil && bytes.Contains(service, text)
+}
+
 // countContainer remembers that the app of a unit has one more container.
 func (s systemd) countContainer(unit string) error {
 	file, err := os.OpenFile(s.state("containers-of-"+unit), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -173,7 +186,7 @@ func (s systemd) runForApp(command, unit string) error {
 		if err := s.countContainer(unit); err != nil {
 			return err
 		}
-		if _, err := os.Stat(s.state("apps-fail")); err == nil {
+		if s.failsToRun(unit) {
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
 		}
 		return s.keepAppState(unit, runningApp(0))
@@ -245,7 +258,17 @@ func (c *computer) makesSystemd(behavior string) (undo func()) {
 // failsToRunApps makes every app that starts from now on end at once.
 func (c *computer) failsToRunApps() {
 	c.t.Helper()
+	c.failsToRunAppsWith("")
+}
+
+// failsToRunAppsWith is failsToRunApps for the ones that have a text in their unit,
+// such as a variable.
+func (c *computer) failsToRunAppsWith(text string) {
+	c.t.Helper()
 	c.makesSystemd("apps-fail")
+	if err := os.WriteFile(c.systemd().state("apps-fail"), []byte(text), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // holdsStarts makes every start of an app wait until the test calls release.
@@ -259,16 +282,6 @@ func (c *computer) holdsStarts() (release func()) {
 func (c *computer) holdsChecks() (release func()) {
 	c.t.Helper()
 	return c.makesSystemd("checks-held")
-}
-
-// downloads returns how many times nori asked Podman to download an image.
-func (c *computer) downloads() int {
-	c.t.Helper()
-	asked, err := os.ReadFile(filepath.Join(c.home, "asked-of-podman"))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return strings.Count(string(asked), "\npull ")
 }
 
 // runsAppsAgain undoes failsToRunApps, for the next time that an app starts.
@@ -303,6 +316,38 @@ func (c *computer) pullsWith(script string) {
 	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// downloadsVersion makes every image that Podman downloads from now on have a digest
+// and an architecture.
+func (c *computer) downloadsVersion(digest, architecture string) {
+	c.t.Helper()
+	image := fmt.Sprintf(`[{"Digest":%q,"Os":"linux","Architecture":%q,"Config":{"Volumes":null}}]`, digest, architecture)
+	if err := os.WriteFile(filepath.Join(c.home, "image.json"), []byte(image), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// downloaded returns the images that nori asked Podman to download, in order.
+func (c *computer) downloaded() []string {
+	c.t.Helper()
+	asked, err := os.ReadFile(filepath.Join(c.home, "asked-of-podman"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var images []string
+	for line := range strings.Lines(string(asked)) {
+		if image, found := strings.CutPrefix(strings.TrimSpace(line), "pull --quiet "); found {
+			images = append(images, image)
+		}
+	}
+	return images
+}
+
+// downloads returns how many times nori asked Podman to download an image.
+func (c *computer) downloads() int {
+	c.t.Helper()
+	return len(c.downloaded())
 }
 
 // keepsSecretsWith runs a script each time that Podman creates a secret.

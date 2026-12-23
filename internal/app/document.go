@@ -5,6 +5,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -44,6 +46,16 @@ func (d Document) Check() error {
 	}
 	_, err := d.Environment()
 	return err
+}
+
+// Is reports whether two documents say the same, however they were written.
+func (d Document) Is(other Document) bool {
+	one, err := json.Marshal(d)
+	if err != nil {
+		return false
+	}
+	another, err := json.Marshal(other)
+	return err == nil && bytes.Equal(one, another)
 }
 
 var errNotImage = errors.New("it is not the name of an image, such as nginx:1.29 or ghcr.io/owner/site:2, in lowercase except for the tag")
