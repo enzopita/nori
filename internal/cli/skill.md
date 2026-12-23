@@ -150,6 +150,7 @@ Ask in the same way before `nori secret delete`, `nori registry remove`, `nori t
 | `revision-changed` | 8 | Someone else changed it, and you changed nothing. Read it again, and decide again. |
 | `operation-running` | 8 | Something else is being done to it. Follow the `operation` of the error, and then look again. |
 | `drift` | 8 | The app is not as Nori recorded it. Show the person the `drift` of `nori app show blog/web --json`. `nori app apply blog/web` repairs it and loses what was changed by hand, so they decide. |
+| `app-outdated` | 8 | The app has an older secret value. Show the person the `outdated` names from `nori app show blog/web --json`. Ask before applying the current values. |
 | `plan-changed` | 8 | What the import would create is not the same anymore, and nothing was created. Ask for a new plan, and show it to the person. |
 | `in-use` | 8 | The error names what uses it. Read that, and tell the person. |
 | `machine-offline` | 9 | Nothing changed, and nothing happens later. Tell the person, and try again once `nori machine list --json` shows the machine online. |

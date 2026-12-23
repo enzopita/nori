@@ -212,6 +212,7 @@ func TestExitCodeTellsOutcomesApart(t *testing.T) {
 		"drift":                  {409, 8},
 		"plan-changed":           {409, 8},
 		"in-use":                 {409, 8},
+		"app-outdated":           {409, 8},
 		"refusal-changed":        {409, 8},
 		"project-partly-removed": {409, 8},
 		"machine-offline":        {503, 9},

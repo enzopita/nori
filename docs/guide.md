@@ -481,6 +481,8 @@ An outdated app goes on as it is, also after a restart. `nori app list`, `nori a
 nori app apply blog/web
 ```
 
+While an outdated app is set to run, changing its configuration or image or going back to a different revision stops with `app-outdated`. The existing container stays as it is. If a password leaked, replacing it in Nori alone does not revoke it at the database. Coordinate the change there and apply the app when the new password works. If you need to keep the app from using the old value in the meantime, stop it. Applying a stopped app leaves it stopped.
+
 All the machines of these apps have to be online. If one is not, nothing changes, the error names it, and the command exits with 9. With `--skip-offline`, the apps on those machines become outdated, and the others get the new value.
 
 It is also refused while one of the apps has a running operation, unless that runs a job that already started, or has [drift](#an-app-that-is-not-as-nori-recorded-it). Until the replacement ends, nothing can start using the secret, and a job that uses it cannot run. If a machine stops answering in the middle, the others go on, and the result is `unknown` until it is back. A machine that never began receives nothing later, so its apps are outdated. `nori operation cancel` stops only what did not begin to change its app, and those apps are outdated too.
