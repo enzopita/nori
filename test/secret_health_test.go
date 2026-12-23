@@ -57,16 +57,20 @@ func TestHealthCheckReceivesItsSecrets(t *testing.T) {
 }
 
 // Podman runs with the health check in its arguments, and the journal keeps the
-// arguments of what writes to it. Podman writes its events there, and the ID of a new
-// container.
+// arguments of what writes to it. Podman writes its events there, the ID of a new
+// container, and why it cannot start one.
 func TestOnlyAnAppThatExposesASecretStartsWithoutTheJournal(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.checksAppsWith("")
 	admin.createSecret("blog/PASSWORD", secretValue)
-	silent := []string{"GlobalArgs=--events-backend=none", "StandardOutput=null"}
 
 	created := admin.createdApp("blog/web", "--health-cmd", "check $"+asSecret("PASSWORD"), "-e", "A="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/a")
+	errorsOf := "%t/" + appPrefix + created.ID + ".errors"
+	silent := []string{
+		"GlobalArgs=--events-backend=none", "StandardOutput=null", "StandardError=append:" + errorsOf,
+		"ExecStopPost=-systemd-cat --identifier=podman cat " + errorsOf, "ExecStopPost=-truncate --size=0 " + errorsOf,
+	}
 	for _, line := range silent {
 		if unit := web.unitOfApp(created.ID); strings.Contains(unit, line) {
 			t.Errorf("without an exposed secret, the unit has %s:\n%s", line, unit)
