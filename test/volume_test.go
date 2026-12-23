@@ -211,15 +211,24 @@ func TestVolumeOfAnotherMachineIsRefused(t *testing.T) {
 	newMachine(t, "5.4.2").join(admin, "db")
 	admin.createdApp("blog/web", "--machine", "web", "--volume", "data:/data")
 
-	refused := parseFailure(t, admin.createApp("blog/db", "--machine", "db", "--image", "nginx", "--volume", "data:/data", "--json").stderr)
-	if want := "volume-on-another-machine"; refused.Code != want {
-		t.Errorf("the code is %q, want %q", refused.Code, want)
+	admin.createdApp("blog/other", "--machine", "db")
+	for _, args := range [][]string{
+		{"create", "blog/db", "--machine", "db", "--image", "nginx", "--volume", "data:/data", "--json"},
+		{"change", "blog/other", "--volume", "data:/data", "--json"},
+	} {
+		refused := parseFailure(t, admin.nori("", append([]string{"app"}, args...)...).stderr)
+		if want := "volume-on-another-machine"; refused.Code != want {
+			t.Errorf("app %s: the code is %q, want %q", args[0], refused.Code, want)
+		}
+		if want := "the volume data is on the machine web"; !strings.Contains(refused.Error, want) {
+			t.Errorf("app %s printed %q, want it to say %q", args[0], refused.Error, want)
+		}
 	}
-	if want := "the volume data is on the machine web"; !strings.Contains(refused.Error, want) {
-		t.Errorf("printed %q, want it to say %q", refused.Error, want)
+	if apps := admin.apps(); len(apps) != 2 {
+		t.Errorf("the server has the apps %+v, want only blog/web and blog/other", apps)
 	}
-	if apps := admin.apps(); len(apps) != 1 {
-		t.Errorf("the server has the apps %+v, want only blog/web", apps)
+	if other := readJSON[app](admin, "app", "show", "blog/other"); other.Revision.Number != 1 || len(other.Volumes) != 0 {
+		t.Errorf("the app that was not changed is %+v", other)
 	}
 }
 
