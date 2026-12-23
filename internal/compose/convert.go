@@ -93,9 +93,9 @@ func (c *converter) convert() {
 	c.findJobs()
 	c.checkDependencies()
 	c.choosePorts()
-	c.checkPorts()
 	c.protectCopies()
 	c.nameSecrets()
+	c.createDocuments()
 	c.finish()
 }
 

@@ -183,19 +183,5 @@ func (w *wantedPort) whyMoved(chosen int, given []string) string {
 	}
 }
 
-// checkPorts refuses the ports that no app can have. The rules are the ones of the
-// document of an app.
-func (c *converter) checkPorts() {
-	for _, name := range c.names {
-		var ports []app.Port
-		for _, port := range c.apps[name].Document.Ports {
-			ports = append(ports, app.Port{Container: port.Container.Value, Machine: port.Machine.Value})
-		}
-		if err := reasonOf(app.Document{Ports: ports}.CheckPorts()); err != nil {
-			c.stop(name, "ports", err.Error())
-		}
-	}
-}
-
 // firstChosen is where Nori starts to look for a port, unless the file has one.
 const firstChosen = 8000

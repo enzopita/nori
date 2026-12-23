@@ -102,9 +102,6 @@ func (c *converter) nameOtherJobs() {
 func (c *converter) checkDependencies() {
 	const key = "depends_on"
 	for _, name := range c.names {
-		if len(c.apps[name].Document.Dependencies) > app.MaxDependencies {
-			c.stop(name, key, fmt.Sprintf("it needs too many other services: an app can depend on at most %d others", app.MaxDependencies))
-		}
 		for _, dependency := range c.apps[name].Document.Dependencies {
 			other := c.apps[dependency.App].Document
 			switch {

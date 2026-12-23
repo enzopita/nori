@@ -61,8 +61,6 @@ const (
 	MaxSize = 4 << 20
 	// MaxFiles is how many files there can be beside a Compose file.
 	MaxFiles = 1000
-	// maxSecret is how many bytes a secret can have.
-	maxSecret = 256 << 10
 )
 
 // Choices are what a person corrects in a plan. The plan is then made again from the
@@ -152,12 +150,23 @@ type Volume struct {
 // App is an app that the project would have.
 type App struct {
 	Name     string
-	Document Document
+	Document Document // what the plan shows
+	// Created is the same as the app is created with, if nothing stops the import.
+	Created Created
 }
 
+// Created is the document that an app is created with. It has what the plan hides, so it
+// never goes to an answer, and is never printed.
+type Created struct{ app.Document }
+
+// String returns nothing of the document, so that no mistake prints a value.
+func (c Created) String() string { return "(hidden)" }
+
+// GoString returns what String does, for the same reason.
+func (c Created) GoString() string { return c.String() }
+
 // Document is the configuration that an app would have, with the names that the
-// options have in Nori. The document of an app does not have all of them yet: settled
-// returns the ones that it has, whose rules are there.
+// options have in Nori. It remembers where each value came from.
 type Document struct {
 	Job              bool
 	Image            Text
