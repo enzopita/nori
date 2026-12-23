@@ -15,9 +15,12 @@ type commands struct {
 	installClock  string // a program that synchronizes the clock
 }
 
-// installWithAPT waits up to 5 minutes while the daily updates of the system install
-// packages, because apt would give up at once.
-const installWithAPT = "sudo apt-get --option DPkg::Lock::Timeout=300 install --yes "
+// These wait up to 5 minutes while something else installs packages, such as the daily
+// updates of the system. Both programs would give up at once, and dnf waits by itself.
+const (
+	installWithAPT    = "sudo apt-get --option DPkg::Lock::Timeout=300 install --yes "
+	installWithZypper = "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install "
+)
 
 // families are the systems that Nori knows, by their ID in /etc/os-release.
 var families = map[string]commands{
@@ -34,9 +37,9 @@ var families = map[string]commands{
 		installClock:  "sudo dnf install --assumeyes chrony && sudo systemctl enable --now chronyd",
 	},
 	"suse": {
-		installPodman: "sudo zypper --non-interactive install podman shadow passt",
-		updateSystemd: "sudo zypper --non-interactive install systemd",
-		installClock:  "sudo zypper --non-interactive install chrony && sudo systemctl enable --now chronyd",
+		installPodman: installWithZypper + "podman shadow passt",
+		updateSystemd: installWithZypper + "systemd",
+		installClock:  installWithZypper + "chrony && sudo systemctl enable --now chronyd",
 	},
 	"arch": {
 		// Arch supports no other way than to update the whole system, so this one

@@ -213,8 +213,8 @@ func TestDoctorGivesTheCommandsOfTheSystem(t *testing.T) {
 		debianClock  = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd-timesyncd"
 		fedoraPodman = "sudo dnf install --assumeyes podman shadow-utils passt"
 		fedoraClock  = "sudo dnf install --assumeyes chrony && sudo systemctl enable --now chronyd"
-		susePodman   = "sudo zypper --non-interactive install podman shadow passt"
-		suseClock    = "sudo zypper --non-interactive install chrony && sudo systemctl enable --now chronyd"
+		susePodman   = "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install podman shadow passt"
+		suseClock    = "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install chrony && sudo systemctl enable --now chronyd"
 		archPodman   = "sudo pacman -Syu --needed podman shadow passt"
 		archClock    = "sudo systemctl enable --now systemd-timesyncd"
 		otherPodman  = "Install Podman 5.4 or later, newuidmap, newgidmap and passt with the package manager of this system"
@@ -280,7 +280,7 @@ func TestDoctorSaysHowToGetANewerSystemd(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ release, fix string }{
 		"on Fedora":     {"ID=fedora\n", "sudo dnf upgrade --assumeyes systemd"},
-		"on openSUSE":   {"ID=opensuse-leap\nID_LIKE=suse\n", "sudo zypper --non-interactive install systemd"},
+		"on openSUSE":   {"ID=opensuse-leap\nID_LIKE=suse\n", "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install systemd"},
 		"on Arch Linux": {"ID=arch\n", "sudo pacman -Syu --needed systemd"},
 		"on a system that Nori does not know": {
 			"ID=nixos\n", "Update systemd to 254 or later with the package manager of this system",
