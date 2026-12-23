@@ -84,3 +84,24 @@ func TestConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
 		})
 	}
 }
+
+// Nori never writes such a comment. The server refuses what a machine says of all its apps
+// if one of them has a difference without a name.
+func TestCommentWithoutThePlaceOfAConfigFileHidesNoApp(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--file", admin.personFile("x.conf", "level=1", 0o600)+":/etc/x.conf")
+	file := web.fileOfApp(created.ID)
+	web.editsUnit(created.ID, `"place":"/etc/x.conf"`, `"place":""`)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if got, want := kindsOf(now.Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+		t.Errorf("the app has the drift %v, want %v", got, want)
+	}
+}

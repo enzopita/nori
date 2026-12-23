@@ -510,6 +510,31 @@ func TestImageWithAFolderThatNoVolumeCanHaveIsRefusedWithoutItsName(t *testing.T
 	}
 }
 
+// The server accepts no result with more volumes than that, so the machine must not create
+// them.
+func TestImageWithMoreFoldersThanAnAppCanHaveVolumesIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	folders := make([]string, 0, 101)
+	for number := range cap(folders) {
+		folders = append(folders, fmt.Sprintf("/data-%d", number))
+	}
+	web.keepsDataIn(folders...)
+
+	started := admin.startsApp()
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	o := admin.operation(started.ID)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s, want failed", o.Result)
+	}
+	if want := "the image nginx:1.29 keeps data in 101 folders where the app has nothing, and Nori creates volumes for at most 100 of them"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the operation failed because %q, want it to say %q", o.Reason, want)
+	}
+	if kept := web.keptVolumes(); len(kept) != 0 {
+		t.Errorf("the machine has %d volumes, want none", len(kept))
+	}
+}
+
 func TestVolumesOfAnAppThatDidNotBecomeReadyAreKept(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
@@ -551,11 +576,9 @@ func TestVolumesThatAMachineCannotHaveCreatedAreNotKept(t *testing.T) {
 		t.Parallel()
 		admin := hostileMachine(t, created+`["/\u001b[2J"]}}`, nil)
 		started := admin.startsApp()
-		for range 5 { // a server that believes it would show it by then
-			time.Sleep(100 * time.Millisecond)
-			if o := admin.operation(started.ID); o.Result != "running" || len(o.Volumes) != 0 {
-				t.Fatalf("the operation is %+v, want it to be running and to say nothing", o)
-			}
+		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		if o := admin.operation(started.ID); o.Result != "abandoned" || len(o.Volumes) != 0 {
+			t.Errorf("the operation has %s and the volumes %v, want abandoned and none", o.Result, o.Volumes)
 		}
 	})
 }

@@ -48,6 +48,8 @@ var (
 		`and it cannot have spaces, quotes, or any of : \ % $`)
 	errSameFolder     = errors.New("the app has another volume in the same folder")
 	errTooManyVolumes = fmt.Errorf("an app can have at most %d volumes", maxVolumes)
+	// errNoDataFolder goes on after the name of an image.
+	errNoDataFolder = errors.New("keeps data in a folder where Nori cannot put a volume")
 )
 
 // checkVolumes returns an InvalidError if no app can have these volumes together,
@@ -88,7 +90,7 @@ func isFolder(text string) bool {
 func DataFolder(written string) (string, error) {
 	folder := path.Clean(written)
 	if !isFolder(folder) {
-		return "", errors.New("keeps data in a folder where Nori cannot put a volume")
+		return "", errNoDataFolder
 	}
 	return folder, nil
 }
@@ -102,16 +104,17 @@ func DataVolume(operation, folder string) string {
 	return strings.ToLower(base32.StdEncoding.EncodeToString(sum[:]))[:idLength]
 }
 
-// checkDataFolders returns why an agent cannot have created volumes for these folders,
-// if it cannot.
-func checkDataFolders(folders []string) error {
+// CheckDataFolders returns why Nori cannot create a volume for each one of the folders
+// where an image keeps data, if it cannot. It goes on after the name of the image. The
+// agent asks before it creates them, and the server before it records them.
+func CheckDataFolders(folders []string) error {
 	if len(folders) > maxVolumes {
-		return errTooManyVolumes
+		return fmt.Errorf("keeps data in %d folders where the app has nothing, and Nori creates volumes for at most %d of them", len(folders), maxVolumes)
 	}
 	taken := map[string]bool{}
 	for _, folder := range folders {
 		if !isFolder(folder) || taken[folder] {
-			return errors.New("the operation created a volume where none can be")
+			return errNoDataFolder
 		}
 		taken[folder] = true
 	}

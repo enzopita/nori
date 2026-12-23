@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -187,7 +188,8 @@ const (
 	// Unknown is while the server let the machine begin, and cannot ask it how the
 	// operation goes. It is not an end, and the server never keeps it.
 	Unknown Result = "unknown"
-	// Abandoned means that nobody will ever know what the machine did.
+	// Abandoned means that nobody will ever know what the machine did, also because what it
+	// says of that cannot be true.
 	Abandoned Result = "abandoned"
 )
 
@@ -227,6 +229,10 @@ type Progress struct {
 // ErrUnknownOperation means that an agent has no record of an operation, or that the
 // operation was closed without a result. It never proves that nothing happened.
 var ErrUnknownOperation = errors.New("the agent has no record of this operation")
+
+// ErrWrongOutcome means that an agent said that an operation ended, in a way that the
+// server can never keep. The agent gives the same answer each time.
+var ErrWrongOutcome = errors.New("the machine gave a result that the server cannot accept")
 
 // Kept are the operations that an agent has, by their ID, without the ones that the
 // server closed. Each one says whether the agent wrote down that it can begin.
@@ -287,13 +293,13 @@ func (p Progress) Check() error {
 			return errors.New("the machine downloaded an image that is not an exact version")
 		}
 	}
-	if p.Outcome.Image == "" {
-		return nil
-	}
-	if !IsExact(p.Outcome.Image) {
+	if p.Outcome.Image != "" && !IsExact(p.Outcome.Image) {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
-	return checkDataFolders(p.Outcome.DataFolders)
+	if err := CheckDataFolders(p.Outcome.DataFolders); err != nil { // which one that was undone can have too
+		return fmt.Errorf("the image %w", err)
+	}
+	return nil
 }
 
 // isPrintable reports whether a text can go to a terminal as it is, in one line.

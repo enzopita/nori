@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,7 +27,8 @@ import (
 //  3. The agent finishes the operation, also without the connection and the server.
 //     Progress says how far it is.
 //  4. The server records the result, and only then calls Close. Until then, the agent
-//     keeps the result, and gives it again.
+//     keeps the result, and gives it again. So the server also ends an operation whose
+//     result it cannot accept, without that result.
 //
 // Each connection begins with Kept. If the agent did not write down that it can begin
 // an operation that the server let it begin, nobody knows what happened: the agent
@@ -234,13 +236,20 @@ func (a *Agent) StopJob(ctx context.Context, operation string) error {
 }
 
 // Progress asks the agent how far an operation is, as Apps says. The answer is safe
-// to keep and to show, even if someone else controls the machine.
+// to keep and to show, even if someone else controls the machine. If the operation ended,
+// and the answer is not safe, this returns app.ErrWrongOutcome.
 func (a *Agent) Progress(ctx context.Context, operation string, seen int) (app.Progress, error) {
 	progress, err := ask[app.Progress](ctx, a, pathOf(operation)+"?"+seenParameter+"="+strconv.Itoa(seen))
+	if errors.Is(err, errUnreadable) { // only a result can be too long to read
+		return app.Progress{}, fmt.Errorf("%w: %w", app.ErrWrongOutcome, err)
+	}
 	if err != nil {
 		return app.Progress{}, err
 	}
 	if err := progress.Check(); err != nil {
+		if progress.Outcome != nil {
+			err = fmt.Errorf("%w: %w", app.ErrWrongOutcome, err)
+		}
 		return app.Progress{}, err
 	}
 	return progress, nil
