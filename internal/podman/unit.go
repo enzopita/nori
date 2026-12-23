@@ -265,8 +265,8 @@ type configuration struct {
 	variables   []variable
 	files       []string // where the machine has each config file of the document
 	secretFiles []secretFile
-	mounts      []app.Mount
-	// dataFolders are the ones whose mounts are there only because of the image.
+	volumes     []app.PlacedVolume
+	// dataFolders are the ones whose volumes are there only because of the image.
 	dataFolders []string
 	// dependencies are the apps for which this one waits.
 	dependencies []app.Awaited
@@ -317,8 +317,8 @@ func (c configuration) unit() ([]byte, error) {
 	mapping := fmt.Sprintf("0:%d:%d", 1+of.Project.IDRange*idsPerRange, idsPerRange)
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
-	for _, mount := range c.mounts {
-		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
+	for _, volume := range c.volumes {
+		u.set("Volume", volumeName(volume.Volume)+":"+volume.Folder)
 	}
 	for _, v := range c.variables {
 		if v.secret != "" {

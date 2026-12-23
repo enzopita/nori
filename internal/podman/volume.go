@@ -27,8 +27,8 @@ var creatingVolumes sync.Mutex
 // before left of the same revision is not in the way, and the app gets it. It fails if the machine does not have
 // one of the others: Podman would create an empty one in its place each time that the
 // app starts, and it would look as if the data was lost.
-func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) error {
-	if len(mounts) == 0 {
+func createVolumes(ctx context.Context, order app.Order, placed []app.PlacedVolume) error {
+	if len(placed) == 0 {
 		return nil
 	}
 	creatingVolumes.Lock()
@@ -39,27 +39,27 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 	}
 	project := order.App.Project
 	created := map[string]bool{} // by ID, because an app can have the same one twice
-	for _, mount := range mounts {
-		name, creator := volumeName(mount.Volume), madeRevision(order)
-		if mount.Shared {
+	for _, volume := range placed {
+		name, creator := volumeName(volume.Volume), madeRevision(order)
+		if volume.Shared {
 			creator = order.Import
 		}
 		i := slices.IndexFunc(kept, func(b belonging) bool { return b.name == name })
 		found := i >= 0
 		switch {
-		case found && !mount.New && hasLostLabels(kept[i]):
+		case found && !volume.New && hasLostLabels(kept[i]):
 			return lostVolumesError{[]string{name}}
-		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != creator):
+		case found && (kept[i].labels[projectLabel] != project.ID || volume.New && kept[i].labels[operationLabel] != creator):
 			return fmt.Errorf("the machine has %s, which Nori did not create for this app", kept[i])
-		case found || created[mount.Volume]:
+		case found || created[volume.Volume]:
 			continue
-		case !mount.New:
-			return whyMissing(ctx, name, mount.Folder)
+		case !volume.New:
+			return whyMissing(ctx, name, volume.Folder)
 		}
 		if err := createVolume(ctx, project, creator, name); err != nil {
 			return err
 		}
-		created[mount.Volume] = true
+		created[volume.Volume] = true
 	}
 	return nil
 }

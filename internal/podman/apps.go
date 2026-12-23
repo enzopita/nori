@@ -374,21 +374,21 @@ func (o *operation) obtain(ctx context.Context) (configuration, error) {
 	// The app would lose what it keeps in a folder of the image each time that it
 	// starts, so each one of them has a volume, unless a person put something else there.
 	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
-		return o.order.Document.Fills(folder) || slices.ContainsFunc(o.order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+		return o.order.Document.Fills(folder) || slices.ContainsFunc(o.order.Volumes, func(v app.PlacedVolume) bool { return v.Folder == folder })
 	})
 	if err := app.CheckDataFolders(dataFolders); err != nil {
 		return configuration{}, fmt.Errorf("the image %s %w", o.order.Document.Image, err)
 	}
-	mounts := slices.Clone(o.order.Volumes)
+	placed := slices.Clone(o.order.Volumes)
 	for _, folder := range dataFolders {
-		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(o.order), folder), Folder: folder, New: true})
+		placed = append(placed, app.PlacedVolume{Volume: app.DataVolume(madeRevision(o.order), folder), Folder: folder, New: true})
 	}
 	// So the unit is the same once the server knows the volumes of the image too.
-	slices.SortFunc(mounts, func(a, b app.Mount) int { return strings.Compare(a.Folder, b.Folder) })
+	slices.SortFunc(placed, func(a, b app.PlacedVolume) int { return strings.Compare(a.Folder, b.Folder) })
 	c := configuration{
 		app: o.order.App, operation: madeRevision(o.order), document: *o.order.Document, image: got,
 		arguments: arguments, check: check, variables: variables, files: files, secretFiles: secretFiles,
-		mounts: mounts, dataFolders: dataFolders, dependencies: o.order.Dependencies,
+		volumes: placed, dataFolders: dataFolders, dependencies: o.order.Dependencies,
 	}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
@@ -403,7 +403,7 @@ func (o *operation) obtain(ctx context.Context) (configuration, error) {
 	if err := c.createSecrets(ctx); err != nil {
 		return configuration{}, err
 	}
-	if err := createVolumes(ctx, o.order, c.mounts); err != nil {
+	if err := createVolumes(ctx, o.order, c.volumes); err != nil {
 		return configuration{}, err
 	}
 	return c, nil

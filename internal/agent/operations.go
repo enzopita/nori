@@ -336,7 +336,7 @@ func check(order app.Order) error {
 	if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
 		return errors.New("the server sent an order with a port that it did not choose")
 	}
-	return errors.Join(order.Document.Check(), order.CheckMounts())
+	return errors.Join(order.Document.Check(), order.CheckVolumes())
 }
 
 // checkImport returns why what an order says of an import cannot be, if it cannot.

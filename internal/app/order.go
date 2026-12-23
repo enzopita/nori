@@ -76,12 +76,12 @@ func FullName(project, name string) string { return project + "/" + name }
 
 // Order is what the server asks of an agent in an operation.
 type Order struct {
-	Operation string    `json:"operation"` // its ID
-	Action    Action    `json:"action"`
-	App       App       `json:"app"`                // for DeleteVolume, RemoveProject and Download, only its project
-	Document  *Document `json:"document,omitempty"` // only for Create, an action that Changes, and an order that GivesAgain
-	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
-	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
+	Operation string         `json:"operation"` // its ID
+	Action    Action         `json:"action"`
+	App       App            `json:"app"`                // for DeleteVolume, RemoveProject and Download, only its project
+	Document  *Document      `json:"document,omitempty"` // only for Create, an action that Changes, and an order that GivesAgain
+	Volumes   []PlacedVolume `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
+	Volume    string         `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 	// Apps are the IDs of the apps that the server knows of the project, on the machine
 	// that removes it. The machine can have others, that the server does not know.
 	Apps []string `json:"apps,omitempty"`
