@@ -70,14 +70,15 @@ func (tool *tool) createWith(name, document string) *http.Response {
 		strings.NewReader(`{"name":"`+name+`","document":`+document+`}`))
 }
 
-// waitForSuccess waits until the operation that the API answered with succeeds.
+// waitForSuccess waits until the operation that the API answered with succeeds. A
+// large document takes longer than the rest if nori looks for data races.
 func waitForSuccess(t *testing.T, admin *computer, answered string) {
 	t.Helper()
 	var started appOperation
 	if err := json.Unmarshal([]byte(answered), &started); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	waitAtMost(t, 6*patience, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	if ended := admin.operation(started.ID); ended.Result != "succeeded" {
 		t.Fatalf("the operation has %s: %s", ended.Result, ended.Reason)
 	}
@@ -311,15 +312,18 @@ const (
 	pointerSize      = 8
 )
 
+// growsInJSON is a character that takes six bytes in JSON, which is the most.
+const growsInJSON = "\x01"
+
 // variableOf returns the value with which the variable with a name takes a number of
-// bytes. Its text takes six times more in JSON.
-func variableOf(name string, size int) string {
-	return strings.Repeat("\x01", size-len(name)-len("=")-1)
+// bytes. It repeats a character.
+func variableOf(name, character string, size int) string {
+	return strings.Repeat(character, size-len(name)-len("=")-1)
 }
 
 // largeVariables returns as many variables of the largest size as fit together, and
 // one that takes the bytes that are left. It adds extra bytes to the last one.
-func largeVariables(extra int) map[string]string {
+func largeVariables(character string, extra int) map[string]string {
 	variables, left := map[string]string{}, largestVariables
 	for i := 0; left > 0; i++ {
 		name, size := fmt.Sprintf("LARGE_%d", i), min(largestVariable, left-pointerSize)
@@ -327,7 +331,7 @@ func largeVariables(extra int) map[string]string {
 		if left == 0 {
 			size += extra
 		}
-		variables[name] = variableOf(name, size)
+		variables[name] = variableOf(name, character, size)
 	}
 	return variables
 }
@@ -346,10 +350,10 @@ func TestSizeOfVariablesHasALimit(t *testing.T) {
 		variables        map[string]string
 		location, reason string // empty if the variables are accepted
 	}{
-		"the largest one":               {map[string]string{"LARGE": variableOf("LARGE", largestVariable)}, "", ""},
-		"one byte more in one":          {map[string]string{"LARGE": variableOf("LARGE", largestVariable+1)}, "body.document.variables.LARGE", "128 KiB"},
-		"the largest ones together":     {largeVariables(0), "", ""},
-		"one byte more together":        {largeVariables(1), "body.document.variables", "1 MiB"},
+		"the largest one":               {map[string]string{"LARGE": variableOf("LARGE", growsInJSON, largestVariable)}, "", ""},
+		"one byte more in one":          {map[string]string{"LARGE": variableOf("LARGE", growsInJSON, largestVariable+1)}, "body.document.variables.LARGE", "128 KiB"},
+		"the largest ones together":     {largeVariables("x", 0), "", ""},
+		"one byte more together":        {largeVariables(growsInJSON, 1), "body.document.variables", "1 MiB"},
 		"as many as an app can have":    {many(1000), "", ""},
 		"one more than an app can have": {many(1001), "body.document.variables", "1000"},
 	} {

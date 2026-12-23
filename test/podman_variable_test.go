@@ -73,7 +73,7 @@ func TestPodmanAppReceivesTheLargestVariables(t *testing.T) {
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	want := largeVariables(0)
+	want := largeVariables(growsInJSON, 0)
 
 	created := admin.createdApp("blog/web", append([]string{"--image", image}, variableArguments(want)...)...)
 	m.checkEnvironment(created, want)
@@ -88,7 +88,7 @@ func TestPodmanLimitOfAVariableIsTheOneOfLinux(t *testing.T) {
 	}
 	for size, want := range map[int]error{largestVariable: nil, largestVariable + 1: syscall.E2BIG} {
 		program := exec.CommandContext(m.t.Context(), "true")
-		program.Env = []string{"LARGE=" + variableOf("LARGE", size)}
+		program.Env = []string{"LARGE=" + variableOf("LARGE", "x", size)}
 		if err := program.Run(); !errors.Is(err, want) {
 			t.Errorf("starting a program with a variable of %d bytes gives %v, want %v", size, err, want)
 		}
