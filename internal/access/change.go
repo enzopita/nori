@@ -8,7 +8,7 @@ import (
 )
 
 // The modules that decide about something other than access reach the data only
-// through View, ChangeProject and ChangeInstallation. None of them has the
+// through View, Project, ChangeProject and ChangeInstallation. None of them has the
 // store, so none can forget to ask whether an access token covers a project.
 
 // RefusedError is how a module says that it decided not to make a change, so that
@@ -23,6 +23,17 @@ var ErrProjectNotFound = errors.New("there is no project with this name, or the 
 
 // View returns what an access token covers. Every permission can read it.
 func (c *Control) View(by Identity) store.View { return c.store.View(by.accessTokenID) }
+
+// Project returns the project with a name, to read something of it. Every
+// permission can. It returns ErrProjectNotFound if there is none that the access
+// token covers, as ChangeProject does.
+func (c *Control) Project(ctx context.Context, by Identity, action, name string) (store.Project, error) {
+	project, err := c.View(by).Project(ctx, name)
+	if errors.Is(err, store.ErrProjectNotFound) {
+		return store.Project{}, c.projectNotFound(ctx, by, action, name)
+	}
+	return project, err
+}
 
 // projectNotFound returns ErrProjectNotFound. If the access token covers only some
 // projects, it records the attempt in the audit log, whether the project exists or

@@ -215,6 +215,7 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		"post /api/v1/access-tokens 409":          {"access-token-name-taken"},
 		"post /api/v1/access-tokens 422":          {"invalid-request"},
 		"post /api/v1/access-tokens 404":          {"project-not-found"},
+		"get /api/v1/projects/{project} 404":      {"project-not-found"},
 		"post /api/v1/projects 409":               {"project-name-taken", "too-many-projects"},
 		"get /api/v1/machines 401":                {"unauthenticated"},
 		"get /api/v1/machines 500":                {"internal-error"},

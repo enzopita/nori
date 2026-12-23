@@ -15,6 +15,10 @@ type ProjectName string
 // Schema describes the names that the API accepts.
 func (ProjectName) Schema(huma.Registry) *huma.Schema { return projectNameRule.schema() }
 
+// Check returns why the API would refuse the name, if it would. A client checks a
+// name before putting it in a path, as with the name of an access token.
+func (n ProjectName) Check() error { return projectNameRule.check(string(n)) }
+
 // Project describes a project.
 type Project struct {
 	ID       int64         `json:"id" doc:"Number that no other project ever has, not even one that gets the name of this one once it is removed"`
@@ -52,6 +56,23 @@ func (r routes) registerProjects() {
 			return nil, err
 		}
 		return &listResponse{Body: Projects{Projects: each(projects, projectOf)}}, nil
+	})
+
+	type showResponse struct{ Body Project }
+	register(r.api, huma.Operation{
+		OperationID: "get-project",
+		Method:      http.MethodGet,
+		Path:        ProjectsPath + "/{project}",
+		Summary:     "Show a project, with its apps and machines",
+	}, []failure{projectNotFound}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+	},
+	) (*showResponse, error) {
+		found, err := r.projects.Project(ctx, identityFrom(ctx), string(request.Project))
+		if err != nil {
+			return nil, err
+		}
+		return &showResponse{Body: projectOf(found)}, nil
 	})
 
 	type createResponse struct{ Body Project }

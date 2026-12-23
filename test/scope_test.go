@@ -206,6 +206,66 @@ func TestAuditLogShowsWhatAccessTokensCover(t *testing.T) {
 	}
 }
 
+func TestProjectShowsWhatItHas(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	blog := admin.createProject("blog")
+
+	if shown := readJSON[project](admin, "project", "show", "blog"); !reflect.DeepEqual(shown, blog) {
+		t.Errorf("project show answered %+v, want %+v", shown, blog)
+	}
+	if got, want := admin.nori("", "project", "show", "blog").stdout, "Name:     blog\nID:       1\nApps:     -\nMachines: -\n"; got != want {
+		t.Errorf("project show printed %q, want %q", got, want)
+	}
+}
+
+func TestProjectShowRefusesWhatCannotBeAName(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	for _, name := range []string{".", "..", ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori("", "project", "show", "--json", "--", name)
+			if got, want := parseFailure(t, r.stderr).Code, "invalid-request"; got != want {
+				t.Errorf("the code is %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestProjectThatIsNotCoveredLooksAsIfItDidNotExist(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	admin.createProject("shop")
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	start := len(admin.auditLog())
+
+	notCovered := client.nori("", "project", "show", "shop", "--json")
+	missing := client.nori("", "project", "show", "nothing", "--json")
+	if got, want := parseFailure(t, notCovered.stderr).Code, "project-not-found"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	if notCovered != missing {
+		t.Errorf("a project that is not covered gives %+v, and one that does not exist gives %+v", notCovered, missing)
+	}
+	// Recording only one of them would tell them apart by how long they take.
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "client", Action: "read-project", Target: "shop", Result: "denied"},
+		{User: "admin", AccessTokenName: "client", Action: "read-project", Target: "nothing", Result: "denied"},
+	})
+}
+
+func TestMissingProjectIsNotRecordedAsDeniedToWhoCoversAll(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	start := len(admin.auditLog())
+	if got, want := parseFailure(t, admin.nori("", "project", "show", "nothing", "--json").stderr).Code, "project-not-found"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{})
+}
+
 func TestNewProjectWithAnOldNameIsNotCovered(t *testing.T) {
 	t.Parallel()
 	admin, data := newComputer(t), t.TempDir()
@@ -220,6 +280,10 @@ func TestNewProjectWithAnOldNameIsNotCovered(t *testing.T) {
 
 	if listed := client.projects(); len(listed) != 0 {
 		t.Errorf("the access token lists %+v", listed)
+	}
+	r := client.nori("", "project", "show", "blog", "--json")
+	if got, want := parseFailure(t, r.stderr).Code, "project-not-found"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
 	}
 	if covered, want := client.scope(), scopeOver(); !reflect.DeepEqual(covered, want) {
 		t.Errorf("the access token covers %+v, want %+v", covered, want)
@@ -346,6 +410,7 @@ var operationUsers = map[string]struct{ who, body string }{
 	"get /api/v1/machines":                {forAnyone, ""},
 	"get /api/v1/containers":              {forAnyone, ""}, // only the ones of its projects
 	"get /api/v1/projects":                {forAnyone, ""}, // only its projects
+	"get /api/v1/projects/{project}":      {forProject, ""},
 	"post /api/v1/projects":               {forInstallation, `{"name":"mine"}`},
 	"delete /api/v1/machines/{name}":      {forInstallation, ""},
 	"post /api/v1/join-tokens":            {forInstallation, ""},

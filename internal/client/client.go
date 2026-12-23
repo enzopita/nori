@@ -188,6 +188,14 @@ func (c *Client) CreateProject(ctx context.Context, name string) (api.Project, e
 	return fetch[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})
 }
 
+// Project returns the project with a name.
+func (c *Client) Project(ctx context.Context, name string) (api.Project, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+		return api.Project{}, err
+	}
+	return fetch[api.Project](ctx, c, http.MethodGet, api.ProjectsPath+"/"+url.PathEscape(name), nil)
+}
+
 // Projects lists the projects that the access token covers.
 func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
 	return fetch[api.Projects](ctx, c, http.MethodGet, api.ProjectsPath, nil)

@@ -31,6 +31,12 @@ func (m *Manager) Projects(ctx context.Context, by access.Identity) ([]Project, 
 	return m.control.View(by).Projects(ctx)
 }
 
+// Project describes the project with a name. It returns access.ErrProjectNotFound
+// if there is none that the access token covers.
+func (m *Manager) Project(ctx context.Context, by access.Identity, name string) (Project, error) {
+	return m.control.Project(ctx, by, access.ActionReadProject, name)
+}
+
 // Create creates a project, and gives it a range of user IDs. It needs admin
 // permission over the whole installation. It returns ErrNameTaken if another
 // project has the name, and ErrTooMany if there is no range for it. It records in

@@ -18,8 +18,10 @@ const (
 	actionConnectMachine = "connect-machine"
 	actionRemoveMachine  = "remove-machine"
 
-	// ActionCreateProject is for the module that decides about projects.
+	// ActionCreateProject and ActionReadProject are for the module that decides
+	// about projects.
 	ActionCreateProject = "create-project"
+	ActionReadProject   = "read-project"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

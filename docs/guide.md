@@ -82,6 +82,7 @@ A project is for apps that belong together, such as a site and its database. Nor
 ```sh
 nori project create blog
 nori project list
+nori project show blog
 ```
 
 The name of a project has up to 63 characters: lowercase letters, digits, `-` and `_`, starting with a letter or a digit. Each project has its own range of 65,536 user IDs, the same on every machine, which will keep its apps apart from the ones of other projects. That is why there can be at most 256 projects.

@@ -13,7 +13,7 @@ import (
 )
 
 func newProjectCommand() *cobra.Command {
-	return newGroupCommand("project", "Manage projects", newProjectCreateCommand(), newProjectListCommand())
+	return newGroupCommand("project", "Manage projects", newProjectCreateCommand(), newProjectListCommand(), newProjectShowCommand())
 }
 
 func newProjectCreateCommand() *cobra.Command {
@@ -48,6 +48,23 @@ func newProjectListCommand() *cobra.Command {
 				rows = append(rows, []string{string(project.Name), strconv.FormatInt(project.ID, 10), apps, machines})
 			}
 			return answer(command, list, table(rows))
+		}),
+	}
+}
+
+func newProjectShowCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:     "show <name>",
+		Short:   "Show a project, with its apps and machines",
+		Example: "  nori project show blog",
+		Args:    cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			project, err := c.Project(command.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			apps, machines := contentsOf(project)
+			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %d\nApps:     %s\nMachines: %s\n", project.Name, project.ID, apps, machines))
 		}),
 	}
 }
