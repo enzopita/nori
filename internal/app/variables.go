@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -35,10 +36,10 @@ var (
 	variablePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,254}$`)
 	errVariableName = errors.New("the name of a variable has up to 255 letters, digits, _, . and -, and starts with a letter or _")
 	errTooMany      = errors.New("an app can have at most 1000 variables")
-	errNUL          = errors.New("it has the character NUL, which no variable can have")
+	errNUL          = errors.New("it has the character NUL, which ends a text for Linux")
 	errKept         = errors.New("it has ${, which is kept for secrets, and Nori has none yet. Write $${ where the app has to receive ${")
 	errTooLarge     = errors.New("it has more than 128 KiB with its name, and Linux starts no program with that. A larger value has to be a file")
-	errTooLargeAll  = errors.New("the variables have more than 1 MiB together, and Linux may start no program with that. Larger values have to be files")
+	errTooLargeAll  = errors.New("the variables have more than 1 MiB together, with the entrypoint and the command, and Linux may start no program with that. Larger values have to be files")
 )
 
 // ErrNotUnicode means that a text has bytes that JSON cannot say. Whoever puts a text
@@ -63,18 +64,35 @@ func (d Document) Environment() (map[string]string, error) {
 		}
 		received[name] = value
 	}
-	if err := checkSizes(received); err != nil {
-		return nil, err
-	}
 	return received, nil
 }
 
 // checkSizes returns an InvalidError if Linux could refuse to start a program with
-// these variables, as the program receives them.
-func checkSizes(received map[string]string) error {
-	all := 0
-	for _, name := range slices.Sorted(maps.Keys(received)) {
-		size := len(name) + len("=") + len(received[name]) + 1
+// these variables and arguments, as the program receives them.
+func checkSizes(variables map[string]string, program Program) error {
+	arguments, all := 0, 0
+	blamed := "entrypoint"
+	for _, part := range []struct {
+		option string
+		texts  []string
+	}{{"entrypoint", program.Entrypoint}, {"command", program.Command}} {
+		for i, text := range part.texts {
+			size := len(text) + 1
+			if size > maxText {
+				return InvalidError{fmt.Sprintf("%s[%d]", part.option, i), errLargeArgument}
+			}
+			arguments += size
+			all += size + pointer
+			blamed = part.option
+		}
+	}
+	// The unit has them in one line, where a character can take four times as much, and
+	// systemd reads no line of 1 MiB.
+	if arguments > maxText {
+		return InvalidError{blamed, errLargeArguments}
+	}
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		size := len(name) + len("=") + len(variables[name]) + 1
 		if size > maxText {
 			return InvalidError{"variables." + name, errTooLarge}
 		}

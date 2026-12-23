@@ -65,7 +65,11 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 	if err != nil {
 		return configuration{}, err
 	}
-	prepared := configuration{app: order.App, image: image, variables: variables}
+	arguments, err := order.Document.Arguments(image.program)
+	if err != nil {
+		return configuration{}, err
+	}
+	prepared := configuration{app: order.App, image: image.exact, arguments: arguments, variables: variables}
 	content, err := prepared.unit(false)
 	if err != nil {
 		return configuration{}, err

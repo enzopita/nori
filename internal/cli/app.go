@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -26,11 +25,16 @@ func newAppCreateCommand() *cobra.Command {
 	var machine string
 	var variables []string
 	var following followFlags
+	var options optionFlags
 	command := &cobra.Command{
-		Use:   "create <project>/<app>",
+		Use:   "create <project>/<app> [-- <command>...]",
 		Short: "Create an app from an image, and wait until it is ready",
 		Long: `Create an app from an image, and wait until it is ready, which is when it ran for
 10 seconds in a row.
+
+What follows -- is the command of the app, with one argument in each word, and
+no shell reads it. With nothing after it, the app does not even have the command
+of the image.
 
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
@@ -38,10 +42,13 @@ to reach it on the same machine.
 If the app does not become ready, it stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
-		Args:    cobra.ExactArgs(1),
+		Args:    nameAndCommand,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
 			project, name, err := splitFullName(args[0])
 			if err != nil {
+				return err
+			}
+			if err := options.apply(command, args[1:], &document); err != nil {
 				return err
 			}
 			if command.Flags().Changed("machine") {
@@ -51,6 +58,11 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				}
 			}
 			if document.Variables, err = readVariables(variables); err != nil {
+				return err
+			}
+			// The server refuses the same, but only after it received everything, in JSON,
+			// which cannot say a text that is not Unicode.
+			if err := api.InvalidDocument(document.Check()); err != nil {
 				return err
 			}
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
@@ -65,6 +77,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringArrayVarP(&variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
+	options.addTo(command)
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
 	return command
@@ -118,7 +131,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, found.State, found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownOptions(found.Document)+shownVariables(found.Document.Variables))
 		}),
 	}
 }
@@ -135,16 +148,12 @@ func readVariables(texts []string) (map[string]string, error) {
 		if _, repeated := variables[name]; repeated {
 			return nil, usageError{fmt.Errorf("the variable %q is there twice, and an app can have only one with each name", name)}
 		}
-		if !utf8.ValidString(text) {
-			return nil, api.InvalidField("body.document.variables."+name, app.ErrNotUnicode)
-		}
 		variables[name] = value
 	}
 	return variables, nil
 }
 
-// shownVariables is how a person reads the variables of an app, one in each line. A
-// value that a line cannot show exactly is between quotes, as in Go.
+// shownVariables is how a person reads the variables of an app, one in each line.
 func shownVariables(variables map[string]string) string {
 	if len(variables) == 0 {
 		return ""
@@ -152,13 +161,18 @@ func shownVariables(variables map[string]string) string {
 	var text strings.Builder
 	text.WriteString("Variables:\n")
 	for _, name := range slices.Sorted(maps.Keys(variables)) {
-		value := variables[name]
-		if quoted := strconv.Quote(value); quoted != `"`+value+`"` || strings.TrimSpace(value) != value {
-			value = quoted
-		}
-		fmt.Fprintf(&text, "  %s=%s\n", name, value)
+		fmt.Fprintf(&text, "  %s=%s\n", name, shownText(variables[name]))
 	}
 	return text.String()
+}
+
+// shownText is how a person reads a text that an app has. One that a line cannot show
+// exactly is between quotes, as in Go.
+func shownText(text string) string {
+	if quoted := strconv.Quote(text); quoted != `"`+text+`"` || strings.TrimSpace(text) != text {
+		return quoted
+	}
+	return text
 }
 
 // splitFullName splits the name of an app, such as blog/web, into the one of its

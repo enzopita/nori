@@ -50,8 +50,8 @@ func runAsApp(args []string) int {
 		case <-time.After(after):
 		}
 		return code
-	case "environment": // prints the variables that the first program of the container received
-		content, err := os.ReadFile("/proc/1/environ")
+	case "read": // prints a file, such as what Linux says of the first program of the container
+		content, err := os.ReadFile(args[1])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -121,7 +121,8 @@ type registry struct {
 type appImage struct {
 	architecture string // the one of this computer, if it is empty
 	command      []string
-	entrypoint   string // appProgram, if it is empty
+	entrypoint   string   // appProgram, if it is empty
+	arguments    []string // of the entrypoint, before the command
 	volume       string
 	variables    []string // each one as name=value
 	inIndex      bool     // whether an index lists the image, with its architecture
@@ -190,7 +191,7 @@ func (r *registry) push(tag string, image appImage) string {
 	}
 	config := map[string]any{
 		// The label gives each test an image of its own, which it can remove.
-		"Entrypoint": []string{"/" + image.entrypoint}, "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
+		"Entrypoint": append([]string{"/" + image.entrypoint}, image.arguments...), "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
 	}
 	if image.variables != nil {
 		config["Env"] = image.variables

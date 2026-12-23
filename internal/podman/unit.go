@@ -2,6 +2,7 @@ package podman
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -71,6 +72,42 @@ func (u *unit) setText(option, text string) {
 	fmt.Fprintf(&u.text, "%s=%s\n", option, quote(text))
 }
 
+// unwritable gives systemd the two arguments that Quadlet or systemd lose when a command
+// has them as they are. The app does not receive these variables.
+const unwritable = "Environment=NORI_EMPTY= NORI_SEMICOLON=;\n"
+
+// setArguments makes the container run a program with arguments, instead of what its
+// image says, unless there is none.
+func (u *unit) setArguments(arguments []string) error {
+	if len(arguments) == 0 {
+		return nil
+	}
+	// Podman reads the entrypoint as JSON, and puts the command after it.
+	program, err := json.Marshal(arguments[:1])
+	if err != nil {
+		return err
+	}
+	u.setText("PodmanArgs", "--entrypoint="+string(program))
+	if len(arguments) == 1 {
+		return nil
+	}
+	words := make([]string, 0, len(arguments)-1)
+	for _, argument := range arguments[1:] {
+		switch {
+		case argument == "": // Quadlet would lose it, with all the ones after it
+			words = append(words, `"${NORI_EMPTY}"`)
+		case argument == ";": // it would end the command
+			words = append(words, `"${NORI_SEMICOLON}"`)
+		case holds(argument):
+			words = append(words, quote(argument))
+		default:
+			return errors.New("a unit cannot have one of the arguments of the app")
+		}
+	}
+	fmt.Fprintf(&u.text, "Exec=%s\n", strings.Join(words, " "))
+	return nil
+}
+
 // holds reports whether a unit can have a text exactly. It cannot have NUL, which
 // ends a text for Linux. Quadlet writes U+0080 as a byte that is not UTF-8, and
 // systemd ignores a line that has one, or that has a noncharacter of Unicode.
@@ -118,7 +155,8 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app       app.App
-	image     string // exact version
+	image     string   // exact version
+	arguments []string // of the container, with its program first, or none for the ones of the image
 	variables []variable
 }
 
@@ -153,8 +191,14 @@ func (c configuration) unit(startsWithMachine bool) ([]byte, error) {
 		}
 		u.setText("Environment", v.name+"="+v.value)
 	}
+	if err := u.setArguments(c.arguments); err != nil {
+		return nil, err
+	}
 
 	u.section("Service")
+	if len(c.arguments) > 0 {
+		u.text.WriteString(unwritable)
+	}
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")

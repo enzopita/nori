@@ -158,7 +158,7 @@ func (r routes) registerApps() {
 		if err := InvalidField("body.name", request.Body.Name.Check()); err != nil {
 			return nil, err
 		}
-		if err := invalidDocument(request.Body.Document.Check()); err != nil {
+		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
 			return nil, err
 		}
 		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
@@ -171,8 +171,9 @@ func (r routes) registerApps() {
 	})
 }
 
-// invalidDocument is how the API refuses a document, for a reason of its Check.
-func invalidDocument(err error) error {
+// InvalidDocument is how the API refuses a document, for a reason of its Check. A
+// client that checks a document itself fails in the same way.
+func InvalidDocument(err error) error {
 	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
 		return InvalidField("body.document."+invalid.Option, invalid.Reason)
 	}
