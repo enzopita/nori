@@ -138,7 +138,8 @@ type Made struct {
 	// Tried is when the first attempt to start the container of an app that is not a job
 	// ended, and TriedAgain is the same for the one that a change goes back to. From then on,
 	// systemd starts it again if it ends. The time that the app has to become ready counts
-	// from there, however often the operation is interrupted.
+	// from there, however often the operation is interrupted. If an interruption leaves
+	// nobody who knows when the attempt ended, Tried is when it began.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
 	// Ended says that the job ended, whether well or not, and Stopped that this was
@@ -612,7 +613,7 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 	if now.phase == running {
 		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, journal)
 	}
-	if now.phase == waiting && made.Tried.IsZero() {
+	if now.phase == waiting && made.Began.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
@@ -792,6 +793,9 @@ func stopUnit(ctx context.Context, appID string) error {
 // startUnit starts the container of an app that does not run, and returns why the
 // app did not become ready in its time, if it did not. systemd goes on trying then.
 func startUnit(ctx context.Context, appID, timeout string, journal Journal) error {
+	if err := findFirstAttempt(ctx, appID, journal); err != nil {
+		return err
+	}
 	boot, err := bootID()
 	if err != nil {
 		return err
@@ -803,6 +807,33 @@ func startUnit(ctx context.Context, appID, timeout string, journal Journal) erro
 		return err
 	}
 	return checkUntilReady(ctx, appID, timeout, journal)
+}
+
+// findFirstAttempt writes Made.Tried down if an interruption came before the end of the first
+// attempt to start an app, and that attempt ended since. systemd goes on with an app without
+// Nori, and the time that the app has must not start over because of that.
+func findFirstAttempt(ctx context.Context, appID string, journal Journal) error {
+	made, err := journal.Made()
+	if err != nil || made.Began.IsZero() || !made.Tried.IsZero() {
+		return err
+	}
+	now, err := look(ctx, appID)
+	if err != nil {
+		return err
+	}
+	boot, err := bootID()
+	if err != nil {
+		return err
+	}
+	tried := made.Began
+	switch {
+	case boot != made.Boot, now.phase == waiting:
+	case now.phase == ended, now.failures == 0 && now.phase != running:
+		return nil // systemd never heard of it, or the attempt goes on
+	case now.failures == 0:
+		tried = time.Now().Add(-now.ran)
+	}
+	return journal.Keep(func(m *Made) { m.Tried = tried })
 }
 
 // tried is Made.Tried, for keptTime.
@@ -840,6 +871,9 @@ func checkUntilReady(ctx context.Context, appID, timeout string, journal Journal
 	}
 	made, err := journal.Made()
 	if err != nil || made.Stays {
+		return err
+	}
+	if err := findFirstAttempt(ctx, appID, journal); err != nil {
 		return err
 	}
 	since, err := keptTime(journal, tried)
