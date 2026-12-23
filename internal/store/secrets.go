@@ -152,7 +152,7 @@ func (c *ProjectChange) SizesOfSecrets(ctx context.Context, operation string) (m
 		if err := rows.Scan(&name, &sealed); err != nil {
 			return nil, err
 		}
-		sizes[name] = sealed - c.sealer.aead.Overhead()
+		sizes[name] = c.sealer.plainSize(sealed)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

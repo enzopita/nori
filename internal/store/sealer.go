@@ -139,6 +139,9 @@ func (s sealer) open(label string, sealed []byte) ([]byte, error) {
 	return secret, nil
 }
 
+// plainSize returns the size of what has a size once it is sealed.
+func (s sealer) plainSize(sealed int) int { return sealed - s.aead.Overhead() }
+
 // digestOf returns what tells whether two texts are the same. Without the key, it
 // does not let anyone find out a text by trying the likely ones.
 func (s sealer) digestOf(text []byte) []byte {
