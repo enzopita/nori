@@ -188,11 +188,11 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 	if busy && (a.untilEnd || len(steps) == 0 || slices.ContainsFunc(steps, app.Step.Replaces)) {
 		// The operation gives the app all its time to become ready, so there is only a little
 		// more after it. The app can have another container by then, with another check.
-		now, deadline := time.Now(), a.check.deadline
-		if last := now.Add(firstCheckTime); last.After(deadline) {
+		begun, deadline := time.Now(), a.check.deadline
+		if last := begun.Add(firstCheckTime); last.After(deadline) {
 			deadline = last
 		}
-		a.check = appCheck{app: a.ID, timeout: a.check.timeout, begun: now, deadline: deadline}
+		a.check = appCheck{app: a.ID, timeout: a.check.timeout, begun: begun, deadline: deadline}
 		return false, nil
 	}
 	if now.phase == waiting {

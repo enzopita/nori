@@ -372,7 +372,7 @@ func stopForGood(ctx context.Context, appID string) error {
 	}
 	if now.failed {
 		// systemd would go on listing the service, even without its unit.
-		return forgetFailures(ctx, appID)
+		return resetFailed(ctx, appID)
 	}
 	return nil
 }

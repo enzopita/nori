@@ -220,12 +220,12 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 // anymore. A network that has a container of someone else stays, because the container
 // would lose it.
 func removeUnusedNetwork(ctx context.Context, project app.Project) error {
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return err
 	}
 	ofProject := func(b belonging) bool { return b.labels[projectLabel] == project.ID }
-	if slices.ContainsFunc(written, ofProject) {
+	if slices.ContainsFunc(onDisk, ofProject) {
 		return nil
 	}
 	err = removeNetwork(ctx, project)

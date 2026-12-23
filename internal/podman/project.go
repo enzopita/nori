@@ -84,7 +84,7 @@ func Existing(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func Existing(ctx context.Context) ([]string, error) {
 	for _, name := range lost {
 		found = append(found, strings.TrimPrefix(name, volumeName("")))
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		found = append(found, appIDOf(unit))
 	}
 	for _, c := range listed {
@@ -151,11 +151,11 @@ func (a *Apps) volumesOfProject(ctx context.Context, project app.Project) (names
 // that the machine has.
 func (a *Apps) appsOfProject(ctx context.Context, order app.Order) ([]string, error) {
 	found := slices.Clone(order.Apps)
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return nil, err
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if id := appIDOf(unit); id != "" && unit.labels[projectLabel] == order.App.Project.ID {
 			found = append(found, id)
 		}
@@ -181,7 +181,7 @@ func (a *Apps) refuseOthersInNetwork(ctx context.Context, project app.Project) e
 	if err != nil {
 		return err
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return err
 	}
@@ -191,7 +191,7 @@ func (a *Apps) refuseOthersInNetwork(ctx context.Context, project app.Project) e
 			others = append(others, belonging{kind: kindContainer, name: c.name()}.String())
 		}
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if unit.labels[projectLabel] == project.ID && slices.Contains(a.Unmanaged, appIDOf(unit)) {
 			others = append(others, unit.String())
 		}

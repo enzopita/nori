@@ -532,9 +532,9 @@ KillSignal=SIGUSR1
 Restart=always
 `
 
-// startWithMachine makes an app start with the machine or not, and reports whether
+// setStartWithMachine makes an app start with the machine or not, and reports whether
 // that changed something. The rest of its unit stays as it is.
-func startWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
+func setStartWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
 	content, err := readUnit(appID)
 	if err != nil {
 		return false, err

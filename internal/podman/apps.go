@@ -280,7 +280,7 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 	} else {
 		err = o.startUnit(ctx, o.order.Document.ReadyTimeout)
 		if err == nil {
-			_, err = startWithMachine(ctx, o.order.App.ID, true)
+			_, err = setStartWithMachine(ctx, o.order.App.ID, true)
 		}
 	}
 	if o.order.Import != "" && errors.Is(err, ErrNeverStarted) {
@@ -466,12 +466,12 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 	of := order.App
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return err
 	}
 	err = removeUnfinishedUnit(of.ID)
-	if slices.ContainsFunc(written, func(unit belonging) bool { return unit.labels[appLabel] == of.ID }) {
+	if slices.ContainsFunc(onDisk, func(unit belonging) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
 	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID), removeVolumesOf(ctx, order.Operation),
@@ -520,7 +520,7 @@ func (o *operation) start(ctx context.Context) (applied bool, err error) {
 	if err := o.notes.Begin(step); err != nil { // from here on, it is too late to cancel
 		return false, err
 	}
-	if _, err := startWithMachine(ctx, appID, true); err != nil {
+	if _, err := setStartWithMachine(ctx, appID, true); err != nil {
 		return false, err
 	}
 	if now.phase == running {
@@ -540,13 +540,13 @@ func (o *operation) stop(ctx context.Context) (applied bool, err error) {
 	if err := o.notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	changed, err := startWithMachine(ctx, o.order.App.ID, false)
+	changed, err := setStartWithMachine(ctx, o.order.App.ID, false)
 	if err != nil {
 		return false, err
 	}
 	if err := stopUnit(ctx, o.order.App.ID); err != nil {
 		if changed && !interrupted(ctx) {
-			_, undoErr := startWithMachine(ctx, o.order.App.ID, true)
+			_, undoErr := setStartWithMachine(ctx, o.order.App.ID, true)
 			err = withCleanup(err, undoErr)
 		}
 		return false, err
@@ -691,9 +691,9 @@ func (e foreignContainerError) Error() string {
 	return fmt.Sprintf("the machine has the container %s, which Nori did not create and does not replace", e.name)
 }
 
-// forgetFailures makes systemd forget that an app failed. One that runs goes on as it
+// resetFailed makes systemd forget that an app failed. One that runs goes on as it
 // is.
-func forgetFailures(ctx context.Context, appID string) error {
+func resetFailed(ctx context.Context, appID string) error {
 	_, err := systemd.Control(ctx, "reset-failed", service(appID))
 	return err
 }
@@ -950,7 +950,7 @@ func ForgetFailures(ctx context.Context) error {
 				next = min(next, stable-now.ran)
 				continue
 			}
-			if err := forgetFailures(ctx, id); err != nil && ctx.Err() == nil {
+			if err := resetFailed(ctx, id); err != nil && ctx.Err() == nil {
 				slog.Error("could not forget the failures of an app that runs well again", "app", id, "error", err)
 			}
 		}

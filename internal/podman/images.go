@@ -282,11 +282,11 @@ func neededImages(operations []Made) (map[string]bool, error) {
 		needed[operations[i].ImageID] = true
 		add(labelsIn(operations[i].Unit)) // which comes back if the operation is undone
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return nil, err
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if unit.labels[imageLabel] == "" {
 			return nil, fmt.Errorf("the unit %s does not say which image it has", unit.name)
 		}

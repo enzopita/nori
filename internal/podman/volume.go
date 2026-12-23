@@ -260,11 +260,11 @@ func (o *operation) deleteVolume(ctx context.Context) (applied bool, err error) 
 	if kept[i].labels[projectLabel] != project.ID {
 		return false, fmt.Errorf("the machine has %s, which Nori did not create for this project", kept[i])
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return false, err
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if slices.Contains(unit.volumes, kept[i].name) {
 			return false, fmt.Errorf("the app %s/%s still has the volume on the machine, after a change that did not end well. Apply the app again or remove it first",
 				project.Name, unit.app)
