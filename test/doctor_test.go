@@ -3,6 +3,8 @@ package test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ type system struct {
 	files     map[string]string // content by path
 	firstPort string            // the first port that does not need root
 	programs  map[string]string // what each one prints
+	inMemory  bool              // whether its journal is only in memory, where nori cannot read it
 }
 
 const controllers = "/sys/fs/cgroup/user.slice/user-" + ordinaryUser + ".slice/user@" + ordinaryUser + ".service/cgroup.controllers"
@@ -67,6 +70,14 @@ func (c *computer) noriOn(s system, args ...string) result {
 	}
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		c.t.Fatal(err)
+	}
+	for _, name := range []string{journalctlName, systemdCatName} {
+		if err := os.Symlink(filepath.Join(standIns, name), filepath.Join(bin, name)); err != nil && !errors.Is(err, fs.ErrExist) {
+			c.t.Fatal(err)
+		}
+	}
+	if s.inMemory {
+		c.write(c.systemd().journalLost(), "", 0o600)
 	}
 	for name, output := range s.programs {
 		c.write(filepath.Join(bin, name), "#!/bin/sh\nprintf '%s\\n' '"+output+"'\n", 0o700)
@@ -143,10 +154,14 @@ func TestDoctorListsProblemsInTheOrderToSolveThem(t *testing.T) {
 	delete(s.programs, "podman")
 	s.programs["timedatectl"] = "CanNTP=yes\nNTP=no\nNTPSynchronized=no" // installing Podman needs a clock that is right
 	s.firstPort = "1024"
+	s.inMemory = true
 	r := newComputer(t).doctor(s)
 
 	rest := r.stdout
-	for _, fix := range []string{"sudo timedatectl set-ntp true\n", "sudo apt-get update && ", "sudo mkdir -p /etc/sysctl.d && "} {
+	for _, fix := range []string{
+		"sudo timedatectl set-ntp true\n", "sudo apt-get update && ", "sudo mkdir -p /etc/sysctl.d && ",
+		"sudo mkdir -p /etc/systemd/journald.conf.d && ",
+	} {
 		_, after, found := strings.Cut(rest, "\n  "+fix)
 		if !found {
 			t.Fatalf("want %q after the problems to solve before it:\n%s", fix, r.stdout)
@@ -415,6 +430,13 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		"the clock is not right yet": {
 			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=yes\nNTP=yes\nNTPSynchronized=no" },
 			check:  "clock", reason: "UDP port 123", fix: "sudo timedatectl set-ntp false && sudo timedatectl set-ntp true",
+		},
+		"the journal is only in memory": {
+			change: func(s *system) { s.inMemory = true },
+			check:  "journal", reason: "nori cannot read what it writes in the journal, so nobody could read the logs of the apps",
+			fix: "sudo mkdir -p /etc/systemd/journald.conf.d" +
+				` && printf '[Journal]\nStorage=persistent\nSplitMode=uid\n' | sudo tee /etc/systemd/journald.conf.d/90-nori.conf` +
+				" && sudo systemctl restart systemd-journald && sudo journalctl --flush",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

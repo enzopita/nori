@@ -457,3 +457,10 @@ func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks
 }
 func (o onlyKept) States(context.Context) (app.Statuses, error) { return nil, errOnlyChecks }
+func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {
+	return app.Logs{}, errOnlyChecks
+}
+
+func (o onlyKept) FollowLogs(context.Context, app.LogSource, app.LogPosition, func(app.LogLine) error, func() error) error {
+	return errOnlyChecks
+}

@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -75,6 +76,8 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerMachines()
 	r.registerProjects()
 	r.registerApps()
+	r.registerLogs()
+	r.registerFollowLogs()
 	r.registerRegistryCredentials()
 	r.registerSecrets()
 	r.registerOperations()
@@ -108,9 +111,12 @@ var exactJSON = huma.Format{
 // its own, only for the bodies that it reads.
 func keepDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(struct{ http.ResponseWriter }{w}, r)
+		next.ServeHTTP(deadlinesKept{w}, r)
 	})
 }
+
+// deadlinesKept is an answer whose deadlines only this package can change.
+type deadlinesKept struct{ http.ResponseWriter }
 
 // routes registers the operations of the API.
 type routes struct {
@@ -124,14 +130,16 @@ type routes struct {
 
 // register adds an operation to the API, with the ways in which it can fail
 // besides the ones that every operation shares. An error of another kind is a
-// failure of the server.
+// failure of the server. The operation describes an answer that is not in JSON.
 func register[I, O any](api huma.API, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
 	_, takesBody := reflect.TypeFor[I]().FieldByName("Body")
 	if !takesBody {
 		operation.Middlewares = append(operation.Middlewares, refuseBody)
 	}
 	failures := failuresOf(named, takesBody)
-	operation.Responses = describe(failures, api.OpenAPI().Components.Schemas)
+	described := describe(failures, api.OpenAPI().Components.Schemas)
+	maps.Copy(described, operation.Responses)
+	operation.Responses = described
 	huma.Register(api, operation, func(ctx context.Context, request *I) (*O, error) {
 		response, err := handler(ctx, request)
 		if err != nil {

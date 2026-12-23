@@ -129,6 +129,7 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app       app.App
+	operation string // ID of the one that gives the app this configuration
 	image     string // exact version
 	variables []variable
 	files     []secretFile
@@ -170,6 +171,10 @@ func (c configuration) unit() ([]byte, error) {
 	for _, file := range c.files {
 		u.set("Secret", fmt.Sprintf("%s,type=mount,target=%s,uid=%d,gid=%d,mode=%s", file.secret, file.Path, file.User, file.Group, file.ModeOrDefault()))
 	}
+	// What the app writes goes to the journal of the machine, with the name of the
+	// container and this mark in each line. Podman may have another default.
+	u.set("LogDriver", "journald")
+	u.set("LogOpt", "tag="+c.operation)
 
 	u.section("Service")
 	// %E is the folder of the configuration of the user.

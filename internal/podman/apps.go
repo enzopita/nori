@@ -155,7 +155,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err != nil {
 		return "", err
 	}
-	runs := configuration{app: order.App, image: image, variables: variables, files: files}
+	runs := configuration{app: order.App, operation: order.Operation, image: image, variables: variables, files: files}
 	content, err := runs.unit()
 	if err != nil {
 		return "", err
@@ -389,9 +389,10 @@ func waitUntilReady(ctx context.Context, appID string) error {
 	}
 }
 
-// whereToLook says how a person finds out what happened to an app.
+// whereToLook says how a person finds out what happened to an app, besides what the app
+// wrote itself.
 func whereToLook(appID string) string {
-	return "Its log on the machine says why: journalctl --user --unit " + service(appID)
+	return "What systemd and Podman say about it is on the machine: journalctl --user --unit " + service(appID)
 }
 
 // times says how often an app ended, before the exit code that it ended with.
