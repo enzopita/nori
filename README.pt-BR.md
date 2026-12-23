@@ -13,7 +13,7 @@ O Nori já cria apps a partir de imagens, abre as portas deles na própria máqu
 
 ## O que já funciona
 
-Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
+Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os dados dos apps ficam em volumes, e um banco de dados ganha o seu mesmo que você não tenha pedido. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
 
 Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa e, se a nova versão não ficar pronta, volta sozinho para a anterior. Um app pode ter uma verificação de saúde, que diz se ele está mesmo funcionando. Quando duas pessoas alteram o mesmo app, uma não sobrescreve o que a outra fez. Você também lê o que seus apps escrevem sem precisar entrar nas máquinas.
 

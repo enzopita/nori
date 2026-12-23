@@ -17,7 +17,8 @@ import (
 //
 // Until its container is replaced, a failure leaves the app as it was. If the app does
 // not become ready after that, it gets its unit from before again, once. The journal
-// has that unit, so that the machine can go on or go back after an interruption.
+// has that unit, so that the machine can go on or go back after an interruption. The
+// volumes that the change created then stay, because the app can have written in them.
 func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -28,7 +29,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order))))
+			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -38,7 +39,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {
 			cleanBefore(ctx, order)
-			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image}, nil
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, DataFolders: made.DataFolders}, nil
 		}
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
@@ -52,22 +53,28 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	if made.Replaced && order.Document.StayAfterFailure {
 		cleanBefore(ctx, order)
-		return app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true, Image: made.Image}, nil
+		return app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true, Image: made.Image, DataFolders: made.DataFolders}, nil
 	}
 	err = goBack(ctx, order, made, journal)
 	if err != nil && interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
 	cleanAfter(ctx, order, ofOperation(order))
+	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
-		return outcomeOf(ctx, false, fmt.Errorf("%s. Going back did not work either: %w", made.Failure, err))
+		var interruption error
+		outcome, interruption = outcomeOf(ctx, false, fmt.Errorf("%s. Going back did not work either: %w", made.Failure, err))
+		if interruption != nil {
+			return app.Outcome{}, interruption
+		}
 	}
-	return app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}, nil
+	outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+	return outcome, nil
 }
 
 // prepareChange does all that comes before the container of an app is replaced. It
 // changes nothing that the app has, and can run again after an interruption. If it
-// fails, what is left are the image and the secrets of the operation.
+// fails, what is left are the image, the secrets and the volumes of the operation.
 func prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
@@ -85,7 +92,7 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) { m.Image, m.Unit = prepared.image, unit })
+	return journal.Keep(func(m *Made) { m.Image, m.DataFolders, m.Unit = prepared.image, prepared.dataFolders, unit })
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
@@ -95,7 +102,7 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 	if err != nil {
 		return err
 	}
-	content, err := configuration{app: order.App, operation: order.Operation, image: made.Image, variables: variables, document: *order.Document}.unit()
+	content, err := configurationOf(order, made.Image, made.DataFolders, variables).unit()
 	if err != nil {
 		return err
 	}

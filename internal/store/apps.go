@@ -24,7 +24,8 @@ type App struct {
 	// ChosenPorts are the ports of the machine that Nori chose for the app, by the one
 	// of the container. The app has them until it is removed.
 	ChosenPorts map[int]int
-	Revision    *Revision // the current one, or nil while the app is being created
+	Volumes     []PlacedVolume // the ones that it has with that document
+	Revision    *Revision      // the current one, or nil while the app is being created
 	// Changing is the action of the operation that did not end, or empty if there is
 	// none.
 	Changing app.Action
@@ -40,34 +41,37 @@ type Revision struct {
 	CreatedAt time.Time
 }
 
-// appColumns are what scanApp reads, of appTables.
+// appColumns are what scanApp reads, of appTables. There is no app if they are of an
+// operation that deletes a volume.
 const (
-	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
-		machines.architecture, apps.should_run,
-		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
+	appColumns = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
+		machines.architecture, coalesce(apps.should_run, FALSE),
+		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1), 'null'),
 		(SELECT json_group_object(container_port, port) FROM ports WHERE app_id = apps.id AND chosen_by_nori),
+		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.operation_id, revisions.created_at,
 		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), '')`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
-		LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
+		` + currentRevision
+	currentRevision = `LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
 )
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
-	var document, ports string
+	var document, ports, volumes string
 	var number, triedAt, createdAt sql.NullInt64
 	var image, operation sql.NullString
 	var ready sql.NullBool
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
-		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &number, &image, &triedAt, &ready, &operation, &createdAt,
+		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &volumes, &number, &image, &triedAt, &ready, &operation, &createdAt,
 		&a.Changing,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
-	if err := json.Unmarshal([]byte(document), &a.Document); err != nil {
+	if err := errors.Join(json.Unmarshal([]byte(document), &a.Document), json.Unmarshal([]byte(volumes), &a.Volumes)); err != nil {
 		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
 	}
 	if err := json.Unmarshal([]byte(ports), &a.ChosenPorts); err != nil {
@@ -157,8 +161,9 @@ func apps(ctx context.Context, db querier, condition string, args ...any) ([]App
 // operation that creates it. The free ports are the ones that the app can have where
 // the document leaves the choice to Nori. The entry in the audit log has the ID of
 // the operation. It returns ErrNameTaken if another app of the project has the name,
-// ErrNotFound if the machine was removed, and a PortTakenError or ErrNoFreePort if
-// the app cannot have its ports.
+// ErrNotFound if the machine was removed, a VolumeElsewhereError if a volume of the
+// document is on another machine, and a PortTakenError or ErrNoFreePort if the app
+// cannot have its ports.
 func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha256.Size]byte, document app.Document, free []int) (Operation, error) {
 	id := newID()
 	var machineID int64
@@ -179,6 +184,9 @@ func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha
 	}
 	started, err := c.StartOperation(ctx, id, app.Create, &document)
 	if err != nil {
+		return Operation{}, err
+	}
+	if started, err = c.PlaceVolumes(ctx, started); err != nil {
 		return Operation{}, err
 	}
 	return c.ReservePorts(ctx, started, free)
