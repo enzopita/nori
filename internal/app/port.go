@@ -15,7 +15,8 @@ const Loopback = "127.0.0.1"
 // ones before it for root, on a machine that nori doctor finds ready.
 const FirstPort = 80
 
-const lastPort = 65535
+// LastPort is the last port that there is.
+const LastPort = 65535
 
 // maxPorts is far more than an app opens. The machine tries each one.
 const maxPorts = 100
@@ -46,13 +47,14 @@ func (d Document) WithPorts(chosen map[int]int) Document {
 }
 
 var (
-	errContainerPort = fmt.Errorf("a port of a container goes from 1 to %d", lastPort)
-	errMachinePort   = fmt.Errorf("an app can have the ports of its machine from %d to %d, because the ones before need root", FirstPort, lastPort)
+	errContainerPort = fmt.Errorf("a port of a container goes from 1 to %d", LastPort)
+	errMachinePort   = fmt.Errorf("an app can have the ports of its machine from %d to %d, because the ones before need root", FirstPort, LastPort)
 	errRepeatedPort  = errors.New("the app has this port twice")
 	errTooManyPorts  = fmt.Errorf("an app opens at most %d ports", maxPorts)
 )
 
-func (d Document) checkPorts() error {
+// CheckPorts returns an InvalidError if the document has a port that no app can have.
+func (d Document) CheckPorts() error {
 	if len(d.Ports) > maxPorts {
 		return InvalidError{"ports", errTooManyPorts}
 	}
@@ -60,7 +62,7 @@ func (d Document) checkPorts() error {
 	for i, port := range d.Ports {
 		option := PortOption(i)
 		switch {
-		case port.Container < 1 || port.Container > lastPort:
+		case port.Container < 1 || port.Container > LastPort:
 			return InvalidError{option + ".container", errContainerPort}
 		case ofContainer[port.Container]:
 			return InvalidError{option + ".container", errRepeatedPort}
@@ -70,7 +72,7 @@ func (d Document) checkPorts() error {
 			continue // Nori chooses it
 		}
 		switch {
-		case port.Machine < FirstPort || port.Machine > lastPort:
+		case port.Machine < FirstPort || port.Machine > LastPort:
 			return InvalidError{option + ".machine", errMachinePort}
 		case ofMachine[port.Machine]:
 			return InvalidError{option + ".machine", errRepeatedPort}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
@@ -67,16 +68,9 @@ func (m *Manager) askForPorts(ctx context.Context, machine store.Machine, of sto
 	if asked = append(asked, considered...); len(asked) == 0 {
 		return machinePorts{}, nil
 	}
-	agent, err := m.agents.Of(machine.Fingerprint)
+	used, err := m.usedPorts(ctx, machine, asked)
 	if err != nil {
 		return machinePorts{}, err
-	}
-	used, err := agent.UsedPorts(ctx, asked)
-	if err != nil {
-		if ctx.Err() == nil { // otherwise, whoever asked hung up
-			slog.Error("could not ask a machine which of its ports are free", "machine", machine.Name, "error", err)
-		}
-		return machinePorts{}, errPortsUnknown
 	}
 	found := machinePorts{inUse: make(map[int]app.UsedPort, len(used))}
 	for _, port := range used {
@@ -91,6 +85,53 @@ func (m *Manager) askForPorts(ctx context.Context, machine store.Machine, of sto
 		}
 	}
 	return found, nil
+}
+
+// usedPorts asks a machine which of these ports something there has. It returns
+// ErrMachineOffline if the machine does not answer.
+func (m *Manager) usedPorts(ctx context.Context, machine store.Machine, ports []int) ([]app.UsedPort, error) {
+	agent, err := m.agents.Of(machine.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	used, err := agent.UsedPorts(ctx, ports)
+	if err != nil {
+		if ctx.Err() == nil { // otherwise, whoever asked hung up
+			slog.Error("could not ask a machine which of its ports are free", "machine", machine.Name, "error", err)
+		}
+		return nil, errPortsUnknown
+	}
+	return used, nil
+}
+
+// portsAtOnce is how many ports a plan asks a machine about at once. It tries them in
+// order until one is free, so one answer is mostly enough.
+const portsAtOnce = 50
+
+// portSearch finds the ports of a machine that no program and no app there has.
+type portSearch struct {
+	ask    func(ports []int) ([]app.UsedPort, error)
+	isFree map[int]bool // the ones that the machine was asked about
+	ofApps []int        // which also has the ones of the apps that do not run
+	failed error        // why the machine did not say it
+}
+
+// has reports whether a port is free. Once the machine did not answer, every one is, so
+// that the search ends.
+func (s *portSearch) has(port int) bool {
+	if _, isKnown := s.isFree[port]; !isKnown && s.failed == nil {
+		var asked []int
+		for next := port; next < port+portsAtOnce && next <= app.LastPort; next++ {
+			asked = append(asked, next)
+			s.isFree[next] = !slices.Contains(s.ofApps, next)
+		}
+		var used []app.UsedPort
+		used, s.failed = s.ask(asked)
+		for _, found := range used {
+			s.isFree[found.Port] = false
+		}
+	}
+	return s.failed != nil || s.isFree[port]
 }
 
 // portsToChooseFrom returns the ports that Nori considers when it needs some. They are

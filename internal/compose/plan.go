@@ -85,9 +85,9 @@ const (
 
 // Machine is what the plan needs to know of the machine of the project.
 type Machine struct {
-	// FreePort reports whether an app can have a port of 127.0.0.1. Without it, every
+	// FreePort reports whether nothing there has a port of 127.0.0.1. Without it, every
 	// port is free.
-	FreePort func(port int, protocol string) bool
+	FreePort func(port int) bool
 }
 
 // Plan is what an import would create. An import creates exactly that, so the plan has
@@ -226,9 +226,8 @@ type SecretFile struct {
 
 // Port is a port of an app that opens on 127.0.0.1 of its machine.
 type Port struct {
-	App      Number[int]
-	Machine  Number[int]
-	Protocol string // tcp or udp
+	Container Number[int]
+	Machine   Number[int]
 }
 
 // HealthCheck says how to find out whether an app works. A time or a number that is 0
