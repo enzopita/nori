@@ -28,7 +28,10 @@ const (
 // the apps, and the process that keeps the namespaces of Podman. It also deletes the file
 // with the number of that process: with a damaged database, no command of Podman ever does,
 // and every later one fails because it cannot join the namespaces of a process that is gone.
+// A unit often ends with an error here, and Nori calls an app stopped only if its unit did
+// not fail, so systemd forgets those errors.
 const stopsPodman = userSystemctl + `stop nori-agent 'nori-app-*' nori-shared-network
+` + userSystemctl + `reset-failed nori-agent 'nori-app-*' nori-shared-network
 sudo pkill --uid nori --exact catatonit
 while sudo pgrep --uid nori --exact 'conmon|podman|catatonit' >/dev/null; do sleep 0.2; done
 sudo rm -f /run/user/$(id -u nori)/libpod/tmp/pause.pid`
