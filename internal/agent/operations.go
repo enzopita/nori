@@ -28,7 +28,7 @@ import (
 // the process can stop at any moment, and another agent can have the same folder.
 type operations struct {
 	directory string
-	apps      podman.Apps
+	apps      *podman.Apps
 	work      *background.Group
 
 	mu sync.Mutex
@@ -58,6 +58,9 @@ type record struct {
 	Closed    bool         `json:"closed"` // as link.Apps says
 }
 
+// forget deletes what only an operation that goes on needs. What the person wrote is there.
+func (r *record) forget() { r.Order.Document, r.Made = nil, podman.Made{} }
+
 const (
 	operationsName = "operations"
 	recordName     = "record.json"
@@ -66,7 +69,7 @@ const (
 // openOperations returns the operations that the agent with the data in a directory
 // kept. None of them goes on before resume or Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]*attempt{}}
+	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data), work: work, working: map[string]*attempt{}}
 	if _, err := o.Kept(); err != nil {
 		return nil, err
 	}
@@ -204,7 +207,7 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if order.Action != app.Change && !order.Action.GivesAgain() && (order.Image != "" || order.Stopped) {
+	if !order.Action.Changes() && !order.Action.GivesAgain() && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses, or applying it again")
 	}
 	if order.Action.GivesAgain() != (order.Revision != "") {
@@ -221,13 +224,16 @@ func check(order app.Order) error {
 			return err
 		}
 	}
+	if (order.Action == app.GoBack || order.Action == app.UpdateImage) && order.Image == "" {
+		return errors.New("the server sent an order to go back or to update an image without the version of one")
+	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
 	}
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
-	hasDocument := order.Action == app.Create || order.Action == app.Change || order.Action.GivesAgain()
+	hasDocument := order.Action == app.Create || order.Action.Changes() || order.Action.GivesAgain()
 	if !hasDocument && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
@@ -256,7 +262,7 @@ func check(order app.Order) error {
 		return err
 	}
 	switch order.Action {
-	case app.Create, app.Change, app.Apply, app.ReplaceSecret:
+	case app.Create, app.Change, app.GoBack, app.UpdateImage, app.Apply, app.ReplaceSecret:
 		if order.Document == nil {
 			return errors.New("the server sent an order to create, change or apply an app without its configuration")
 		}
@@ -302,26 +308,43 @@ func checkDependencies(order app.Order) error {
 	return nil
 }
 
-// resume goes on with the operations that stopped the container of an app when the agent
-// ended, without waiting for the server: the app comes back only once they end, and it
+// resume goes on, while the server is away, with the operations that had stopped the
+// container of an app when the agent ended: the app comes back only once they end, and it
 // does not depend on the server (ADR 0003). They have all that they need on the machine.
-// The other operations wait for Allow, because the server can have ended them since.
-func (o *operations) resume() error {
+//
+// The others wait for Allow. So does one that the machine does not show: the agent can be
+// from a backup, and the server can have ended the operation long ago.
+func (o *operations) resume(ctx context.Context) {
 	records, err := o.all()
 	if err != nil {
-		return err
+		slog.Error("could not find out which operations had stopped an app", "error", err)
 	}
 	for id, kept := range records {
-		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart || kept.Order.Action.GivesAgain()
+		if o.carriesOut(id) {
+			continue
+		}
+		action := kept.Order.Action
+		replaces := action.Changes() || action == app.Restart || action.GivesAgain()
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}
-		slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
-		if err := o.Allow(id, app.Confidential{}); err != nil {
+		stopped, err := podman.StoppedBy(ctx, kept.Order, kept.Made)
+		if err == nil && stopped {
+			slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
+			err = o.Allow(id, app.Confidential{})
+		}
+		if err != nil {
 			slog.Error("could not go on with an operation before the server asks for it", "operation", id, "error", err)
 		}
 	}
-	return nil
+}
+
+// carriesOut reports whether this process carries an operation out.
+func (o *operations) carriesOut(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, works := o.working[id]
+	return works
 }
 
 // checkConfidential does what check does, for what is confidential. The error has no
@@ -433,7 +456,8 @@ func (o *operations) Cancel(id string) error {
 }
 
 // finish carries an order out until it ends or is cancelled, and keeps how it ends. If
-// the agent stops first, the operation goes on when the server allows it again.
+// the agent stops first, the operation goes on when the server allows it again, or before
+// that as resume says.
 func (o *operations) finish(ctx context.Context, order app.Order, confidential app.Confidential) {
 	defer memory.GiveBackSoon() // an order can have megabytes
 	var outcome app.Outcome
@@ -444,9 +468,35 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 	if ended {
 		// Without its result, the operation would be carried out again.
 		insist(ctx, order.Operation, func() error {
-			return o.update(order.Operation, func(r *record) { r.Outcome = &outcome })
+			return o.update(order.Operation, func(r *record) {
+				r.Outcome = &outcome
+				if r.Closed {
+					r.forget()
+				}
+			})
 		})
+		if err := o.apps.DeleteUnusedImages(ctx, o.unfinished); err != nil && ctx.Err() == nil {
+			slog.Error("could not delete the images that nothing needs anymore", "error", err)
+		}
 	}
+}
+
+// unfinished returns what each operation that did not end made until now. A closed one
+// did not end while this process carries it out.
+func (o *operations) unfinished() ([]podman.Made, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records, err := o.all()
+	if err != nil {
+		return nil, err
+	}
+	var made []podman.Made
+	for id, r := range records {
+		if _, works := o.working[id]; r.Outcome == nil && (works || !r.Closed) {
+			made = append(made, r.Made)
+		}
+	}
+	return made, nil
 }
 
 // insistWait is how long an operation waits after something kept it from going on.
@@ -576,7 +626,8 @@ func (o *operations) Close(id string) error {
 	defer memory.GiveBackSoon() // the record still has the whole order
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, works := o.working[id]; !works {
+	_, works := o.working[id]
+	if !works {
 		release, err := o.take(id)
 		if err != nil && !errors.Is(err, app.ErrUnknownOperation) {
 			return err
@@ -593,7 +644,11 @@ func (o *operations) Close(id string) error {
 		return err
 	}
 	kept.Closed = true
-	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
+	// The server can close an operation that still goes on, if it is from a backup and does
+	// not know it. To give the app back what it had, the operation needs what it kept.
+	if !works || kept.Outcome != nil {
+		kept.forget()
+	}
 	// An agent that something killed while it wrote the record left a part of it. If this
 	// fails, the operation is not closed yet, so the server asks again.
 	if err := private.RemoveUnfinished(filepath.Join(o.folder(id), recordName)); err != nil {

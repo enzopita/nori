@@ -19,7 +19,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Apply, app.Remove, app.DeleteVolume, app.RemoveProject, app.ReplaceSecret)
+	return enumOf(app.Create, app.Change, app.GoBack, app.UpdateImage, app.Start, app.Stop, app.Restart, app.Apply, app.Remove, app.DeleteVolume, app.RemoveProject, app.ReplaceSecret)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -84,13 +84,14 @@ type Operation struct {
 	Ports           []OpenPort        `json:"ports" doc:"Ports that the document opens on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
 	Volumes         []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
 	Revision        int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
+	BackTo          int64             `json:"back_to,omitempty" doc:"Number of the older revision that the operation gives to the app again, if it goes back to one"`
 	Result          OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, or why it does not go on now while it runs, for a person"`
 	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order. If it has parts, they have the steps"`
 	Apps            []ReplacedApp     `json:"apps,omitempty" doc:"What happened to each app that used the secret when the operation began to replace it, by name. It is missing for any other operation"`
 	Parts           []OperationPart   `json:"parts" doc:"What each machine does in an operation that covers several, by machine and by app. Each part ends separately. The result of the operation is unknown while the one of a part is, then running while a part runs, and then abandoned if a part was. Otherwise it succeeded only if every part did"`
-	Drift           []Drift           `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app. Only the answer to a change that asks for the document that the app has already can have it, because that repairs nothing"`
+	Drift           []Drift           `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app. Only the answer to a change that asks for what the app has already can have it, because that repairs nothing"`
 	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
@@ -132,6 +133,9 @@ func operationOf(o project.Operation) Operation {
 	}
 	if o.Document != nil {
 		described.Ports, described.Exposed = openPorts(*o.Document, o.App), o.Document.ExposedSecrets()
+	}
+	if o.BackTo != nil {
+		described.BackTo = o.BackTo.Number
 	}
 	if !o.EndedAt.IsZero() {
 		described.EndedAt = &o.EndedAt

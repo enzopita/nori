@@ -56,8 +56,10 @@ const placedVolumes = `SELECT json_group_array(json_object('id', volumes.id, 'na
 // volumeUses are the times that an app used a volume, until a moment that is NULL if
 // it still does. An app uses the volumes of its current revision, and an operation
 // that did not end uses the ones that it gives to its app. A change that did not stay
-// made no revision, and its app had the volumes only until it ended.
-const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.name AS app, CASE
+// made no revision, and its app had the volumes only until it ended. That is so if it
+// began to go back, whether that worked or not, and perhaps if it was abandoned. Any
+// other one ended before the app had them.
+const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.name AS app, operations.created_at AS since, CASE
 			WHEN operations.ended_at IS NULL THEN NULL
 			WHEN revisions.number IS NULL THEN operations.ended_at
 			ELSE coalesce((SELECT min(later.created_at) FROM revisions AS later WHERE later.app_id = apps.id AND later.number > revisions.number), apps.removed_at)
@@ -66,7 +68,8 @@ const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.
 	JOIN operations ON operations.id = operation_volumes.operation_id
 	JOIN apps ON apps.id = operations.app_id
 	LEFT JOIN revisions ON revisions.operation_id = operations.id
-	WHERE operations.ended_at IS NULL OR revisions.number IS NOT NULL OR operations.result = 'undone' OR operation_volumes.created`
+	WHERE operations.ended_at IS NULL OR revisions.number IS NOT NULL OR operations.result = '` + string(app.Abandoned) + `'
+		OR EXISTS (SELECT 1 FROM json_each(operations.steps) WHERE value ->> 'step' = '` + string(app.GoingBack) + `')`
 
 const (
 	volumeColumns = `volumes.id, volumes.name, projects.id, projects.name, projects.id_range,
@@ -74,7 +77,7 @@ const (
 		(SELECT json_group_array(DISTINCT uses.app ORDER BY uses.app) FROM (` + volumeUses + `) AS uses
 			WHERE uses.volume_id = volumes.id AND uses.until IS NULL),
 		(SELECT json_object('app', uses.app, 'app_id', uses.app_id, 'until', uses.until) FROM (` + volumeUses + `) AS uses
-			WHERE uses.volume_id = volumes.id ORDER BY uses.until DESC NULLS FIRST LIMIT 1)`
+			WHERE uses.volume_id = volumes.id ORDER BY uses.until DESC NULLS FIRST, uses.since DESC LIMIT 1)`
 	volumeTables = `volumes JOIN projects ON projects.id = volumes.project_id JOIN machines ON machines.id = volumes.machine_id`
 )
 
@@ -233,6 +236,26 @@ func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (
 	}
 	for _, volume := range placed {
 		if err := useVolume(ctx, c.tx, operation.ID, volume); err != nil {
+			return Operation{}, err
+		}
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
+// PlaceVolumesOf gives an operation that this change started exactly the volumes that its
+// app had in an older revision, and returns it with them. The caller knows that none was
+// deleted. It returns a BusyVolumeError if another operation is deleting one.
+func (c *ProjectChange) PlaceVolumesOf(ctx context.Context, operation Operation, old WholeRevision) (Operation, error) {
+	for _, volume := range old.Volumes {
+		var deleter sql.NullString
+		if err := c.tx.QueryRowContext(ctx, `SELECT `+volumeDeleter+` FROM volumes WHERE id = ?`, volume.ID).Scan(&deleter); err != nil {
+			return Operation{}, err
+		}
+		if deleter.Valid {
+			return Operation{}, BusyVolumeError{Volume: volume.Name, Operation: deleter.String}
+		}
+		volume.Created = false
+		if err := useVolume(ctx, c.tx, operation.ID, volume.PlacedVolume); err != nil {
 			return Operation{}, err
 		}
 	}

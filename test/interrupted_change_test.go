@@ -1,6 +1,8 @@
 package test
 
 import (
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +25,7 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 		}
 	case "restart":
 		release = i.web.makesSystemd("checks-of-stopped-held")
-	case "change":
+	case "change", "go-back", "update-image":
 		letsStart = i.web.holdsStarts()
 	default:
 		release = i.web.holdsChecks()
@@ -39,7 +41,7 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 	case "stop":
 		// The agent asks for this right after it changed the unit. Without it, nothing reads the unit.
 		waitUntil(i.t, "the agent asks systemd to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
-	case "change": // which already started the new container
+	case "change", "go-back", "update-image": // which already started the new container
 		i.admin.waitForStep(i.operation, "starting")
 		release = i.web.holdsChecks()
 		letsStart()
@@ -65,8 +67,13 @@ func (s systemd) hasRead(appID string) bool {
 func (i *interruption) hasAppFor(action string) app {
 	i.t.Helper()
 	created := i.admin.createdApp("blog/web")
-	if action == "start" {
+	switch action {
+	case "start":
 		i.admin.changed("stop", "blog/web")
+	case "go-back":
+		i.admin.changed("change", "blog/web", argumentsOf["change"]...)
+	case "update-image":
+		i.web.downloadsVersion(movedDigest, runtime.GOARCH)
 	}
 	return created
 }
@@ -96,7 +103,10 @@ func (c *computer) driftOfOnlyApp() []drift {
 
 func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "apply": "running", "remove": removed} {
+	for action, want := range map[string]string{
+		"start": "running", "stop": "stopped", "restart": "running", "change": "running", "go-back": "running", "update-image": "running",
+		"apply": "running", "remove": removed,
+	} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
@@ -250,6 +260,8 @@ func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
 		"a restart that ended":              {"restart", true, "running", nil, "running"},
 		"a change that was not ready yet":   {"change", false, "running", []string{"unit-changed"}, "running"},
 		"a change that ended":               {"change", true, "running", []string{"unit-changed"}, "running"},
+		"an update that was not ready yet":  {"update-image", false, "running", []string{"unit-changed"}, "running"},
+		"an update that ended":              {"update-image", true, "running", []string{"unit-changed"}, "running"},
 		"a removal that did not begin":      {"remove", false, "running", nil, removed},
 		"a removal that left nothing of it": {"remove", true, "stopped", []string{"unit-missing", "stopped"}, removed},
 	} {
@@ -285,6 +297,10 @@ func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
 				t.Errorf("after app %s, the app is %s, want %s", action, state, test.again)
 			}
 			if test.again != removed {
+				// The server never had one of the abandoned operation, and applying makes none.
+				if now := i.admin.appNow().Revision.Number; now != 1 {
+					t.Errorf("after app %s, the app is at the revision %d, want 1", action, now)
+				}
 				return
 			}
 			if traces := i.web.traces(); len(traces) > 0 {
@@ -295,4 +311,35 @@ func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A server that is restored from a backup made before an operation does not know it, and
+// closes it. The machine is still in the middle of it, and has to know what the app had.
+func TestAppGoesBackAfterTheServerForgotItsChange(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	unit := i.web.unitOfApp(created.ID)
+	i.server.stop()
+	backup := t.TempDir()
+	if err := os.CopyFS(backup, os.DirFS(i.data)); err != nil {
+		t.Fatal(err)
+	}
+	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.admin.waitForMachine("web", true)
+	i.web.failsToRunAppsWith("CHANGED=1")
+	release := i.startsChange("change", created.ID)
+
+	i.server.stop()
+	i.server = i.admin.startServer("--data", backup, "--listen", i.server.address)
+	i.agent.waitForMessage(saysOldNumber)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.waitForRecord(i.operation, `"closed":true`)
+	release()
+
+	waitUntil(t, "the app runs with the unit from before", func() bool {
+		return i.web.unitOfApp(created.ID) == unit && i.web.systemd().appState(appPrefix+created.ID).Active == "active"
+	})
 }

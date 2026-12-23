@@ -54,7 +54,8 @@ func TestDriftNamesWhereASecretGoesWithoutItsValue(t *testing.T) {
 	for name, test := range map[string]struct{ from, to, want string }{
 		"in a variable":       {",type=env,target=A", ",type=env,target=B", "Secret A,Secret B"},
 		"in a file":           {"uid=0,gid=0", "uid=9,gid=0", "Secret /run/a"},
-		"in the health check": {"check " + secretToken, "check changed", "PodmanArgs"},
+		"in the health check": {"check " + secretToken, "check " + secretToken + "-changed", "PodmanArgs"},
+		"in the command":      {secretToken, secretToken + "-changed", "Exec"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -123,12 +124,10 @@ func TestAgentAppliesAnAppWithSecretsAgainWithoutTheServer(t *testing.T) {
 	i.web.editsUnit(created.ID, "check "+secretToken, "check nothing")
 	release := i.web.makesSystemd("reloads-held")
 	started := readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait")
-	i.admin.waitForStep(started.ID, "stopping")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	i.server.stop()
-	release()
+	waitUntil(t, "systemd has to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+	i.stopsBothSides()
 
+	i.web.restartsMachine(release) // otherwise the container from before runs, and the agent waits for the server
 	i.web.startAgentOffline()
 	i.web.waitForRecord(started.ID, `"outcome"`)
 	i.web.checkReceivesSecrets(created.ID)

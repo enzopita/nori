@@ -3,6 +3,7 @@ package test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -491,11 +492,40 @@ func (c *computer) waitForRecord(id, what string) {
 // if it does not know the operation yet.
 func (c *computer) record(id string) string {
 	c.t.Helper()
-	content, err := os.ReadFile(filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json"))
+	content, err := os.ReadFile(c.recordFile(id))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		c.t.Fatal(err)
 	}
 	return string(content)
+}
+
+// recordFile is where the agent of a machine keeps the record of an operation.
+func (c *computer) recordFile(id string) string {
+	return filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json")
+}
+
+// changesMade changes what the record of an operation says that it made, while its agent
+// does not run.
+func (c *computer) changesMade(id, name, value string) {
+	c.t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(c.record(id)))
+	decoder.UseNumber()
+	var record map[string]any
+	if err := decoder.Decode(&record); err != nil {
+		c.t.Fatal(err)
+	}
+	made, ok := record["made"].(map[string]any)
+	if !ok || made[name] == nil {
+		c.t.Fatalf("the operation did not make %s: %v", name, record["made"])
+	}
+	made[name] = value
+	changed, err := json.Marshal(record)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(c.recordFile(id), changed, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // interruption is an operation that stopped between two moments that the server and

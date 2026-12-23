@@ -169,13 +169,41 @@ The options of how the app runs change in the same way, and what follows `--` is
 nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /cache
 ```
 
-The app has its config files as they were when you gave them, so give a file again after you change it. Going back brings back the ones from before too.
+The app has its config files as they were when you gave them, so give a file again after you change it.
 
-The app keeps the exact version of its image until you name another one, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
+The app keeps the exact version of its image until you name another image or ask for the newest version, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
+
+To give the app the version that its tag has now, and change nothing else:
+
+```sh
+nori app update-image blog/web
+```
+
+If the app has that version already, nothing changes, and the command says so. Otherwise, it ends as any change does.
+
+Each change that stays makes a revision, with a number. Everyone who can read the project can see who made each one, when and how, whether the app became ready with it, and what it changed. Nori keeps them until the app is removed:
+
+```sh
+nori app revision list blog/web
+nori app revision show blog/web 3
+nori app revision compare blog/web 3 5
+```
+
+Without a second revision, `compare` uses the current one.
+
+To undo a change that worked and turned out to be wrong, go back to the revision that you want:
+
+```sh
+nori app go-back blog/web 3
+```
+
+The app gets the options, the config files, the volumes and the exact version of the image that it had then, as a new revision, so you can come back in the same way. It ends as any change does, and it does not touch data either: a volume has what the app wrote in it since. Going back is refused if one of those volumes, or a secret that it used, was deleted, also if a new one has the same name. It is also refused if something else has a port that you had chosen, or if the app cannot wait anymore for an app that it depended on then. The answer says which one.
+
+The images of the current and of the previous revision stay on the machine, also while the app is stopped, so going back once does not need the registry. Going back further can need it. If neither the machine nor the registry has the image anymore, nothing changes, and the command says why. Nori deletes an older image once no app of the machine has it in one of those two revisions. It never deletes one that was there before, that has another name, or that a container of yours uses.
 
 If someone else changes the app between the moment when the command reads it and the moment when it changes it, nothing happens, and the code is `revision-changed`. Look at the app again before you repeat it.
 
-If the agent or the machine stops while a change or a restart has the app stopped, the agent finishes it, or goes back, as soon as it runs again, without waiting for the server.
+If the agent or the machine stops while a change or a restart has the app stopped, the agent finishes it, or goes back, as soon as it runs again. If it cannot connect to the server, it does not wait for it.
 
 Starting, stopping and restarting an app need `operate` over its project, and removing one needs `admin`:
 
@@ -188,7 +216,7 @@ nori app remove blog/web
 
 An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready in time, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. The image stays on the machine too, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name and the ports.
+Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. An image that Nori downloaded goes too, unless another app or a container of yours has it. The containers that Nori did not create stay. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name and the ports.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
@@ -204,7 +232,7 @@ nori app logs blog/web --follow
 
 One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the app is removed, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
 
-Each configuration that an app had is a revision, and the lines remember which one wrote them. Read those of only one with `--revision`, or with `--operation` those of the operation that created the revision, also when it failed. `nori operation show` has the whole command.
+Each configuration that an app had is a revision, and the lines remember which one wrote them. Read those of only one with `--revision`. A change that did not work and went back made no revision, so read what the app wrote with it by the ID of the operation, with `--operation`. The error of the change and `nori operation show` have the whole command.
 
 The logs stay in the journal of the machine, also after it restarts, for as long as the settings of its system say. The server has no copy, so you cannot read them while the machine is offline. If the machine cannot read its journal, the command says so, and `nori doctor` there says how to solve it. What could control your terminal is replaced, and `--json` has each line exactly as the app wrote it. If a line is not UTF-8, it has the bytes in `base64`.
 
@@ -247,7 +275,7 @@ nori app change blog/web --port 443 --port 8080:80
 nori app change blog/web --remove-port 443
 ```
 
-If the change does not work and Nori goes back, the app has the ports from before. Once the change works, another app can have the ones that you chose and the app does not use anymore. The ones that Nori chose stay with the app until you remove it, so opening the same port of the app later finds the same address. If a change ends as `abandoned`, nobody knows which ports the machine opens, so the app keeps all of them until a change works.
+If the change does not work and Nori goes back, the app has the ports from before. Once the change works, another app can have the ones that you chose and the app does not use anymore. The ones that Nori chose stay with the app until you remove it, so opening the same port of the app later, or going back to a revision that had it, finds the same address. If a change ends as `abandoned`, nobody knows which ports the machine opens, so the app keeps all of them until a change works.
 
 ### Volumes
 
@@ -272,7 +300,7 @@ nori app change blog/db --remove-volume /files
 
 What you do not name stays as it is. The volume that Nori created because of the image stays too, also with a new version or with another image, unless you put yours in its folder. If the app does not become ready and goes back, it has the volumes from before again, with whatever the new version wrote in them. The new volumes stay as well, without an app, because the new version may have written there, and the command names them. A volume that an app does not use anymore keeps its data, and `--volume` gives it to an app again.
 
-The list shows where each volume is, which apps use it, and which one used it last if none does now:
+The list shows where each volume is, which apps use it, and which one used it last if none does now, also if it only had the volume during a change that did not work:
 
 ```sh
 nori volume list
@@ -284,7 +312,7 @@ A volume stays until someone deletes it, also when its app is removed. Deleting 
 nori volume delete blog/data
 ```
 
-It is refused while an app uses the volume, even if the app is stopped or still being created. A new volume with the same name is another one, and starts without the old data.
+It is refused while an app uses the volume, even if the app is stopped or still being created. The machine refuses it as well if an app still has the volume there, which can be after a change whose end nobody knows: apply that app again with `nori app apply`, or remove it first. A new volume with the same name is another one, and starts without the old data.
 
 ### Health checks
 
@@ -418,7 +446,7 @@ The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and 
 
 `nori app list` says which apps have drift, beside their state, and `nori app show` says what is different. It names an option, a variable or a file, and never shows a value. The same happens to an app of a machine that came back from a backup, if the app changed since.
 
-Nori never corrects drift by itself, also when the agent or the machine starts again. Until someone decides, it refuses to change, start, stop or restart the app, with the code `drift`, and what was done by hand stays. Removing the app still works. If you change the app to the options that it already has, that succeeds, says what is different, and repairs nothing.
+Nori never corrects drift by itself, also when the agent or the machine starts again. Until someone decides, it refuses to change, start, stop or restart the app, to take it back to a revision and to update its image, with the code `drift`, and what was done by hand stays. Removing the app still works. If you change the app to the options that it already has, or take it back to the revision that it has, that succeeds, says what is different, and repairs nothing.
 
 To make the app as Nori recorded it again, apply it again, which needs `operate`:
 

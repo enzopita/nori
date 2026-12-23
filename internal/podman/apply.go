@@ -3,6 +3,8 @@ package podman
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"regexp"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -22,7 +24,7 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 		return app.Outcome{}, err
 	}
 	if made.Image == "" {
-		if err := prepareAgain(ctx, order, confidential, journal); err != nil {
+		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -54,12 +56,17 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 // image keeps data, because it never heard how the creation ended, this gives each one the
 // volume that the creation gave it. Such a volume can have data, so it stays also if this
 // fails.
-func prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := obtain(ctx, order, confidential, journal)
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
+		return err
+	}
+	if prepared.previous, err = previousImage(order.App.ID); err != nil {
 		return err
 	}
 	next, err := prepared.unit()
@@ -79,9 +86,27 @@ func prepareAgain(ctx context.Context, order app.Order, confidential app.Confide
 		}
 	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.ImageHasCheck, m.Next = prepared.image, prepared.dataFolders, prepared.imageHasCheck, string(next)
+		prepared.keepIn(m)
+		m.Next = string(next)
 	})
 }
+
+// previousImage returns the ID of the image of the revision from before, as the unit of an
+// app says it, so that the app can still go back to it without the registry. It is empty if
+// the unit does not say one, for example because someone removed the unit.
+func previousImage(appID string) (string, error) {
+	unit, err := readUnit(appID)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	previous := labelsIn(unit)[previousImageLabel]
+	if !imageID.MatchString(previous) { // someone can have changed it too
+		return "", nil
+	}
+	return previous, nil
+}
+
+var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 // clearAgain removes what prepareAgain left of an order that will not happen, except for
 // the image and the volumes.

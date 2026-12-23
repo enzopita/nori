@@ -101,6 +101,7 @@ var (
 	portInUse            = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrPortInUse, detail: project.ErrPortInUse.Error()}
 
 	revisionNotFound           = failure{status: http.StatusNotFound, code: "revision-not-found", cause: project.ErrRevisionNotFound}
+	cannotGoBack               = failure{status: http.StatusConflict, code: "cannot-go-back", cause: project.ErrCannotGoBack}
 	logsUnreadable             = failure{status: http.StatusServiceUnavailable, code: "logs-unreadable", cause: app.ErrLogsUnreadable}
 	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}

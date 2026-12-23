@@ -432,6 +432,8 @@ func TestNothingStartsUsingASecretWhileItIsReplaced(t *testing.T) {
 		"applying the app again": {"app", "apply", "blog/web"},
 		"stopping the app":       {"app", "stop", "blog/web"},
 		"removing the app":       {"app", "remove", "blog/web", "--yes"},
+		"updating its image":     {"app", "update-image", "blog/web"},
+		"going back":             {"app", "go-back", "blog/web", "1"},
 		"replacing it again":     {"secret", "replace", "blog/PASSWORD", "--yes", "--generate"},
 		"removing the project":   {"project", "remove", "blog", "--yes"},
 	} {

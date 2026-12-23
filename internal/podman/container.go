@@ -38,9 +38,9 @@ var ofOneContainer = []string{"HOSTNAME", "HOME"}
 
 const imageOption = "Image"
 
-// inspect returns the options of the containers of some apps, by the ID of the app. One
+// inspectContainers returns the options of the containers of some apps, by the ID of the app. One
 // that Podman does not have is not there: it can end at any moment.
-func inspect(ctx context.Context, ids []string) (map[string][]option, error) {
+func inspectContainers(ctx context.Context, ids []string) (map[string][]option, error) {
 	if len(ids) == 0 {
 		return map[string][]option{}, nil
 	}
@@ -56,7 +56,7 @@ func inspect(ctx context.Context, ids []string) (map[string][]option, error) {
 		// Podman says nothing of the others then, so each one has a question of its own.
 		found := map[string][]option{}
 		for _, id := range ids {
-			one, err := inspect(ctx, []string{id})
+			one, err := inspectContainers(ctx, []string{id})
 			if err != nil {
 				return nil, err
 			}
@@ -113,7 +113,7 @@ func tryToKeepContainer(ctx context.Context, appID string) error {
 	if err != nil || now.phase != running {
 		return err
 	}
-	found, err := inspect(ctx, []string{appID})
+	found, err := inspectContainers(ctx, []string{appID})
 	if err != nil || found[appID] == nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func compareContainers(ctx context.Context, recorded app.Recorded, seen map[stri
 			ids = append(ids, id)
 		}
 	}
-	found, err := inspect(ctx, ids)
+	found, err := inspectContainers(ctx, ids)
 	if err != nil {
 		return nil, err
 	}

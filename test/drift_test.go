@@ -322,11 +322,11 @@ func TestAppThatNobodyChangedHasNoDrift(t *testing.T) {
 // already have the new one, or no container.
 func TestAppThatNoriIsChangingHasNoDrift(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"change", "restart", "apply"} {
+	for _, action := range []string{"change", "go-back", "update-image", "restart", "apply"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
-			_, admin, web := startServerWithMachine(t)
-			created := admin.createdApp("blog/web")
+			i := startsInterruption(t)
+			admin, web, created := i.admin, i.web, i.hasAppFor(action)
 			release := web.holdsStarts()
 			args := append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)
 			started := readJSON[appOperation](admin, args...)
@@ -429,6 +429,7 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
 			created := admin.createdApp("blog/web")
+			admin.changed("change", "blog/web", "--variable", "A=1") // so that there is a revision to go back to
 			test.happens(web, created.ID)
 			before, unit := admin.appNow(), web.traces()
 			var content string
@@ -436,7 +437,7 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 				content = web.unitOfApp(created.ID)
 			}
 
-			for _, action := range []string{"change", "start", "stop", "restart"} {
+			for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart"} {
 				start := len(admin.auditLog())
 				r := admin.change(action, "blog/web", append(slices.Clone(argumentsOf[action]), "--json")...)
 				if r.exitCode != exitConflict {
@@ -477,31 +478,44 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 	}
 }
 
-func TestSameDocumentForAnAppWithDriftRepairsNothing(t *testing.T) {
+func TestAskingAnAppWithDriftForWhatItHasRepairsNothing(t *testing.T) {
 	t.Parallel()
-	_, admin, web := startServerWithMachine(t)
-	created := admin.createdApp("blog/web", "--variable", "LEVEL=info")
-	web.editsUnit(created.ID, "LEVEL=info", "LEVEL=hunter2")
-	unit, containers := web.unitOfApp(created.ID), web.containersOf(created.ID)
+	for name, test := range map[string]struct {
+		args []string
+		says string
+	}{
+		"with the same document": {
+			[]string{"change", "blog/web", "--variable", "LEVEL=info"}, "The app blog/web is like that already, so nothing changed\n",
+		},
+		"with its own revision": {[]string{"go-back", "blog/web", "1"}, "The app blog/web is as its revision 1 already, so nothing changed\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--variable", "LEVEL=info")
+			web.editsUnit(created.ID, "LEVEL=info", "LEVEL=hunter2")
+			unit, containers := web.unitOfApp(created.ID), web.containersOf(created.ID)
 
-	r := admin.change("change", "blog/web", "--variable", "LEVEL=info")
-	if r.exitCode != 0 {
-		t.Fatalf("app change exited with %d: %s", r.exitCode, r.stderr)
-	}
-	for _, want := range []string{"The app blog/web is like that already, so nothing changed\n", web.unitPath(created.ID), "nori app apply blog/web"} {
-		if !strings.Contains(r.stdout, want) {
-			t.Errorf("app change printed %q, want it to have %q", r.stdout, want)
-		}
-	}
-	answered := readJSON[appOperation](admin, "app", "change", "blog/web", "--variable", "LEVEL=info")
-	if answered.Result != "succeeded" || len(answered.Drift) != 1 || answered.Drift[0].Kind != "unit-changed" {
-		t.Errorf("in JSON, the answer is %+v, want it to have succeeded, with the drift", answered)
-	}
-	if now := web.unitOfApp(created.ID); now != unit {
-		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", now, unit)
-	}
-	if now := web.containersOf(created.ID); now != containers {
-		t.Errorf("the app had %d containers, want %d as before", now, containers)
+			r := admin.change(test.args[0], test.args[1], test.args[2:]...)
+			if r.exitCode != 0 {
+				t.Fatalf("app %s exited with %d: %s", test.args[0], r.exitCode, r.stderr)
+			}
+			for _, want := range []string{test.says, web.unitPath(created.ID), "nori app apply blog/web"} {
+				if !strings.Contains(r.stdout, want) {
+					t.Errorf("app %s printed %q, want it to have %q", test.args[0], r.stdout, want)
+				}
+			}
+			answered := readJSON[appOperation](admin, append([]string{"app"}, test.args...)...)
+			if answered.Result != "succeeded" || len(answered.Drift) != 1 || answered.Drift[0].Kind != "unit-changed" {
+				t.Errorf("in JSON, the answer is %+v, want it to have succeeded, with the drift", answered)
+			}
+			if now := web.unitOfApp(created.ID); now != unit {
+				t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", now, unit)
+			}
+			if now := web.containersOf(created.ID); now != containers {
+				t.Errorf("the app had %d containers, want %d as before", now, containers)
+			}
+		})
 	}
 }
 
@@ -647,7 +661,7 @@ func TestApplyingAgainDownloadsAnImageThatIsGone(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	web.keepsFile("images-gone", "")
+	web.losesImages()
 
 	admin.changed("apply", "blog/web")
 	downloaded := web.downloaded()

@@ -148,7 +148,7 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 		return false, nil
 	}
 	if now.phase == waiting {
-		a.exitCode = now.exitCode
+		a.exitCode = lastExitCode(a.exitCode, now.exitCode)
 	}
 	if there, err := a.gotThere(ctx, now); there || err != nil && !busy {
 		return there, err
@@ -213,7 +213,7 @@ func (a *awaited) whyNotThere(failures int) error {
 	switch {
 	case a.Until == app.UntilStarted:
 		fmt.Fprintf(&reason, "which did not start within %s.", a.check.timeout)
-	case a.check.err != nil && !a.check.isKnown:
+	case a.check.err != nil && !a.check.isKnown && failures == 0: // otherwise its container was only gone between two attempts
 		fmt.Fprintf(&reason, "which was not healthy within %s: %s.", a.check.timeout, a.check.err)
 	default:
 		fmt.Fprintf(&reason, "whose health check did not pass within %s.", a.check.timeout)

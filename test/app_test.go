@@ -60,6 +60,7 @@ type appOperation struct {
 	Reason   string    `json:"reason"`
 	Made     int       `json:"revision"`
 	Exposed  []string  `json:"exposed_secrets"`
+	BackTo   int       `json:"back_to"`
 	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`

@@ -67,6 +67,10 @@ func removeVolumesOf(ctx context.Context, operation string) error {
 // deleteVolume deletes a volume of a project with its data. One that the machine does
 // not have is deleted already, also by an attempt that was interrupted. Podman refuses
 // one that a container has, also of someone else.
+//
+// The unit of an app can have a volume that the server believes unused, after a change
+// that was abandoned or that could not go back. While the app is between two attempts,
+// it has no container, and Podman would delete its data.
 func deleteVolume(ctx context.Context, project app.Project, id string, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Deleting); err != nil {
 		return false, err
@@ -81,6 +85,16 @@ func deleteVolume(ctx context.Context, project app.Project, id string, journal J
 	}
 	if kept[i].labels[projectLabel] != project.ID {
 		return false, fmt.Errorf("the machine has %s, which Nori did not create for this project", kept[i])
+	}
+	written, err := units()
+	if err != nil {
+		return false, err
+	}
+	for _, unit := range written {
+		if slices.Contains(unit.volumes, kept[i].name) {
+			return false, fmt.Errorf("the app %s/%s still has the volume on the machine, after a change that did not end well. Apply the app again or remove it first",
+				project.Name, unit.app)
+		}
 	}
 	if _, err := run(ctx, "volume", "rm", kept[i].name); err != nil {
 		return false, err

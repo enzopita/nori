@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -44,6 +45,16 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/apps/{app}/stop":    changeOfApp("stop"),
 	"post /api/v1/projects/{project}/apps/{app}/restart": changeOfApp("restart"),
 	"post /api/v1/projects/{project}/apps/{app}/apply":   changeOfApp("apply"),
+	"post /api/v1/projects/{project}/apps/{app}/go-back": func(_ *testing.T, admin, _ *computer) change {
+		created := admin.createdApp("blog/web")
+		admin.changed("change", "blog/web", "--port", "80")
+		return change{"POST", "/api/v1/projects/blog/apps/web/go-back", `{"id":"` + created.ID + `","revision":2,"back_to":1}`}
+	},
+	"post /api/v1/projects/{project}/apps/{app}/update-image": func(_ *testing.T, admin, web *computer) change {
+		created := admin.createdApp("blog/web")
+		web.downloadsVersion(version2, runtime.GOARCH)
+		return change{"POST", "/api/v1/projects/blog/apps/web/update-image", `{"id":"` + created.ID + `","revision":1}`}
+	},
 	"delete /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
 		return change{"DELETE", "/api/v1/projects/blog/apps/web?revision=1&id=" + admin.createdApp("blog/web").ID, ""}
 	},

@@ -382,16 +382,21 @@ func shownOptions(d app.Document) string {
 	show("stop_signal", d.StopSignal, d.StopSignal != "")
 	show("stop_timeout", d.StopTimeout, d.StopTimeout != "")
 	for _, file := range d.Files {
-		size := fmt.Sprintf("%d bytes", len(file.Content))
-		if file.Executable {
-			size += ", executable"
-		}
-		show("files", fmt.Sprintf("%s (%s)", file.Path, size), true)
+		show("files", shownFile(file), true)
 	}
 	if text.Len() == 0 {
 		return ""
 	}
 	return "Options:\n" + text.String()
+}
+
+// shownFile is how a person reads a config file, whose content can be long.
+func shownFile(file app.File) string {
+	size := fmt.Sprintf("%d bytes", len(file.Content))
+	if file.Executable {
+		size += ", executable"
+	}
+	return fmt.Sprintf("%s (%s)", file.Path, size)
 }
 
 // shownWords is how a person reads the arguments of a program, and where each one ends.

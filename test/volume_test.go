@@ -303,6 +303,7 @@ func TestVolumeFollowsTheRules(t *testing.T) {
 				if r.exitCode != 0 {
 					t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
 				}
+				admin.in(t).waitForEndOf(r.stdout)
 				return
 			}
 			refused := parseFailure(t, r.stderr)
@@ -421,15 +422,39 @@ func TestFolderWhereTheImageKeepsDataGetsAVolume(t *testing.T) {
 	}
 }
 
-func TestFolderInMemoryWhereTheImageKeepsDataGetsNoVolume(t *testing.T) {
+func TestWhatAPersonPutsWhereTheImageKeepsDataTakesThePlaceOfItsVolume(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string]func(admin *computer) []string{
+		"a folder in memory": func(*computer) []string { return []string{"--tmpfs", "/data"} },
+		"a config file": func(admin *computer) []string {
+			return []string{"--file", admin.personFile("x.conf", "x", 0o600) + ":/data"}
+		},
+		"a file with a secret": func(admin *computer) []string {
+			admin.createSecret("blog/PASSWORD", secretValue)
+			return []string{"--secret-file", "PASSWORD:/data"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.keepsDataIn("/data")
+			if created := admin.createdApp("blog/web", args(admin)...); len(created.Volumes) != 0 {
+				t.Errorf("the app has the volumes %+v, want none", created.Volumes)
+			}
+			if kept := web.keptVolumes(); len(kept) != 0 {
+				t.Errorf("the machine has the volumes %v, want none", kept)
+			}
+		})
+	}
+}
+
+func TestWhatIsInsideAFolderOfTheImageLeavesItsVolume(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.keepsDataIn("/data")
-	if created := admin.createdApp("blog/web", "--tmpfs", "/data"); len(created.Volumes) != 0 {
-		t.Errorf("the app has the volumes %+v, want none", created.Volumes)
-	}
-	if kept := web.keptVolumes(); len(kept) != 0 {
-		t.Errorf("the machine has the volumes %v, want none", kept)
+	created := admin.createdApp("blog/inside", "--file", admin.personFile("b.conf", "b", 0o600)+":/data/b.conf", "--tmpfs", "/data/cache")
+	if got, want := placed(created.Volumes), []string{"/data inside-data"}; !slices.Equal(got, want) {
+		t.Errorf("the app inside has the volumes %q, want %q", got, want)
 	}
 }
 

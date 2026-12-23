@@ -39,7 +39,8 @@ type Operation struct {
 	// separately.
 	PartOf   string
 	Parts    []Operation
-	Revision int64 // number of the one that the operation made, or 0 if it made none
+	Revision int64        // number of the one that the operation made, or 0 if it made none
+	BackTo   *OldRevision // the one that the operation goes back to, if it does
 	Steps    []BegunStep
 	Result   app.Result
 	Reason   string // why it did not succeed, or why it does not go on now while it runs
@@ -64,6 +65,14 @@ type AppWithoutPart struct {
 	Machine string `json:"machine"`
 }
 
+// OldRevision is a revision that an app had before.
+type OldRevision struct {
+	Number int64
+	Image  string // exact version
+	// ImageLacksCheck is the one of Revision.
+	ImageLacksCheck bool
+}
+
 // BegunStep is a step that an operation began.
 type BegunStep struct {
 	Step app.Step `json:"step"`
@@ -81,14 +90,16 @@ const (
 		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, ''), coalesce(replaced.id, ''), coalesce(replaced.name, ''),
 		(SELECT json_group_array(json_object('id', named.id, 'name', named.name, 'machine', of_named.name) ORDER BY named.name)
 			FROM replacements_without_part AS left_out JOIN apps AS named ON named.id = left_out.app_id JOIN machines AS of_named ON of_named.id = named.machine_id
-			WHERE left_out.operation_id = operations.id)`
+			WHERE left_out.operation_id = operations.id),
+		operations.back_to, older.image, older.image_has_check IS FALSE`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
 		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
 		LEFT JOIN secrets AS replaced ON replaced.id = operations.secret_id
 		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id, operations.project_id)
 		LEFT JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id, operations.machine_id)
-		` + currentRevision
+		` + currentRevision + `
+		LEFT JOIN revisions AS older ON older.app_id = operations.app_id AND older.number = operations.back_to`
 )
 
 // operations returns the ones of a condition, the oldest first, each one with its parts.
@@ -120,9 +131,11 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 		var o Operation
 		var document, steps, volumes, removes, withoutPart string
 		var createdAt int64
-		var endedAt sql.NullInt64
+		var endedAt, backTo sql.NullInt64
+		var oldImage sql.NullString
+		var oldLacksCheck bool
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &o.Replaces.ID, &o.Replaces.Name, &withoutPart)
+			&o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
 		}
@@ -134,6 +147,9 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
 		if endedAt.Valid {
 			o.EndedAt = time.Unix(endedAt.Int64, 0).UTC()
+		}
+		if backTo.Valid {
+			o.BackTo = &OldRevision{backTo.Int64, oldImage.String, oldLacksCheck}
 		}
 		found = append(found, o)
 	}
@@ -223,6 +239,19 @@ func (c *ProjectChange) startOperation(ctx context.Context, appID string, action
 func (c *change) accept(ctx context.Context, operation string) (Operation, error) {
 	c.entry.Operation, c.entry.Result = operation, accepted
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
+}
+
+// StartGoingBack starts an operation that gives an app again what one of its revisions
+// had, as StartOperation does.
+func (c *ProjectChange) StartGoingBack(ctx context.Context, appID string, to WholeRevision) (Operation, error) {
+	started, err := c.StartOperation(ctx, appID, app.GoBack, &to.Document)
+	if err != nil {
+		return Operation{}, err
+	}
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET back_to = ? WHERE id = ?`, to.Number, started.ID); err != nil {
+		return Operation{}, err
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, started.ID)
 }
 
 // EndAtOnce ends an operation that this change started, because there is nothing to do.
