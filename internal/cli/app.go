@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
@@ -20,13 +21,12 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(),
-		newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
-	var document app.Document
 	var machine string
-	var variables []string
+	var options documentFlags
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "create <project>/<app>",
@@ -52,7 +52,8 @@ Ctrl+C stops only the watching: the operation goes on.`,
 					return err
 				}
 			}
-			if document.Variables, err = readVariables(variables); err != nil {
+			var document app.Document
+			if err := options.change(&document); err != nil {
 				return err
 			}
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
@@ -64,10 +65,93 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			return following.follow(command, c, started)
 		}),
 	}
-	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
+	options.addTo(command)
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
-	command.Flags().StringArrayVarP(&variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
+	following.addTo(command)
+	return command
+}
+
+// documentFlags are the options of an app that a person can write in a command. Each
+// one that is there changes a document.
+type documentFlags struct {
+	flags     *pflag.FlagSet
+	image     string
+	variables []string
+}
+
+func (f *documentFlags) addTo(command *cobra.Command) {
+	f.flags = command.Flags()
+	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
+	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
+}
+
+func (f *documentFlags) change(document *app.Document) error {
+	if f.flags.Changed("image") {
+		document.Image = f.image
+	}
+	variables, err := readVariables(f.variables)
+	if err != nil {
+		return err
+	}
+	if document.Variables == nil {
+		document.Variables = map[string]string{}
+	}
+	maps.Copy(document.Variables, variables)
+	return nil
+}
+
+func newAppChangeCommand() *cobra.Command {
+	var options documentFlags
+	var removed []string
+	var following followFlags
+	command := &cobra.Command{
+		Use:   "change <project>/<app>",
+		Short: "Change an app, and go back if it does not become ready",
+		Long: `Change the options of an app that you name, all at once, and wait until the app is
+ready. The others stay as they are.
+
+The machine downloads the image before it stops anything. If that fails, the app goes
+on as it was. If the app does not become ready, Nori goes back to the revision that it
+had, and the command exits with 7. Going back restores the configuration and the
+image, never data.
+
+If someone else changes the app at the same time, nothing changes, and the command
+exits with 8.
+Ctrl+C stops only the watching: the operation goes on.`,
+		Example: "  nori app change blog/web --image nginx:1.30 --variable LEVEL=debug",
+		Args:    cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			project, name, err := splitFullName(args[0])
+			if err != nil {
+				return err
+			}
+			found, err := c.App(command.Context(), project, name)
+			if err != nil {
+				return err
+			}
+			change := api.ChangedApp{ID: api.AppID(found.ID), Document: found.Document}
+			if found.Revision != nil {
+				change.Revision = found.Revision.Number
+			}
+			for _, variable := range removed {
+				if _, exists := change.Document.Variables[variable]; !exists {
+					return usageError{fmt.Errorf("the app has no variable %q", variable)}
+				}
+				delete(change.Document.Variables, variable)
+			}
+			if err := options.change(&change.Document); err != nil {
+				return err
+			}
+			started, err := c.ChangeApp(command.Context(), project, name, change)
+			if err != nil {
+				return err
+			}
+			return following.follow(command, c, started)
+		}),
+	}
+	options.addTo(command)
+	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
 	following.addTo(command)
 	return command
 }
@@ -116,7 +200,10 @@ func newAppShowCommand() *cobra.Command {
 			revision := "-"
 			if found.Revision != nil {
 				revision = fmt.Sprint(found.Revision.Number)
-				if !found.Revision.Ready {
+				switch {
+				case !found.Revision.Tried:
+					revision += " (not tried yet)"
+				case !found.Revision.Ready:
 					revision += " (not ready)"
 				}
 			}
@@ -128,7 +215,7 @@ func newAppShowCommand() *cobra.Command {
 }
 
 func newAppStartCommand() *cobra.Command {
-	return newAppChangeCommand("start", "Start an app, and wait until it is ready", `Start an app, and wait until it is ready, which is when it ran for 10 seconds in a
+	return newAppActionCommand("start", "Start an app, and wait until it is ready", `Start an app, and wait until it is ready, which is when it ran for 10 seconds in a
 row. From then on, it also starts with its machine.
 
 An app that is running goes on as it is. One that is waiting for its next attempt
@@ -140,14 +227,14 @@ Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StartA
 }
 
 func newAppStopCommand() *cobra.Command {
-	return newAppChangeCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
+	return newAppActionCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
 Its configuration and its revision stay as they are.
 
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StopApp)
 }
 
 func newAppRestartCommand() *cobra.Command {
-	return newAppChangeCommand("restart", "Stop an app and start it again, and wait until it is ready", `Stop an app and start it again, and wait until it is ready. An app that was stopped
+	return newAppActionCommand("restart", "Stop an app and start it again, and wait until it is ready", `Stop an app and start it again, and wait until it is ready. An app that was stopped
 starts. It ends as nori app start does.
 
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).RestartApp)
@@ -212,9 +299,9 @@ func removeApp(command *cobra.Command, c *client.Client, project, name string, y
 	}
 }
 
-// newAppChangeCommand returns a command that starts an operation on an app that
-// exists.
-func newAppChangeCommand(action, short, long string,
+// newAppActionCommand returns a command that starts an operation on an app that
+// exists, and that needs nothing but its name.
+func newAppActionCommand(action, short, long string,
 	start func(c *client.Client, ctx context.Context, project, name string) (api.Operation, error),
 ) *cobra.Command {
 	var following followFlags

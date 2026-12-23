@@ -32,7 +32,8 @@ type Error struct {
 	Detail string       `json:"detail" doc:"What went wrong, for a person"`
 	Errors []FieldError `json:"errors,omitempty" doc:"What is wrong with each field, if the request is not valid"`
 	// Operation has the name that it has in the errors of the command.
-	Operation string `json:"operation,omitempty" doc:"ID of the operation that has to end first, if the code is operation-running"`
+	Operation string   `json:"operation,omitempty" doc:"ID of the operation that has to end first, if the code is operation-running"`
+	Current   *SeenApp `json:"current,omitempty" doc:"The app that has the name now, with its revision, if the code is revision-changed"`
 }
 
 // FieldError says what is wrong with a field of a request.
@@ -91,7 +92,7 @@ var (
 	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
 	appNotFound          = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
 	appNameTaken         = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
-	appChanged           = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherApp}
+	revisionChanged      = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
 	operationRunning     = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
 	operationNotFound    = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired      = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
@@ -133,6 +134,9 @@ func (f failure) answer(err error) *Error {
 	}
 	if busy, ok := errors.AsType[project.BusyError](err); ok {
 		answer.Operation = busy.Operation
+	}
+	if other, ok := errors.AsType[project.OtherRevisionError](err); ok {
+		answer.Current = &SeenApp{ID: AppID(other.Current.App), Revision: other.Current.Revision}
 	}
 	return answer
 }

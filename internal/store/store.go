@@ -163,6 +163,10 @@ var migrations = []string{
 	// The operations that the agent that was refused last had no permission for, as a
 	// list of IDs in JSON.
 	`ALTER TABLE machines ADD COLUMN refused_without TEXT;`,
+
+	// A revision of an app that was stopped was not tried until the app starts.
+	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
+	UPDATE revisions SET tried_at = created_at;`,
 }
 
 // Store is an open database.

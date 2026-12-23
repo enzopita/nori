@@ -98,7 +98,7 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		case api.OperationRunning:
 		case api.OperationSucceeded:
 			return answer(command, o, doneText(o))
-		case api.OperationFailed:
+		case api.OperationUndone, api.OperationFailed:
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
 		case api.OperationUnknown:
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
@@ -163,6 +163,8 @@ func stepText(o api.Operation, step api.OperationStep) string {
 		return "Starting the container"
 	case api.StepChecking:
 		return "Waiting until the app is ready"
+	case api.StepGoingBack:
+		return "The app did not become ready. Going back to the revision that it had"
 	default:
 		return ""
 	}
@@ -175,6 +177,8 @@ func doneText(o api.Operation) string {
 	switch app.Action(o.Action) {
 	case app.Create:
 		return "Created " + where + ", and it is running\n"
+	case app.Change:
+		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision)
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:

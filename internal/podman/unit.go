@@ -220,25 +220,34 @@ Restart=always
 // startWithMachine makes an app start with the machine or not, and reports whether
 // that changed something. The rest of its unit stays as it is.
 func startWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
-	path, err := unitPath(appID)
+	content, err := readUnit(appID)
 	if err != nil {
 		return false, err
 	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return false, fmt.Errorf("cannot read the unit of the app: %w", err)
-	}
-	rest, did := strings.CutSuffix(string(content), installSection)
+	rest, did := strings.CutSuffix(content, installSection)
 	if did == starts {
 		return false, nil
 	}
 	if strings.Contains(rest, "\n[Install]") {
-		return false, fmt.Errorf("someone changed when the app starts in %s, which Nori does not replace", path)
+		return false, fmt.Errorf("someone changed when the app starts in its unit %s.container, which Nori does not replace", containerName(appID))
 	}
 	if starts {
 		rest += installSection
 	}
 	return true, writeUnit(ctx, appID, []byte(rest))
+}
+
+// readUnit returns the unit that an app has.
+func readUnit(appID string) (string, error) {
+	path, err := unitPath(appID)
+	if err != nil {
+		return "", err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the unit of the app: %w", err)
+	}
+	return string(content), nil
 }
 
 // unitPath returns where Quadlet looks for the unit of an app.

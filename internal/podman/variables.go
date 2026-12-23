@@ -88,9 +88,19 @@ func createSecrets(ctx context.Context, of app.App, variables []variable) error 
 // secretsOf is how the names of the secrets of an app begin.
 func secretsOf(appID string) string { return containerName(appID) + "-" }
 
-// removeSecrets removes the secrets whose name begins like this. Podman lists them
-// without their labels, and nobody else gives them a name with the ID of an app.
-func removeSecrets(ctx context.Context, beginning string) error {
+// ofApp and ofOperation report whether a secret with a name is of an app, or of what
+// one operation gave to its app. Podman lists secrets without their labels, and nobody
+// else gives them a name with the ID of an app.
+func ofApp(appID string) func(name string) bool {
+	return func(name string) bool { return strings.HasPrefix(name, secretsOf(appID)) }
+}
+
+func ofOperation(order app.Order) func(name string) bool {
+	return func(name string) bool { return strings.HasPrefix(name, secretsOf(order.App.ID)+order.Operation+"-") }
+}
+
+// removeSecrets removes the secrets whose names are doomed.
+func removeSecrets(ctx context.Context, doomed func(name string) bool) error {
 	listed, err := run(ctx, "secret", "ls", "--format", "{{.Name}}")
 	if err != nil {
 		return err
@@ -98,7 +108,7 @@ func removeSecrets(ctx context.Context, beginning string) error {
 	command := []string{"secret", "rm", "--ignore"}
 	nothing := len(command)
 	for name := range strings.FieldsSeq(string(listed)) {
-		if strings.HasPrefix(name, beginning) {
+		if doomed(name) {
 			command = append(command, name)
 		}
 	}

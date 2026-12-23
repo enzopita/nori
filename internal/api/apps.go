@@ -70,6 +70,7 @@ type App struct {
 // Revision describes a revision of an app.
 type Revision struct {
 	Number    int64     `json:"number" doc:"Number of the revision, which counts from 1 for each app"`
+	Tried     bool      `json:"tried" doc:"Whether the app was started with this revision. A change of a stopped app makes one that was not, until someone starts the app"`
 	Ready     bool      `json:"ready" doc:"Whether the app became ready with this revision"`
 	Operation string    `json:"operation" doc:"ID of the operation that made the revision"`
 	CreatedAt time.Time `json:"created_at" doc:"When the revision was made"`
@@ -83,7 +84,7 @@ func appOf(a project.App) App {
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
 		described.Revision = &Revision{
-			Number: a.Revision.Number, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
+			Number: a.Revision.Number, Tried: a.Revision.Tried, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
 		}
 	}
 	return described
@@ -99,6 +100,18 @@ type NewApp struct {
 	Name     AppName      `json:"name" doc:"Name for the app, which no other app of the project has. It cannot be localhost or a number"`
 	Machine  MachineName  `json:"machine,omitempty" doc:"Name of the machine for the app. It can be missing if there is only one machine"`
 	Document app.Document `json:"document" doc:"What the app is"`
+}
+
+// SeenApp says which revision of an app someone knows.
+type SeenApp struct {
+	ID       AppID `json:"id" doc:"ID of the app"`
+	Revision int64 `json:"revision" minimum:"0" doc:"Number of its current revision, or 0 if it has none yet"`
+}
+
+// ChangedApp is what a caller sends to change an app.
+type ChangedApp struct {
+	SeenApp               // from which the document was made
+	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
 }
 
 func (r routes) registerApps() {
@@ -178,6 +191,33 @@ func (r routes) registerApps() {
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
 
+	register(r.api, huma.Operation{
+		OperationID: "change-app",
+		Method:      http.MethodPut,
+		Path:        ProjectsPath + "/{project}/apps/{app}",
+		Summary:     "Start the operation that changes an app",
+		Description: "The document replaces the whole one of the app. The ID and the revision are the ones that the app had when the caller read it. " +
+			"If they are not the current ones anymore, nothing changes, and the answer says which ones are. " +
+			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had.",
+		DefaultStatus: http.StatusAccepted,
+		MaxBodyBytes:  app.MaxDocument,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		Body    ChangedApp
+	},
+	) (*operationResponse, error) {
+		if err := invalidDocument(request.Body.Document.Check()); err != nil {
+			return nil, err
+		}
+		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
+		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+
 	r.registerAppChange("start", "Start the operation that starts an app",
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
@@ -193,7 +233,7 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that removes an app",
 		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, appChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		ID      AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`

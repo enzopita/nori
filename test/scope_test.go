@@ -418,6 +418,7 @@ var operationUsers = map[string]struct{ who, body string }{
 	"get /api/v1/projects/{project}/apps":                {forProject, ""},
 	"post /api/v1/projects/{project}/apps":               {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
 	"get /api/v1/projects/{project}/apps/{app}":          {forProject, ""},
+	"put /api/v1/projects/{project}/apps/{app}":          {forProject, `{"id":"aaaaaaaaaaaa","revision":1,"document":{"image":"nginx"}}`},
 	"post /api/v1/projects/{project}/apps/{app}/start":   {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, ""},

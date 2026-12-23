@@ -234,6 +234,16 @@ func (c *Client) CreateApp(ctx context.Context, project string, app api.NewApp) 
 	return fetch[api.Operation](ctx, c, http.MethodPost, path, app)
 }
 
+// ChangeApp starts the operation that gives an app another document. It fails with the
+// code revision-changed if the app is not at the revision that the change starts from.
+func (c *Client) ChangeApp(ctx context.Context, project, name string, change api.ChangedApp) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPut, path, change)
+}
+
 // StartApp starts the operation that starts an app.
 func (c *Client) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
 	return c.changeApp(ctx, project, name, "start")

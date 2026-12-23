@@ -38,11 +38,10 @@ type operations struct {
 
 // record is what the agent keeps of an operation.
 type record struct {
-	Order   app.Order  `json:"order"`
-	Allowed bool       `json:"allowed"` // whether the server let it begin
-	Steps   []app.Step `json:"steps"`
-	// Image is the exact version of the image, once the app exists on the machine.
-	Image   string       `json:"image,omitempty"`
+	Order   app.Order    `json:"order"`
+	Allowed bool         `json:"allowed"` // whether the server let it begin
+	Steps   []app.Step   `json:"steps"`
+	Made    podman.Made  `json:"made"`
 	Outcome *app.Outcome `json:"outcome,omitempty"`
 	Closed  bool         `json:"closed"` // as link.Apps says
 }
@@ -185,9 +184,9 @@ func (o *operations) Accept(order app.Order) error {
 // trusts nothing that the server says.
 func check(order app.Order) error {
 	switch order.Action {
-	case app.Create:
+	case app.Create, app.Change:
 		if order.Document == nil {
-			return errors.New("the server sent an order to create an app without its configuration")
+			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
 		if err := order.Document.Check(); err != nil {
 			return err
@@ -198,6 +197,12 @@ func check(order app.Order) error {
 		}
 	default:
 		return errors.New("the server sent an order for an action that this agent does not know")
+	}
+	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
+		return errors.New("the server sent an order with what only a change of an app uses")
+	}
+	if order.Image != "" && !app.IsExact(order.Image) {
+		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
 	for _, id := range []string{order.Operation, order.App.ID, order.App.Project.ID} {
 		if !app.IsID(id) {
@@ -370,7 +375,7 @@ func (o *operations) Close(id string) error {
 		return err
 	}
 	kept.Closed = true
-	kept.Order.Document = nil // nobody needs what the person wrote in it anymore
+	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
 	if err := o.write(kept); err != nil {
 		return err
 	}
@@ -431,13 +436,13 @@ func (j journal) Begin(step app.Step) error {
 	return j.operations.update(j.operation, func(r *record) { r.Steps = append(r.Steps, step) })
 }
 
-func (j journal) Image() (string, error) {
+func (j journal) Made() (podman.Made, error) {
 	kept, err := j.read()
-	return kept.Image, err
+	return kept.Made, err
 }
 
-func (j journal) KeepImage(image string) error {
-	return j.operations.update(j.operation, func(r *record) { r.Image = image })
+func (j journal) Keep(change func(*podman.Made)) error {
+	return j.operations.update(j.operation, func(r *record) { change(&r.Made) })
 }
 
 // onlyKept are the operations of an agent that connects only to find out whether the

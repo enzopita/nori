@@ -59,6 +59,28 @@ func FullImage(name string) (string, error) {
 	return named.String(), nil
 }
 
+// IsSameImage reports whether two names mean the same image, such as nginx and
+// docker.io/library/nginx:latest. A tag can move, so they can still mean two versions
+// at two moments.
+func IsSameImage(a, b string) bool {
+	first, err := FullImage(a)
+	if err != nil {
+		return false
+	}
+	second, err := FullImage(b)
+	return err == nil && first == second
+}
+
+// IsExact reports whether a name is one that ExactImage returns.
+func IsExact(name string) bool {
+	named, err := reference.ParseDockerRef(name)
+	if err != nil || named.String() != name {
+		return false
+	}
+	_, hasDigest := named.(reference.Canonical)
+	return hasDigest
+}
+
 // ExactImage names the version of an image that has a digest. Its tag can move to
 // another version, and the digest never does.
 func ExactImage(name, versionDigest string) (string, error) {

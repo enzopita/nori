@@ -155,7 +155,7 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 	if err != nil {
 		return nil, wentOffline
 	}
-	err = agent.Accept(ctx, app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document})
+	err = agent.Accept(ctx, orderOf(operation))
 	if err == nil {
 		return agent, ""
 	}
@@ -166,6 +166,19 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 		return nil, wentOffline
 	}
 	return nil, "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"
+}
+
+// orderOf is what the machine of an operation is asked to do. The app is still as it
+// was when the operation was accepted, because it has only one at a time.
+func orderOf(operation Operation) app.Order {
+	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
+	if operation.Action == app.Change {
+		order.Stopped = !operation.App.ShouldRun
+		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
+			order.Image = operation.App.Revision.Image
+		}
+	}
+	return order
 }
 
 const (
@@ -284,6 +297,8 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 	return change.End(ctx, outcome.Result, outcome.Reason)
 }
 
+var errNoImage = errors.New("the machine does not say which version of the image the app has")
+
 // settle changes what the server keeps of the app to what an operation left. Each
 // action decides here what its outcomes mean. Nobody knows what an abandoned
 // operation left, so its outcome says that it was applied, without an image.
@@ -294,17 +309,26 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
 		if outcome.Image == "" && outcome.Result != app.Abandoned {
-			return errors.New("the machine does not say which version of the image the app has")
+			return errNoImage
 		}
-		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
+		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
+	case app.Change:
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // of an abandoned one, only the revision from before is known
+		}
+		if outcome.Image == "" {
+			return errNoImage
+		}
+		tried := change.Operation.App.ShouldRun
+		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
 		}
-		if err := change.SetShouldRun(ctx, true); err != nil || outcome.Result != app.Succeeded {
+		if err := change.SetShouldRun(ctx, true); err != nil {
 			return err
 		}
-		return change.MarkReady(ctx)
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Stop:
 		if !outcome.Applied {
 			return nil

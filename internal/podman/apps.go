@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,11 +41,26 @@ const checkInterval = 500 * time.Millisecond
 type Journal interface {
 	// Begin writes down that a step begins. It does nothing if the step began before.
 	Begin(step app.Step) error
-	// Image returns the exact version of the image that the app has, or nothing while
-	// the app does not exist on the machine.
-	Image() (string, error)
-	// KeepImage writes down that the app exists, and which version it has.
-	KeepImage(image string) error
+	// Made returns what the operation did until now that its steps do not say.
+	Made() (Made, error)
+	// Keep changes what Made returns.
+	Keep(change func(*Made)) error
+}
+
+// Made is what an operation has to remember to go on after an interruption, besides
+// its steps.
+type Made struct {
+	// Image is the exact version of the image that the operation gives to the app. It
+	// is empty until all that the container needs is ready.
+	Image string `json:"image,omitempty"`
+	// Unit is the one that the app had before a change.
+	Unit string `json:"unit,omitempty"`
+	// Replaced says that a change stopped the container from before for good.
+	Replaced bool `json:"replaced,omitempty"`
+	// Failure is why a change goes back, or empty if it does not.
+	Failure string `json:"failure,omitempty"`
+	// Restored says that the change stopped its own container for good.
+	Restored bool `json:"restored,omitempty"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -58,6 +74,8 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, journal Journal) (
 	switch order.Action {
 	case app.Create:
 		return a.create(ctx, order, journal)
+	case app.Change:
+		return change(ctx, order, journal)
 	case app.Start:
 		applied, err := start(ctx, order.App.ID, journal)
 		return outcomeOf(ctx, applied, err)
@@ -106,10 +124,11 @@ func interrupted(ctx context.Context) bool {
 // before its container starts for the first time: if it does not become ready then, it
 // stays stopped, also when the machine starts again.
 func (a *Apps) create(ctx context.Context, order app.Order, journal Journal) (app.Outcome, error) {
-	image, err := journal.Image()
+	made, err := journal.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
+	image := made.Image
 	if image == "" {
 		if image, err = a.prepare(ctx, order, journal); err != nil {
 			if interrupted(ctx) {
@@ -139,22 +158,12 @@ func (a *Apps) create(ctx context.Context, order app.Order, journal Journal) (ap
 // the image. It can run again after an interruption. If it fails, what is left goes
 // with clear, except for the image and the settings that all apps share.
 func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (image string, err error) {
-	variables, err := deliver(order)
+	made, err := obtain(ctx, order, journal)
 	if err != nil {
 		return "", err
 	}
-	if err := journal.Begin(app.Downloading); err != nil {
-		return "", err
-	}
-	image, err = download(ctx, order.Document.Image)
+	content, err := made.unit()
 	if err != nil {
-		return "", err
-	}
-	content, err := configuration{app: order.App, image: image, variables: variables}.unit()
-	if err != nil {
-		return "", err
-	}
-	if err := createSecrets(ctx, order.App, variables); err != nil {
 		return "", err
 	}
 	a.reserving.Lock()
@@ -165,7 +174,31 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		return "", err
 	}
-	return image, journal.KeepImage(image)
+	return made.image, journal.Keep(func(m *Made) { m.Image = made.image })
+}
+
+// obtain downloads the image of an order, and gives Podman what the unit of the app
+// needs besides it. It changes nothing that runs, and can run again after an
+// interruption. If it fails, what is left are the image and secrets of the operation.
+func obtain(ctx context.Context, order app.Order, journal Journal) (configuration, error) {
+	variables, err := deliver(order)
+	if err != nil {
+		return configuration{}, err
+	}
+	if err := journal.Begin(app.Downloading); err != nil {
+		return configuration{}, err
+	}
+	image, err := download(ctx, cmp.Or(order.Image, order.Document.Image))
+	if err != nil {
+		return configuration{}, err
+	}
+	// The registry was asked whether the project can still have the version that the
+	// app keeps, which can have two digests.
+	c := configuration{app: order.App, image: cmp.Or(order.Image, image), variables: variables}
+	if _, err := c.unit(); err != nil {
+		return configuration{}, err
+	}
+	return c, createSecrets(ctx, order.App, variables)
 }
 
 // clear removes what prepare left of an app that will not exist, except for the image.
@@ -180,7 +213,7 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = removeUnit(ctx, of.ID)
 	}
-	return errors.Join(err, removeSecrets(ctx, secretsOf(of.ID)), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -282,7 +315,7 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := removeUnit(ctx, of.ID); err != nil {
 		return false, err
 	}
-	if err := removeSecrets(ctx, secretsOf(of.ID)); err != nil {
+	if err := removeSecrets(ctx, ofApp(of.ID)); err != nil {
 		return false, err
 	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {

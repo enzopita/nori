@@ -26,7 +26,7 @@ func (c *computer) startsWithMachine(id string) bool {
 	return strings.Contains(c.unitOfApp(id), "\n[Install]\nWantedBy=default.target\n")
 }
 
-// change runs nori app start, stop, restart or remove to its end.
+// change runs nori app change, start, stop, restart or remove to its end.
 func (c *computer) change(action, name string, args ...string) result {
 	c.t.Helper()
 	args = append([]string{"app", action, name}, args...)
@@ -37,9 +37,9 @@ func (c *computer) change(action, name string, args ...string) result {
 }
 
 // changed is change, which has to work.
-func (c *computer) changed(action, name string) {
+func (c *computer) changed(action, name string, args ...string) {
 	c.t.Helper()
-	if r := c.change(action, name); r.exitCode != 0 {
+	if r := c.change(action, name, args...); r.exitCode != 0 {
 		c.t.Fatalf("app %s exited with %d: %s", action, r.exitCode, r.stderr)
 	}
 }
