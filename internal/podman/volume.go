@@ -100,7 +100,11 @@ func hasLostLabels(volume thing) bool { return len(volume.labels) == 0 }
 // volumeFolder returns the folder where Podman keeps the volumes, each one in a folder with
 // its name.
 func volumeFolder(ctx context.Context) (string, error) {
-	output, err := run(ctx, "info", "--format", "{{.Store.VolumePath}}")
+	var output []byte
+	err := answeredSoon(ctx, func(ctx context.Context) (err error) {
+		output, err = run(ctx, "info", "--format", "{{.Store.VolumePath}}")
+		return err
+	})
 	if err != nil {
 		return "", fmt.Errorf("cannot find out where Podman keeps the volumes: %w", err)
 	}

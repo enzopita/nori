@@ -118,8 +118,6 @@ func (c *appCheck) find(ctx context.Context) {
 	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
 }
 
-var errNoAnswer = errors.New("no answer from Podman in time")
-
 // until returns until when Podman can take to answer, which is until the app has to be ready.
 // After an interruption, that time can be over although the app is ready, so the first
 // question has some time.

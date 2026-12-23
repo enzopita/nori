@@ -42,7 +42,10 @@ func networks(ctx context.Context) ([]thing, error) {
 		Labels  map[string]string `json:"labels"`
 		Options map[string]string `json:"options"`
 	}
-	if err := list(ctx, &listed, "network", "ls", "--format", "json"); err != nil {
+	err := answeredSoon(ctx, func(ctx context.Context) error {
+		return list(ctx, &listed, "network", "ls", "--format", "json")
+	})
+	if err != nil {
 		return nil, err
 	}
 	found := make([]thing, 0, len(listed))
@@ -58,7 +61,10 @@ func volumes(ctx context.Context) ([]thing, error) {
 		Name   string            `json:"Name"`
 		Labels map[string]string `json:"Labels"`
 	}
-	if err := list(ctx, &listed, "volume", "ls", "--format", "json"); err != nil {
+	err := answeredSoon(ctx, func(ctx context.Context) error {
+		return list(ctx, &listed, "volume", "ls", "--format", "json")
+	})
+	if err != nil {
 		return nil, err
 	}
 	found := make([]thing, 0, len(listed))

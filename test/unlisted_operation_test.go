@@ -11,6 +11,8 @@ const (
 	endsDamaged  = "Podman reports database damage. See “If Podman reports database damage” in the Nori guide."
 	endsUnlisted = "Podman could not list containers. Run nori doctor as nori on the machine that runs the app."
 	endsUnclean  = "Nori could not finish cleaning up this operation."
+	// endsUnanswered is for what Podman knows besides the containers.
+	endsUnanswered = "no answer from Podman in time"
 )
 
 // checkFailedOnce checks that a command of nori app for blog/web failed only for a reason,
@@ -69,6 +71,44 @@ func TestRestartThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
 			if now := admin.appNow(); *now.Revision != *created.Revision {
 				t.Errorf("the app has the revision %+v, want %+v", now.Revision, created.Revision)
 			}
+		})
+	}
+}
+
+// An operation that never ends is in the way of each later one on the app.
+func TestOperationEndsBeforeItStopsTheAppIfPodmanDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		unanswered string // the commands of Podman
+		action     string
+		reason     string
+	}{
+		"which containers there are":     {`ps\ --all\ --format\ json`, "change", endsUnlisted},
+		"nor which secrets are left":     {`ps\ --all\ --format\ json|secret\ ls\ *`, "change", endsUnlisted + " " + endsUnclean},
+		"which networks there are":       {`network\ ls\ *`, "apply", endsUnanswered},
+		"which volumes there are":        {`volume\ ls\ *`, "apply", endsUnanswered},
+		"in which folder it has volumes": {`info\ --format\ \{\{.Store.VolumePath\}\}`, "apply", "cannot find out where Podman keeps the volumes: " + endsUnanswered},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--volume", "data:/data")
+			unit := web.unitOfApp(created.ID)
+			repair := web.breaksPodmanFor(test.unanswered, hangs)
+
+			refused := checkFailure(t, admin.change(test.action, "blog/web", append([]string{"--json"}, argumentsOf[test.action]...)...), "failed")
+			if got := admin.operation(refused.Operation).Reason; got != test.reason {
+				t.Errorf("the operation failed because %q, want %q", got, test.reason)
+			}
+			if got := web.unitOfApp(created.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+			if state := web.systemd().appState(appPrefix + created.ID); state.Active != "active" || web.containersOf(created.ID) != 1 {
+				t.Errorf("the service of the app is %s after %d containers, want it active with the first one", state.Active, web.containersOf(created.ID))
+			}
+
+			repair()
+			admin.changed(test.action, "blog/web", argumentsOf[test.action]...)
 		})
 	}
 }

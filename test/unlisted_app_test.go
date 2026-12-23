@@ -200,17 +200,28 @@ func TestJobThatEndedWhilePodmanCannotSayHowIsUnknown(t *testing.T) {
 
 func TestJobThatEndedWhilePodmanCannotSayHowIsStopped(t *testing.T) {
 	t.Parallel()
-	_, admin, web := startServerWithMachine(t)
-	started, _ := admin.startsJobWith(web, "run")
-	web.damagesPodman()
-	web.endsJob(started.AppID, 0)
+	for name, breaks := range map[string]func(web *computer){
+		"because its database is damaged": func(web *computer) { web.damagesPodman() },
+		"because it does not answer":      func(web *computer) { web.breaksPodmanFor(`ps\ --all\ --filter\ name=*`, hangs) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			started, _ := admin.startsJobWith(web, "run")
+			breaks(web)
+			web.endsJob(started.AppID, 0)
+			waitUntil(t, "nori asks how the job ended", func() bool {
+				return slices.ContainsFunc(web.askedOfPodman(), func(command string) bool { return strings.HasPrefix(command, "ps --all --filter name=") })
+			})
 
-	admin.changed("stop", "blog/migrate")
-	if o := admin.operation(started.ID); o.Result != "cancelled" {
-		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
-	}
-	if now := admin.jobNow(); now.State != "failed" || now.Reason != "" {
-		t.Errorf("the job is %s because of %q, want failed and no reason", now.State, now.Reason)
+			admin.changed("stop", "blog/migrate")
+			if o := admin.operation(started.ID); o.Result != "cancelled" {
+				t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+			}
+			if now := admin.jobNow(); now.State != "failed" || now.Reason != "" {
+				t.Errorf("the job is %s because of %q, want failed and no reason", now.State, now.Reason)
+			}
+		})
 	}
 }
 

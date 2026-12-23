@@ -61,7 +61,10 @@ func (c listedContainer) appID() string {
 // agent, including the stopped ones. Each one has a name.
 func listContainers(ctx context.Context) ([]listedContainer, error) {
 	var listed []listedContainer
-	if err := list(ctx, &listed, "ps", "--all", "--format", "json"); err != nil {
+	err := answeredSoon(ctx, func(ctx context.Context) error {
+		return list(ctx, &listed, "ps", "--all", "--format", "json")
+	})
+	if err != nil {
 		return nil, ListingError{CauseOf(ctx, err), err}
 	}
 	for _, container := range listed {

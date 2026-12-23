@@ -135,7 +135,11 @@ func ofOperation(order app.Order) func(name string) bool {
 
 // removeSecrets removes the secrets whose names are doomed.
 func removeSecrets(ctx context.Context, doomed func(name string) bool) error {
-	listed, err := run(ctx, "secret", "ls", "--format", "{{.Name}}")
+	var listed []byte
+	err := answeredSoon(ctx, func(ctx context.Context) (err error) {
+		listed, err = run(ctx, "secret", "ls", "--format", "{{.Name}}")
+		return err
+	})
 	if err != nil {
 		return err
 	}
