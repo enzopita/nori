@@ -140,3 +140,28 @@ func TestPodmanPortStaysWithTheAppUntilItIsRemoved(t *testing.T) {
 		t.Errorf("the next app with the port answers %q at %s (%v), want next", got, port.Address, err)
 	}
 }
+
+func TestPodmanAppComesBackOnceItsPortIsFree(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	address := admin.createdApp("blog/web", "--image", image, "--port", "8080").Ports[0].Address
+	admin.changed("stop", "blog/web")
+	other, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	started := readJSON[appOperation](admin, "app", "start", "blog/web", "--no-wait")
+	waitAtMost(t, time.Minute, "the app does not start", func() bool { return admin.appNow().Failures > 0 })
+	other.Close()
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if got, err := get(t.Context(), address); err != nil || got != "hello" {
+		t.Errorf("%s answers %q (%v), want hello", address, got, err)
+	}
+}
