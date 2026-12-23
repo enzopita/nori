@@ -6,9 +6,10 @@ Run it where Multipass is installed. It works from Windows and from WSL, which h
 
 ## Runs at the same time, on Windows
 
-- **Each run uses a zone of Multipass that no other run uses**, because Windows cuts the network of a whole zone for a moment after a machine is created in it. Multipass has three zones, so three runs fit at a time, if the memory is enough. A fourth one stops at once, and says which machines are in each zone.
+- **Each run uses a zone of Multipass that no other run uses**, because Windows cuts the network of a whole zone for a moment after a machine is created in it. The runs use `zone2` and `zone3`, so two of them fit at a time. A third one stops at once, and says which machines are in each zone.
+- **No run uses `zone1`, unless `NORI_TEST_ZONES` names it**, as in `NORI_TEST_ZONES=zone1,zone2,zone3`. Multipass creates the machines of people there, such as `primary`, and each run would cut their network. Ask those people before you set the variable. Three runs also need more memory: they take 9 GB.
 - **Each machine takes an address for 7 days**, even if it lives for a minute, and a zone has 253 of them. The run says how many are free, and stops before it creates anything if they are too few.
-- A zone where other people have machines is the last choice, because the cuts reach those machines too.
+- For the same reason, a run prefers a zone without machines of people.
 
 ## When no machine gets an address
 

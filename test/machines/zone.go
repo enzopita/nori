@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,14 @@ func onHyperV() bool { return runtime.GOOS == "windows" || onWSL() }
 // on, which takes some seconds.
 const addressTime = 2 * time.Minute
 
+// zonesVariable names the zones that a run may use, with commas between them.
+// Without it, they are usualZones. The first zone is not one of them, because
+// Multipass creates the machines of people there, and the cuts would reach them.
+const (
+	zonesVariable = "NORI_TEST_ZONES"
+	usualZones    = "zone2,zone3"
+)
+
 var errNoAddress = errors.New("no address from Windows")
 
 // zone is a network of Multipass with machines in it.
@@ -45,9 +54,9 @@ type zone struct {
 	machines  []string
 }
 
-// chooseZone returns the zone for a new run with this many machines: one where
-// no other run has any, and with the fewest machines of other people. Where the
-// run needs no zone of its own, it returns nothing, and Multipass chooses.
+// chooseZone returns the zone for a new run with this many machines: one that it
+// may use, where no other run has any, and with the fewest machines of people.
+// Where a run needs no zone of its own, it returns nothing, and Multipass chooses.
 func chooseZone(ctx context.Context, machines int) (string, error) {
 	if !onHyperV() {
 		return "", nil
@@ -60,10 +69,15 @@ func chooseZone(ctx context.Context, machines int) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	allowed := strings.Split(cmp.Or(os.Getenv(zonesVariable), usualZones), ",")
 	var best zone
 	var bestFree int
 	var refused strings.Builder
 	for _, z := range zones {
+		if !slices.Contains(allowed, z.name) {
+			fmt.Fprintf(&refused, "\n%s is not for runs, because people have machines there. %s can name it", z.name, zonesVariable)
+			continue
+		}
 		free := z.size() - leases.in(z.subnet)
 		if reason := z.refuses(machines, free); reason != "" {
 			fmt.Fprintf(&refused, "\n%s %s", z.name, reason)
