@@ -18,35 +18,35 @@ import (
 // Until the unit is replaced, a failure leaves the app as it was. After that, the app is
 // as Nori recorded it, and there is nothing to go back to: if it does not become ready,
 // systemd goes on trying.
-func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
-	made, err := notes.Made()
+func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if !made.isPrepared() {
-		if err := a.prepareAgain(ctx, order, confidential, notes); err != nil {
+		if err := o.prepareAgain(ctx); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, withCleanup(err, clearAgain(ctx, order)))
+			return outcomeOf(ctx, false, withCleanup(err, clearAgain(ctx, o.order)))
 		}
-		if made, err = notes.Made(); err != nil {
+		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
 	}
 	if !made.Replaced {
-		if err := a.replaceAll(ctx, order, made, notes); err != nil {
+		if err := o.replaceAll(ctx, made); err != nil {
 			return outcomeOf(ctx, false, err)
 		}
 	}
-	if !order.Stopped {
-		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, notes)
+	if !o.order.Stopped {
+		err = startUnit(ctx, o.order.App.ID, o.order.Document.ReadyTimeout, o.notes)
 	}
 	outcome, err := outcomeOf(ctx, true, err)
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	cleanBefore(ctx, order)
+	cleanBefore(ctx, o.order)
 	return made.withImage(outcome), nil
 }
 
@@ -55,34 +55,34 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 // image keeps data, because it never heard how the creation ended, this gives each one the
 // volume that the creation gave it. Such a volume can have data, so it stays also if this
 // fails.
-func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) error {
-	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
+func (o *operation) prepareAgain(ctx context.Context) error {
+	if err := refuseContainerOfOthers(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := a.obtain(ctx, order, confidential, notes)
+	prepared, err := o.apps.obtain(ctx, o.order, o.confidential, o.notes)
 	if err != nil {
 		return err
 	}
-	if prepared.previous, err = previousImage(order.App.ID); err != nil {
+	if prepared.previous, err = previousImage(o.order.App.ID); err != nil {
 		return err
 	}
 	next, err := prepared.unit()
 	if err != nil {
 		return err
 	}
-	if !order.Stopped { // otherwise, whoever starts the app opens them
-		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+	if !o.order.Stopped { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, o.order.App.ID, o.order.Document.Ports); err != nil {
 			return err
 		}
 	}
 	// The download and the other apps can take minutes, and this would lose what someone
 	// did meanwhile.
-	if order.Recorded != nil {
-		if err := refuseDrift(ctx, order); err != nil {
+	if o.order.Recorded != nil {
+		if err := refuseDrift(ctx, o.order); err != nil {
 			return err
 		}
 	}
-	return notes.Keep(func(m *Made) {
+	return o.notes.Keep(func(m *Made) {
 		prepared.keepIn(m)
 		m.Next = string(next)
 	})
@@ -114,40 +114,40 @@ func clearAgain(ctx context.Context, order app.Order) error {
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has. Once
 // systemd stopped the app, nothing that Podman cannot do keeps it from starting again.
-func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, notes Notes) error {
+func (o *operation) replaceAll(ctx context.Context, made Made) error {
 	content := []byte(made.Next)
-	if !order.Stopped {
+	if !o.order.Stopped {
 		content = startingWithMachine(made.Next)
 	}
-	if err := a.replaceUnit(ctx, order, content, notes); err != nil {
+	if err := o.replaceUnit(ctx, content); err != nil {
 		return err
 	}
-	if err := stopUnit(ctx, order.App.ID); err != nil {
+	if err := stopUnit(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	err := inCheckLimit(ctx, func(ctx context.Context) error { return removeContainers(ctx, order.App.ID) })
+	err := inCheckLimit(ctx, func(ctx context.Context) error { return removeContainers(ctx, o.order.App.ID) })
 	if err != nil {
 		if interrupted(ctx) {
 			return err
 		}
-		slog.Warn("could not remove what is left of the containers of an app, which its next start does", "app", order.App.ID, "error", err)
+		slog.Warn("could not remove what is left of the containers of an app, which its next start does", "app", o.order.App.ID, "error", err)
 	}
-	return notes.Keep(func(m *Made) { m.Replaced = true })
+	return o.notes.Keep(func(m *Made) { m.Replaced = true })
 }
 
 // replaceUnit replaces the unit of an app and what someone added to it. The app gets the
 // network of its project too, which goes with the last unit that uses it.
-func (a *Apps) replaceUnit(ctx context.Context, order app.Order, content []byte, notes Notes) error {
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
-	if err := notes.Begin(app.Stopping); err != nil {
+func (o *operation) replaceUnit(ctx context.Context, content []byte) error {
+	o.apps.reserving.Lock()
+	defer o.apps.reserving.Unlock()
+	if err := o.notes.Begin(app.Stopping); err != nil {
 		return err
 	}
-	if err := reserve(ctx, order.App, true); err != nil {
+	if err := reserve(ctx, o.order.App, true); err != nil {
 		return err
 	}
-	if err := dropAdditions(ctx, order.App.ID); err != nil {
+	if err := dropAdditions(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	return writeUnit(ctx, order.App.ID, content)
+	return writeUnit(ctx, o.order.App.ID, content)
 }

@@ -158,7 +158,7 @@ func (o *operation) contentOfRunAnew(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if !made.isPrepared() {
-		if err := o.apps.prepareAgain(ctx, o.order, o.confidential, o.notes); err != nil {
+		if err := o.prepareAgain(ctx); err != nil {
 			return nil, err
 		}
 		if made, err = o.notes.Made(); err != nil {
