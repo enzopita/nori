@@ -46,8 +46,12 @@ var (
 	// readyTime is how long an app without a health check has to run in a row to be
 	// ready.
 	readyTime = "10s"
-	// readyLimit is how long an app has to become ready, since it was first tried, if
-	// its document does not say it.
+	// startLimit is how long one start of the container can take. The first one copies the
+	// files of the image for the user IDs of the project, which takes minutes for a large
+	// image on a slow disk.
+	startLimit = "15m"
+	// readyLimit is how long an app has to become ready, since the end of its first start,
+	// if its document does not say it.
 	readyLimit = "2m"
 	// stableTime is how long an app has to run in a row for its failures to be
 	// forgotten.
@@ -57,9 +61,9 @@ var (
 // checkInterval is how often Nori looks at an app that has to become ready.
 const checkInterval = 500 * time.Millisecond
 
-// ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
-// an operation would have ended.
-var ErrInterrupted = errors.New("nori or the machine is stopping")
+// ErrInterrupted means that Nori or the machine is stopping, or that someone cancelled the
+// operation, so that nobody knows how it would have ended.
+var ErrInterrupted = errors.New("nori or the machine is stopping, or someone cancelled the operation")
 
 // operation is an order that this machine carries out, with what that needs besides it.
 type operation struct {
@@ -235,8 +239,9 @@ func outcomeOf(ctx context.Context, applied bool, err error) (app.Outcome, error
 	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(ctx, err)), Applied: applied}, nil
 }
 
-// interrupted reports whether Nori or the machine is stopping. systemd stops the apps
-// at the same time as Nori, so an app can end before Nori hears that it has to.
+// interrupted reports whether Nori or the machine is stopping, or someone cancelled the
+// operation. systemd stops the apps at the same time as Nori, so an app can end before Nori
+// hears that it has to.
 func interrupted(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return true
@@ -752,9 +757,10 @@ func (o *operation) findFirstAttempt(ctx context.Context) error {
 // tried is Made.Tried, for keptTime.
 func tried(m *Made) *time.Time { return &m.Tried }
 
-// startOnce starts the container of an app, and returns when the first attempt ended,
-// which it keeps. An operation that did it before it was interrupted does it again only
-// if systemd does not run the app anymore, as after the machine started again.
+// startOnce starts the container of an app, and returns when the first attempt ended, or when
+// it took all of startLimit, and keeps that. An operation that did it before it was
+// interrupted does it again only if systemd does not run the app anymore, as after the
+// machine started again.
 func (o *operation) startOnce(ctx context.Context, of func(*Made) *time.Time) (time.Time, error) {
 	made, err := o.notes.Made()
 	if err != nil {
@@ -769,8 +775,18 @@ func (o *operation) startOnce(ctx context.Context, of func(*Made) *time.Time) (t
 			return kept, nil
 		}
 	}
-	if _, err := systemd.Control(ctx, "start", service(o.order.App.ID)); err != nil {
-		// Only the first attempt failed, so whether systemd makes another one decides.
+	limit, err := time.ParseDuration(startLimit)
+	if err != nil {
+		return time.Time{}, err
+	}
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if _, err := systemd.Control(limited, "start", service(o.order.App.ID)); err != nil {
+		if ctx.Err() != nil {
+			return time.Time{}, context.Cause(ctx) // systemd goes on with the attempt
+		}
+		// Only the first attempt failed, or systemd did not say in time how it ended. So what
+		// systemd says of the app decides.
 		slog.Warn("an app did not start at once", "app", o.order.App.ID, "error", err)
 	}
 	return o.keptTime(of)

@@ -87,6 +87,20 @@ func TestCreationThatIsCancelledLeavesNoVolume(t *testing.T) {
 	}
 }
 
+// Otherwise, whoever reads the log of the agent does not see why the operation stopped.
+func TestAgentLogsWhatACancellationInterrupted(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.web.holdsDownloads()
+	started := i.admin.startsApp()
+	i.admin.waitForStep(started.ID, "downloading")
+
+	if r := i.admin.cancel(started.ID); r.exitCode != 0 {
+		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.agent.waitForMessage("INFO an operation was cancelled before it ended operation=" + started.ID + " error=")
+}
+
 func TestCommandWhoseOperationWasCancelledFails(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

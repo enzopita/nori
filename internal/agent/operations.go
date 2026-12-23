@@ -681,6 +681,9 @@ func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confid
 		case readErr != nil:
 			return app.Outcome{}, errors.Join(err, readErr)
 		case kept.Cancelled: // which also interrupted what the operation did
+			if err != nil { // otherwise, it ended just before that
+				slog.Info("an operation was cancelled before it ended", "operation", order.Operation, "error", err)
+			}
 		case err != nil:
 			return app.Outcome{}, err
 		default:

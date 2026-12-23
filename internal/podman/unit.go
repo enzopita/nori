@@ -282,6 +282,10 @@ func (c configuration) keepIn(made *Made) {
 
 // unit returns the unit of the app, which does not start with the machine.
 func (c configuration) unit() ([]byte, error) {
+	startTime, err := time.ParseDuration(startLimit)
+	if err != nil {
+		return nil, err
+	}
 	of := c.app
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
@@ -381,9 +385,7 @@ func (c configuration) unit() ([]byte, error) {
 	if len(c.arguments) > 0 {
 		u.text.WriteString(unwritable)
 	}
-	// The first start copies the files of the image for the user IDs of the project,
-	// which takes minutes for a large image on a slow disk.
-	u.set("TimeoutStartSec", "900")
+	u.set("TimeoutStartSec", seconds(startTime))
 	if stopTime != 0 {
 		// systemd would end the container after a time of its own, which can be shorter.
 		// Podman needs a while after the app ended.

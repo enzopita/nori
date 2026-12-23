@@ -87,10 +87,11 @@ type Made struct {
 	Began time.Time `json:"began,omitzero"`
 	Boot  string    `json:"boot,omitempty"`
 	// Tried is when the first attempt to start the container of an app that is not a job
-	// ended, and TriedAgain is the same for the one that a change goes back to. From then on,
-	// systemd starts it again if it ends. The time that the app has to become ready counts
-	// from there, however often the operation is interrupted. If an interruption leaves
-	// nobody who knows when the attempt ended, Tried is when it began.
+	// ended, or when Nori did not wait for that any longer. TriedAgain is the same for the one
+	// that a change goes back to. From then on, systemd starts it again if it ends. The time
+	// that the app has to become ready counts from there, however often the operation is
+	// interrupted. If an interruption leaves nobody who knows when the attempt ended, Tried is
+	// when it began.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
 	// Ended says that the job ended, whether well or not, and Stopped that this was
