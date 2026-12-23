@@ -485,7 +485,7 @@ It is also refused while one of the apps has a running operation, unless that ru
 
 ### An app that is not as Nori recorded it
 
-The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and `systemctl --user` and `podman` work on it, which can help in an emergency. Nori notices when an app is not as it recorded it, which is drift:
+The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and `systemctl --user` and `podman` work on it, which can help in an emergency. After `sudo -iu nori`, `systemctl --user` works only once you ran `export XDG_RUNTIME_DIR=/run/user/$(id -u)`. Nori notices when an app is not as it recorded it, which is drift:
 
 - someone changed or deleted its unit, or added a file with `systemctl edit` or in the folder of the unit;
 - someone changed or deleted one of its config files;
@@ -572,6 +572,7 @@ A forgotten machine loses access at once, and its apps and volumes leave their p
 To stop an app that a forgotten machine still has, and to keep it from starting again, run this on the machine as the user `nori`, with the name that the list of containers shows:
 
 ```sh
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
 systemctl --user stop nori-app-2cgli3qmgtzx
 rm ~/.config/containers/systemd/nori-app-2cgli3qmgtzx.container
 systemctl --user daemon-reload
