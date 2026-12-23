@@ -755,6 +755,7 @@ func TestForgettingAMachineEndsItsOperation(t *testing.T) {
 	i.admin.waitForStep(started.ID, "downloading")
 
 	i.admin.forgetMachine()
+	checkRefusedMachine(t, i.agent.exitCode(), i.agent.stderr.String())
 	if o := i.admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
 		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
 	}
