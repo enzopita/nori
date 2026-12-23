@@ -203,6 +203,8 @@ Secrets
 Nori decided
   secrets: DB_PASSWORD is a secret, because its name looks like the one of a secret
       --not-secret DB_PASSWORD
+  secrets: the other variables are not secrets, so whoever can read the project sees their values
+      --secret <variable>
 
 Different from Docker
   umami ports: it opens only on 127.0.0.1, and not to the network. An SSH tunnel reaches it
@@ -243,7 +245,7 @@ func TestImportShowsAPlanToATool(t *testing.T) {
 	if len(plan.Volumes) != 1 {
 		t.Errorf("the volumes are %+v, want only data", plan.Volumes)
 	}
-	if got, want := placesOf(plan.Choices), []string{"secrets"}; !slices.Equal(got, want) {
+	if got, want := placesOf(plan.Choices), []string{"secrets", "secrets"}; !slices.Equal(got, want) {
 		t.Errorf("the choices are about %q, want %q", got, want)
 	}
 }

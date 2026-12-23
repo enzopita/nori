@@ -405,8 +405,37 @@ func (c *converter) nameSecrets() {
 	for _, file := range c.secretFiles {
 		c.apps[file.service].Document.SecretFiles[file.index].Secret = file.use.name
 	}
+	if c.hasOpenValues() {
+		who := "no variable is a secret"
+		if len(c.secrets) != 0 {
+			who = "the other variables are not secrets"
+		}
+		c.choose("", "secrets", who+", so whoever can read the project sees their values", "--secret <variable>")
+	}
 	c.checkArguments()
 	c.checkVariables()
+}
+
+// hasOpenValues reports whether an app has the value of a variable as text, and nobody
+// said that it is not a secret.
+func (c *converter) hasOpenValues() bool {
+	isOpen := func(p part) bool {
+		return p.value != "" && p.kind != secretPart && !slices.Contains(c.choices.NotSecrets, p.name)
+	}
+	for _, name := range c.names {
+		document := &c.apps[name].Document
+		for _, v := range document.Variables {
+			if !slices.Contains(c.choices.NotSecrets, v.Name) && slices.ContainsFunc(v.Value.parts, isOpen) {
+				return true
+			}
+		}
+		for _, text := range document.arguments() {
+			if slices.ContainsFunc(text.parts, func(p part) bool { return p.kind == givenPart && isOpen(p) }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rank says which of the secrets with the same name keeps it.

@@ -434,3 +434,36 @@ func TestVariablesOfDockerComposeInTheEnvAreADifference(t *testing.T) {
 		t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
 	}
 }
+
+func TestThePlanNamesTheOptionThatMakesASecret(t *testing.T) {
+	t.Parallel()
+	const others, all = "the other variables are not secrets", "no variable is a secret"
+	for name, test := range map[string]struct {
+		service, env string
+		choices      compose.Choices
+		want         string // or empty if there is nothing to make a secret
+	}{
+		"a value in the file":               {service: "environment: {PIN: '1234'}", want: all},
+		"a value of the .env":               {service: "environment: {PIN: '${PIN}'}", env: "PIN=1234", want: all},
+		"a value of the .env in a command":  {service: "command: 'serve ${PIN}'", env: "PIN=1234", want: all},
+		"beside a secret":                   {service: "environment: {PIN: '1234', API_KEY: abc}", want: others},
+		"with a secret inside":              {service: "environment: {URL: 'http://web/${API_KEY}'}", env: "API_KEY=abc", want: others},
+		"no variables":                      {service: "command: serve"},
+		"only secrets":                      {service: "environment: {API_KEY: abc}"},
+		"an empty value":                    {service: "environment: {PIN: ''}"},
+		"a value that a person looked at":   {service: "environment: {PIN: '1234'}", choices: compose.Choices{NotSecrets: []string{"PIN"}}},
+		"the same, from the .env":           {service: "environment: {CODE: '${PIN}'}", env: "PIN=1234", choices: compose.Choices{NotSecrets: []string{"PIN"}}},
+		"a value that a person made secret": {service: "environment: {PIN: '1234'}", choices: compose.Choices{Secrets: []string{"PIN"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, compose.Source{File: "services: {web: {image: nginx, " + test.service + "}}", Found: env(test.env)}, test.choices)
+			for _, text := range []string{others, all} {
+				got := finding{"", "secrets", text + ", so whoever can read the project sees their values", "--secret <variable>"}.isIn(plan.Choices)
+				if want := text == test.want; got != want {
+					t.Errorf("the plan says that %s: %t, want %t. The choices are %+v", text, got, want, plan.Choices)
+				}
+			}
+		})
+	}
+}
