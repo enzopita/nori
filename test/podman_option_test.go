@@ -97,12 +97,17 @@ func TestPodmanChangeGivesOptionsAndGoingBackKeepsThem(t *testing.T) {
 		if got, want := m.inspect(changed, "{{.Config.StopSignal}}"), "SIGINT"; got != want {
 			t.Errorf("the signal that stops the app is %s, want %s", got, want)
 		}
-		operations, err := filepath.Glob(filepath.Join(m.filesOf(appPrefix+changed.ID), "*"))
+		files, err := filepath.Glob(filepath.Join(m.filesOf(appPrefix+changed.ID), "*"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{filepath.Join(m.filesOf(appPrefix+changed.ID), changed.Revision.Operation)}; !slices.Equal(operations, want) {
-			t.Errorf("the machine has the files %q, want only %q", operations, want)
+		want := []string{changed.Revision.Operation, "written.json"} // the second one is about the unit
+		slices.Sort(want)
+		for i := range files {
+			files[i] = filepath.Base(files[i])
+		}
+		if !slices.Equal(files, want) {
+			t.Errorf("the machine has the files %q, want only %q", files, want)
 		}
 	}
 	check()
@@ -113,6 +118,13 @@ func TestPodmanChangeGivesOptionsAndGoingBackKeepsThem(t *testing.T) {
 	check()
 	if got := m.unitOf(created.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+
+	// Quadlet writes these options in another order each time that it reads the unit.
+	for range 3 {
+		m.run("systemctl", "--user", "daemon-reload")
+		m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+		m.checkDrift(admin)
 	}
 }
 
