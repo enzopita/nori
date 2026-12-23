@@ -335,7 +335,7 @@ type ReplacedApp struct {
 // ReplacedApps says what an operation that replaces a secret did to each app that used it
 // then, by name.
 func ReplacedApps(o Operation) []ReplacedApp {
-	if o.Replaces == (store.SecretName{}) {
+	if !o.ReplacesSecret() {
 		return nil
 	}
 	apps := make([]ReplacedApp, 0, len(o.Parts)+len(o.WithoutPart))

@@ -88,6 +88,18 @@ func (c *computer) importsCompose(text string, beside map[string]string, args ..
 	return c.operate(append([]string{"import", c.writeCompose(text, beside), "--yes"}, args...)...)
 }
 
+// importsBlog creates the project blog from a Compose file, instead of the empty one that it
+// was.
+func (c *computer) importsBlog(text string) {
+	c.t.Helper()
+	if r := c.removeProject("blog", "--yes"); r.exitCode != 0 {
+		c.t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if r := c.importsCompose(text, nil, "--project", "blog"); r.exitCode != 0 {
+		c.t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
 func TestImportCreatesTheProjectOfItsPlan(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

@@ -77,9 +77,11 @@ func newValue(given app.Hidden, generate, show bool) (app.Hidden, error) {
 		return "", InvalidField("body.show", errors.New("only a value that the server generates can be shown"))
 	case generate:
 		return app.NewSecretValue(), nil
-	default:
-		return given, InvalidField("body.value", app.CheckSecret(given))
 	}
+	if err := InvalidField("body.value", app.CheckSecret(given)); err != nil {
+		return "", err
+	}
+	return given, nil
 }
 
 // CreatedSecret describes a secret that was created.

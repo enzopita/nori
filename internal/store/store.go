@@ -347,6 +347,11 @@ var migrations = []string{
 	-- The version for the next time, if someone replaced the secret while the operation ran a
 	-- job with the one that it received.
 	ALTER TABLE operation_secrets ADD COLUMN next_version INTEGER;`,
+
+	// The digest of the unit of an app is sealed: whoever knows the rest of the unit could try
+	// values for a secret in it. The one from before is forgotten, as if nobody knew it.
+	`ALTER TABLE apps DROP COLUMN unit;
+	ALTER TABLE apps ADD COLUMN sealed_unit BLOB;`,
 }
 
 // Store is an open database.

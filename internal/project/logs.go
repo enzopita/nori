@@ -72,21 +72,23 @@ func (m *Manager) sourceOf(ctx context.Context, by access.Identity, project, nam
 	case wanted.Revision != 0:
 		source.Operations, err = m.control.View(by).OperationsOfRevision(ctx, found.ID, wanted.Revision, app.MaxLogOperations-1)
 		if errors.Is(err, store.ErrNotFound) {
-			err = ErrRevisionNotFound
+			return store.App{}, app.LogSource{}, ErrRevisionNotFound
+		}
+		if err != nil {
+			return store.App{}, app.LogSource{}, err
 		}
 	case wanted.Operation != "":
-		var operation Operation
-		operation, err = m.control.View(by).Operation(ctx, wanted.Operation)
-		if errors.Is(err, store.ErrNotFound) || err == nil && operation.App.ID != found.ID {
-			err = m.control.NotFound(ctx, by, access.ActionReadLogs, wanted.Operation, ErrOperationNotFound)
+		operation, err := m.control.View(by).Operation(ctx, wanted.Operation)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return store.App{}, app.LogSource{}, err
 		}
-		if err == nil && operation.Document == nil && operation.Action != app.Run {
-			err = ErrNoConfiguration
+		if err != nil || operation.App.ID != found.ID {
+			return store.App{}, app.LogSource{}, m.control.NotFound(ctx, by, access.ActionReadLogs, wanted.Operation, ErrOperationNotFound)
+		}
+		if operation.Document == nil && operation.Action != app.Run {
+			return store.App{}, app.LogSource{}, ErrNoConfiguration
 		}
 		source.Operations = []string{wanted.Operation}
-	}
-	if err != nil {
-		return store.App{}, app.LogSource{}, err
 	}
 	return found, source, nil
 }

@@ -86,6 +86,13 @@ type AppWithoutPart struct {
 // GivesAgain is the one of app.Order.
 func (o *Operation) GivesAgain() bool { return o.Action.GivesAgain() || o.RunsAnew }
 
+// ReplacesSecret reports whether the operation is the one that replaces a secret, and not a
+// part of it.
+func (o *Operation) ReplacesSecret() bool { return o.Replaces.ID != "" }
+
+// hasMachine reports whether one machine carries the operation out. Otherwise, its parts do.
+func (o *Operation) hasMachine() bool { return o.App.Machine.Name != "" }
+
 // OldRevision is a revision that an app had before.
 type OldRevision struct {
 	Number int64
@@ -148,7 +155,7 @@ func operationsInOutline(ctx context.Context, db querier, condition string, args
 		return nil, err
 	}
 	for i := range found {
-		if found[i].App.Machine != (Machine{}) { // only one machine carries it out
+		if found[i].hasMachine() {
 			continue
 		}
 		if found[i].Parts, err = operationsWithoutParts(ctx, db, `operations.part_of = ?`, found[i].ID); err != nil {
@@ -416,9 +423,9 @@ func (c *OperationChange) ChangePart(ctx context.Context, id string, do func(*Op
 	return changeOperation(ctx, c.tx, c.sealer, id, do)
 }
 
-// ChangeOperation changes the operation with an ID. It returns ErrNotFound if there
-// is none, or if it ended. Otherwise it returns what do returns, and nothing
-// changes if that is an error.
+// ChangeOperation changes the operation with an ID. It returns ErrNotFound only if there
+// is none, or if it ended. Otherwise it returns the error of do, and nothing changes if
+// there is one.
 func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		return changeOperation(ctx, tx, s.sealer, id, do)
@@ -430,7 +437,11 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 	if err != nil {
 		return err
 	}
-	return do(&OperationChange{tx: tx, sealer: sealer, Operation: operation})
+	err = do(&OperationChange{tx: tx, sealer: sealer, Operation: operation})
+	if errors.Is(err, ErrNotFound) { // which would say that the operation ended
+		return fmt.Errorf("could not change the operation %s: %s", id, err.Error())
+	}
+	return err
 }
 
 // ChangeOperation changes an operation on an app of the project because someone asked
@@ -439,12 +450,10 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 // says that it was accepted. It returns the operation as it is after that, with its app as
 // StartOperation does.
 func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
-	return c.changeOperation(ctx, id, func(change *OperationChange) error {
-		if change.Operation.App.Project.ID != c.Project.ID {
-			return ErrNotFound
-		}
-		return do(change)
-	})
+	if _, err := findOperationInOutline(ctx, c.tx, `operations.id = ? AND projects.id = ?`, id, c.Project.ID); err != nil {
+		return Operation{}, err
+	}
+	return c.changeOperation(ctx, id, do)
 }
 
 // ChangeOperation changes an operation of any project, as the one of ProjectChange does.
@@ -547,9 +556,11 @@ func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) erro
 	return err
 }
 
-// SetUnit records how the operation left the unit of the app.
+// SetUnit records how the operation left the unit of the app. The unit can have a secret, so
+// its digest is sealed.
 func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET unit = ?, starts = ? WHERE id = ?`, unit.Digest, unit.Starts, c.Operation.App.ID)
+	id := c.Operation.App.ID
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET sealed_unit = ?, starts = ? WHERE id = ?`, c.sealer.seal(unitLabel(id), []byte(unit.Digest)), unit.Starts, id)
 	return err
 }
 

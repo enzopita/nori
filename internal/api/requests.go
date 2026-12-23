@@ -92,13 +92,14 @@ func keptAnswer(answer any) ([]byte, error) {
 // firstAnswer returns the whole answer that a request got, from what the server keeps
 // of it.
 func firstAnswer[B any](used access.UsedKey) (B, error) {
-	var answer B
-	err := json.Unmarshal(used.Answer, &answer)
-	if operation, ok := any(&answer).(*Operation); ok && used.Document != nil {
-		err = errors.Join(err, json.Unmarshal(used.Document, &operation.Document))
+	var nothing, answer B
+	if err := json.Unmarshal(used.Answer, &answer); err != nil {
+		return nothing, fmt.Errorf("read what the server answered to a request: %w", err)
 	}
-	if err != nil {
-		return answer, fmt.Errorf("read what the server answered to a request: %w", err)
+	if operation, ok := any(&answer).(*Operation); ok && used.Document != nil {
+		if err := json.Unmarshal(used.Document, &operation.Document); err != nil {
+			return nothing, fmt.Errorf("read the document that the server answered to a request: %w", err)
+		}
 	}
 	return answer, nil
 }
@@ -162,28 +163,37 @@ func takesKey(api *gatheredAPI, operation huma.Operation) huma.Operation {
 	return operation
 }
 
-// readRequestKey reads the headers of a request about its key. It refuses one that the
-// server would not keep, because the caller would believe that the request can be
-// repeated.
+// readRequestKey keeps in the context of a request what its headers say about its key, if
+// it has one.
 func readRequestKey(ctx huma.Context, next func(huma.Context)) {
 	request, w := humago.Unwrap(ctx)
-	key, hasKey, err := onlyHeader(request.Header, RequestKeyHeader, requestKeyRule)
-	if err == nil {
-		var intent string
-		var hasIntent bool
-		intent, hasIntent, err = onlyHeader(request.Header, RequestIntentHeader, requestIntentRule)
-		if err == nil && hasIntent && !hasKey {
-			err = InvalidField("header."+RequestIntentHeader, errors.New("it comes only with a key"))
-		}
-		if hasKey {
-			ctx = huma.WithValue(ctx, keyOfRequest{}, requestKey{RequestKey(key), RequestIntent(intent)})
-		}
-	}
+	asked, hasKey, err := requestKeyIn(request.Header)
 	if err != nil {
 		writeError(w, answerTo(err, nil))
 		return
 	}
+	if hasKey {
+		ctx = huma.WithValue(ctx, keyOfRequest{}, asked)
+	}
 	next(ctx)
+}
+
+// requestKeyIn returns what the headers of a request say about its key, and whether it has
+// one. It refuses a key that the server would not keep, because the caller would believe
+// that the request can be repeated.
+func requestKeyIn(headers http.Header) (asked requestKey, found bool, err error) {
+	key, hasKey, err := onlyHeader(headers, RequestKeyHeader, requestKeyRule)
+	if err != nil {
+		return requestKey{}, false, err
+	}
+	intent, hasIntent, err := onlyHeader(headers, RequestIntentHeader, requestIntentRule)
+	if err != nil {
+		return requestKey{}, false, err
+	}
+	if hasIntent && !hasKey {
+		return requestKey{}, false, InvalidField("header."+RequestIntentHeader, errors.New("it comes only with a key"))
+	}
+	return requestKey{RequestKey(key), RequestIntent(intent)}, hasKey, nil
 }
 
 // onlyHeader returns the value of a header that a request has at most once.
@@ -193,7 +203,10 @@ func onlyHeader(headers http.Header, name string, rule textRule) (value string, 
 	case 0:
 		return "", false, nil
 	case 1:
-		return values[0], true, InvalidField("header."+name, rule.check(values[0]))
+		if err := InvalidField("header."+name, rule.check(values[0])); err != nil {
+			return "", false, err
+		}
+		return values[0], true, nil
 	default:
 		return "", false, InvalidField("header."+name, errors.New("the request has it more than once"))
 	}

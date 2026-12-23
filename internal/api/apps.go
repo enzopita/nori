@@ -276,7 +276,10 @@ func (r routes) registerApps() {
 		started, err := r.projects.CreateApp(ctx, by, string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
-		return started, whyNotStarted(err)
+		if err != nil {
+			return project.Operation{}, whyNotStarted(err)
+		}
+		return started, nil
 	})
 
 	registerChange(r, huma.Operation{
@@ -308,7 +311,10 @@ func (r routes) registerApps() {
 		if errors.Is(err, project.ErrRunsOnlyJob) {
 			return project.StartedChange{}, InvalidField("body.run", project.ErrRunsOnlyJob)
 		}
-		return started, whyNotStarted(err)
+		if err != nil {
+			return project.StartedChange{}, whyNotStarted(err)
+		}
+		return started, nil
 	})
 
 	registerChange(r, huma.Operation{

@@ -136,7 +136,10 @@ func (m *Manager) App(ctx context.Context, by access.Identity, project, name str
 	}
 	described, err := m.withStates(ctx, func() ([]store.App, error) {
 		again, err := m.control.View(by).App(ctx, found.Project.ID, name)
-		return []store.App{again}, err
+		if err != nil {
+			return nil, err
+		}
+		return []store.App{again}, nil
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return App{}, ErrAppNotFound // someone removed it meanwhile
@@ -243,7 +246,7 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 			machines[a.Machine.Fingerprint] = machine
 		}
 		if a.Revision != nil && isAsRecorded(*a) {
-			machine.recorded[a.ID] = a.Unit
+			machine.recorded[a.ID] = m.unitOf(*a)
 		}
 	}
 	var asking sync.WaitGroup
@@ -256,6 +259,17 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 		described = append(described, App{stored[i], machines[stored[i].Machine.Fingerprint].of(stored[i])})
 	}
 	return described
+}
+
+// unitOf returns how Nori left the unit of an app on its machine. If the server cannot read
+// that, nobody knows it anymore, and the app has drift until someone applies it again.
+func (m *Manager) unitOf(a store.App) app.Unit {
+	unit, err := m.control.UnitOf(a)
+	if err != nil {
+		slog.Error("could not read how the unit of an app was left", "app", a.ID, "error", err)
+		return app.Unit{}
+	}
+	return unit
 }
 
 // machineStates are what a machine says of its apps, if it answers.
@@ -512,7 +526,10 @@ func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, nam
 			if err != nil {
 				return Operation{}, err
 			}
-			return started, secretRefusal(change.UseSecretsAgain(ctx, started))
+			if err := change.UseSecretsAgain(ctx, started); err != nil {
+				return Operation{}, secretRefusal(err)
+			}
+			return started, nil
 		})
 }
 
