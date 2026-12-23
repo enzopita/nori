@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -18,36 +19,61 @@ import (
 // value is the variable of the same name.
 type assignment struct{ name, value string }
 
-// environmentOf returns the variables of an environment. A list has texts such as
-// NAME=value, where Compose also replaces variables in the name.
-func environmentOf(value any) []assignment {
+// environmentOf returns the variables of an environment, and whether Compose accepts it. A
+// list has texts such as NAME=value, where Compose also replaces variables in the name.
+func environmentOf(value any) ([]assignment, bool) {
 	var found []assignment
 	switch value := value.(type) {
 	case map[string]any:
 		for _, name := range slices.Sorted(maps.Keys(value)) {
-			switch content := value[name].(type) {
-			case nil:
-				found = append(found, assignment{name, "${" + name + "}"})
-			case string:
-				found = append(found, assignment{name, content})
-			default:
-				found = append(found, assignment{name, fmt.Sprint(content)})
+			content, isOne := contentOf(name, value[name])
+			if !isOne {
+				return nil, false
 			}
+			found = append(found, assignment{name, content})
 		}
 	case []any:
 		for _, item := range value {
-			name, content, hasValue := strings.Cut(fmt.Sprint(item), "=")
+			text, isText := item.(string)
+			if !isText {
+				return nil, false
+			}
+			name, content, hasValue := strings.Cut(text, "=")
 			if !hasValue {
 				content = "${" + name + "}"
 			}
 			found = append(found, assignment{name, content})
 		}
+	default:
+		return nil, false
 	}
-	return found
+	return found, true
+}
+
+// contentOf returns the text of a variable in a mapping, as the library of Compose writes
+// it, and whether it is a single value.
+func contentOf(name string, value any) (string, bool) {
+	switch value := value.(type) {
+	case nil:
+		return "${" + name + "}", true
+	case string:
+		return value, true
+	case float64:
+		return fmt.Sprint(value), !math.IsInf(value, 0) && !math.IsNaN(value)
+	case []any, map[string]any:
+		return "", false
+	default:
+		return fmt.Sprint(value), true
+	}
 }
 
 func (s *service) environment(key said, value any) {
-	for _, variable := range environmentOf(value) {
+	variables, isValid := environmentOf(value)
+	if !isValid {
+		s.stopAt(key, notCompose)
+		return
+	}
+	for _, variable := range variables {
 		s.used[variable.name] = true
 		if variable.name == "" || strings.Contains(variable.name, "$") {
 			s.stopAt(key, "a variable has no name, or a name that another variable gives")

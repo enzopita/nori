@@ -160,7 +160,10 @@ func (s *service) checkVolume(name Text, value any) {
 	if s.volumes["named "+name.Value()] != nil {
 		return
 	}
-	configuration, _ := value.(map[string]any)
+	configuration, isMapping := value.(map[string]any)
+	if !isMapping && value != nil {
+		s.stop("", say("volumes.%s", name), notCompose)
+	}
 	for _, option := range slices.Sorted(maps.Keys(configuration)) {
 		key, content := say("volumes.%s.%s", name, written(option)), configuration[option]
 		switch {

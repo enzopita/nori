@@ -128,7 +128,8 @@ func (c *converter) promote() {
 	for _, name := range c.names {
 		for key, value := range c.services[name] {
 			if key == "environment" {
-				for _, variable := range environmentOf(value) {
+				variables, _ := environmentOf(value) // and environment stops the import if it is not valid
+				for _, variable := range variables {
 					text, err := expander.expand(variable.value)
 					only, isOne := text.only()
 					if err == nil && isOne && only.name != "" && c.isSecret(variable.name) {

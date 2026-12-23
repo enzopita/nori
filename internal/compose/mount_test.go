@@ -274,6 +274,14 @@ func TestLimitsOfConfigurationFiles(t *testing.T) {
 	}
 }
 
+func TestAVolumeThatIsNoMappingStopsTheImport(t *testing.T) {
+	t.Parallel()
+	plan := convert(t, source("{services: {web: {image: nginx, volumes: ['data:/data']}}, volumes: {data: local}}", nil), compose.Choices{})
+	if want := (finding{"", "volumes.data", notValid, ""}); !want.isIn(plan.Stops) {
+		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+	}
+}
+
 func TestTwoThingsAtOnePathOfTheContainer(t *testing.T) {
 	t.Parallel()
 	t.Run("stop the import", func(t *testing.T) {
