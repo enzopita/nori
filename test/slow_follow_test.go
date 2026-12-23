@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,9 @@ const followPath = "/api/v1/projects/blog/apps/web/logs/follow"
 // slowLimit is how long a caller that follows a log can stop reading. The server hangs
 // up on one that still does not read after answerLimit, as with any other answer.
 const slowLimit = 20 * time.Second
+
+// givesUpOnAFollower is in the log of a server that hangs up on such a caller.
+const givesUpOnAFollower = "stopped sending a log to a caller that does not read it"
 
 // follow follows the log of blog/web as a tool does, over a protocol, for as long as
 // the test wants.
@@ -116,17 +120,7 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 	s, admin := machineThatNeverStopsWriting(t)
 	conn := s.visit("GET " + followPath + " HTTP/1.1\r\nHost: nori\r\nAuthorization: Bearer " + s.token() + "\r\n\r\n")
 	http2 := newTool(t, s).follow("HTTP/2", "Bearer "+s.token())
-	command := admin.command(t.Context(), "app", "logs", "blog/web", "--follow", "--lines", "0")
-	printed, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var said output
-	command.Stderr = &said
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { kill(command) })
+	command := admin.followsLogsUnread()
 
 	// The callers read nothing until the server is about to hang up on them.
 	time.Sleep((slowLimit + answerLimit) / 2)
@@ -139,16 +133,8 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 		})
 	}
 	t.Run("in the command", func(t *testing.T) {
-		giveUp := time.AfterFunc(patience, func() { kill(command) }) // as in lastRecord
-		defer giveUp.Stop()
-		if _, err := io.Copy(io.Discard, printed); err != nil {
-			t.Fatal(err)
-		}
-		if err := command.Wait(); err == nil {
-			t.Error("app logs succeeded")
-		}
-		if want := "the lines of the log were not read for too long"; !strings.Contains(said.String(), want) {
-			t.Errorf("app logs said %q, want it to say %q", said.String(), want)
+		if got, want := command.readToTheEnd(t), "the lines of the log were not read for too long"; !strings.Contains(got, want) {
+			t.Errorf("app logs said %q, want it to say %q", got, want)
 		}
 	})
 	// The server also hangs up on the caller that has a connection of its own.
@@ -159,8 +145,45 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 		t.Errorf("after the reason, the connection goes on: %v", err)
 	}
 	waitUntil(t, "the log of the server says it", func() bool {
-		return strings.Contains(s.stderr.String(), "stopped sending a log to a caller that does not read it")
+		return strings.Contains(s.stderr.String(), givesUpOnAFollower)
 	})
+}
+
+// unreadCommand is a command that follows a log, and whose output nobody reads yet.
+type unreadCommand struct {
+	*exec.Cmd
+	printed io.Reader
+	said    output
+}
+
+func (c *computer) followsLogsUnread(args ...string) *unreadCommand {
+	c.t.Helper()
+	command := &unreadCommand{Cmd: c.command(context.Background(), append([]string{"app", "logs", "blog/web", "--follow", "--lines", "0"}, args...)...)}
+	printed, err := command.StdoutPipe()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	command.printed, command.Stderr = printed, &command.said
+	if err := command.Start(); err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() { kill(command.Cmd) })
+	return command
+}
+
+// readToTheEnd reads what the command printed until it ends, which has to be a failure,
+// and returns what it said. It gives up after a while, as lastRecord does.
+func (c *unreadCommand) readToTheEnd(t *testing.T) string {
+	t.Helper()
+	giveUp := time.AfterFunc(patience, func() { kill(c.Cmd) })
+	defer giveUp.Stop()
+	if _, err := io.Copy(io.Discard, c.printed); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err == nil {
+		t.Error("app logs succeeded")
+	}
+	return c.said.String()
 }
 
 // lastRecord reads what the server sends until it ends, and returns the last record. It
@@ -186,32 +209,26 @@ func lastRecord(t *testing.T, answer io.ReadCloser) logRecord {
 
 func TestServerHangsUpOnAFollowerThatReadsNothing(t *testing.T) {
 	t.Parallel()
-	s, admin := machineThatNeverStopsWriting(t)
+	s, _ := machineThatNeverStopsWriting(t)
 	side := s.sideOf(s.visit("GET " + followPath + " HTTP/1.1\r\nHost: nori\r\nAuthorization: Bearer " + s.token() + "\r\n\r\n"))
-	command := admin.command(context.Background(), "app", "logs", "blog/web", "--follow", "--lines", "0", "--json")
-	printed, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var said output
-	command.Stderr = &said
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { kill(command) })
 
 	// Before the server closes, TLS tries for 5 more seconds to say so. Although nobody
 	// reads, the kernel can also make room for a few more lines, later than at first, and
 	// then the limit begins again.
 	waitAtMost(t, slowLimit+answerLimit+patience, "the server hangs up", func() bool { return !s.files()[side] })
-	// The command learns it only once someone reads what it printed.
-	if _, err := io.Copy(io.Discard, printed); err != nil {
-		t.Fatal(err)
-	}
-	if err := command.Wait(); err == nil {
-		t.Error("app logs succeeded")
-	}
-	failed := parseFailure(t, said.String())
+}
+
+func TestCommandSaysThatNothingReadsItsOutput(t *testing.T) {
+	t.Parallel()
+	s, admin := machineThatNeverStopsWriting(t)
+	command := admin.followsLogsUnread("--json")
+
+	// If someone reads before the server gives up, the command is only slow, and the server
+	// can still tell it so.
+	waitAtMost(t, answerLimit+2*patience, "the server gives up on the command", func() bool {
+		return strings.Contains(s.stderr.String(), givesUpOnAFollower)
+	})
+	failed := parseFailure(t, command.readToTheEnd(t))
 	if want := "too-slow"; failed.Code != want {
 		t.Errorf("the code is %q, want %q", failed.Code, want)
 	}
