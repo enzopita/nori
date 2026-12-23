@@ -3,8 +3,11 @@ package test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -103,6 +106,36 @@ func (c *computer) folderOfImage(digest string) string {
 func (c *computer) saysDigest(digest, other string) {
 	c.t.Helper()
 	c.keepsFile("other-digest", digest+" "+other+"\n")
+}
+
+// hasImage reports whether Podman has the version of an image that has a digest.
+func (c *computer) hasImage(digest string) bool {
+	c.t.Helper()
+	_, err := os.Stat(filepath.Join(c.folderOfImage(digest), "version"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.t.Fatal(err)
+	}
+	return err == nil
+}
+
+// runsWithoutNori creates a container of a person with the version of an image that has
+// a digest.
+func (c *computer) runsWithoutNori(digest string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.folderOfImage(digest), "containers"), []byte("1"), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// pullsWithoutNori downloads an image as a person does.
+func (c *computer) pullsWithoutNori(image string) {
+	c.t.Helper()
+	command := exec.CommandContext(c.t.Context(), filepath.Join(c.home, "bin", "podman"),
+		append(strings.Fields(askToDownload), "--quiet", "--authfile", "/dev/null", image)...)
+	command.Env = []string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH")}
+	if output, err := command.CombinedOutput(); err != nil {
+		c.t.Fatalf("podman pull: %v: %s", err, output)
+	}
 }
 
 // pullsWith runs a script each time that Podman downloads an image.

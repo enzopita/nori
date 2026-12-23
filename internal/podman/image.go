@@ -3,7 +3,6 @@ package podman
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,7 +29,7 @@ type image struct {
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
-func download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (image, error) {
+func (a *Apps) download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (image, error) {
 	keeps := order.Image
 	if order.Action == app.UpdateImage {
 		keeps = ""
@@ -39,11 +38,19 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 	if err != nil {
 		return image{}, err
 	}
+	before, err := listImages(ctx)
+	if err != nil {
+		return image{}, err
+	}
 	id, err := pull(ctx, source{image: full, project: order.App.Project.Name, credential: credential})
 	if err != nil {
 		return image{}, err
 	}
-	exact, err := inspect(ctx, id, full)
+	_, existed := before[id]
+	if err := a.images.add(id, full, !existed); err != nil {
+		return image{}, err
+	}
+	exact, err := exactVersion(ctx, id, full)
 	if err != nil {
 		return image{}, err
 	}
@@ -51,38 +58,67 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 	return image{id, cmp.Or(keeps, exact)}, nil
 }
 
-// inspect returns the exact version of an image that was downloaded with a name. It
+// keptImage returns the image of an order to go back, if the app itself keeps it on the
+// machine, because it is the one of its current or of its previous revision. The project
+// could have that image then, so nobody asks the registry again.
+func keptImage(ctx context.Context, order app.Order) (kept image, found bool, err error) {
+	unit, err := readUnit(order.App.ID)
+	if err != nil {
+		return image{}, false, err
+	}
+	on, err := inspect(ctx, order.Image)
+	if err != nil {
+		return image{}, false, nil //nolint:nilerr // the machine does not have it, or the download says what is wrong
+	}
+	labels := labelsIn(unit)
+	if on.ID != labels[imageLabel] && on.ID != labels[previousImageLabel] {
+		return image{}, false, nil
+	}
+	return image{on.ID, order.Image}, true, nil
+}
+
+// inspected is what Podman says of an image.
+type inspected struct {
+	ID           string `json:"Id"`
+	Digest       string `json:"Digest"`
+	OS           string `json:"Os"`
+	Architecture string `json:"Architecture"`
+	Config       struct {
+		Volumes map[string]struct{} `json:"Volumes"`
+	} `json:"Config"`
+}
+
+// inspect returns what Podman says of an image that the machine has. It takes a name or
+// an ID.
+func inspect(ctx context.Context, name string) (inspected, error) {
+	var found []inspected
+	if err := list(ctx, &found, "image", "inspect", name); err != nil {
+		return inspected{}, err
+	}
+	if len(found) != 1 {
+		return inspected{}, errors.New("podman does not have the image " + name)
+	}
+	return found[0], nil
+}
+
+// exactVersion returns the exact version of an image that was downloaded with a name. It
 // fails if an app cannot run it here.
-func inspect(ctx context.Context, id, full string) (exact string, err error) {
-	output, err := run(ctx, "image", "inspect", id)
+func exactVersion(ctx context.Context, id, full string) (string, error) {
+	found, err := inspect(ctx, id)
 	if err != nil {
 		return "", fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
 	}
-	var found []struct {
-		Digest       string `json:"Digest"`
-		OS           string `json:"Os"`
-		Architecture string `json:"Architecture"`
-		Config       struct {
-			Volumes map[string]struct{} `json:"Volumes"`
-		} `json:"Config"`
-	}
-	if err := json.Unmarshal(output, &found); err != nil {
-		return "", fmt.Errorf("cannot read what Podman says of the image %s: %w", full, err)
-	}
-	if len(found) != 1 {
-		return "", fmt.Errorf("the image %s was downloaded, and Podman does not have it", full)
-	}
 	// Podman downloads an image that has only one version whatever that one is for.
-	if found[0].OS != runtime.GOOS || found[0].Architecture != runtime.GOARCH {
+	if found.OS != runtime.GOOS || found.Architecture != runtime.GOARCH {
 		return "", noVersion(full)
 	}
-	if len(found[0].Config.Volumes) > 0 { // their names are not in the reason, because the registry wrote them
+	if len(found.Config.Volumes) > 0 { // their names are not in the reason, because the registry wrote them
 		return "", fmt.Errorf("the image %s keeps data in a volume, and Nori has no volumes yet: the app would lose that data each time that it starts", full)
 	}
 	// An image for several architectures has a digest, and each of its versions has
 	// another. This is one of the two, as the version of Podman prefers. Neither ever
 	// means another image, but two digests can mean the same one.
-	return app.ExactImage(full, found[0].Digest)
+	return app.ExactImage(full, found.Digest)
 }
 
 // pull downloads an image, and returns its ID.

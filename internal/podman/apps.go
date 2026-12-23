@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -13,10 +14,17 @@ import (
 	"github.com/enzopita/nori/internal/systemd"
 )
 
-// Apps creates and changes the apps of this machine. The zero value is ready.
+// Apps creates and changes the apps of this machine.
 type Apps struct {
 	// reserving is held from the check that something is free until it is taken.
 	reserving sync.Mutex
+	images    images
+}
+
+// OpenApps returns the apps of this machine, for the only agent that has the data in a
+// directory.
+func OpenApps(data string) *Apps {
+	return &Apps{images: images{path: filepath.Join(data, "images.json")}}
 }
 
 // Times of an app. The tests build a nori of their own with shorter ones, as the
@@ -84,7 +92,7 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Create:
 		return a.create(ctx, order, confidential, journal)
 	case app.Change, app.GoBack, app.UpdateImage:
-		return change(ctx, order, confidential, journal)
+		return a.change(ctx, order, confidential, journal)
 	case app.Start:
 		applied, err := start(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
@@ -165,9 +173,12 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 
 // prepare does all that comes before the container, and returns the exact version of
 // the image. It can run again after an interruption. If it fails, what is left goes
-// with clear, except for the image and the settings that all apps share.
+// with clear, except for the settings that all apps share. DeleteUnusedImages deletes
+// the image.
 func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (exact string, err error) {
-	made, err := obtain(ctx, order, confidential, journal)
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	made, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return "", err
 	}
@@ -189,18 +200,16 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 // errNoNewerImage means that the app of an order to update its image has the newest one.
 var errNoNewerImage = errors.New("the app has the newest version of its image")
 
-// obtain downloads the image of an order, and gives Podman what the unit of the app
-// needs besides it. It changes nothing that runs, and can run again after an
-// interruption. If it fails, what is left are the image and secrets of the operation.
-func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
+// obtain gets the image of an order, and gives Podman what the unit of the app needs
+// besides it. It changes nothing that runs, and can run again after an interruption. If
+// it fails, what is left are the image and secrets of the operation. The caller holds
+// images.getting until the journal has the image.
+func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
 		return configuration{}, err
 	}
-	if err := journal.Begin(app.Downloading); err != nil {
-		return configuration{}, err
-	}
-	got, err := download(ctx, order, confidential.Registry)
+	got, err := a.imageFor(ctx, order, confidential.Registry, journal)
 	if err != nil {
 		return configuration{}, err
 	}
@@ -218,6 +227,21 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 		return configuration{}, err
 	}
 	return c, createSecrets(ctx, order.App, variables)
+}
+
+// imageFor gets the image that an order gives to the app, from the registry unless the
+// app goes back to one that it keeps.
+func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
+	if order.Action == app.GoBack {
+		kept, found, err := keptImage(ctx, order)
+		if err != nil || found {
+			return kept, err
+		}
+	}
+	if err := journal.Begin(app.Downloading); err != nil {
+		return image{}, err
+	}
+	return a.download(ctx, order, credential)
 }
 
 // clear removes what prepare left of an app that will not exist, except for the image.
@@ -306,8 +330,8 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 }
 
 // remove removes an app with all that Nori created for it, and the network of its
-// project with the last app. The image stays. Doing it again after it failed removes
-// what is left.
+// project with the last app. DeleteUnusedImages deletes its images. Doing it again after
+// it failed removes what is left.
 func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err

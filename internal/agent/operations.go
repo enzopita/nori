@@ -27,7 +27,7 @@ import (
 // the process can stop at any moment, and another agent can have the same folder.
 type operations struct {
 	directory string
-	apps      podman.Apps
+	apps      *podman.Apps
 	work      *background.Group
 
 	mu sync.Mutex
@@ -54,7 +54,7 @@ const (
 // openOperations returns the operations that the agent with the data in a directory
 // kept. None of them goes on before resume or Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]chan struct{}{}}
+	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data), work: work, working: map[string]chan struct{}{}}
 	if _, err := o.Kept(); err != nil {
 		return nil, err
 	}
@@ -331,7 +331,27 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 		insist(ctx, order.Operation, func() error {
 			return o.update(order.Operation, func(r *record) { r.Outcome = &outcome })
 		})
+		if err := o.apps.DeleteUnusedImages(ctx, o.unfinished); err != nil && ctx.Err() == nil {
+			slog.Error("could not delete the images that nothing needs anymore", "error", err)
+		}
 	}
+}
+
+// unfinished returns what each operation that did not end made until now.
+func (o *operations) unfinished() ([]podman.Made, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records, err := o.all()
+	if err != nil {
+		return nil, err
+	}
+	var made []podman.Made
+	for _, r := range records {
+		if r.Outcome == nil && !r.Closed {
+			made = append(made, r.Made)
+		}
+	}
+	return made, nil
 }
 
 // insistWait is how long an operation waits after something kept it from going on.

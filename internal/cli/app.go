@@ -283,9 +283,10 @@ func newAppRemoveCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "remove <project>/<app>",
 		Short: "Remove an app from its machine",
-		Long: `Remove an app from its machine: its container, and what Nori created for it. The
-image stays on the machine, and the containers that Nori did not create stay as they
-are. Another app can then have the name.
+		Long: `Remove an app from its machine: its container, and what Nori created for it. An image
+that Nori downloaded goes too, unless something else on the machine has it. The
+containers that Nori did not create stay as they are. Another app can then have the
+name.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
 gets the name, it removes nothing, and asks again.
