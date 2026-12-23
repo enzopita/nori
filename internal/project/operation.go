@@ -362,12 +362,19 @@ func wait(ctx context.Context, interval time.Duration) {
 }
 
 // record changes an operation, and tries again until it works. It reports whether it
-// did, which it cannot if the operation ended, or if the server is stopping.
+// did, which it cannot if the operation ended, or if the server is stopping. Whoever
+// follows the log of an app that the change removed hears that it is gone.
 func (m *Manager) record(ctx context.Context, operation Operation, change func(*store.OperationChange) error) bool {
 	for complained := false; ; wait(ctx, retryInterval) {
-		err := m.control.ChangeOperation(ctx, operation.ID, change)
+		var removed []string
+		err := m.control.ChangeOperation(ctx, operation.ID, func(open *store.OperationChange) error {
+			err := change(open)
+			removed = open.RemovedApps
+			return err
+		})
 		switch {
 		case err == nil:
+			m.followers.endOf(removed)
 			return true
 		case errors.Is(err, store.ErrNotFound) || ctx.Err() != nil:
 			return false

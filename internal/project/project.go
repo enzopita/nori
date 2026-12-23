@@ -34,17 +34,16 @@ const (
 // Manager decides about the projects of one server. It reaches the data only
 // through the access control, which checks what each access token covers.
 type Manager struct {
-	control *access.Control
-	agents  Agents
-	work    *background.Group
-	// followers has something for each log that someone follows.
-	followers chan struct{}
+	control   *access.Control
+	agents    Agents
+	work      *background.Group
+	followers *followers
 }
 
 // New returns the manager of the projects of the server with this access control and
 // these agents. The operations that it starts run in work.
 func New(control *access.Control, agents Agents, work *background.Group) *Manager {
-	return &Manager{control: control, agents: agents, work: work, followers: make(chan struct{}, maxFollowers)}
+	return &Manager{control: control, agents: agents, work: work, followers: &followers{following: map[*follower]struct{}{}}}
 }
 
 var (
