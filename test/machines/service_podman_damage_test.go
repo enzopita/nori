@@ -270,7 +270,15 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 
 		m.refuses(t, "nori volume delete --yes blog/"+m.system+"-unused", saysLost)
 		m.refuses(t, m.create("later", webImage), saysLost)
-		m.refuses(t, m.change("writer", "-e CHANGED=2"), saysLost)
+		m.refuses(t, "nori app apply blog/"+m.system+"-writer", saysLost)
+		// Nothing started this app since Podman stopped, and that drift comes first.
+		changed := m.run(t, m.change("writer", "-e CHANGED=2"))
+		if changed.exitCode != conflict {
+			t.Errorf("app change exited with %d, want %d: %s", changed.exitCode, conflict, changed.stderr)
+		}
+		if want := "nori app apply blog/" + m.system + "-writer"; !strings.Contains(changed.stderr, want) {
+			t.Errorf("app change printed %q, want it to say %q", changed.stderr, want)
+		}
 		if now := m.volumeFolders(t); !slices.Equal(now, before) {
 			t.Errorf("the machine has the volumes %v, want %v", now, before)
 		}
