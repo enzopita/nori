@@ -252,22 +252,33 @@ func TestServerForgetsOnlyWhatWasSeen(t *testing.T) {
 	})
 }
 
-func TestForgettingAMachineNeedsAdminOverTheInstallation(t *testing.T) {
+func TestForgettingAMachineNeedsAdminOverTheInstallation(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/web")
-	for name, client := range map[string]*computer{
+	for name, client := range map[string]*computer{ //nolint:paralleltest // the cases share a server
 		"admin over the project":        signedInWith(t, admin.createProjectToken("over-blog", "admin", "blog"), s),
 		"operate over the installation": signedInWith(t, admin.createToken("operator", "operate"), s),
 	} {
-		start := len(admin.auditLog())
-		if r := client.nori("", "machine", "forget", "web", "--yes"); r.exitCode != exitDenied {
-			t.Errorf("with %s, machine forget exited with %d, want %d: %s", name, r.exitCode, exitDenied, r.stderr)
-		}
-		denied := admin.auditLog()[start:]
-		if len(denied) != 1 || denied[0].Action != "forget-machine" || denied[0].Target != "web" || denied[0].Result != "denied" {
-			t.Errorf("with %s, the audit log has %+v, want that forgetting web was denied", name, denied)
-		}
+		t.Run(name, func(t *testing.T) {
+			start := len(admin.in(t).auditLog())
+			if r := client.in(t).nori("", "machine", "forget", "web", "--yes"); r.exitCode != exitDenied {
+				t.Errorf("machine forget exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+			}
+			denied := admin.in(t).auditLog()[start:]
+			if len(denied) != 1 {
+				t.Fatalf("the audit log has %+v, want one entry", denied)
+			}
+			if got := denied[0].Action; got != "forget-machine" {
+				t.Errorf("the audit log has the action %q, want forget-machine", got)
+			}
+			if got := denied[0].Target; got != "web" {
+				t.Errorf("the audit log has the target %q, want web", got)
+			}
+			if got := denied[0].Result; got != "denied" {
+				t.Errorf("the audit log has the result %q, want denied", got)
+			}
+		})
 	}
 	if len(admin.machines()) != 1 {
 		t.Error("the machine was forgotten")

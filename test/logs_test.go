@@ -468,7 +468,7 @@ func TestLogsOfOneRevisionAreReadApart(t *testing.T) {
 	}
 }
 
-func TestEachLineIsOfTheRevisionThatWroteIt(t *testing.T) {
+func TestEachLineIsOfTheRevisionThatWroteIt(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
 	web.appWrites(created.ID, written{text: "of the first"})
@@ -478,10 +478,13 @@ func TestEachLineIsOfTheRevisionThatWroteIt(t *testing.T) {
 	undone := admin.change("change", "blog/web", "--variable", "BAD=1")
 	web.appWrites(created.ID, written{text: "after going back"})
 
-	for revision, want := range map[string]string{"1": "of the first\n", "2": "of the second\nafter going back\n"} {
-		if got := admin.logsOf("blog/web", "--revision", revision).stdout; got != want {
-			t.Errorf("app logs printed %q of the revision %s, want %q", got, revision, want)
-		}
+	for revision, want := range map[string]string{"1": "of the first\n", "2": "of the second\nafter going back\n"} { //nolint:paralleltest // the cases share a server
+		t.Run("the revision "+revision, func(t *testing.T) {
+			admin := admin.in(t)
+			if got := admin.logsOf("blog/web", "--revision", revision).stdout; got != want {
+				t.Errorf("app logs printed %q, want %q", got, want)
+			}
+		})
 	}
 	operation := admin.auditLog("--limit", "1")[0].Operation
 	if want := "To see what the app wrote: nori app logs blog/web --operation " + operation + "\n"; !strings.HasSuffix(undone.stderr, want) {

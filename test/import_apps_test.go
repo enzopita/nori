@@ -146,15 +146,18 @@ func TestImportAsksInATerminal(t *testing.T) {
 	}
 }
 
-func TestImportCreatesNothingOutsideATerminalWithoutBeingTold(t *testing.T) {
+func TestImportCreatesNothingOutsideATerminalWithoutBeingTold(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	path := admin.writeCompose(umamiOn(freePort(t)), besideUmami)
-	for _, args := range [][]string{{"import", path}, {"import", path, "--json"}} {
-		if r := admin.nori("", args...); r.exitCode != 0 {
-			t.Errorf("%v exited with %d: %s", args, r.exitCode, r.stderr)
-		}
-		admin.checkNothingImported(web)
+	for _, args := range [][]string{{"import", path}, {"import", path, "--json"}} { //nolint:paralleltest // the cases share a server
+		t.Run("nori import "+strings.Join(args[2:], ""), func(t *testing.T) {
+			admin := admin.in(t)
+			if r := admin.nori("", args...); r.exitCode != 0 {
+				t.Errorf("%v exited with %d: %s", args, r.exitCode, r.stderr)
+			}
+			admin.checkNothingImported(web)
+		})
 	}
 }
 
@@ -425,10 +428,17 @@ func TestPlanNamesTheRegistriesWithACredential(t *testing.T) {
 	if all := shown.stdout + shown.stderr + inJSON.stdout + inJSON.stderr; strings.Contains(all, registryPassword) {
 		t.Errorf("the plan has the password:\n%s", all)
 	}
+}
 
-	other := admin.nori(registryPassword, "import", path, "--registry", "quay.io=octocat")
-	if want := "--registry quay.io=octocat: no image is of this registry"; other.exitCode != exitFailure || !strings.Contains(other.stdout, want) {
-		t.Errorf("import exited with %d and printed:\n%s\nwant %d and %q", other.exitCode, other.stdout, exitFailure, want)
+func TestPlanRefusesACredentialForARegistryOfNoImage(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	r := admin.nori(registryPassword, "import", admin.writeCompose(privateSite, nil), "--registry", "quay.io=octocat")
+	if r.exitCode != exitFailure {
+		t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+	}
+	if want := "--registry quay.io=octocat: no image is of this registry"; !strings.Contains(r.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have %q", r.stdout, want)
 	}
 }
 

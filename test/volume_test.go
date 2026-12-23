@@ -229,24 +229,27 @@ func TestAppHasTheSameVolumeInTwoFolders(t *testing.T) {
 	}
 }
 
-func TestVolumeOfAnotherMachineIsRefused(t *testing.T) {
+func TestVolumeOfAnotherMachineIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	newMachine(t, "5.4.2").join(admin, "db")
 	admin.createdApp("blog/web", "--machine", "web", "--volume", "data:/data")
 
 	admin.createdApp("blog/other", "--machine", "db")
-	for _, args := range [][]string{
+	for _, args := range [][]string{ //nolint:paralleltest // the cases share a server
 		{"create", "blog/db", "--machine", "db", "--image", "nginx", "--volume", "data:/data", "--json"},
 		{"change", "blog/other", "--volume", "data:/data", "--json"},
 	} {
-		refused := parseFailure(t, admin.nori("", append([]string{"app"}, args...)...).stderr)
-		if want := "volume-on-another-machine"; refused.Code != want {
-			t.Errorf("app %s: the code is %q, want %q", args[0], refused.Code, want)
-		}
-		if want := "the volume data is on the machine web"; !strings.Contains(refused.Error, want) {
-			t.Errorf("app %s printed %q, want it to say %q", args[0], refused.Error, want)
-		}
+		t.Run("app "+args[0], func(t *testing.T) {
+			admin := admin.in(t)
+			refused := parseFailure(t, admin.nori("", append([]string{"app"}, args...)...).stderr)
+			if want := "volume-on-another-machine"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if want := "the volume data is on the machine web"; !strings.Contains(refused.Error, want) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, want)
+			}
+		})
 	}
 	if apps := admin.apps(); len(apps) != 2 {
 		t.Errorf("the server has the apps %+v, want only blog/web and blog/other", apps)

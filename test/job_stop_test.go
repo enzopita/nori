@@ -114,9 +114,12 @@ func TestStoppingAJobNeedsOperate(t *testing.T) {
 	started, _ := admin.startsJobWith(web, "run")
 	reader := signedInWith(t, admin.createProjectToken("reader", "read", "blog"), s)
 	for name, r := range map[string]result{"app stop": reader.change("stop", "blog/migrate"), "operation cancel": reader.cancel(started.ID)} {
-		if r.exitCode != exitDenied {
-			t.Errorf("with read, %s exited with %d, want %d: %s", name, r.exitCode, exitDenied, r.stderr)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if r.exitCode != exitDenied {
+				t.Errorf("exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+			}
+		})
 	}
 	if o := admin.operation(started.ID); o.Result != "running" || o.CancelRequested {
 		t.Errorf("the operation is %+v, want it to go on", o)

@@ -19,14 +19,14 @@ volumes: {files: }
 `
 
 // Until its images are downloaded, the project can still turn out not to exist.
-func TestNothingElseChangesAProjectWhileItsImagesAreDownloaded(t *testing.T) {
+func TestNothingElseChangesAProjectWhileItsImagesAreDownloaded(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s := preparesSite(t)
 	release := s.web.holdsDownloads()
 	s.starts()
 	s.waitForStep("", "downloading")
 
-	for name, args := range map[string][]string{
+	for name, args := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"app create":     {"app", "create", "umami/other", "--image", "nginx:1.29"},
 		"app change":     {"app", "change", "umami/cache", "--image", "nginx:1.29"},
 		"app remove":     {"app", "remove", "umami/cache", "--yes"},
@@ -34,13 +34,19 @@ func TestNothingElseChangesAProjectWhileItsImagesAreDownloaded(t *testing.T) {
 		"registry add":   {"registry", "add", "umami", "ghcr.io", "--user", "octocat"},
 		"project remove": {"project", "remove", "umami", "--yes"},
 	} {
-		r := s.admin.nori("secret", append(args, "--json")...)
-		if r.exitCode != exitConflict {
-			t.Errorf("%s exited with %d, want %d: %s", name, r.exitCode, exitConflict, r.stderr)
-		}
-		if refused := parseFailure(t, r.stderr); refused.Code != "operation-running" || refused.Operation != s.id {
-			t.Errorf("%s: the code is %q and the operation %q, want operation-running and %s", name, refused.Code, refused.Operation, s.id)
-		}
+		t.Run(name, func(t *testing.T) {
+			r := s.admin.in(t).nori("secret", append(args, "--json")...)
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != "operation-running" {
+				t.Errorf("the code is %q, want operation-running", refused.Code)
+			}
+			if refused.Operation != s.id {
+				t.Errorf("the operation is %q, want %s", refused.Operation, s.id)
+			}
+		})
 	}
 	if r := s.admin.importsCompose(site, nil); !strings.Contains(r.stderr+r.stdout, "another project already has the name umami") {
 		t.Errorf("importing the same project printed:\n%s%s\nwant it to say that the name is taken", r.stdout, r.stderr)

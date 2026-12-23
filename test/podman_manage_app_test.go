@@ -237,7 +237,7 @@ func TestPodmanRemovedAppLeavesNothing(t *testing.T) {
 
 // Someone can give a container the name of the one of an app that is stopped, copy
 // its labels, or connect a container to the network of a project.
-func TestPodmanContainersOfOthersStay(t *testing.T) {
+func TestPodmanContainersOfOthersStay(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -259,14 +259,17 @@ func TestPodmanContainersOfOthersStay(t *testing.T) {
 	}
 	before := running()
 
-	for _, action := range []string{"start", "restart", "change", "go-back", "update-image", "apply"} {
-		r := admin.change(action, "blog/web", argumentsOf[action]...)
-		if r.exitCode != exitNotDone {
-			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitNotDone)
-		}
-		if !strings.Contains(r.stderr, "the container "+named) {
-			t.Errorf("app %s printed %q, want the name of the container", action, r.stderr)
-		}
+	for _, action := range []string{"start", "restart", "change", "go-back", "update-image", "apply"} { //nolint:paralleltest // the cases share a server
+		t.Run(action, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.change(action, "blog/web", argumentsOf[action]...)
+			if r.exitCode != exitNotDone {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			if !strings.Contains(r.stderr, "the container "+named) {
+				t.Errorf("printed %q, want the name of the container", r.stderr)
+			}
+		})
 	}
 	admin.changed("stop", "blog/web")
 	if now := running(); !slices.Equal(now, before) {

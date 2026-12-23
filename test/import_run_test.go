@@ -104,7 +104,7 @@ func (s *siteImport) checkNotStarted(name string) {
 	}
 }
 
-func TestImportStartsEachAppAfterTheOnesThatItNeeds(t *testing.T) {
+func TestImportStartsEachAppAfterTheOnesThatItNeeds(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s := preparesSite(t)
 	s.starts()
@@ -121,12 +121,14 @@ func TestImportStartsEachAppAfterTheOnesThatItNeeds(t *testing.T) {
 	o := s.admin.endedImport(s.id)
 	s.checkResults(o, "succeeded", map[string]string{"": "succeeded", "db": "succeeded", "migrate": "succeeded", "web": "succeeded", "cache": "succeeded"})
 	for name, want := range map[string]string{"db": "healthy", "migrate": "finished", "web": "running", "cache": "running"} {
-		if state := s.app(name).State; state != want {
-			t.Errorf("%s is %s, want %s", name, state, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			if state := readJSON[app](s.admin.in(t), "app", "show", "umami/"+name).State; state != want {
+				t.Errorf("it is %s, want %s", state, want)
+			}
+		})
 	}
 	var order []string
-	for i := range o.Parts {
+	for i := range o.Parts { //nolint:paralleltest // the cases above share a server
 		order = append(order, o.Parts[i].App)
 	}
 	if want := []string{"", "cache", "db", "migrate", "web"}; !slices.Equal(order, want) {

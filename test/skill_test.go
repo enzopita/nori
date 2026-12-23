@@ -226,16 +226,18 @@ func TestInstructionsSayWhatToDoForEachError(t *testing.T) {
 		"unknown":         10, "running": 10, "answer-lost": 10,
 		"request-key-reused": 1,
 	} {
-		says, exists := advice[code]
-		if !exists {
-			t.Errorf("say nothing about the code %s", code)
-			continue
-		}
-		if says[0] != strconv.Itoa(exitCode) {
-			t.Errorf("say that %s exits with %s, want %d", code, says[0], exitCode)
-		}
-		if says[1] == "" {
-			t.Errorf("do not say what to do for the code %s", code)
-		}
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			says, exists := advice[code]
+			if !exists {
+				t.Fatal("say nothing about it")
+			}
+			if says[0] != strconv.Itoa(exitCode) {
+				t.Errorf("say that %s exits with %s, want %d", code, says[0], exitCode)
+			}
+			if says[1] == "" {
+				t.Errorf("do not say what to do for the code %s", code)
+			}
+		})
 	}
 }

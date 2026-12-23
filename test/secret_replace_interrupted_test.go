@@ -68,9 +68,15 @@ func (r *interruptedReplacement) checkReserved(apps ...string) {
 		refused["restarting "+name] = []string{"app", "restart", "blog/" + name}
 	}
 	for name, args := range refused {
-		if f := parseFailure(r.t, r.admin.nori("", append(args, "--json")...).stderr); f.Code != "operation-running" || f.Operation != r.operation {
-			r.t.Errorf("%s gave the code %q and the operation %q, want operation-running and %s: %s", name, f.Code, f.Operation, r.operation, f.Error)
-		}
+		r.t.Run(name, func(t *testing.T) {
+			refused := parseFailure(t, r.admin.in(t).nori("", append(args, "--json")...).stderr)
+			if refused.Code != "operation-running" {
+				t.Errorf("the code is %q, want operation-running: %s", refused.Code, refused.Error)
+			}
+			if refused.Operation != r.operation {
+				t.Errorf("the operation is %q, want %s", refused.Operation, r.operation)
+			}
+		})
 	}
 }
 
