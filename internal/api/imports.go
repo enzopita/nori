@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/compose"
 	"github.com/enzopita/nori/internal/project"
 )
@@ -41,7 +42,7 @@ type WaitCondition string
 
 // Schema lists the conditions.
 func (WaitCondition) Schema(huma.Registry) *huma.Schema {
-	return enumOf(compose.UntilStarted, compose.UntilHealthy, compose.UntilEndedWell)
+	return enumOf(app.UntilStarted, app.UntilHealthy, compose.UntilEndedWell)
 }
 
 // ImportSource is a Compose file with what is beside it, and what a person chose. The
@@ -101,7 +102,7 @@ type ImportPlan struct {
 	Stops       []Finding       `json:"stops" doc:"Everything that stops the import"`
 	Differences []Finding       `json:"differences" doc:"Everything that is different from Docker"`
 	Warnings    []Finding       `json:"warnings" doc:"What to know before the import"`
-	Choices     []Finding       `json:"choices" doc:"Everything that Nori decided, with the option that changes it"`
+	Choices     []Finding       `json:"choices" doc:"Everything that Nori decided. Each one has the options that change it or, if none does, a text that says what to change in the Compose file or in the .env"`
 }
 
 // Finding is something that the plan says about a Compose file.
@@ -109,7 +110,7 @@ type Finding struct {
 	Service string   `json:"service,omitempty" doc:"Name of the service. It is missing if it is about the whole file"`
 	Option  string   `json:"option,omitempty" doc:"Option of the service or of the file, such as healthcheck.test"`
 	Text    string   `json:"text" doc:"What it is, for a person"`
-	Fixes   []string `json:"fixes,omitempty" doc:"Options of nori import, each of which changes it"`
+	Fixes   []string `json:"fixes,omitempty" doc:"Options of nori import, each of which changes it. A person fills in what is in <>, as in --secret <variable>. It is missing if no option changes it"`
 }
 
 // MissingValue is a variable without a value.
@@ -203,9 +204,8 @@ type PlannedSecretFile struct {
 
 // PlannedPort is a port of an app that opens on 127.0.0.1 of its machine.
 type PlannedPort struct {
-	Machine  int    `json:"machine,omitempty" doc:"Port of 127.0.0.1 of the machine"`
-	App      int    `json:"app,omitempty" doc:"Port of the app"`
-	Protocol string `json:"protocol" enum:"tcp,udp" doc:"Protocol of both"`
+	Container int `json:"container,omitempty" doc:"Port where the app listens in its container, over TCP"`
+	Machine   int `json:"machine,omitempty" doc:"Port of 127.0.0.1 of the machine that leads there"`
 }
 
 // PlannedHealthCheck says how to find out whether an app works.
@@ -411,7 +411,7 @@ func plannedAppOf(a *compose.App) PlannedApp {
 	for i, p := range d.Ports {
 		at := "ports." + strconv.Itoa(i)
 		planned.Ports = append(planned.Ports, PlannedPort{
-			Machine: shownNumber(&hidden, at+".machine", p.Machine), App: shownNumber(&hidden, at+".app", p.App), Protocol: p.Protocol,
+			Container: shownNumber(&hidden, at+".container", p.Container), Machine: shownNumber(&hidden, at+".machine", p.Machine),
 		})
 	}
 	if h := d.HealthCheck; h != nil {

@@ -29,19 +29,31 @@ func (m *machine) logOfWeb(t *testing.T) []logLine {
 // again, and has new ones after them.
 func (m *machine) checkLogOfWeb(t *testing.T, before []logLine) {
 	t.Helper()
-	if !slices.ContainsFunc(before, func(l logLine) bool { return strings.Contains(l.Text, webStarted) }) {
+	ofStart := func(l logLine) bool { return strings.Contains(l.Text, webStarted) }
+	if !slices.ContainsFunc(before, ofStart) {
 		t.Fatalf("the log had %+v, want what nginx writes when it starts", before)
 	}
+	var now []logLine
+	var again logLine
 	waitUntil(t, "the app writes on "+m.system+" again", func() bool {
-		now := m.logOfWeb(t)
-		return len(now) > len(before) && strings.Contains(now[len(now)-1].Text, webStarted)
+		now = m.logOfWeb(t)
+		if len(now) < len(before) {
+			return false
+		}
+		// The container that stopped can have written after before, and nginx writes about
+		// each request that it gets once it started.
+		after := now[len(before):]
+		i := slices.IndexFunc(after, ofStart)
+		if i >= 0 {
+			again = after[i]
+		}
+		return i >= 0
 	})
-	now := m.logOfWeb(t)
 	if !slices.Equal(now[:len(before)], before) {
 		t.Errorf("the log begins with %+v, want %+v", now[:len(before)], before)
 	}
-	if first := now[len(before)]; first.Container == before[0].Container {
-		t.Errorf("what the app wrote later is of the same container: %+v", first)
+	if again.Container == before[0].Container {
+		t.Errorf("what the app wrote when it started again is of the same container: %+v", again)
 	}
 }
 

@@ -54,7 +54,7 @@ run = [
 ]
 
 [tasks."test:podman:machine"]
-description = "Run test:podman on a new virtual machine, and delete it. Needs Multipass"
+description = "Run test:podman on a new virtual machine (Ubuntu, or the debian or fedora that you name first), and delete it. Needs Multipass"
 run = "go run ./test/machines podman"
 
 [tasks."test:machines"]

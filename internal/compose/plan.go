@@ -3,7 +3,11 @@
 // file names, and uses no variable of the environment that it runs in.
 package compose
 
-import "time"
+import (
+	"time"
+
+	"github.com/enzopita/nori/internal/app"
+)
 
 // Source is what a caller sends: the text of a Compose file, and what is beside it.
 type Source struct {
@@ -82,9 +86,9 @@ const (
 
 // Machine is what the plan needs to know of the machine of the project.
 type Machine struct {
-	// FreePort reports whether an app can have a port of 127.0.0.1. Without it, every
+	// FreePort reports whether nothing there has a port of 127.0.0.1. Without it, every
 	// port is free.
-	FreePort func(port int, protocol string) bool
+	FreePort func(port int) bool
 }
 
 // Plan is what an import would create. An import creates exactly that, so the plan has
@@ -99,15 +103,15 @@ type Plan struct {
 	Stops       []Finding // everything that keeps the file from being imported, besides Missing
 	Differences []Finding // everything that is not as in Docker
 	Warnings    []Finding
-	Choices     []Finding // everything that Nori decided, with the option that corrects it
+	Choices     []Finding // everything that Nori decided. One without Options says in Text what to change instead
 }
 
 // Finding says something about a Compose file.
 type Finding struct {
-	Service string // empty if it is about the whole file
-	Key     string // of the service or of the file, such as healthcheck.test. It can be empty
-	Text    string // for a person. It never has a value that the plan hides
-	Options []string
+	Service string   // empty if it is about the whole file
+	Key     string   // of the service or of the file, such as healthcheck.test. It can be empty
+	Text    string   // for a person. It never has a value that the plan hides
+	Options []string // each one corrects it, once a person fills in what is in <>
 }
 
 // Missing is a variable that the file uses, that has no value.
@@ -165,7 +169,7 @@ type Document struct {
 	SecretFiles      []SecretFile
 	Ports            []Port
 	HealthCheck      *HealthCheck
-	Dependencies     []Dependency
+	Dependencies     []app.Dependency
 	User             Text
 	WorkingDirectory Text
 	Memory           Number[int64]   // bytes, or 0 for no limit
@@ -222,9 +226,8 @@ type SecretFile struct {
 
 // Port is a port of an app that opens on 127.0.0.1 of its machine.
 type Port struct {
-	App      Number[int]
-	Machine  Number[int]
-	Protocol string // tcp or udp
+	Container Number[int]
+	Machine   Number[int]
 }
 
 // HealthCheck says how to find out whether an app works. A time or a number that is 0
@@ -236,21 +239,9 @@ type HealthCheck struct {
 	Retries                        Number[uint64]
 }
 
-// Dependency is an app that has to get somewhere before another one starts.
-type Dependency struct {
-	App   string
-	Until Condition
-}
-
-// Condition is what an app waits for.
-type Condition string
-
-// The conditions.
-const (
-	UntilStarted   Condition = "started"
-	UntilHealthy   Condition = "healthy"
-	UntilEndedWell Condition = "ended-well"
-)
+// UntilEndedWell waits until a job ended well. It moves to the app package with jobs, and
+// no app can wait for it until then.
+const UntilEndedWell app.Condition = "ended-well"
 
 // Tmpfs is a folder of an app in memory.
 type Tmpfs struct {

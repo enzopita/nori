@@ -24,12 +24,19 @@ type WholeRevision struct {
 	MadeRevision
 	Document app.Document
 	Volumes  []RevisionVolume // by folder
+	Secrets  []RevisionSecret // by name
 }
 
 // RevisionVolume is a volume that an app has or had in a revision.
 type RevisionVolume struct {
 	PlacedVolume
 	Deleted bool // whether it was deleted since, so that no app can have it again
+}
+
+// RevisionSecret is a secret that an app uses or used in a revision.
+type RevisionSecret struct {
+	ID, Name string
+	Deleted  bool // whether it was deleted since. Another one can have its name now
 }
 
 // revisions returns the ones that a condition allows, by number, without their
@@ -84,7 +91,10 @@ func wholeRevision(ctx context.Context, db querier, condition string, value any,
 	if err := json.Unmarshal([]byte(document), &whole.Document); err != nil {
 		return WholeRevision{}, fmt.Errorf("the revision %d of the app %s is damaged: %w", number, appID, err)
 	}
-	whole.Volumes, err = volumesOfRevision(ctx, db, whole.Operation)
+	if whole.Volumes, err = volumesOfRevision(ctx, db, whole.Operation); err != nil {
+		return WholeRevision{}, err
+	}
+	whole.Secrets, err = secretsOfRevision(ctx, db, whole.Operation)
 	return whole, err
 }
 
@@ -106,6 +116,29 @@ func volumesOfRevision(ctx context.Context, db querier, operation string) ([]Rev
 			return nil, err
 		}
 		found = append(found, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// secretsOfRevision returns the secrets of the revision that an operation made, by name.
+func secretsOfRevision(ctx context.Context, db querier, operation string) ([]RevisionSecret, error) {
+	rows, err := db.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.removed_at IS NOT NULL
+		FROM operation_secrets JOIN secrets ON secrets.id = operation_secrets.secret_id
+		WHERE operation_secrets.operation_id = ? ORDER BY secrets.name`, operation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []RevisionSecret
+	for rows.Next() {
+		var s RevisionSecret
+		if err := rows.Scan(&s.ID, &s.Name, &s.Deleted); err != nil {
+			return nil, err
+		}
+		found = append(found, s)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

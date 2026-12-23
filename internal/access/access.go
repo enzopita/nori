@@ -83,6 +83,7 @@ type Identity struct {
 	Scope           Scope // over what the permission is
 	AccessTokenName string
 	accessTokenID   int64
+	request         *Request // the one that it makes, or nil if that has no key
 }
 
 // nobody acts without an access token: the server itself, or a caller that could

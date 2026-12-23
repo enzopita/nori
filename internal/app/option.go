@@ -229,7 +229,15 @@ func (d Document) checkPlaces() error {
 			return InvalidError{option + ".mode", errMode}
 		}
 	}
-	return d.checkFiles(taken)
+	if err := d.checkFiles(taken); err != nil {
+		return err
+	}
+	for i, file := range d.SecretFiles {
+		if err := taken.add(file.Path, true); err != nil {
+			return InvalidError{fmt.Sprintf("secret_files[%d].path", i), err}
+		}
+	}
+	return nil
 }
 
 // Fills reports whether a person chose what is in a folder of the app. If the image
@@ -237,7 +245,8 @@ func (d Document) checkPlaces() error {
 func (d Document) Fills(folder string) bool {
 	return slices.ContainsFunc(d.Volumes, func(v UsedVolume) bool { return v.Folder == folder }) ||
 		slices.ContainsFunc(d.Tmpfs, func(t Tmpfs) bool { return t.Folder == folder }) ||
-		slices.ContainsFunc(d.Files, func(f File) bool { return f.Path == folder })
+		slices.ContainsFunc(d.Files, func(f File) bool { return f.Path == folder }) ||
+		slices.ContainsFunc(d.SecretFiles, func(f SecretFile) bool { return f.Path == folder })
 }
 
 // places are the paths where an app has something, and whether each one is a file.

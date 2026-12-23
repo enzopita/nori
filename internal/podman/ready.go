@@ -42,7 +42,7 @@ func waitUntilReady(ctx context.Context, appID, timeout string, since time.Time)
 			return fmt.Errorf("the container does not start. %s", whereToLook(appID))
 		}
 		if now.phase == waiting {
-			exitCode = now.exitCode // systemd forgets it with the next attempt
+			exitCode = lastExitCode(exitCode, now.exitCode) // systemd forgets it with the next attempt
 		}
 		next := checkInterval
 		if now.phase == running {
@@ -89,9 +89,7 @@ func (c *appCheck) find(ctx context.Context) {
 	}
 	var found []struct {
 		Config struct {
-			Healthcheck *struct {
-				Test []string `json:"Test"`
-			} `json:"Healthcheck"`
+			Healthcheck *healthcheck `json:"Healthcheck"`
 		} `json:"Config"`
 	}
 	output, err := run(ctx, "container", "inspect", containerName(c.app))
@@ -105,10 +103,16 @@ func (c *appCheck) find(ctx context.Context) {
 		c.err = fmt.Errorf("cannot read whether the container has a health check: %w", err)
 		return
 	}
-	check := found[0].Config.Healthcheck
-	c.isKnown = true
-	c.exists = check != nil && len(check.Test) > 0 && check.Test[0] != "NONE"
+	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
 }
+
+// healthcheck is what Podman says of the health check of an image or of a container.
+type healthcheck struct {
+	Test []string `json:"Test"`
+}
+
+// exists reports whether there is a check. It is nil for something that never had one.
+func (h *healthcheck) exists() bool { return h != nil && len(h.Test) > 0 && h.Test[0] != "NONE" }
 
 // passes runs the health check if it is time for it, and reports whether it passed.
 //
@@ -138,7 +142,7 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	switch {
 	case c.exists:
 		fmt.Fprintf(&reason, "its health check did not pass within %s.", c.timeout)
-	case c.isKnown || c.err == nil:
+	case c.isKnown || c.err == nil || failures > 0: // its container was only gone between two attempts
 		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, c.timeout)
 	default:
 		fmt.Fprintf(&reason, "%s.", c.err)
@@ -147,6 +151,20 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), exitCode)
 	}
 	return fmt.Errorf("%s %s", reason.String(), whereToLook(c.app))
+}
+
+// lastExitCode returns the exit code to tell a person of an app that ended by itself again,
+// from the one of the time before, which is empty if there is none, and the one that
+// systemd has now.
+//
+// If a container ends before systemd hears which program stands for it, systemd has only
+// the exit code of the podman that started it, which is 0. So a 0 can be wrong, and never
+// takes the place of another one.
+func lastExitCode(before, now string) string {
+	if now == "0" && before != "" {
+		return before
+	}
+	return now
 }
 
 // healthOfApps returns what Podman found the last times that it checked each app which

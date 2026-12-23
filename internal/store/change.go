@@ -11,10 +11,11 @@ import (
 // change is a change that is open: what it does happens together with its entry in
 // the audit log, or not at all.
 type change struct {
-	tx     *sql.Tx
-	by     int64 // ID of the access token
-	entry  *AuditEntry
-	sealer sealer
+	tx      *sql.Tx
+	sealer  sealer
+	by      int64  // ID of the access token
+	project string // ID of the project that it is about, or empty if it is about none
+	entry   *AuditEntry
 }
 
 // InstallationChange is an open change to what belongs to no project. What can
@@ -59,6 +60,7 @@ func (s *Store) ChangeProject(ctx context.Context, by int64, name string, entry 
 		if err != nil {
 			return err
 		}
+		open.project = project.ID
 		return do(&ProjectChange{change: open, Project: project})
 	})
 }
@@ -68,7 +70,7 @@ func (s *Store) change(ctx context.Context, by int64, entry AuditEntry, do func(
 		if err := requireActive(ctx, tx, by); err != nil {
 			return err
 		}
-		if err := do(change{tx, by, &entry, s.sealer}); err != nil {
+		if err := do(change{tx: tx, sealer: s.sealer, by: by, entry: &entry}); err != nil {
 			return err
 		}
 		return addAuditEntry(ctx, tx, entry)
@@ -83,12 +85,13 @@ func (c *InstallationChange) Project(ctx context.Context, name string) (Project,
 // View reads what an access token covers. Whatever reads something that a project
 // has is a method of it, and leaves out what the access token does not cover.
 type View struct {
-	db *sql.DB
-	by int64
+	db     *sql.DB
+	sealer sealer
+	by     int64
 }
 
 // View returns what the access token with the id by covers.
-func (s *Store) View(by int64) View { return View{s.db, by} }
+func (s *Store) View(by int64) View { return View{s.db, s.sealer, by} }
 
 // Projects returns every project that is covered and was not removed, by name.
 func (v View) Projects(ctx context.Context) ([]Project, error) {

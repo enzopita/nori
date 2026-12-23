@@ -26,8 +26,15 @@ type app struct {
 		Entrypoint []string          `json:"entrypoint"`
 		Command    []string          `json:"command"`
 		Variables  map[string]string `json:"variables"`
+		Files      []secretFile      `json:"secret_files"`
+		Ports      []appPort         `json:"ports"`
+		Health     struct {
+			Test []string `json:"test"`
+		} `json:"health_check"`
+		Dependencies []dependency `json:"dependencies"`
 	} `json:"document"`
 	Image    string         `json:"image"`
+	Ports    []appPort      `json:"ports"`
 	Volumes  []placedVolume `json:"volumes"`
 	Revision *struct {
 		Number    int    `json:"number"`
@@ -45,18 +52,21 @@ type appOperation struct {
 	App     string `json:"app"`
 	AppID   string `json:"app_id"`
 	// Volume and VolumeID are of the one that the operation deletes.
-	Volume   string `json:"volume"`
-	VolumeID string `json:"volume_id"`
-	Machine  string `json:"machine"`
-	Result   string `json:"result"`
-	Reason   string `json:"reason"`
-	Made     int    `json:"revision"`
-	BackTo   int    `json:"back_to"`
+	Volume   string    `json:"volume"`
+	VolumeID string    `json:"volume_id"`
+	Machine  string    `json:"machine"`
+	Ports    []appPort `json:"ports"`
+	Result   string    `json:"result"`
+	Reason   string    `json:"reason"`
+	Made     int       `json:"revision"`
+	Exposed  []string  `json:"exposed_secrets"`
+	BackTo   int       `json:"back_to"`
 	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
-	Volumes []placedVolume `json:"volumes"`
-	EndedAt string         `json:"ended_at"`
+	Volumes         []placedVolume `json:"volumes"`
+	EndedAt         string         `json:"ended_at"`
+	CancelRequested bool           `json:"cancel_requested"`
 }
 
 func (o appOperation) steps() []string {
@@ -104,9 +114,9 @@ func (c *computer) createdApp(name string, args ...string) app {
 
 // startsApp starts the operation that creates the app blog/web, and does not wait
 // for it.
-func (c *computer) startsApp() appOperation {
+func (c *computer) startsApp(args ...string) appOperation {
 	c.t.Helper()
-	return readJSON[appOperation](c, "app", "create", "blog/web", "--image", "nginx:1.29", "--no-wait")
+	return readJSON[appOperation](c, append([]string{"app", "create", "blog/web", "--image", "nginx:1.29", "--no-wait"}, args...)...)
 }
 
 // operation returns an operation as it is now.
@@ -440,8 +450,8 @@ func TestAppThatKeepsFailingIsRestarting(t *testing.T) {
 	web.endsApp(created.ID, 4)
 
 	checkLines(t, admin.nori("", "app", "list").stdout,
-		`^NAME +MACHINE +STATE +IMAGE$`,
-		`^blog/web +web +restarting \(failed 4 times\) +nginx:1\.29$`,
+		`^NAME +MACHINE +STATE +IMAGE +PORTS$`,
+		`^blog/web +web +restarting \(failed 4 times\) +nginx:1\.29 +-$`,
 	)
 	if text, want := admin.nori("", "app", "show", "blog/web").stdout, "State:    restarting (failed 4 times)\n"; !strings.Contains(text, want) {
 		t.Errorf("app show printed %q, want it to say %q", text, want)
@@ -495,10 +505,10 @@ func TestAppsOfEveryMachineAreListed(t *testing.T) {
 		return found
 	}
 	checkLines(t, admin.nori("", "app", "list").stdout,
-		`^NAME +MACHINE +STATE +IMAGE$`,
-		`^blog/api +web +running +nginx:1\.29$`,
-		`^blog/db +db +running +nginx:1\.29$`,
-		`^shop/web +web +running +nginx:1\.29$`,
+		`^NAME +MACHINE +STATE +IMAGE +PORTS$`,
+		`^blog/api +web +running +nginx:1\.29 +-$`,
+		`^blog/db +db +running +nginx:1\.29 +-$`,
+		`^shop/web +web +running +nginx:1\.29 +-$`,
 	)
 	second.stop()
 	admin.waitForMachine("db", false)
@@ -720,5 +730,16 @@ func TestContainersOfAppsAreSeenByWhoeverSeesTheApps(t *testing.T) {
 	}
 	if text, want := client.nori("", "container", "list").stdout, regexp.MustCompile(`(?m) app shop/db$`); !want.MatchString(text) {
 		t.Errorf("container list printed %q, want it to match %s", text, want)
+	}
+}
+
+// It is so while the machine starts.
+func TestAppThatSystemdStartsAfterAnotherOneIsStarting(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.queuesApp(created.ID)
+	if state := admin.appNow().State; state != "starting" {
+		t.Errorf("the app is %s, want starting", state)
 	}
 }

@@ -32,7 +32,8 @@ const podmanForApps = `"volume ls --format json")
 		labels="$labels,\"${4%%=*}\":\"${4#*=}\""
 		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
 	done
-	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3" ;;
+	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3"
+	while [ -e "$HOME/volumes-held" ]; do sleep 0.02; done ;;
 "volume rm nori-volume-"*)
 	[ -e "$HOME/rm-volume.sh" ] && . "$HOME/rm-volume.sh"
 	rm "$HOME/volume-$3" ;;
@@ -56,10 +57,12 @@ const podmanForApps = `"volume ls --format json")
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
 "container inspect nori-app-"*)
+	[ -e "$HOME/container-is-gone" ] && { echo "Error: no such container \"$3\"" >&2; exit 125; }
 	unit="$HOME/.config/containers/systemd/$3.container" check=null
+	image="$HOME/images/$(sed -n 's/^Label=nori.image=//p' "$unit")/version"
 	if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
 		check='{"Test":["CMD","/of-the-app"]}'
-	elif [ -e "$HOME/image-has-check" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
+	elif grep -q '"Healthcheck"' "$image" && ! grep -qx 'HealthCmd=none' "$unit"; then
 		check='{"Test":["CMD-SHELL","/of-the-image"]}'
 	fi
 	echo "[{\"Config\":{\"Healthcheck\":$check}}]" ;;
@@ -118,6 +121,7 @@ type appState struct {
 	Sub      string `json:"sub"`
 	Restarts int    `json:"restarts"`
 	Since    int64  `json:"since"` // when it became active, in microseconds of the monotonic clock
+	Job      string `json:"job"`   // number of what systemd still has to do with it, if anything
 	ExitCode int    `json:"exit_code"`
 }
 
@@ -254,13 +258,13 @@ func (s systemd) showApps(properties []string, unit string) error {
 	var shown []string
 	for _, file := range files {
 		state := s.appState(filepath.Base(file))
-		if isPattern && state.Active == "inactive" {
+		if isPattern && state.Active == "inactive" && state.Job == "" {
 			continue
 		}
 		var text strings.Builder
 		for _, property := range properties {
 			value, known := map[string]string{
-				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": "",
+				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
 				"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
 				"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
 			}[property]
@@ -358,6 +362,17 @@ func (c *computer) losesApp(id string) {
 	}
 }
 
+// queuesApp leaves the app with an ID as it is while its machine starts, and systemd
+// first starts the ones that come before it.
+func (c *computer) queuesApp(id string) {
+	c.t.Helper()
+	state := stoppedApp
+	state.Job = "42"
+	if err := c.systemd().keepAppState(appPrefix+id, state); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // checksAppsWith runs a script for each health check of an app that nori asks for. The
 // check passes if the script ends well.
 func (c *computer) checksAppsWith(script string) {
@@ -372,7 +387,8 @@ func (c *computer) findsApp(id, health string) {
 	c.keepsFile("health-of-"+appPrefix+id, health)
 }
 
-// hasImagesWithACheck gives a health check to every image.
+// hasImagesWithACheck gives a health check to every image that Podman downloads from now
+// on.
 func (c *computer) hasImagesWithACheck() {
 	c.t.Helper()
 	c.keepsFile("image-has-check", "")
@@ -399,6 +415,20 @@ func (c *computer) keepsFile(name, content string) {
 	}
 	if err := os.Rename(path+".new", path); err != nil {
 		c.t.Fatal(err)
+	}
+}
+
+// holdsVolumes makes Podman wait after it creates a volume, until release.
+func (c *computer) holdsVolumes() (release func()) {
+	c.t.Helper()
+	held := filepath.Join(c.home, "volumes-held")
+	if err := os.WriteFile(held, nil, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(held); err != nil {
+			c.t.Error(err)
+		}
 	}
 }
 

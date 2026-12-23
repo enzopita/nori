@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/enzopita/nori/internal/app"
@@ -99,7 +100,7 @@ const unwritable = "Environment=NORI_EMPTY= NORI_SEMICOLON=;\n"
 
 // setArguments makes the container run a program with arguments, instead of what its
 // image says, unless there is none.
-func (u *unit) setArguments(arguments []string) error {
+func (u *unit) setArguments(arguments []app.Hidden) error {
 	if len(arguments) == 0 {
 		return nil
 	}
@@ -113,7 +114,8 @@ func (u *unit) setArguments(arguments []string) error {
 		return nil
 	}
 	words := make([]string, 0, len(arguments)-1)
-	for _, argument := range arguments[1:] {
+	for _, hidden := range arguments[1:] {
+		argument := string(hidden)
 		switch {
 		case argument == "": // Quadlet would lose it, with all the ones after it
 			words = append(words, `"${NORI_EMPTY}"`)
@@ -249,17 +251,27 @@ func (u *unit) content() ([]byte, error) {
 // configuration is all that the unit of an app says: what the document asks for, once
 // the machine has it.
 type configuration struct {
-	app       app.App
-	operation string // ID of the one that gives the app this configuration
-	document  app.Document
-	image     image
-	previous  string   // ID of the image that the app had before, or empty if it is new
-	arguments []string // of the container, with its program first, or none for the ones of the image
-	variables []variable
-	files     []string // where the machine has each one of the document
-	mounts    []app.Mount
+	app         app.App
+	operation   string // ID of the one that gives the app this configuration
+	document    app.Document
+	image       image
+	previous    string       // ID of the image that the app had before, or empty if it is new
+	arguments   []app.Hidden // of the container, with its program first, or none for the ones of the image
+	check       []app.Hidden // what the health check of the document runs, if it has one
+	variables   []variable
+	files       []string // where the machine has each config file of the document
+	secretFiles []secretFile
+	mounts      []app.Mount
 	// dataFolders are the ones whose mounts are there only because of the image.
 	dataFolders []string
+	// dependencies are the apps for which this one waits.
+	dependencies []app.Awaited
+}
+
+// keepIn writes down what the operation that gives the app this configuration made.
+func (c configuration) keepIn(made *Made) {
+	made.Image, made.ImageID, made.ImageHasCheck = c.image.exact, c.image.id, c.image.hasCheck
+	made.DataFolders = c.dataFolders
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -273,6 +285,12 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("StartLimitIntervalSec", "0")                              // systemd would give up on an app that keeps failing
 	u.set("Wants", sharedNetworkUnit)
 	u.set("After", sharedNetworkUnit)
+	// When the machine starts, systemd starts the apps in this order. It does not wait
+	// until one is healthy, starts none because of another, and starts this one whatever
+	// happened to the others.
+	for _, d := range c.dependencies {
+		u.set("After", service(d.ID))
+	}
 
 	u.section("Container")
 	u.set("ContainerName", name)
@@ -301,6 +319,12 @@ func (c configuration) unit() ([]byte, error) {
 		}
 		u.setText("Environment", v.name+"="+v.value)
 	}
+	for _, file := range c.secretFiles {
+		u.set("Secret", fmt.Sprintf("%s,type=mount,target=%s,uid=%d,gid=%d,mode=%s", file.secret, file.Path, file.User, file.Group, file.ModeOrDefault()))
+	}
+	for _, port := range c.document.Ports {
+		u.set("PublishPort", fmt.Sprintf("%s:%d", port.Address(), port.Container))
+	}
 	if err := u.setArguments(c.arguments); err != nil {
 		return nil, err
 	}
@@ -318,12 +342,22 @@ func (c configuration) unit() ([]byte, error) {
 	if err := c.writeHealthCheck(&u); err != nil {
 		return nil, err
 	}
+	// The journal keeps the arguments of every program that writes to it, for longer
+	// than the app has the secret. So Podman writes nothing there while it starts an app
+	// with a secret in its arguments, except for why it cannot.
+	exposes := len(c.document.ExposedSecrets()) > 0
+	if exposes {
+		u.set("GlobalArgs", "--events-backend=none")
+	}
 	// What the app writes goes to the journal of the machine, with the name of the
 	// container and this mark in each line. Podman may have another default.
 	u.set("LogDriver", "journald")
 	u.set("LogOpt", "tag="+c.operation)
 
 	u.section("Service")
+	if exposes {
+		u.set("StandardOutput", "null") // where Podman writes the ID of the container
+	}
 	// %E is the folder of the configuration of the user.
 	u.text.WriteString("Environment=CONTAINERS_CONF_OVERRIDE=%E/containers/" + firewallFile + "\n")
 	if len(c.arguments) > 0 {
@@ -355,21 +389,17 @@ func (c configuration) writeHealthCheck(u *unit) error {
 	if check == nil {
 		return nil
 	}
-	command, err := check.Command()
-	if err != nil {
-		return err
-	}
-	if command == nil {
+	if check.Disabled {
 		u.set("HealthCmd", "none")
 		return nil
 	}
 	// Podman reads a list in JSON as a program with its arguments, and gives any other
 	// text to a shell. Quadlet does not take a text with quotes in HealthCmd.
-	list, err := json.Marshal(command)
+	list, err := json.Marshal(c.check)
 	if err != nil {
 		return err
 	}
-	u.setText("PodmanArgs", "--health-cmd="+string(list))
+	u.setText("PodmanArgs", "--health-cmd="+escapeForUnit(list))
 	times, err := check.Times()
 	if err != nil {
 		return err
@@ -386,6 +416,22 @@ func (c configuration) writeHealthCheck(u *unit) error {
 		u.set("HealthRetries", strconv.Itoa(check.Retries))
 	}
 	return nil
+}
+
+// escapeForUnit writes the characters of a JSON that a unit cannot have with their
+// numbers, as only JSON can.
+func escapeForUnit(content []byte) string {
+	var text strings.Builder
+	for _, r := range string(content) {
+		if holds(string(r)) {
+			text.WriteRune(r)
+			continue
+		}
+		for _, half := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&text, `\u%04x`, half)
+		}
+	}
+	return text.String()
 }
 
 // installSection is the end of the unit of an app that starts with the machine.

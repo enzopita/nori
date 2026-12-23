@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -78,7 +79,8 @@ func newAppRevisionShowCommand() *cobra.Command {
 			text := fmt.Sprintf("Revision: %d\nMade:     %s\nUser:     %s\nToken:    %s\nAction:   %s\nReady:    %s\nImage:    %s\nVersion:  %s\n",
 				r.Number, r.CreatedAt.UTC().Format(time.RFC3339), r.User, r.AccessTokenName, madeByText(&r.MadeRevision), readyText(r.Revision),
 				r.Document.Image, r.Image)
-			return answer(command, r, text+shownReadiness(r.Document)+shownVariables(r.Document.Variables)+shownRevisionVolumes(r.Volumes))
+			return answer(command, r, text+shownPortsOf(r.Document)+shownOptions(r.Document)+shownReadiness(r.Document)+shownDependencies(r.Document.Dependencies)+
+				shownVariables(r.Document.Variables)+shownSecretFiles(r.Document.SecretFiles)+shownRevisionVolumes(r.Volumes))
 		}),
 	}
 }
@@ -143,6 +145,18 @@ func madeByText(r *api.MadeRevision) string {
 	return string(r.Action)
 }
 
+// shownPortsOf is how a person reads the ports that an app had.
+func shownPortsOf(d app.Document) string {
+	if len(d.Ports) == 0 {
+		return ""
+	}
+	ports := make([]api.OpenPort, 0, len(d.Ports))
+	for _, port := range d.Ports {
+		ports = append(ports, api.OpenPort{Container: port.Container, Address: port.Address()})
+	}
+	return "Ports:    " + shownPorts(ports) + "\n"
+}
+
 // shownRevisionVolumes is how a person reads the volumes of a revision, each one as the
 // option --volume writes it.
 func shownRevisionVolumes(volumes []api.RevisionVolume) string {
@@ -184,6 +198,10 @@ func shownDifferences(differences []api.Difference) string {
 		if showsVolumes && d.Field == "document.volumes" {
 			continue // each folder has its own line
 		}
+		if d.Field == "document.files" {
+			text.WriteString(shownFileDifferences(filesIn(d.Before), filesIn(d.After)))
+			continue
+		}
 		name, ofDocument := strings.CutPrefix(d.Field, "document.")
 		folder, isVolume := strings.CutPrefix(d.Field, ofVolumes)
 		switch {
@@ -196,10 +214,47 @@ func shownDifferences(differences []api.Difference) string {
 			mark  string
 			value any
 		}{{"-", d.Before}, {"+", d.After}} {
-			if side.value != nil {
-				fmt.Fprintf(&text, "%s %s: %s\n", side.mark, name, valueText(side.value))
+			if side.value == nil {
+				continue
 			}
+			shown := valueText(side.value)
+			if size, ok := side.value.(float64); ok && (name == "memory" || name == "shm_size") {
+				shown = app.FormatSize(int64(size))
+			}
+			fmt.Fprintf(&text, "%s %s: %s\n", side.mark, name, shown)
 		}
+	}
+	return text.String()
+}
+
+// filesIn returns the config files that a value of a revision has.
+func filesIn(value any) []app.File {
+	var files []app.File
+	written, err := json.Marshal(value)
+	if err != nil || json.Unmarshal(written, &files) != nil {
+		return nil // no server of Nori says that
+	}
+	return files
+}
+
+// shownFileDifferences is how a person reads which config files are different. Their
+// contents can be long, so it only says that one changed.
+func shownFileDifferences(before, after []app.File) string {
+	var text strings.Builder
+	for _, file := range before {
+		if !slices.Contains(after, file) {
+			fmt.Fprintf(&text, "- files: %s\n", shownFile(file))
+		}
+	}
+	for _, file := range after {
+		if slices.Contains(before, file) {
+			continue
+		}
+		changed := ""
+		if slices.ContainsFunc(before, func(old app.File) bool { return old.Path == file.Path && old.Content != file.Content }) {
+			changed = ", with another content"
+		}
+		fmt.Fprintf(&text, "+ files: %s%s\n", shownFile(file), changed)
 	}
 	return text.String()
 }
@@ -229,8 +284,10 @@ an older revision, and wait until it is ready. This makes a new revision, so you
 come back from it in the same way.
 
 Going back restores the configuration and the image, never data. What a newer
-version of the app wrote or converted stays as it is. If one of the volumes was
-deleted, nothing changes.
+version of the app wrote or converted stays as it is.
+
+Nothing changes if one of the volumes or of the secrets was deleted, if something else
+has one of the ports, or if the app cannot wait anymore for the apps that it depended on.
 
 The machine still has the image of the revision before the current one, so going back
 to that one does not need the registry. An older one can need it, and nothing changes
@@ -244,28 +301,28 @@ changes the app at the same time, nothing changes, and the command exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app go-back blog/web 3",
 		Args:    cobra.ExactArgs(2),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitFullName(args[0])
-			if err != nil {
-				return err
-			}
-			to, err := readRevision(args[1])
-			if err != nil {
-				return err
-			}
-			found, err := c.App(command.Context(), project, name)
-			if err != nil {
-				return err
-			}
-			started, err := c.GoBack(command.Context(), project, name, api.BackToRevision{SeenApp: found.Seen(), BackTo: to})
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitFullName(args[0])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		to, err := readRevision(args[1])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		found, err := c.App(command.Context(), project, name)
+		if err != nil {
+			return api.Operation{}, err
+		}
+		old, err := c.Revision(command.Context(), project, name, to)
+		if err != nil {
+			return api.Operation{}, err
+		}
+		warn(command, exposedSecretsWarning(old.Document))
+		return with.GoBack(command.Context(), project, name, api.BackToRevision{SeenApp: found.Seen(), BackTo: to})
+	}, following.follow)
 }
 
 // readRevision reads the number of a revision that a person wrote.

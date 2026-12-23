@@ -42,7 +42,7 @@ func (m *podmanMachine) findPassword(password string) string {
 	storage := strings.TrimSpace(m.run("podman", "info", "--format", "{{.Store.GraphRoot}}"))
 	// What disappears meanwhile, because other tests use the machine, is no failure.
 	// The files of images and volumes are not what Podman writes about them.
-	return m.run("podman", "unshare", "sh", "-c", `
+	found := m.run("podman", "unshare", "sh", "-c", `
 grep -rlsF --devices=skip --exclude-dir=overlay --exclude-dir=volumes -f "$0" "$@"
 for process in /proc/[0-9]*; do
 	grep -lsF -f "$0" "$process/environ" "$process/cmdline"
@@ -50,8 +50,11 @@ for process in /proc/[0-9]*; do
 		case "$(readlink "$file")" in /memfd:*) grep -lsF -f "$0" "$file" ;; esac
 	done
 done
-journalctl --user --no-pager --output export --since -10min | grep -qF -f "$0" && echo the journal
 true`, patterns, m.data, filepath.Join(config, "containers"), os.Getenv("XDG_RUNTIME_DIR"), storage)
+	// In the namespace of podman unshare, the user is root, who has another journal.
+	return found + m.run("sh", "-c", `
+journalctl --user --no-pager --output export --since -10min | grep -qF -f "$0" && echo the journal
+true`, patterns)
 }
 
 // checkKeepsNothing checks that the machine has the password of octocat nowhere.
@@ -94,18 +97,120 @@ func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) {
 	image := registry.push("1", appImage{command: []string{"serve", "hello"}})
 	admin.addRegistryCredential("blog", registry.host(), "octocat", asks.password)
 	created := admin.createdApp("blog/web", "--image", image)
-	before := m.inspect(created, "{{.Id}}")
 
-	if r := admin.nori("", "registry", "remove", "blog", registry.host()); r.exitCode != 0 {
-		t.Fatalf("registry remove exited with %d: %s", r.exitCode, r.stderr)
-	}
+	admin.changeCredential("remove", "blog", registry.host(), "")
 	registry.server.Close()
-	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
-	if after := m.inspect(created, "{{.Id}}"); after == before {
-		t.Errorf("the app still has the container %s", before)
+	for what, starts := range map[string]func(){
+		"systemd restarted it":           func() { m.run("systemctl", "--user", "restart", appPrefix+created.ID) },
+		"nori restarted it":              func() { admin.changed("restart", "blog/web") },
+		"nori stopped it and started it": func() { admin.changed("stop", "blog/web"); admin.changed("start", "blog/web") },
+	} {
+		before := m.container(created)
+		starts()
+		if now := m.container(created); now == "" || now == before {
+			t.Errorf("after %s, the app has the container %q, want another one than %q", what, now, before)
+		}
+		if state := m.inspect(created, "{{.State.Status}}"); state != "running" {
+			t.Errorf("after %s, the container of the app is %s, want running", what, state)
+		}
 	}
-	if state := m.inspect(created, "{{.State.Status}}"); state != "running" {
-		t.Errorf("the container of the app is %s, want running", state)
+}
+
+// checkAsItWas checks that the app blog/web, or another one that answers like it, still
+// runs in the container that it had.
+func (m *podmanMachine) checkAsItWas(admin *computer, before app, container, when string) {
+	m.t.Helper()
+	now := readJSON[app](admin, "app", "show", before.Project+"/"+before.Name)
+	if now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
+		m.t.Errorf("%s, the app is %+v, want %+v", when, now, before)
+	}
+	if got := m.container(before); got != container {
+		m.t.Errorf("%s, the app has the container %q, want %q", when, got, container)
+	}
+	if got := m.answer(before); got != "hello" {
+		m.t.Errorf("%s, the app answers %q, want hello", when, got)
+	}
+}
+
+func TestPodmanChangeAsksTheRegistryWithTheCredentialOfTheProject(t *testing.T) {
+	t.Parallel()
+	for name, asks := range logins() {
+		t.Run("from a registry "+name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog", "shop")
+			registry := m.startPrivateRegistry(asks)
+			first := registry.push("1", appImage{command: []string{"serve", "hello"}})
+			second := registry.push("2", appImage{command: []string{"serve", "changed"}})
+			for _, project := range []string{"blog", "shop"} {
+				admin.addRegistryCredential(project, registry.host(), "octocat", asks.password)
+			}
+			ofBlog := admin.createdApp("blog/web", "--image", second)
+			before := admin.createdApp("shop/web", "--image", first)
+			container := m.container(before)
+			if images := m.images(); len(images) != 2 {
+				t.Fatalf("the machine has the images %v, want the ones of the two apps", images)
+			}
+
+			admin.changeCredential("remove", "shop", registry.host(), "")
+			for image, args := range map[string][]string{
+				"the image that the app has":             {"--variable", "A=1"},
+				"the image of another project":           {"--image", second},
+				"the image of another project by digest": {"--image", ofBlog.Image},
+			} {
+				r := admin.change("change", "shop/web", append(args, "--json")...)
+				checkFailure(t, r, "failed", "the app shop/web was not changed, and is as it was", "the project shop has no credential for "+registry.host())
+				m.checkAsItWas(admin, before, container, "after a change to "+image)
+			}
+
+			admin.addRegistryCredential("shop", registry.host(), "octocat", asks.password)
+			admin.changed("change", "shop/web", "--image", second)
+			if got := m.answer(before); got != "changed" {
+				t.Errorf("with the credential again, the app answers %q, want changed", got)
+			}
+			m.checkKeepsNothing(asks.password)
+		})
+	}
+}
+
+func TestPodmanAppGoesOnWhenItsRegistryRefusesAChange(t *testing.T) {
+	t.Parallel()
+	for name, asks := range logins() {
+		t.Run("from a registry "+name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			registry := m.startPrivateRegistry(asks)
+			first := registry.push("1", appImage{command: []string{"serve", "hello"}})
+			second := registry.push("2", appImage{command: []string{"serve", "changed"}})
+			admin.addRegistryCredential("blog", registry.host(), "octocat", asks.password)
+			before := admin.createdApp("blog/web", "--image", first)
+			container, wrong := m.container(before), rand.Text()
+
+			for _, test := range []struct {
+				when, reason string
+				breaks       func()
+			}{
+				{
+					"with a wrong password", "the registry " + registry.host() + " refused the credential of the project blog",
+					func() { admin.changeCredential("replace", "blog", registry.host(), wrong) },
+				},
+				{
+					"without a credential", "the project blog has no credential for " + registry.host(),
+					func() { admin.changeCredential("remove", "blog", registry.host(), "") },
+				},
+				{"with the registry stopped", "the registry " + registry.host() + " does not answer", registry.server.Close},
+			} {
+				test.breaks()
+				for _, args := range [][]string{{"--variable", "A=1"}, {"--image", second}} {
+					r := admin.change("change", "blog/web", append(args, "--json")...)
+					checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", test.reason)
+					m.checkAsItWas(admin, before, container, test.when)
+				}
+			}
+			m.checkKeepsNothing(asks.password)
+			m.checkKeepsNothing(wrong)
+		})
 	}
 }
 
@@ -189,9 +294,7 @@ func TestPodmanSaysWhyAPrivateImageIsNotDownloaded(t *testing.T) {
 			admin.addRegistryCredential("blog", registry.host(), "octocat", wrong)
 			fails("with a wrong password", image, "the registry "+registry.host()+" refused the credential of the project blog")
 			m.checkKeepsNothing(wrong)
-			if r := admin.nori(asks.password, "registry", "replace", "blog", registry.host()); r.exitCode != 0 {
-				t.Fatalf("registry replace exited with %d: %s", r.exitCode, r.stderr)
-			}
+			admin.changeCredential("replace", "blog", registry.host(), asks.password)
 			missing := strings.TrimSuffix(image, ":1") + ":2"
 			fails("with a tag that does not exist", missing, "the image "+missing+" does not exist")
 			registry.server.Close()

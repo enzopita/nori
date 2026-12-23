@@ -41,6 +41,7 @@ type converter struct {
 	ports       []*wantedPort
 	apps        map[string]*App
 	runsOnce    map[string]string // services that Docker never starts again, with the key that says so
+	runsAlways  map[string]bool   // services that Docker always starts again
 	wanted      map[string]bool   // paths beside the Compose file
 	usedFolders map[string]bool   // of Choices.Folders, by path
 }
@@ -74,7 +75,7 @@ func newConverter(source Source, choices Choices, machine Machine) *converter {
 		services: map[string]map[string]any{}, left: map[string]bool{},
 		own: map[string]string{}, given: map[string]string{}, origins: map[string]Origin{}, promoted: map[string]bool{},
 		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{},
-		apps: map[string]*App{}, runsOnce: map[string]string{}, wanted: map[string]bool{}, usedFolders: map[string]bool{},
+		apps: map[string]*App{}, runsOnce: map[string]string{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, usedFolders: map[string]bool{},
 	}
 }
 
@@ -92,6 +93,7 @@ func (c *converter) convert() {
 	c.findJobs()
 	c.checkDependencies()
 	c.choosePorts()
+	c.checkPorts()
 	c.protectCopies()
 	c.nameSecrets()
 	c.finish()
@@ -265,7 +267,7 @@ func copyOfValue(value any) any {
 func (c *converter) leaveOut() {
 	for _, name := range c.choices.Without {
 		if _, exists := c.services[name]; !exists && !c.left[name] {
-			c.stop("", "", "the file has no service with the name that --without has", "--without "+name)
+			c.stop("", "", "--without "+name+": the file has no service with this name")
 			continue
 		}
 		c.left[name] = true
@@ -279,8 +281,9 @@ func (c *converter) leaveOut() {
 // nameProject chooses the name of the project, as Compose does.
 func (c *converter) nameProject() {
 	text, isText := c.file["name"].(string)
-	name := c.source.Folder
+	name, why := c.source.Folder, "the file does not name the project, so it is %s, as its folder"
 	if isText && text != "" {
+		why = ""
 		found, err := c.variables().expand(text)
 		switch {
 		case c.choices.Project != "":
@@ -291,11 +294,17 @@ func (c *converter) nameProject() {
 			c.stop("", "name", "the name of the project uses a variable. Choose the name", "--project <name>")
 		default:
 			name = found.Value()
+			if name != loader.NormalizeProjectName(name) {
+				why = "no project can have the name that the file gives, so it is %s"
+			}
 		}
 	}
 	c.plan.Project = cmp.Or(c.choices.Project, loader.NormalizeProjectName(name))
-	if c.plan.Project == "" {
+	switch {
+	case c.plan.Project == "":
 		c.stop("", "name", "nothing gives the project a name that Nori accepts. Choose one", "--project <name>")
+	case c.choices.Project == "" && why != "":
+		c.choose("", "name", fmt.Sprintf(why, c.plan.Project), "--project <name>")
 	}
 	if _, isGiven := c.given[projectVariable]; !isGiven {
 		c.own[projectVariable] = c.plan.Project
@@ -329,7 +338,11 @@ func (c *converter) note(service string, text Text) {
 
 // finish puts in the plan what it lists, in an order that is always the same.
 func (c *converter) finish() {
-	for _, name := range c.inOrder() {
+	order, err := c.inOrder()
+	if err != nil {
+		order = c.names // the import is stopped, and the plan still shows the apps
+	}
+	for _, name := range order {
 		c.plan.Apps = append(c.plan.Apps, *c.apps[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.missing)) {

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -90,22 +89,29 @@ func TestFollowingHasNoTimeLimit(t *testing.T) {
 // the server takes it.
 func machineThatNeverStopsWriting(t *testing.T) (*server, *computer) {
 	t.Helper()
+	line := fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
+		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))
+	return machineThatWritesLog(t, func(server io.Writer) {
+		for {
+			if _, err := io.WriteString(server, line); err != nil {
+				return
+			}
+		}
+	})
+}
+
+// machineThatWritesLog connects a machine that someone else controls, with the app
+// blog/web, which says this while the server follows the log of the app.
+func machineThatWritesLog(t *testing.T, writesLog func(server io.Writer)) (*server, *computer) {
+	t.Helper()
 	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
-	line := fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
-		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))
 	t.Cleanup(connectHostile(t, s, &hostile.Machine{
 		Certificate: admin.joinByHand(s, "web"),
 		Answers:     map[string]string{hostile.Description: hostile.HonestMachine, hostile.Apps: "{}"},
 		Progress:    created,
-		WritesLog: func(server io.Writer) {
-			for {
-				if _, err := io.WriteString(server, line); err != nil {
-					return
-				}
-			}
-		},
+		WritesLog:   writesLog,
 	}))
 	admin.waitForMachine("web", true)
 	admin.createdApp("blog/web")
@@ -131,7 +137,7 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 
 	// The callers read nothing until the server is about to hang up on them.
 	time.Sleep((slowLimit + answerLimit) / 2)
-	for protocol, answer := range map[string]io.Reader{"HTTP/1.1": conn, "HTTP/2": http2.Body} { //nolint:paralleltest // the server gives up on them at the same time
+	for protocol, answer := range map[string]io.ReadCloser{"HTTP/1.1": conn, "HTTP/2": http2.Body} { //nolint:paralleltest // the server gives up on them at the same time
 		t.Run("over "+protocol, func(t *testing.T) {
 			last := lastRecord(t, answer)
 			if last.End == nil || last.End.Code != "too-slow" {
@@ -140,6 +146,8 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 		})
 	}
 	t.Run("in the command", func(t *testing.T) {
+		giveUp := time.AfterFunc(patience, func() { kill(command) }) // as in lastRecord
+		defer giveUp.Stop()
 		if _, err := io.Copy(io.Discard, printed); err != nil {
 			t.Fatal(err)
 		}
@@ -155,14 +163,13 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 	})
 }
 
-// lastRecord reads what the server sends until it ends, and returns the last record.
-func lastRecord(t *testing.T, answer io.Reader) logRecord {
+// lastRecord reads what the server sends until it ends, and returns the last record. It
+// gives up after a while: a caller that reads again before the server hangs up is not
+// too slow anymore, and the log never ends.
+func lastRecord(t *testing.T, answer io.ReadCloser) logRecord {
 	t.Helper()
-	if conn, ok := answer.(net.Conn); ok {
-		if err := conn.SetReadDeadline(time.Now().Add(patience)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	giveUp := time.AfterFunc(patience, func() { answer.Close() })
+	defer giveUp.Stop()
 	last := ""
 	lines := bufio.NewScanner(answer)
 	lines.Buffer(nil, 1<<20)

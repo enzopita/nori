@@ -52,12 +52,12 @@ func TestArgumentThatNoAppCanReceiveIsRefused(t *testing.T) {
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
 	for name, test := range map[string]struct{ options, location, reason string }{
-		"with a NUL":                        {`"command":["x","hunter2\u0000"]`, "body.document.command[1]", "NUL"},
-		"with a noncharacter":               {`"command":["hunter2\uffff"]`, "body.document.command[0]", "U+FFFF"},
-		"with a character that is lost":     {`"command":["hunter2\u0080"]`, "body.document.command[0]", "U+0080"},
-		"with a secret that does not exist": {`"command":["hunter2${NAME}"]`, "body.document.command[0]", "Write $${"},
-		"with a secret in the entrypoint":   {`"entrypoint":["x","hunter2${NAME}"]`, "body.document.entrypoint[1]", "Write $${"},
-		"that has to be a program":          {`"entrypoint":["","hunter2"]`, "body.document.entrypoint[0]", "program"},
+		"with a NUL":                     {`"command":["x","hunter2\u0000"]`, "body.document.command[1]", "NUL"},
+		"with a noncharacter":            {`"command":["hunter2\uffff"]`, "body.document.command[0]", "U+FFFF"},
+		"with a character that is lost":  {`"command":["hunter2\u0080"]`, "body.document.command[0]", "U+0080"},
+		"with half the name of a secret": {`"command":["hunter2${NAME"]`, "body.document.command[0]", "Write $${"},
+		"with no name in the entrypoint": {`"entrypoint":["x","hunter2${}"]`, "body.document.entrypoint[1]", "Write $${"},
+		"that has to be a program":       {`"entrypoint":["","hunter2"]`, "body.document.entrypoint[0]", "program"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -88,10 +88,10 @@ func TestVolumesKeepTheirData(t *testing.T) {
 	})
 	t.Run("on one machine", func(t *testing.T) {
 		other := machines[1]
-		const conflict = 8 // how nori exits when something else has to end or to be seen first
+		const refused = 1
 		r := home.run(t, other.create("late", webImage)+" --volume "+home.system+"-shared:/shared")
-		if want := "is on the machine " + home.system; r.exitCode != conflict || !strings.Contains(r.stderr, want) {
-			t.Errorf("an app on another machine exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, conflict, want)
+		if want := "is on the machine " + home.system; r.exitCode != refused || !strings.Contains(r.stderr, want) {
+			t.Errorf("an app on another machine exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, refused, want)
 		}
 	})
 	step(t, "after the machine starts again", func(t *testing.T, m *machine) {

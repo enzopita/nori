@@ -43,6 +43,12 @@ volumes:
   data:
 `
 
+// umamiOn returns umami with another port of the machine, for a test that would notice
+// if something on this computer had 3000.
+func umamiOn(port int) string {
+	return strings.Replace(umami, "3000:3000", fmt.Sprintf("%d:3000", port), 1)
+}
+
 // besideUmami has values that no plan can show.
 var besideUmami = map[string]string{
 	".env":          "DB_PASSWORD=correct-horse\nTRACKER=quiet-otter\n",
@@ -63,9 +69,8 @@ type importPlan struct {
 			From string `json:"from"`
 		} `json:"files"`
 		Ports []struct {
-			Machine  int    `json:"machine"`
-			App      int    `json:"app"`
-			Protocol string `json:"protocol"`
+			Container int `json:"container"`
+			Machine   int `json:"machine"`
 		} `json:"ports"`
 		Variables []struct {
 			Name  string `json:"name"`
@@ -133,6 +138,17 @@ func placesOf(findings []importFinding) []string {
 	return places
 }
 
+// textAbout returns what the first finding about an option of a service says, or nothing
+// if there is none.
+func textAbout(findings []importFinding, service, option string) string {
+	for _, finding := range findings {
+		if finding.Service == service && finding.Option == option {
+			return finding.Text
+		}
+	}
+	return ""
+}
+
 // writeCompose writes a Compose file in a folder umami, with what is beside it, and
 // returns its path.
 func (c *computer) writeCompose(text string, beside map[string]string) string {
@@ -161,12 +177,13 @@ func (c *computer) planOf(args ...string) importPlan {
 func TestImportShowsAPlanToAPerson(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
+	port := freePort(t)
 
-	r := admin.nori("", "import", admin.writeCompose(umami, besideUmami))
+	r := admin.nori("", "import", admin.writeCompose(umamiOn(port), besideUmami))
 	if r.exitCode != 0 {
 		t.Errorf("import exited with %d: %s", r.exitCode, r.stderr)
 	}
-	want := `Project: umami
+	want := fmt.Sprintf(`Project: umami
 Machine: web
 
 App db
@@ -180,7 +197,7 @@ App umami
   Image:         ghcr.io/umami-software/umami:postgresql-v2.19.0
   Variables:     DATABASE_URL=postgresql://umami:${DB_PASSWORD}@db:5432/umami
                  TRACKER=${TRACKER}
-  Ports:         127.0.0.1:3000 to 3000 of the app
+  Ports:         127.0.0.1:%d to 3000 of the app
   Waits for:     db, until it is healthy
 
 Volumes
@@ -190,8 +207,14 @@ Secrets
   DB_PASSWORD, of db, umami, from the .env or a file of env_file
 
 Nori decided
+  name: the file does not name the project, so it is umami, as its folder
+      --project <name>
+  restart: the file does not say whether these end by themselves, so each becomes an app, which runs all the time: db. If one ends, make it a job
+      --job db
   secrets: DB_PASSWORD is a secret, because its name looks like the one of a secret
       --not-secret DB_PASSWORD
+  secrets: the other variables are not secrets, so whoever can read the project sees their values
+      --secret <variable>
 
 Different from Docker
   umami ports: it opens only on 127.0.0.1, and not to the network. An SSH tunnel reaches it
@@ -202,7 +225,7 @@ Before you import
   volumes: an image can declare more folders with data. Nori finds out when it downloads the image, and creates a volume for each of them
 
 Nothing was created.
-`
+`, port)
 	if r.stdout != want {
 		t.Errorf("import printed:\n%s\nwant:\n%s", r.stdout, want)
 	}
@@ -231,7 +254,7 @@ services:
 func TestImportShowsAPlanToATool(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	path := admin.writeCompose(umami, besideUmami)
+	path := admin.writeCompose(umamiOn(freePort(t)), besideUmami)
 
 	plan := readJSON[importPlan](admin, "import", path)
 	if want := "umami"; plan.Project != want {
@@ -252,7 +275,7 @@ func TestImportShowsAPlanToATool(t *testing.T) {
 	if len(plan.Volumes) != 1 {
 		t.Errorf("the volumes are %+v, want only data", plan.Volumes)
 	}
-	if got, want := placesOf(plan.Choices), []string{"secrets"}; !slices.Equal(got, want) {
+	if got, want := placesOf(plan.Choices), []string{"name", "restart", "secrets", "secrets"}; !slices.Equal(got, want) {
 		t.Errorf("the choices are about %q, want %q", got, want)
 	}
 }
@@ -339,6 +362,39 @@ func TestEverythingThatStopsAnImportIsListedAtOnce(t *testing.T) {
 			t.Errorf("the differences are about %q, want %q", got, want)
 		}
 	})
+}
+
+// Without its rule, an address is the path of a file that is not there, and a mount of it
+// becomes an empty volume.
+func TestImportStopsAtFilesOfAnAddress(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  web:
+    image: nginx
+    env_file: https://example.com/app.env
+    volumes: [{type: bind, source: "https://example.com/nginx.conf", target: /etc/nginx/nginx.conf}]
+    configs: [site]
+    secrets: [key]
+configs: {site: {file: "https://example.com/site.conf"}}
+secrets: {key: {file: "https://example.com/key"}}
+`, nil)
+
+	plan := admin.planOf(path)
+	places := placesOf(plan.Stops)
+	slices.Sort(places)
+	if want := []string{"web configs.site.file", "web env_file", "web secrets.key.file", "web volumes"}; !slices.Equal(places, want) {
+		t.Errorf("the stops are about %q, want %q", places, want)
+	}
+	for _, stop := range plan.Stops {
+		if want := "it is at an address"; !strings.Contains(stop.Text, want) {
+			t.Errorf("%s says %q, want it to say %q", stop.Option, stop.Text, want)
+		}
+	}
+	if len(plan.Volumes) != 0 {
+		t.Errorf("the plan has the volumes %+v, want none", plan.Volumes)
+	}
 }
 
 func TestImportStopsAtTheNameOfAProjectThatExists(t *testing.T) {
@@ -443,13 +499,14 @@ services:
 func TestPlanKeepsThePortsThatAreFree(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	// The user nori cannot open 22, and only one app can have 8080.
-	path := admin.writeCompose(`
+	port := freePort(t)
+	// The user nori cannot open 22, and only one app can have a port.
+	path := admin.writeCompose(fmt.Sprintf(`
 services:
-  first: {image: nginx, ports: ["8080:80"]}
-  second: {image: nginx, ports: ["8080:80"]}
+  first: {image: nginx, ports: ["%d:80"]}
+  second: {image: nginx, ports: ["%[1]d:80"]}
   third: {image: gitea/gitea, ports: ["22:22"]}
-`, nil)
+`, port), nil)
 
 	plan := admin.planOf(path)
 	if !plan.Importable {
@@ -462,8 +519,8 @@ services:
 		}
 		got[plan.Apps[i].Name] = plan.Apps[i].Ports[0].Machine
 	}
-	if want := 8080; got["first"] != want {
-		t.Errorf("first has the port %d, want %d", got["first"], want)
+	if got["first"] != port {
+		t.Errorf("first has the port %d, want %d", got["first"], port)
 	}
 	if got["second"] == got["first"] {
 		t.Errorf("two apps have the port %d", got["first"])
@@ -471,10 +528,15 @@ services:
 	if got["third"] < 80 {
 		t.Errorf("third has the port %d, which nori cannot open", got["third"])
 	}
-	places := placesOf(plan.Choices)
-	slices.Sort(places)
-	if want := []string{"second ports", "third ports"}; !slices.Equal(places, want) {
-		t.Errorf("the choices are about %q, want %q", places, want)
+	const change = ". To choose another one, change it in ports of the Compose file"
+	for service, want := range map[string]string{
+		"first":  "",
+		"second": fmt.Sprintf("it is %d and not %d, because first has it already%s", got["second"], port, change),
+		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80%s", got["third"], change),
+	} {
+		if text := textAbout(plan.Choices, service, "ports"); text != want {
+			t.Errorf("the plan says about the port of %s: %q, want %q", service, text, want)
+		}
 	}
 }
 

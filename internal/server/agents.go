@@ -171,6 +171,10 @@ func (a *connectedAgent) Accept(ctx context.Context, order app.Order) error {
 	return briefly(a.Agent.Accept(ctx, order))
 }
 
+func (a *connectedAgent) Cancel(ctx context.Context, operation string) error {
+	return briefly(a.Agent.Cancel(ctx, operation))
+}
+
 func (a *connectedAgent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
 	return briefly(a.Agent.Allow(ctx, operation, confidential))
 }
@@ -182,6 +186,11 @@ func (a *connectedAgent) Progress(ctx context.Context, operation string, seen in
 
 func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) error {
 	return briefly(a.Agent.CloseOperation(ctx, operation))
+}
+
+func (a *connectedAgent) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
+	used, err := a.Agent.UsedPorts(ctx, ports)
+	return used, briefly(err)
 }
 
 func (a *connectedAgent) States(ctx context.Context) (app.Statuses, error) {

@@ -19,10 +19,11 @@ import (
 
 // image is one that the machine has.
 type image struct {
-	id      string // of Podman
-	exact   string // the exact version, as app.ExactImage names it
-	program app.Program
-	folders []string // where it keeps data, in order
+	id       string // of Podman
+	exact    string // the exact version, as app.ExactImage names it
+	program  app.Program
+	folders  []string // where it keeps data, in order
+	hasCheck bool     // whether the image has a health check of its own
 }
 
 // download downloads the image of an order. It fails if an app cannot run it here. If
@@ -93,7 +94,7 @@ func keptImage(ctx context.Context, order app.Order) (kept image, found bool, er
 		return image{}, false, nil
 	}
 	folders, err := on.dataFolders()
-	return image{on.ID, order.Image, on.program(), folders}, err == nil, err
+	return image{on.ID, order.Image, on.program(), folders, on.Healthcheck.exists()}, err == nil, err
 }
 
 // isSame reports whether an image of the machine is an exact version, which can have
@@ -117,6 +118,7 @@ type inspected struct {
 		Command    []string            `json:"Cmd"`
 		Volumes    map[string]struct{} `json:"Volumes"`
 	} `json:"Config"`
+	Healthcheck *healthcheck `json:"Healthcheck"`
 }
 
 // inspect returns what Podman says of an image that the machine has. It takes a name or
@@ -132,7 +134,7 @@ func inspect(ctx context.Context, name string) (inspected, error) {
 	return found[0], nil
 }
 
-// program returns what the image runs.
+// program returns what a container runs if nobody chose something else.
 func (i inspected) program() app.Program {
 	return app.Program{Entrypoint: i.Config.Entrypoint, Command: i.Config.Command}
 }
@@ -174,7 +176,7 @@ func usable(ctx context.Context, id, full string) (image, error) {
 	if err != nil {
 		return image{}, err
 	}
-	return image{id, exact, found.program(), folders}, nil
+	return image{id, exact, found.program(), folders, found.Healthcheck.exists()}, nil
 }
 
 // pull downloads an image, and returns its ID.

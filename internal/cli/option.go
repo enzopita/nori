@@ -54,8 +54,9 @@ func (o *optionFlags) addTo(command *cobra.Command) {
 }
 
 // apply changes the options of a document whose flags a person gave, and its command if
-// there is a --, with the words after it as its arguments. It fails as the API does.
-func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words []string) error {
+// there is a --, with the words after it as its arguments. The config files were read
+// already. It fails as the API does.
+func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words []string, files []app.File) error {
 	for _, flag := range []struct {
 		name string
 		read func() error
@@ -76,7 +77,7 @@ func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words 
 		{"processes", func() error { return readInto(&document.Processes, "processes", o.processes, readProcesses) }},
 		{"shm-size", func() error { return readInto(&document.ShmSize, "shm_size", o.shmSize, app.ParseSize) }},
 		{"tmpfs", func() error { return readAllInto(&document.Tmpfs, "tmpfs", o.tmpfs, readTmpfs, folderOf) }},
-		{"file", func() error { return readAllInto(&document.Files, "files", o.files, readFile, pathOf) }},
+		{"file", func() error { document.Files = withAll(document.Files, files, pathOf); return nil }},
 		{"ulimit", func() error { return readAllInto(&document.Ulimits, "ulimits", o.ulimits, readUlimit, limitOf) }},
 		{"init", func() error { document.Init = o.init; return nil }},
 		{"read-only", func() error { document.ReadOnly = o.readOnly; return nil }},
@@ -204,22 +205,41 @@ func readInto[T comparable](into *T, option, text string, read func(string) (T, 
 }
 
 // readAllInto reads the values of a flag that can be repeated into an option of a
-// document. They take the place of the ones that the option has with the same name, and
-// the others stay. Two of the option can have one name, as the addresses of a host do.
+// document, as withAll puts them there.
 func readAllInto[T any](into *[]T, option string, texts []string, read func(string) (T, error), nameOf func(T) string) error {
-	given := make(map[string][]T)
-	values := *into
+	values, err := readAll(option, texts, read)
+	if err != nil {
+		return err
+	}
+	*into = withAll(*into, values, nameOf)
+	return nil
+}
+
+// readAll reads the values of a flag that can be repeated. It returns an
+// app.InvalidError that names the first one that cannot be one of the option.
+func readAll[T any](option string, texts []string, read func(string) (T, error)) ([]T, error) {
+	values := make([]T, 0, len(texts))
 	for i, text := range texts {
 		value, err := read(text)
 		if err != nil {
-			return app.InvalidError{Option: fmt.Sprintf("%s[%d]", option, i), Reason: err}
+			return nil, app.InvalidError{Option: fmt.Sprintf("%s[%d]", option, i), Reason: err}
 		}
-		given[nameOf(value)] = append(given[nameOf(value)], value)
 		values = append(values, value)
+	}
+	return values, nil
+}
+
+// withAll returns the values of an option with these ones, which take the place of the
+// ones with the same name. The others stay. Two of an option can have one name, as the
+// addresses of a host do.
+func withAll[T any](option, values []T, nameOf func(T) string) []T {
+	given := make(map[string][]T)
+	for _, value := range values {
+		given[nameOf(value)] = append(given[nameOf(value)], value)
 	}
 	// Each one stays in its place in the list, because another order is another document.
 	var all []T
-	for _, value := range values {
+	for _, value := range slices.Concat(option, values) {
 		name := nameOf(value)
 		if replacing, isGiven := given[name]; isGiven {
 			all = append(all, replacing...)
@@ -228,8 +248,7 @@ func readAllInto[T any](into *[]T, option string, texts []string, read func(stri
 		}
 		all = append(all, value)
 	}
-	*into = all
-	return nil
+	return all
 }
 
 // These are the names of what an option has more than one of.
@@ -405,16 +424,21 @@ func shownOptions(d app.Document) string {
 	show("stop_signal", d.StopSignal, d.StopSignal != "")
 	show("stop_timeout", d.StopTimeout, d.StopTimeout != "")
 	for _, file := range d.Files {
-		size := fmt.Sprintf("%d bytes", len(file.Content))
-		if file.Executable {
-			size += ", executable"
-		}
-		show("files", fmt.Sprintf("%s (%s)", file.Path, size), true)
+		show("files", shownFile(file), true)
 	}
 	if text.Len() == 0 {
 		return ""
 	}
 	return "Options:\n" + text.String()
+}
+
+// shownFile is how a person reads a config file, whose content can be long.
+func shownFile(file app.File) string {
+	size := fmt.Sprintf("%d bytes", len(file.Content))
+	if file.Executable {
+		size += ", executable"
+	}
+	return fmt.Sprintf("%s (%s)", file.Path, size)
 }
 
 // shownWords is how a person reads the arguments of a program, and where each one ends.
