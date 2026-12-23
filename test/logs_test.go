@@ -616,7 +616,10 @@ func TestTokenCreateSaysThatLogsCanHaveSecrets(t *testing.T) {
 	t.Parallel()
 	r := newComputer(t).nori("", "token", "create", "--help")
 	help := strings.Join(strings.Fields(r.stdout), " ") // wherever its lines end
-	for _, part := range []string{"The permission read also shows the logs of the apps", "An app can write a secret to its own log"} {
+	for _, part := range []string{
+		"The permission read also shows the logs of the apps", "An app can write a secret to its own log",
+		"What a health check prints counts as a log",
+	} {
 		if !strings.Contains(help, part) {
 			t.Errorf("the help does not say %q:\n%s", part, r.stdout)
 		}
