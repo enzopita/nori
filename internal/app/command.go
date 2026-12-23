@@ -17,6 +17,7 @@ const maxArguments = 1000
 var (
 	errTooManyArguments = fmt.Errorf("the entrypoint and the command can have at most %d arguments each", maxArguments)
 	errNoProgram        = errors.New("the first one is the program to run, and it is empty. An empty list is what means no entrypoint")
+	errSecretProgram    = errors.New("the name of the program cannot have a secret, because it is in the logs if the program cannot run. The arguments after it can have one")
 	errNothingToRun     = errors.New("the app has nothing to run: the image has no command that fits, and the document has none")
 	errLargeArgument    = errors.New("it has more than 128 KiB, and Linux starts no program with that. A larger value has to be a file")
 	errLargeArguments   = errors.New("the entrypoint and the command have more than 128 KiB together, which is the most that Nori can give to an app. A larger value has to be a file")
@@ -42,6 +43,9 @@ type writtenProgram struct{ entrypoint, command writtenOption }
 func (d Document) Arguments(image Program, secrets map[string]Hidden) ([]Hidden, error) {
 	_, written, err := d.parseTexts(sizesOf(secrets))
 	if err != nil {
+		return nil, err
+	}
+	if err := written.checkName(len(image.Entrypoint) > 0); err != nil {
 		return nil, err
 	}
 	entrypoint, err := written.entrypoint.fill(secrets)
@@ -90,7 +94,30 @@ func (d Document) parseProgram() (writtenProgram, error) {
 	if err != nil {
 		return writtenProgram{}, err
 	}
-	return writtenProgram{entrypoint, command}, nil
+	program := writtenProgram{entrypoint, command}
+	// Only the machine knows the image, so the server takes it for one with an entrypoint.
+	if err := program.checkName(true); err != nil {
+		return writtenProgram{}, err
+	}
+	return program, nil
+}
+
+// checkName returns an InvalidError if the name of the program has a secret, for an image
+// that has an entrypoint or not. Every user of the machine sees all the arguments while
+// the app runs, but only the name stays: if the program cannot run, Podman writes it to
+// the journal and to the log of the app.
+func (p writtenProgram) checkName(imageHasEntrypoint bool) error {
+	first := p.entrypoint
+	if first.arguments == nil && imageHasEntrypoint {
+		return nil
+	}
+	if len(first.arguments) == 0 {
+		first = p.command
+	}
+	if len(first.arguments) > 0 && len(first.arguments[0].secrets()) > 0 {
+		return InvalidError{first.name + "[0]", errSecretProgram}
+	}
+	return nil
 }
 
 func parseArguments(option string, written []string) (writtenOption, error) {

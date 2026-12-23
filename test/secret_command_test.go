@@ -45,7 +45,7 @@ func TestNoAppHasACommandWithASecretThatDoesNotExist(t *testing.T) {
 	s, admin, web := startServerWithMachine(t)
 	for name, test := range map[string]struct{ options, location string }{
 		"in the command":    {`"command":["x","zebra${NOBODY}"]`, "body.document.command[1]"},
-		"in the entrypoint": {`"entrypoint":["zebra${NOBODY}"]`, "body.document.entrypoint[0]"},
+		"in the entrypoint": {`"entrypoint":["x","zebra${NOBODY}"]`, "body.document.entrypoint[1]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -102,6 +102,70 @@ func TestSizeOfACommandWithSecretsHasALimit(t *testing.T) {
 		})
 	}
 	waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+}
+
+// If a program cannot run, Podman writes its name to the journal, and to the log of the
+// app, which everyone with read sees.
+func TestProgramWithASecretInItsNameIsRefused(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	for name, test := range map[string]struct{ options, location string }{
+		"in the entrypoint":            {`"entrypoint":["${PASSWORD}"],"command":["x"]`, "body.document.entrypoint[0]"},
+		"in a part of the entrypoint":  {`"entrypoint":["/zebra/${PASSWORD}/run","x"]`, "body.document.entrypoint[0]"},
+		"in the command, which is all": {`"entrypoint":[],"command":["${PASSWORD}"]`, "body.document.command[0]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			response := newTool(t, s).createWith("web", `{"image":"nginx:1.29",`+test.options+`}`)
+			checkRefusedOption(t, response, test.location, "the name of the program cannot have a secret", "zebra")
+			if apps := admin.in(t).apps(); len(apps) != 0 {
+				t.Errorf("the server has the apps %+v, want none", apps)
+			}
+			if traces := web.in(t).traces(); len(traces) != 0 {
+				t.Errorf("the machine has %v, want nothing", traces)
+			}
+		})
+	}
+}
+
+// Only the machine knows whether the image has an entrypoint, or the command begins with
+// the program.
+func TestCommandWithASecretInTheNameOfItsProgramChangesNothing(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"create", "change"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			admin.createSecret("blog/PASSWORD", secretValue)
+			var before app
+			if action == "change" {
+				before = admin.createdApp("blog/web")
+			}
+			traces := web.traces()
+			web.downloadsWithoutEntrypoint()
+
+			started := readJSON[appOperation](admin, "app", action, "blog/web", "--image", "nginx:1.30", "--no-wait", "--", asSecret("PASSWORD"), "x")
+			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			o := admin.operation(started.ID)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s, want failed", o.Result)
+			}
+			if want := "command[0]: the name of the program cannot have a secret"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the operation failed because %q, want it to say %q", o.Reason, want)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if action == "change" {
+				if now := admin.appNow(); now.State != before.State || *now.Revision != *before.Revision {
+					t.Errorf("the app is %+v, want %+v", now, before)
+				}
+			}
+			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+			checkNoSecretIn(t, web.home)
+		})
+	}
 }
 
 // Only the machine has the value, so only it can find out.
