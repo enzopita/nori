@@ -983,35 +983,3 @@ func (n notes) Arrived(operation string) (bool, error) {
 	}
 	return kept.Allowed || kept.Closed, err
 }
-
-// onlyKept are the operations of an agent that connects only to find out whether the
-// server accepts it. The server can ask what it has, and nothing else.
-type onlyKept struct{ operations *operations }
-
-var errOnlyChecks = errors.New("this agent connected only to find out whether the server accepts it")
-
-func (o onlyKept) Kept() (app.Kept, error)              { return o.operations.Kept() }
-func (o onlyKept) Accept(app.Order) error               { return errOnlyChecks }
-func (o onlyKept) Allow(string, app.Confidential) error { return errOnlyChecks }
-func (o onlyKept) Cancel(string) error                  { return errOnlyChecks }
-func (o onlyKept) StopJob(string) error                 { return errOnlyChecks }
-func (o onlyKept) Close(string) error                   { return errOnlyChecks }
-func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
-	return app.Progress{}, errOnlyChecks
-}
-
-func (o onlyKept) UsedPorts(context.Context, []int) ([]app.UsedPort, error) {
-	return nil, errOnlyChecks
-}
-
-func (o onlyKept) States(context.Context, app.Recorded) (app.Statuses, error) {
-	return nil, errOnlyChecks
-}
-
-func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {
-	return app.Logs{}, errOnlyChecks
-}
-
-func (o onlyKept) FollowLogs(context.Context, app.LogSource, app.LogPosition, func(app.LogLine) error, func() error) error {
-	return errOnlyChecks
-}
