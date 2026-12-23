@@ -11,7 +11,7 @@ import (
 // exposedWarning is what nori says before it puts secrets where every user of the
 // machine can see them.
 func exposedWarning(names string) string {
-	return "Warning: every user of the machine can see the value of these secrets, because the health check has them: " + names + "\n"
+	return "Warning: every user of the machine can see the value of these secrets, because the entrypoint, the command or the health check has them: " + names + "\n"
 }
 
 // waitUntilForgotten waits until an agent, by the directory of its data, forgets what its
@@ -56,8 +56,8 @@ func TestHealthCheckReceivesItsSecrets(t *testing.T) {
 	}
 }
 
-// Podman runs with the health check in its arguments, and the journal keeps the
-// arguments of what writes to it. Podman writes its events there, the ID of a new
+// Podman runs with the command and the health check in its arguments, and the journal keeps
+// the arguments of what writes to it. Podman writes its events there, the ID of a new
 // container, and why it cannot start one.
 func TestOnlyAnAppThatExposesASecretStartsWithoutTheJournal(t *testing.T) {
 	t.Parallel()
@@ -79,6 +79,8 @@ func TestOnlyAnAppThatExposesASecretStartsWithoutTheJournal(t *testing.T) {
 	exposesSecrets(t, created.ID)
 	admin.changed("change", "blog/web", "--health-cmd", "check "+asSecret("PASSWORD"))
 	checkUnitHas(t, web.unitOfApp(created.ID), silent...)
+	admin.changed("change", "blog/web", "--health-cmd", "check", "--", "run", asSecret("PASSWORD"))
+	checkUnitHas(t, web.unitOfApp(created.ID), silent...)
 	waitUntilForgotten(t, filepath.Dir(web.agentFile()))
 }
 
@@ -99,28 +101,30 @@ func TestNoriWarnsBeforeItExposesASecret(t *testing.T) {
 	for _, step := range []struct {
 		name    string
 		args    []string
-		exposes bool
+		exposes []string
 	}{
-		{"creating an app that exposes them", create("blog/web", exposed...), true},
-		{"changing something else in it", change("-e", "LEVEL=debug"), true},
-		{"changing its health check", change(hidden...), false},
-		{"changing it back", change(exposed...), true},
-		{"creating an app that hides them", create("blog/db", hidden...), false},
+		{"creating an app that exposes them", create("blog/web", exposed...), []string{"PASSWORD", "USER"}},
+		{"changing something else in it", change("-e", "LEVEL=debug"), []string{"PASSWORD", "USER"}},
+		{"changing its health check", change(hidden...), nil},
+		{"changing it back", change(exposed...), []string{"PASSWORD", "USER"}},
+		{"changing its command too", change(append(hidden, "--", "run", asSecret("PASSWORD"))...), []string{"PASSWORD"}},
+		{"changing its entrypoint", change("--entrypoint", asSecret("USER"), "--", "run"), []string{"USER"}},
+		{"creating an app that hides them", create("blog/db", append(hidden, "--", "run", "$"+asSecret("USER"))...), nil},
 	} {
-		want, names := "", []string(nil)
-		if step.exposes {
-			want, names = exposedWarning("PASSWORD, USER"), []string{"PASSWORD", "USER"}
+		want, exposes := "", len(step.exposes) != 0
+		if exposes {
+			want = exposedWarning(strings.Join(step.exposes, ", "))
 		}
 		r := admin.nori("", step.args...)
-		if r.exitCode != 0 || !strings.HasPrefix(r.stderr, want) || strings.Contains(r.stderr, "Warning") != step.exposes {
+		if r.exitCode != 0 || !strings.HasPrefix(r.stderr, want) || strings.Contains(r.stderr, "Warning") != exposes {
 			t.Errorf("%s exited with %d and printed %q, want it to start with %q", step.name, r.exitCode, r.stderr, want)
 		}
 		started := admin.operation(strings.Fields(r.stdout)[2]) // The operation <ID> started
-		if step.exposes {
+		if exposes {
 			exposesSecrets(t, started.AppID)
 		}
-		if !slices.Equal(started.Exposed, names) {
-			t.Errorf("%s: the operation says that it exposes %q, want %q", step.name, started.Exposed, names)
+		if !slices.Equal(started.Exposed, step.exposes) {
+			t.Errorf("%s: the operation says that it exposes %q, want %q", step.name, started.Exposed, step.exposes)
 		}
 		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 		waitUntilForgotten(t, filepath.Dir(web.agentFile()))

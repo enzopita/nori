@@ -73,14 +73,14 @@ func (v variable) sizeInUnit() int {
 // secretFile is a file that an app receives, and the secret of Podman that has its
 // content.
 type secretFile struct {
-	app.File
+	app.FilledFile
 	secret string
 }
 
 // deliverFiles names the secret of Podman for each file of an order. Podman gives one
 // secret a single owner and mode in a container, so two files never share one.
 func deliverFiles(order app.Order, secrets map[string]app.Hidden) ([]secretFile, error) {
-	received, err := order.Document.Files(secrets)
+	received, err := order.Document.FilledFiles(secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (c configuration) createSecrets(ctx context.Context) error {
 			return fmt.Errorf("cannot keep the variable %s: %w", v.name, err)
 		}
 	}
-	for _, file := range c.files {
+	for _, file := range c.secretFiles {
 		if err := createSecret(ctx, c.app, file.secret, string(file.Content)); err != nil {
 			return fmt.Errorf("cannot keep the file %s: %w", file.Path, err)
 		}

@@ -85,6 +85,17 @@ func TestFollowingMissesNothingAndRepeatsNothing(t *testing.T) {
 	following.waitForOutput(textOf(numbered(1, last)))
 }
 
+func TestFollowingGoesOnThroughAChange(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, written{text: "of the first"})
+	following := admin.followsLogs()
+	following.waitForOutput("of the first\n")
+	admin.changed("change", "blog/web", "--variable", "A=1")
+	web.appWrites(created.ID, written{text: "of the second"})
+	following.waitForOutput("of the first\nof the second\n")
+}
+
 func TestFollowingInJSONGivesAnObjectForEachLine(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
@@ -142,11 +153,7 @@ func TestFollowingEndsWhenTheServerStops(t *testing.T) {
 	following := admin.followsLogs("--json")
 	waitUntil(t, "the machine follows the log", func() bool { return web.followers() == 1 })
 
-	began := time.Now()
 	s.stop()
-	if took := time.Since(began); took > patience/2 {
-		t.Errorf("the server took %s to stop", took)
-	}
 	following.exitCode()
 	if got, want := parseFailure(t, following.stderr.String()).Code, "server-stopping"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)

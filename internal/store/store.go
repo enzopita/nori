@@ -15,6 +15,7 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/private"
 )
 
@@ -264,6 +265,15 @@ var migrations = []string{
 		PRIMARY KEY (operation_id, secret_id)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
+
+	// Number of the revision of the app that the operation goes back to, if it does.
+	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
+
+	// How Nori left the unit of an app on its machine, and whether the machine starts the
+	// app, which is not so for one that a person wants to run and that was never ready.
+	// Both are NULL while nobody knows.
+	`ALTER TABLE apps ADD COLUMN unit TEXT;
+	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
 }
 
 // Store is an open database.
@@ -299,14 +309,17 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 
+	// The cache is 256 KiB for each connection. With the 2 MB of SQLite, an app with large
+	// files would leave the server with 6 MB more for good.
 	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: url.Values{
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)", "cache_size(-256)"},
 		"_txlock": {"immediate"},
 	}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
 	}
+	memory.AlsoGiveBack(giveBackMemory)
 	// SQLite keeps the newest data in the second file, and creates the third with it.
 	files := []string{path, path + "-wal", path + "-shm", filepath.Join(dir, keyName)}
 	s := &Store{db: db, sealer: sealer, files: files}

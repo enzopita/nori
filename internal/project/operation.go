@@ -11,6 +11,7 @@ import (
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -42,7 +43,7 @@ type Agent interface {
 	// UsedPorts returns which of these ports of app.Loopback something of the machine
 	// has now.
 	UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error)
-	States(ctx context.Context) (app.Statuses, error)
+	States(ctx context.Context, recorded app.Recorded) (app.Statuses, error)
 	// Logs returns lines of the log of an app of the machine. It returns
 	// app.ErrLogsUnreadable if the machine cannot read them.
 	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
@@ -160,9 +161,12 @@ func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
 var permissions = map[app.Action]access.Permission{
 	app.Create:       access.PermissionAdmin,
 	app.Change:       access.PermissionAdmin,
+	app.GoBack:       access.PermissionAdmin,
+	app.UpdateImage:  access.PermissionAdmin,
 	app.Start:        access.PermissionOperate,
 	app.Stop:         access.PermissionOperate,
 	app.Restart:      access.PermissionOperate,
+	app.Apply:        access.PermissionOperate,
 	app.Remove:       access.PermissionAdmin,
 	app.DeleteVolume: access.PermissionAdmin,
 }
@@ -298,15 +302,28 @@ func orderOf(operation Operation) app.Order {
 		order.Document = &document
 	}
 	switch operation.Action {
-	case app.Start, app.Restart, app.Change:
+	case app.Start, app.Restart, app.Change, app.GoBack, app.UpdateImage:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
+	case app.Apply:
+		of := operation.App
+		document := of.Document.WithPorts(of.ChosenPorts)
+		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
+		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
+		order.Stopped = !of.ShouldRun
 	case app.Create, app.Stop, app.Remove, app.DeleteVolume: // no revision from before has to become ready
 	}
-	if operation.Action == app.Change {
-		order.Stopped = !operation.App.ShouldRun
-		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
-			order.Image = operation.App.Revision.Image
-		}
+	if operation.Action.NeedsNoDrift() {
+		order.Recorded = &operation.App.Unit
+	}
+	if !operation.Action.Changes() {
+		return order
+	}
+	order.Stopped = !operation.App.ShouldRun
+	switch {
+	case operation.BackTo != nil:
+		order.Image = operation.BackTo.Image
+	case app.IsSameImage(operation.Document.Image, operation.App.Document.Image):
+		order.Image = operation.App.Revision.Image
 	}
 	return order
 }
@@ -384,7 +401,11 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 	if !operation.Action.Downloads() {
 		return confidential, nil
 	}
-	registry, err := app.RegistryOf(operation.Document.Image)
+	document := operation.Document
+	if document == nil { // the app gets again the one that it has
+		document = &operation.App.Document
+	}
+	registry, err := app.RegistryOf(document.Image)
 	if err != nil {
 		return app.Confidential{}, err
 	}
@@ -428,6 +449,7 @@ const (
 // operation goes, and the next connection follows it. Two can follow the same one at
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
+	defer memory.GiveBackSoon() // the document of an app can have megabytes
 	ended := false
 	allowed := m.insist(ctx, agent, operation, func() error {
 		confidential, cancelled, err := m.confidentialFor(ctx, operation)
@@ -492,10 +514,12 @@ func checkOutcome(action app.Action, outcome *app.Outcome) error {
 	switch {
 	case outcome == nil:
 		return nil
-	case outcome.Result == app.Undone && action != app.Change:
+	case outcome.Result == app.Undone && !action.Changes():
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
-	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
+	case action.Downloads() && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
+	case action.KeepsApp() && outcome.Applied && outcome.Unit == nil:
+		return errors.New("the machine does not say how it left the unit of the app")
 	default:
 		return nil
 	}
@@ -576,13 +600,23 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 // then keeps what a person wanted, but it never forgets an app or a volume that a machine
 // can still have.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	if err := settleApp(ctx, change, outcome); err != nil {
+		return err
+	}
+	if outcome.Unit == nil {
+		return nil // the one from before counts, unless nobody knows, and then the machine shows it
+	}
+	return change.SetUnit(ctx, *outcome.Unit)
+}
+
+func settleApp(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
 			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
 		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), addRevision(ctx, change, outcome, true))
-	case app.Change:
+	case app.Change, app.GoBack, app.UpdateImage:
 		if outcome.Result == app.Abandoned {
 			return nil // only the revision from before is known, and the machine can have the ports of both
 		}
@@ -596,6 +630,9 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		}
 		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
 			return err
+		}
+		if action == app.UpdateImage && outcome.Image == change.Operation.App.Revision.Image {
+			return nil // there is no newer image, so the machine changed nothing
 		}
 		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun); err != nil {
 			return err
@@ -614,6 +651,17 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil
 		}
 		return change.SetShouldRun(ctx, false)
+	case app.Apply:
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // the machine shows whether the app is as it was recorded
+		}
+		if err := errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck), change.KeepPorts(ctx)); err != nil {
+			return err
+		}
+		if !change.Operation.App.ShouldRun {
+			return nil
+		}
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Remove:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // what is left of it, if anything, can be removed again

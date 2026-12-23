@@ -3,7 +3,9 @@ package test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,7 +68,7 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 		"before the app ended by itself":        {"checking", func(web *computer, id string) { web.endsApp(id, 1) }, "failed", 1},
 		"before the machine started again":      {"checking", (*computer).losesApp, "succeeded", 2},
 	} {
-		for _, action := range []string{"create", "start", "restart", "change"} {
+		for _, action := range []string{"create", "start", "restart", "change", "apply"} {
 			t.Run(action+" "+moment, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)
@@ -284,6 +286,7 @@ func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 	for name, args := range map[string][]string{
 		"to create": {"create", "blog/web", "--image", "ghcr.io/owner/site:2", "-e", "A=" + asSecret("PASSWORD")},
 		"to change": {"change", "blog/web", "-e", "A=" + asSecret("PASSWORD")},
+		"to apply":  {"apply", "blog/web"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -291,8 +294,11 @@ func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 			i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 			i.admin.createSecret("blog/PASSWORD", secretValue)
 			i.web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
-			if args[0] == "change" {
+			switch args[0] {
+			case "change":
 				i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+			case "apply":
+				i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2", "-e", "A="+asSecret("PASSWORD"))
 			}
 			i.startsPrivate("starting", i.web.holdsStarts(), args...)
 			i.damages(damagedCredentials + "; " + damagedSecrets)
@@ -305,6 +311,9 @@ func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 			}
 			if got := i.web.downloads(); got != downloads {
 				t.Errorf("the machine downloaded the image %d times, want %d", got, downloads)
+			}
+			if got := i.web.variablesInSecrets(i.admin.operation(i.operation).AppID)["A"]; got != secretValue {
+				t.Errorf("the app receives %q, want %q", got, secretValue)
 			}
 		})
 	}
@@ -445,8 +454,12 @@ func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 		{User: "admin", AccessTokenName: "first", Action: "accept-machine", Target: "web", Result: "success"},
 	})
 	admin.waitLongerForMachine(lettingIn, "web", true)
-	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "failed" {
-		t.Errorf("the app is %s, want failed, because it does not run", state)
+	now := admin.appNow()
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped, because the machine never had it", now.State)
+	}
+	if got, want := kindsOf(now.Drift), []string{"unit-missing", "stopped"}; !slices.Equal(got, want) {
+		t.Errorf("the drift is %v, want %v", got, want)
 	}
 }
 
@@ -473,10 +486,47 @@ func holdsData(t *testing.T, dir string) (release func()) {
 // operation.
 func (c *computer) waitForRecord(id, what string) {
 	c.t.Helper()
-	waitUntil(c.t, "the agent writes "+what, func() bool {
-		content, err := os.ReadFile(filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json"))
-		return err == nil && strings.Contains(string(content), what)
-	})
+	waitUntil(c.t, "the agent writes "+what, func() bool { return strings.Contains(c.record(id), what) })
+}
+
+// record returns what the agent of a machine wrote down about an operation, or nothing
+// if it does not know the operation yet.
+func (c *computer) record(id string) string {
+	c.t.Helper()
+	content, err := os.ReadFile(c.recordFile(id))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.t.Fatal(err)
+	}
+	return string(content)
+}
+
+// recordFile is where the agent of a machine keeps the record of an operation.
+func (c *computer) recordFile(id string) string {
+	return filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json")
+}
+
+// changesMade changes what the record of an operation says that it made, while its agent
+// does not run.
+func (c *computer) changesMade(id, name, value string) {
+	c.t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(c.record(id)))
+	decoder.UseNumber()
+	var record map[string]any
+	if err := decoder.Decode(&record); err != nil {
+		c.t.Fatal(err)
+	}
+	made, ok := record["made"].(map[string]any)
+	if !ok || made[name] == nil {
+		c.t.Fatalf("the operation did not make %s: %v", name, record["made"])
+	}
+	made[name] = value
+	changed, err := json.Marshal(record)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(c.recordFile(id), changed, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // interruption is an operation that stopped between two moments that the server and
@@ -715,7 +765,7 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 	// The agent stops after it wrote the unit, and before it knows that the app exists.
 	release := i.web.makesSystemd("reloads-held")
 	started := i.admin.startsApp()
-	waitUntil(t, "the machine has the app", func() bool { return len(i.web.traces()) == 2 })
+	waitUntil(t, "the machine has the app", func() bool { return len(i.web.traces()) == 3 }) // its network, its unit and what Nori keeps of it
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	release()
@@ -800,6 +850,7 @@ func TestAgentFinishesTheReplacementOfAContainerWithoutTheServer(t *testing.T) {
 		"when the new revision works":         {[]string{"change", "blog/web", "--variable", "A=2"}, "succeeded", `Environment="A=2"`},
 		"when the new revision does not work": {[]string{"change", "blog/web", "--variable", "BROKEN=1"}, "undone", `Environment="A=1"`},
 		"when the app was only restarting":    {[]string{"restart", "blog/web"}, "succeeded", `Environment="A=1"`},
+		"when the app was applied again":      {[]string{"apply", "blog/web"}, "succeeded", `Environment="A=1"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

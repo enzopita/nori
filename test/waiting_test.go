@@ -87,6 +87,7 @@ var waitingSteps = map[string][]string{
 	"create":  {"downloading", "waiting", "starting", "checking"},
 	"start":   {"waiting", "starting", "checking"},
 	"restart": {"waiting", "stopping", "starting", "checking"},
+	"apply":   {"waiting", "stopping", "starting", "checking"},
 	"change":  {"downloading", "waiting", "stopping", "starting", "checking"},
 }
 
@@ -240,7 +241,35 @@ func TestStoppedAppIsChangedWithoutItsDependencies(t *testing.T) {
 	t.Parallel()
 	w := startsWaiting(t, "start", "started")
 	w.admin.changed("stop", "blog/db")
+	w.admin.changed("apply", "blog/web")
+	w.checkUntouched("start") // so systemd still knows which app starts first
 	w.admin.changed("change", "blog/web", "--variable", "A=1")
+}
+
+// The wait can take minutes, and the machine looked at the app before it.
+func TestWaitingOperationLeavesWhatSomeoneWroteMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"start", "restart", "change"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			w := startsWaiting(t, action, "healthy", "--ready-timeout", "1m") // the commands of the test take a while
+			w.machine().passesChecksOfOthers(w.db.ID)
+			started := w.begins(action, "healthy")
+			w.admin.waitForStep(started.ID, "waiting")
+			w.machine().editsUnit(w.web.ID, "RestartSec=1", "RestartSec=9")
+			w.unit = w.machine().unitOfApp(w.web.ID)
+			w.machine().checksAppsWith("true")
+
+			o := w.ends(started.ID)
+			if want := "the app is not as Nori recorded it, so nothing changed"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
+				t.Errorf("the operation has %s (%s), want failed and %q", o.Result, o.Reason, want)
+			}
+			w.checkUntouched(action)
+			if got, want := kindsOf(w.admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+				t.Errorf("the app has the drift %v, want %v", got, want)
+			}
+		})
+	}
 }
 
 func TestAppThatRunsIsStartedWithoutItsDependencies(t *testing.T) {
@@ -283,7 +312,7 @@ func TestWaitGoesOnAfterItsAgentWasKilled(t *testing.T) {
 // The container from before is gone by then, so the app has to come back.
 func TestOperationThatWaitedDoesNotWaitAgain(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"restart", "change"} {
+	for _, action := range []string{"restart", "change", "apply"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			w := startsWaiting(t, action, "started")

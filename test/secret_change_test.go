@@ -71,11 +71,13 @@ func TestChangeWithASecretThatDoesNotExistChangesNothing(t *testing.T) {
 		"in a variable":       {[]string{"-e", "A=" + asSecret("NOBODY")}, "body.document.variables.A"},
 		"in a file":           {[]string{"--secret-file", "NOBODY:/run/a"}, "body.document.secret_files[0].secret"},
 		"in the health check": {[]string{"--health-cmd", "check " + asSecret("NOBODY")}, "body.document.health_check.test"},
+		"in the entrypoint":   {[]string{"--entrypoint", "run", "--entrypoint", asSecret("NOBODY")}, "body.document.entrypoint[1]"},
+		"in the command":      {[]string{"--", asSecret("NOBODY")}, "body.document.command[0]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			admin := admin.in(t)
-			refused := parseFailure(t, admin.change("change", "blog/web", append(test.arguments, "--json")...).stderr)
+			refused := parseFailure(t, admin.change("change", "blog/web", append([]string{"--json"}, test.arguments...)...).stderr)
 			if want := "secret-not-found"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)
 			}
@@ -150,11 +152,9 @@ func TestAgentGivesSecretsToAChangedAppWithoutTheServer(t *testing.T) {
 	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "-e", "A="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/a",
 		"--health-cmd", "check "+asSecret("TOKEN"), "--no-wait")
 	exposesSecrets(t, created.ID)
-	i.admin.waitForStep(started.ID, "stopping")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	i.server.stop()
-	release()
+	waitUntil(t, "systemd has to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+	i.stopsBothSides()
+	i.web.restartsMachine(release) // otherwise the container from before runs, and the agent waits for the server
 	// An agent that something kills while it writes the record leaves a part of it, which
 	// has the unit too.
 	record := filepath.Join(filepath.Dir(i.web.agentFile()), "operations", started.ID, "record.json")

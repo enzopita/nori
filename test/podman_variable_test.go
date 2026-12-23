@@ -12,12 +12,18 @@ import (
 	"unicode"
 )
 
+// read returns what a file has inside the container of an app.
+func (m *podmanMachine) read(of app, path string) string {
+	m.t.Helper()
+	return m.run("podman", "exec", appPrefix+of.ID, "/"+appProgram, "read", path)
+}
+
 // environment returns the variables that the program of an app received when it
 // started, exactly as Linux keeps them.
 func (m *podmanMachine) environment(of app) map[string]string {
 	m.t.Helper()
 	variables := map[string]string{}
-	for text := range strings.SplitSeq(m.run("podman", "exec", appPrefix+of.ID, "/"+appProgram, "environment"), "\x00") {
+	for text := range strings.SplitSeq(m.read(of, "/proc/1/environ"), "\x00") {
 		if name, value, found := strings.Cut(text, "="); found {
 			variables[name] = value
 		}
@@ -73,7 +79,7 @@ func TestPodmanAppReceivesTheLargestVariables(t *testing.T) {
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	want := largeVariables(growsInJSON, 0)
+	want := largeVariables(growsInJSON, largestVariables)
 
 	created := admin.createdApp("blog/web", append([]string{"--image", image}, variableArguments(want)...)...)
 	m.checkEnvironment(created, want)

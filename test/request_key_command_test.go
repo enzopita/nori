@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,7 +30,24 @@ var changingCommands = map[string]struct {
 	"app start":      {args: []string{"app", "start", "blog/web"}, prepare: createsWeb},
 	"app stop":       {args: []string{"app", "stop", "blog/web"}, prepare: createsWeb},
 	"app restart":    {args: []string{"app", "restart", "blog/web"}, prepare: createsWeb},
-	"app remove":     {args: []string{"app", "remove", "blog/web", "--yes"}, prepare: createsWeb},
+	"app apply":      {args: []string{"app", "apply", "blog/web"}, prepare: createsWeb},
+	"app go-back": {
+		args: []string{"app", "go-back", "blog/web", "1"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.createdApp("blog/web")
+			admin.changed("change", "blog/web", "--port", "80")
+			return nil
+		},
+	},
+	"app update-image": {
+		args: []string{"app", "update-image", "blog/web"},
+		prepare: func(_ *testing.T, admin, web *computer) []string {
+			admin.createdApp("blog/web")
+			web.downloadsVersion(version2, runtime.GOARCH)
+			return nil
+		},
+	},
+	"app remove": {args: []string{"app", "remove", "blog/web", "--yes"}, prepare: createsWeb},
 	"volume delete": {
 		args: []string{"volume", "delete", "blog/data", "--yes"},
 		prepare: func(_ *testing.T, admin, _ *computer) []string {
@@ -179,6 +197,45 @@ func TestCommandRepeatedWithAnotherPasswordIsRefused(t *testing.T) {
 				t.Errorf("with the password of the first time, it exited with %d: %s", again.exitCode, again.stderr)
 			}
 		})
+	}
+}
+
+// The person wants what a config file has, and the command only says where it is.
+func TestAppCommandRepeatedWithSomethingElseIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(admin *computer, args []string) []string{
+		"another content of a config file": func(admin *computer, args []string) []string {
+			admin.personFile("x.conf", "new", 0o600)
+			return args
+		},
+		"a command that is empty": func(_ *computer, args []string) []string { return append(args, "--") },
+	} {
+		for _, action := range []string{"create", "change"} {
+			t.Run(action+" with "+name, func(t *testing.T) {
+				t.Parallel()
+				_, admin, web := startServerWithMachine(t)
+				if action == "change" {
+					admin.createdApp("blog/web")
+				}
+				args := []string{
+					"app", action, "blog/web", "--image", "nginx:1.30", "--file", admin.personFile("x.conf", "old", 0o600) + ":/x",
+					"--json", "--request-key", "key-1",
+				}
+				first := readJSON[appOperation](admin, args...)
+
+				r := admin.nori("", change(admin, slices.Clone(args))...)
+				if got, want := parseFailure(t, r.stderr).Code, "request-key-reused"; got != want {
+					t.Errorf("the code is %q, want %q: %s", got, want, r.stderr)
+				}
+				admin.personFile("x.conf", "old", 0o600)
+				if again := readJSON[appOperation](admin, args...); again.ID != first.ID {
+					t.Errorf("the same command answered with the operation %s, want %s", again.ID, first.ID)
+				}
+				if got, want := web.filesOfApps(), []string{"old"}; !slices.Equal(got, want) {
+					t.Errorf("the machine has files with %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }
 

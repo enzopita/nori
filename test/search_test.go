@@ -75,13 +75,15 @@ func searchFor(t *testing.T, value string) {
 	}
 }
 
-// exposesSecrets says that an app has a secret in its health check, so that its unit has
-// it too, and the service that systemd makes from it.
+// exposesSecrets says that an app has a secret in its entrypoint, its command or its
+// health check, so that its unit has it too, and the service that systemd makes from it,
+// and what Podman says of its container.
 func exposesSecrets(t *testing.T, appID string) {
 	t.Helper()
 	searchedMutex.Lock()
 	defer searchedMutex.Unlock()
-	exposing[testAround(t)] = append(exposing[testAround(t)], appPrefix+appID+".container", appPrefix+appID+".service")
+	name := appPrefix + appID
+	exposing[testAround(t)] = append(exposing[testAround(t)], name+".container", name+".service", "config-of-"+name, "unit-in-container-"+name)
 }
 
 // searchForNewSecret does what searchFor says for a command that creates a secret,

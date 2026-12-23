@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/systemd"
 )
 
 // change gives an app another configuration, and waits until it is ready.
@@ -19,13 +23,17 @@ import (
 // not become ready after that, it gets its unit from before again, once. The journal
 // has both units, so that the machine can go on or go back after an interruption. The
 // volumes that the change created then stay, because the app can have written in them.
-func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
+func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if made.Image == "" {
-		if err := prepareChange(ctx, order, confidential, journal); err != nil {
+		err := a.prepareChange(ctx, order, confidential, journal)
+		if errors.Is(err, errNoNewerImage) {
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: order.Image}, nil
+		}
+		if err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -77,16 +85,15 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 
 // prepareChange does all that comes before the container of an app is replaced. It
 // changes nothing that the app has, and can run again after an interruption. If it
-// fails, what is left are the image, the secrets and the volumes of the operation.
-func prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+// fails, what is left are the image, and the config files, secrets and volumes of the
+// operation.
+func (a *Apps) prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := obtain(ctx, order, confidential, journal)
-	if err != nil {
-		return err
-	}
-	next, err := prepared.unit()
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err
 	}
@@ -95,20 +102,32 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 			return err
 		}
 	}
+	// The download and the other apps can take minutes, and the change would lose what
+	// someone did meanwhile.
+	if err := refuseDrift(ctx, order); err != nil {
+		return err
+	}
 	unit, err := readUnit(order.App.ID)
 	if err != nil {
 		return err
 	}
+	prepared.previous = labelsIn(unit)[imageLabel] // so that nobody deletes it
+	next, err := prepared.unit()
+	if err != nil {
+		return err
+	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
+		prepared.keepIn(m)
 		m.Unit, m.Next = unit, string(next)
 	})
 }
 
 // clearChange removes what prepareChange left of a change that will not happen, except
-// for the image. The app has its unit from before.
+// for the image. The app has its unit from before. It goes on after a failure, so that as
+// little as possible stays.
 func clearChange(ctx context.Context, order app.Order) error {
-	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation))
+	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)),
+		removeVolumesOf(ctx, order.Operation))
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
@@ -166,21 +185,89 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 	if err != nil {
 		return err
 	}
+	started, err := startOfSystemd(ctx)
+	if err != nil {
+		return err
+	}
 	// If the machine started again since, it was perhaps off for longer than the app has.
 	// Nothing happens to the app if it is not ready in time now, so it can have the time
 	// again. A new revision does not get that, or it could keep a machine from staying on.
-	if started, err := startOfMachine(); err == nil && started.After(since) {
+	if started.After(since) {
 		since = started
 	}
 	return waitUntilReady(ctx, order.App.ID, order.ReadyTimeout, since)
 }
 
-func startOfMachine() (time.Time, error) {
+// StoppedBy reports whether the machine shows that an operation stopped the container of
+// an app to replace it, and did not end. The operation wrote down that it began to stop it.
+//
+// What it wrote down is not enough. The container can still run, and the operation can have
+// ended long ago if the agent is from a backup. So the app has to be one that someone wants
+// to run, and its unit the last one that the operation wrote.
+func StoppedBy(ctx context.Context, order app.Order, made Made) (bool, error) {
+	unit, err := readUnit(order.App.ID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // someone removed the app since
+	}
+	if err != nil {
+		return false, err
+	}
+	wrote := order.Action == app.Restart || // which writes none
+		isOfOperation(unit, order.Operation) ||
+		order.Action == app.Apply && unit == string(startingWithMachine(made.Next)) || // which says the operation of the revision
+		made.Failure != "" && unit == string(startingWithMachine(made.Unit))
+	if !wrote || !strings.HasSuffix(unit, installSection) {
+		return false, nil
+	}
+	if made.Replaced {
+		return true, nil
+	}
+	now, err := look(ctx, order.App.ID)
+	if err != nil {
+		return false, err
+	}
+	if now.phase == ended || now.phase == waiting {
+		return true, nil
+	}
+	if order.Action == app.Restart {
+		return false, nil
+	}
+	return restartedWithUnit(ctx, order.App.ID)
+}
+
+// restartedWithUnit reports whether the machine started again since the unit of an app was
+// written, so that no container from before runs.
+func restartedWithUnit(ctx context.Context, appID string) (bool, error) {
+	path, err := unitPath(appID)
+	if err != nil {
+		return false, err
+	}
+	written, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	started, err := startOfSystemd(ctx)
+	return err == nil && started.After(written.ModTime()), err
+}
+
+// startOfSystemd returns when the systemd of the user started, which is after the machine
+// did. No container of an app runs for longer.
+func startOfSystemd(ctx context.Context) (time.Time, error) {
+	output, err := systemd.Control(ctx, "show", "--property=UserspaceTimestampMonotonic", "--value")
+	if err != nil {
+		return time.Time{}, err
+	}
+	started, err := strconv.ParseInt(output, 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("systemd does not say when it started: %w", err)
+	}
+	// The clock that systemd uses stands still while the computer sleeps, and this one does
+	// not. A computer that slept before systemd started gives a time that is too early.
 	var on unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &on); err != nil {
 		return time.Time{}, err
 	}
-	return time.Now().Add(-time.Duration(on.Nano())), nil
+	return time.Now().Add(time.Duration(started)*time.Microsecond - time.Duration(on.Nano())), nil
 }
 
 // startingWithMachine returns a unit that makes the app start with the machine.
@@ -191,15 +278,15 @@ func startingWithMachine(unit string) []byte {
 	return []byte(unit)
 }
 
-// cleanBefore is cleanAfter for a change that stays: the secrets from before it go.
+// cleanBefore is cleanAfter for a change that stays: what the app had before it goes.
 func cleanBefore(ctx context.Context, order app.Order) {
 	cleanAfter(ctx, order, func(name string) bool { return ofApp(order.App.ID)(name) && !ofOperation(order)(name) })
 }
 
-// cleanAfter removes the secrets that the app does not need after a change. If that
-// fails, they stay until the app is changed again or removed.
+// cleanAfter removes the secrets and the config files that the app does not need after a
+// change. If that fails, they stay until the app is changed again or removed.
 func cleanAfter(ctx context.Context, order app.Order, doomed func(name string) bool) {
-	if err := removeSecrets(ctx, doomed); err != nil {
-		slog.Error("could not remove the secrets that an app does not need anymore", "app", order.App.ID, "error", err)
+	if err := errors.Join(removeSecrets(ctx, doomed), removeFilesOf(order.App.ID, doomed)); err != nil {
+		slog.Error("could not remove the secrets and the config files that an app does not need anymore", "app", order.App.ID, "error", err)
 	}
 }

@@ -33,7 +33,11 @@ func scopeOver(projects ...project) scope {
 // readJSON reads the output of a command in JSON.
 func readJSON[T any](c *computer, args ...string) T {
 	c.t.Helper()
-	r := c.nori("", append(args, "--json")...)
+	end := slices.Index(args, "--") // what follows is for an app
+	if end < 0 {
+		end = len(args)
+	}
+	r := c.nori("", slices.Insert(slices.Clone(args), end, "--json")...)
 	if r.exitCode != 0 {
 		c.t.Fatalf("%v exited with %d: %s", args, r.exitCode, r.stderr)
 	}
@@ -423,7 +427,15 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/apps/{app}/start":   {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/apply":   {forProject, ""},
 	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, "?id=aaaaaaaaaaaa&revision=1"},
+	"post /api/v1/projects/{project}/apps/{app}/go-back": {forProject, `{"id":"aaaaaaaaaaaa","revision":2,"back_to":1}`},
+
+	"post /api/v1/projects/{project}/apps/{app}/update-image": {forProject, `{"id":"aaaaaaaaaaaa","revision":1}`},
+
+	"get /api/v1/projects/{project}/apps/{app}/revisions":                        {forProject, ""},
+	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}":             {forProject, ""},
+	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}/differences": {forProject, "?from=1"},
 
 	"get /api/v1/projects/{project}/apps/{app}/logs":                    {forProject, ""},
 	"get /api/v1/projects/{project}/apps/{app}/logs/follow":             {forProject, ""},
@@ -485,7 +497,7 @@ func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
 					forOperation:    {404, "operation-not-found"},
 					forKeyOwner:     {404, "request-key-not-found"},
 				}[operation.who]
-				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io").Replace(path)
+				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io", "{revision}", "1").Replace(path)
 				url = regexp.MustCompile(`{\w+}`).ReplaceAllString(url, "nothing")
 				body := operation.body
 				if strings.HasPrefix(body, "?") {

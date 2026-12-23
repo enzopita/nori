@@ -25,7 +25,8 @@ type UsedKey struct {
 	Action    string // as the audit log names it
 	Target    string // as in the audit log
 	Operation string // ID of the one that it started, or empty
-	Answer    []byte // what the server answered
+	Answer    []byte // what the server answered, as the caller of UseKey gave it
+	Document  []byte // JSON of what the operation gives to the app, or nil if it gives nothing
 	At        time.Time
 }
 
@@ -41,7 +42,8 @@ var (
 	ErrKeyReused = errors.New("request key used for something else")
 )
 
-const usedKeyColumns = `request_keys.action, request_keys.target, request_keys.operation_id, request_keys.answer, request_keys.used_at`
+const usedKeyColumns = `request_keys.action, request_keys.target, request_keys.operation_id, request_keys.answer,
+	(SELECT nullif(document, 'null') FROM operations WHERE operations.id = request_keys.operation_id), request_keys.used_at`
 
 // keyInUse is the condition for the key ?2 of the access token ?1 to be kept.
 const keyInUse = `request_keys.access_token_id = ?1 AND request_keys.key = ?2 AND request_keys.used_at > unixepoch() - ?3`
@@ -49,7 +51,7 @@ const keyInUse = `request_keys.access_token_id = ?1 AND request_keys.key = ?2 AN
 func scanUsedKey(row *sql.Row, more ...any) (UsedKey, error) {
 	var used UsedKey
 	var at int64
-	err := row.Scan(append([]any{&used.Action, &used.Target, &used.Operation, &used.Answer, &at}, more...)...)
+	err := row.Scan(append([]any{&used.Action, &used.Target, &used.Operation, &used.Answer, &used.Document, &at}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UsedKey{}, ErrKeyNotUsed
 	}

@@ -111,6 +111,31 @@ func startWithLargeSecrets(t *testing.T) (*server, *process) {
 	return s, agent
 }
 
+func TestNoriAfterTheLargestDocumentStaysWithinTheMemoryBudget(t *testing.T) {
+	t.Parallel()
+	if !testsRelease() {
+		t.Skip("mise run test:memory measures the binary that is released")
+	}
+	what := fmt.Sprintf("a server and an agent, %v after an app got the largest document twice", settleTime)
+	checkMemory(t, what, startAfterTheLargestDocument)
+}
+
+// startAfterTheLargestDocument starts a server and an agent that created an app with a
+// document of the largest size, and changed it to another one.
+func startAfterTheLargestDocument(t *testing.T) (*server, *process) {
+	t.Helper()
+	s, admin := startServerAndSignIn(t)
+	web := newMachine(t, "5.4.2")
+	agent := web.join(admin, "web")
+	admin.createProject("blog")
+	document, tool := largestDocumentOf(t), newTool(t, s)
+	tool.createLarge(web, "web", document)
+	created := readJSON[app](admin, "app", "show", "blog/web")
+	tool.waitForLarge(web, tool.replace(created, strings.Replace(document, "nginx:1.29", "nginx:1.28", 1)))
+	time.Sleep(settleTime) // as in startIdle
+	return s, agent
+}
+
 func TestNoriWithSlowFollowersStaysWithinTheMemoryBudget(t *testing.T) {
 	t.Parallel()
 	if !testsRelease() {

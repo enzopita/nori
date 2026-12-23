@@ -7,15 +7,16 @@ import (
 	"testing"
 )
 
-// findSecret lists where a machine has the value of a secret, besides where Podman
-// keeps what it needs for the containers of the user nori, and the memory of the app.
+// findSecret lists where a machine has the value of a secret, besides where Podman, and
+// crun, which it starts containers with, keep what they need for the containers of the
+// user nori, and the memory of the app.
 func (m *machine) findSecret(t *testing.T, value string) string {
 	t.Helper()
 	var found []string
 	for place := range strings.Lines(m.findTexts(t, value, strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(value)), "="))) {
 		place = strings.TrimSpace(place)
 		ofPodman := strings.HasPrefix(place, "/home/nori/.local/share/containers/") ||
-			strings.HasPrefix(place, "/run/user/") && strings.Contains(place, "/containers/")
+			strings.HasPrefix(place, "/run/user/") && (strings.Contains(place, "/containers/") || strings.Contains(place, "/crun/"))
 		ofApp := strings.HasPrefix(place, "/proc/") && strings.HasSuffix(place, "/environ")
 		if !ofPodman && !ofApp {
 			found = append(found, place)

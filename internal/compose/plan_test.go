@@ -410,7 +410,7 @@ services:
 		"extra hosts":       {document.ExtraHosts, "[{host.docker.internal host-gateway}]"},
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN]"},
 		"less capabilities": {document.DropCapabilities, "[ALL]"},
-		"tmpfs":             {document.Tmpfs, "[{/tmp [size=64m mode=1777]} {/run []}]"},
+		"tmpfs":             {document.Tmpfs, "[{/tmp {67108864 []} 1777} {/run {0 []} }]"},
 		"entrypoint":        {fmt.Sprintf("%q", document.Entrypoint), `["/entry" "a b"]`},
 		"command":           {fmt.Sprintf("%q", document.Command), `["serve" "--name" "two words"]`},
 		"health check":      {fmt.Sprintf("%q", document.HealthCheck.Test), `["CMD-SHELL" "curl -f http://localhost || exit 1"]`},

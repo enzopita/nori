@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -21,7 +20,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppRevisionCommand(), newAppGoBackCommand(), newAppUpdateImageCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppApplyCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -29,11 +28,15 @@ func newAppCreateCommand() *cobra.Command {
 	var options documentFlags
 	var following followFlags
 	command := &cobra.Command{
-		Use:   "create <project>/<app>",
+		Use:   "create <project>/<app> [-- <command>...]",
 		Short: "Create an app from an image, and wait until it is ready",
 		Long: `Create an app from an image, and wait until it is ready, which is when its health
 check passes. An app without a health check is ready once it ran for 10 seconds in a
 row.
+
+What follows -- is the command of the app, with one argument in each word, and
+no shell reads it. With nothing after it, the app does not even have the command
+of the image.
 
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
@@ -49,13 +52,13 @@ If the app does not become ready within 2 minutes, or within its --ready-timeout
 stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29 --port 80\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
-		Args:    cobra.ExactArgs(1),
+		Args:    nameAndCommand,
 	}
 	options.addTo(command)
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changesWith(command, options.readFiles, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, files []app.File) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
@@ -67,7 +70,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			}
 		}
 		var document app.Document
-		if err := options.change(&document); err != nil {
+		if err := options.change(&document, args[1:], files); err != nil {
 			return api.Operation{}, err
 		}
 		warn(command, exposedSecretsWarning(document))
@@ -86,6 +89,7 @@ type documentFlags struct {
 	ports     []string
 	files     []string
 	volumes   []string
+	run       optionFlags
 	health    healthFlags
 	needs     []string
 	timeout   string
@@ -99,13 +103,26 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringArrayVarP(&f.ports, "port", "p", nil, "port of the app to open on its machine, such as 80, or 8080:80 to choose the one of the machine (repeat it for each one)")
 	f.flags.StringArrayVar(&f.files, "secret-file", nil, "file of the app with the value of a secret, as NAME:/path or NAME:/path:user=999,group=999,mode=0400 (repeat it for each one)")
 	f.flags.StringArrayVar(&f.volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data (repeat it for each one)")
+	f.run.addTo(command)
 	f.health.addTo(command)
 	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy (repeat it for each one)")
 	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
 	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
 }
 
-func (f *documentFlags) change(document *app.Document) error {
+// readFiles reads the config files that the flags name. They are part of what the person
+// wants, and the same flags can name other ones later.
+func (f *documentFlags) readFiles(*cobra.Command, []string) ([]app.File, error) {
+	files, err := readAll("files", f.run.files, readFile)
+	return files, api.InvalidDocument(err)
+}
+
+// change makes in a document what the flags and the words after -- say, with the config
+// files that readFiles read. It fails as the
+// API does, with the first thing that is wrong in the document that comes out. The
+// server would say the same, but only after it received everything, in JSON, which cannot
+// say a text that is not Unicode.
+func (f *documentFlags) change(document *app.Document, words []string, configFiles []app.File) error {
 	if f.flags.Changed("image") {
 		document.Image = f.image
 	}
@@ -143,18 +160,31 @@ func (f *documentFlags) change(document *app.Document) error {
 	if f.flags.Changed("stay-after-failure") {
 		document.StayAfterFailure = f.stays
 	}
-	return f.health.apply(f.flags, document)
+	if err := f.run.apply(f.flags, document, words, configFiles); err != nil {
+		return err
+	}
+	if err := f.health.apply(f.flags, document); err != nil {
+		return err
+	}
+	return api.InvalidDocument(document.Check())
 }
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
 	var removed, removedFiles, closed, emptied, unneeded []string
+	var removals removalFlags
 	var following followFlags
 	command := &cobra.Command{
-		Use:   "change <project>/<app>",
+		Use:   "change <project>/<app> [-- <command>...]",
 		Short: "Change an app, and go back if it does not become ready",
 		Long: `Change the options of an app that you name, all at once, and wait until the app is
 ready. The others stay as they are.
+
+An empty value takes an option out, as in --memory "", and --init=false turns one off.
+An option that you can repeat, such as --file or --tmpfs, changes only what has the same
+name in the app, and --remove-file, --remove-tmpfs and so on take one out. What follows
+-- is the new command of the app. The app has its config files as they were when you
+gave them, until you give them again.
 
 The machine downloads the image, and waits for the apps that this one depends on,
 before it stops anything. If one of the two fails, the app goes on as it was. If the
@@ -171,7 +201,7 @@ If someone else changes the app at the same time, nothing changes, and the comma
 exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app change blog/web --image nginx:1.30 --variable LEVEL=debug",
-		Args:    cobra.ExactArgs(1),
+		Args:    nameAndCommand,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
@@ -179,8 +209,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().StringArrayVar(&removedFiles, "remove-secret-file", nil, "path of a file with a secret that the app does not have anymore (repeat it for each one)")
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
 	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
+	removals.addTo(command)
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changesWith(command, options.readFiles, func(command *cobra.Command, c *client.Client, with *client.Change, args []string, files []app.File) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
@@ -208,7 +239,10 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err := removeDependencies(&change.Document, unneeded); err != nil {
 			return api.Operation{}, err
 		}
-		if err := options.change(&change.Document); err != nil {
+		if err := removals.apply(&change.Document); err != nil {
+			return api.Operation{}, err
+		}
+		if err := options.change(&change.Document, args[1:], files); err != nil {
 			return api.Operation{}, err
 		}
 		warn(command, exposedSecretsWarning(change.Document))
@@ -228,7 +262,10 @@ running. The machine does not restart an app because it is unhealthy.
 
 An app that ended by itself is restarting: the machine starts it again after 1 second,
 then after about twice as long each time, up to 1 minute. The number of times that it
-failed is forgotten once it ran for 10 minutes in a row.`,
+failed is forgotten once it ran for 10 minutes in a row.
+
+An app with drift is not as Nori recorded it, usually because something other than Nori
+changed it on its machine. To see how: nori app show <project>/<app>`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Apps(command.Context())
@@ -272,10 +309,32 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+portLines(found)+shownReadiness(found.Document)+
+			text += shownDrift(found.Drift, fullName(found.Project, found.Name))
+			return answer(command, found, text+portLines(found)+shownOptions(found.Document)+shownReadiness(found.Document)+
 				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables)+shownSecretFiles(found.Document.SecretFiles))
 		}),
 	}
+}
+
+func newAppUpdateImageCommand() *cobra.Command {
+	return newAppActionCommand("update-image", "Give an app the newest version of its image", `Ask the registry which version the name of the image has now, such as nginx:1.29, and
+give it to the app if the app has another one. Everything else stays as it is.
+
+An app keeps the exact version of its image until you use this command, or name
+another image with nori app change. If there is no newer one, nothing changes, and the
+command says so.
+
+If the app does not become ready, it ends as nori app change does. If someone else
+changes the app at the same time, nothing changes, and the command exits with 8.
+Ctrl+C stops only the watching: the operation goes on.`,
+		func(command *cobra.Command, c *client.Client, with *client.Change, project, name string) (api.Operation, error) {
+			found, err := c.App(command.Context(), project, name)
+			if err != nil {
+				return api.Operation{}, err
+			}
+			warn(command, exposedSecretsWarning(found.Document))
+			return with.UpdateImage(command.Context(), project, name, found.Seen())
+		})
 }
 
 func newAppStartCommand() *cobra.Command {
@@ -292,14 +351,14 @@ of them does not get there, the app stays as it was.
 An app has 2 minutes to become ready, unless it has a --ready-timeout of its own. If
 it does not, the command exits with 7, and the machine goes on starting it. To end
 that, stop the app.
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).StartApp)
+Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).StartApp))
 }
 
 func newAppStopCommand() *cobra.Command {
 	return newAppActionCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
 Its configuration and its revision stay as they are.
 
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).StopApp)
+Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).StopApp))
 }
 
 func newAppRestartCommand() *cobra.Command {
@@ -307,7 +366,16 @@ func newAppRestartCommand() *cobra.Command {
 starts. It goes on running while it waits for the apps that it depends on. It ends as
 nori app start does.
 
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).RestartApp)
+Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).RestartApp))
+}
+
+func newAppApplyCommand() *cobra.Command {
+	return newAppActionCommand("apply", "Make an app as Nori recorded it again, and wait until it is ready", `Make an app as Nori recorded it again, and wait until it is ready. The app gets its
+current revision again with a new container, and loses what is different on its machine,
+which nori app show says. Its data stays.
+
+An app that should be stopped stays stopped. Any other one ends as with nori app start.
+Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).ApplyApp))
 }
 
 func newAppRemoveCommand() *cobra.Command {
@@ -317,9 +385,10 @@ func newAppRemoveCommand() *cobra.Command {
 		Use:   "remove <project>/<app>",
 		Short: "Remove an app from its machine",
 		Long: `Remove an app from its machine: its container, and what Nori created for it. Its
-volumes stay with their data, and nori volume delete deletes them. The image stays on
-the machine, and the containers that Nori did not create stay as they are. Another app
-can then have the name. An app that others depend on cannot be removed.
+volumes stay with their data, and nori volume delete deletes them. An image that Nori
+downloaded goes too, unless something else on the machine has it. The containers that
+Nori did not create stay as they are. Another app can then have the name. An app that
+others depend on cannot be removed.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
 gets the name, it removes nothing, and asks again.
@@ -372,7 +441,7 @@ func removeApp(command *cobra.Command, c *client.Client, with *client.Change, pr
 // newAppActionCommand returns a command that starts an operation on an app that
 // exists, and that needs nothing but its name.
 func newAppActionCommand(action, short, long string,
-	start func(with *client.Change, ctx context.Context, project, name string) (api.Operation, error),
+	start func(command *cobra.Command, c *client.Client, with *client.Change, project, name string) (api.Operation, error),
 ) *cobra.Command {
 	var following followFlags
 	command := &cobra.Command{
@@ -383,26 +452,53 @@ func newAppActionCommand(action, short, long string,
 		Args:    cobra.ExactArgs(1),
 	}
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
 		}
-		return start(with, command.Context(), project, name)
+		return start(command, c, with, project, name)
 	}, following.follow)
+}
+
+// plainly starts an operation that needs to know nothing of the app but its name.
+func plainly(start func(with *client.Change, ctx context.Context, project, name string) (api.Operation, error),
+) func(*cobra.Command, *client.Client, *client.Change, string, string) (api.Operation, error) {
+	return func(command *cobra.Command, _ *client.Client, with *client.Change, project, name string) (api.Operation, error) {
+		return start(with, command.Context(), project, name)
+	}
 }
 
 // stateText says what happens to an app, and how often it failed. An app that runs
 // for a while and then ends, again and again, must not look as if it works.
 func stateText(a *api.App) string {
+	text := string(a.State)
 	switch a.Failures {
 	case 0:
-		return string(a.State)
 	case 1:
-		return fmt.Sprintf("%s (failed once)", a.State)
+		text += " (failed once)"
 	default:
-		return fmt.Sprintf("%s (failed %d times)", a.State, a.Failures)
+		text += fmt.Sprintf(" (failed %d times)", a.Failures)
 	}
+	if len(a.Drift) > 0 {
+		text += ", with drift"
+	}
+	return text
+}
+
+// shownDrift says how an app is not as Nori recorded it, and what a person can do. It is
+// empty if the app is as Nori recorded it.
+func shownDrift(drift []api.Drift, name string) string {
+	if len(drift) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	text.WriteString("Drift:    this app is not as Nori recorded it\n")
+	for _, d := range drift {
+		fmt.Fprintf(&text, "  - %s\n", app.Drift(d))
+	}
+	fmt.Fprintf(&text, "  To make it as Nori recorded it again, which loses those changes: nori app apply %s\n", name)
+	return text.String()
 }
 
 // exposedSecretsWarning is empty unless a document puts secrets where every user of the
@@ -413,7 +509,7 @@ func exposedSecretsWarning(document app.Document) string {
 	if len(exposed) == 0 {
 		return ""
 	}
-	return "every user of the machine can see the value of these secrets, because the health check has them: " + strings.Join(exposed, ", ")
+	return "every user of the machine can see the value of these secrets, because the entrypoint, the command or the health check has them: " + strings.Join(exposed, ", ")
 }
 
 // readVariables reads the variables of a command, each one as NAME=value. A mistake
@@ -427,9 +523,6 @@ func readVariables(texts []string) (map[string]string, error) {
 		}
 		if _, repeated := variables[name]; repeated {
 			return nil, usageError{fmt.Errorf("the variable %q is there twice, and an app can have only one with each name", name)}
-		}
-		if !utf8.ValidString(text) {
-			return nil, api.InvalidField("body.document.variables."+name, app.ErrNotUnicode)
 		}
 		variables[name] = value
 	}
