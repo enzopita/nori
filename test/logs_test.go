@@ -517,3 +517,14 @@ func TestOperationThatStartedNothingHasNoLog(t *testing.T) {
 		t.Errorf("operation show printed %q, want it to have %q", shown, want)
 	}
 }
+
+func TestTokenCreateSaysThatLogsCanHaveSecrets(t *testing.T) {
+	t.Parallel()
+	r := newComputer(t).nori("", "token", "create", "--help")
+	help := strings.Join(strings.Fields(r.stdout), " ") // wherever its lines end
+	for _, part := range []string{"The permission read also shows the logs of the apps", "An app can write a secret to its own log"} {
+		if !strings.Contains(help, part) {
+			t.Errorf("the help does not say %q:\n%s", part, r.stdout)
+		}
+	}
+}
