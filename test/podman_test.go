@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,7 +251,7 @@ func (m *podmanMachine) traces(project string) string {
 }
 
 // secretsOf returns the names of the secrets that Nori created for the apps of a
-// project. Podman does not show the labels in the list.
+// project, in order. Podman does not show the labels in the list, and orders it anew each time.
 func (m *podmanMachine) secretsOf(project string) []string {
 	m.t.Helper()
 	var found []string
@@ -263,6 +264,7 @@ func (m *podmanMachine) secretsOf(project string) []string {
 			found = append(found, name)
 		}
 	}
+	slices.Sort(found)
 	return found
 }
 

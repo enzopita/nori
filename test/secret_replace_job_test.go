@@ -1,7 +1,6 @@
 package test
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -256,63 +255,6 @@ func TestJobGetsTheNewValueAgainIfItsRunWasInterrupted(t *testing.T) {
 	}
 	if got := i.web.valuesInPodman(); !slices.Equal(got, []string{newSecretValue, newSecretValue}) {
 		t.Errorf("Podman has the values %q, want only the new one", got)
-	}
-}
-
-func TestRunThatDoesNotBeginLeavesTheNewValueForTheNextOne(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		result string
-		run    func(admin, web *computer, port int) appOperation
-	}{
-		"because someone cancels it": {"cancelled", func(admin, web *computer, _ int) appOperation {
-			release := web.holdsChecks()
-			cancelled := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
-			web.waitForRecord(cancelled.ID, `"allowed":true`)
-			if r := admin.nori("", "operation", "cancel", cancelled.ID); r.exitCode != 0 {
-				admin.t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
-			}
-			release()
-			return cancelled
-		}},
-		"because its port is taken, once Podman has the new value": {"failed", func(admin, _ *computer, port int) appOperation {
-			stop := takePort(admin.t, "127.0.0.1", port)
-			failed := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
-			admin.waitForResult(failed.ID, "failed")
-			stop()
-			return failed
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			_, admin, web := startServerWithMachine(t)
-			admin.createSecret("blog/PASSWORD", secretValue)
-			port := freePort(t)
-			job := admin.createdApp("blog/migrate", "--job", "--port", fmt.Sprintf("%d:80", port), "-e", "A="+asSecret("PASSWORD"))
-			web.holdsJobs()
-			started := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
-			admin.waitForStep(started.ID, "running")
-			if r := admin.replaceSecret("PASSWORD", newSecretValue); r.exitCode != 0 {
-				t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
-			}
-			web.endsJob(job.ID, 0)
-			admin.waitForResult(started.ID, "succeeded")
-			unit, containers := web.unitOfApp(job.ID), web.containersOf(job.ID)
-
-			admin.waitForResult(test.run(admin, web, port).ID, test.result)
-			if got := web.unitOfApp(job.ID); got != unit || web.containersOf(job.ID) != containers {
-				t.Errorf("the job got another container, or has the unit\n%s\nwant the one from before:\n%s", got, unit)
-			}
-			if got := web.valuesInPodman(); !slices.Equal(got, []string{secretValue}) {
-				t.Errorf("Podman has the values %q, want only the one from before", got)
-			}
-
-			next := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
-			admin.waitForStep(next.ID, "running")
-			if got := web.valuesInPodman(); !slices.Equal(got, []string{newSecretValue}) {
-				t.Errorf("Podman has the values %q, want only the new one for the next run", got)
-			}
-		})
 	}
 }
 

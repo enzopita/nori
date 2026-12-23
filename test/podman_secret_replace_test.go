@@ -2,7 +2,10 @@ package test
 
 import (
 	"crypto/rand"
+	"fmt"
 	"maps"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -162,4 +165,76 @@ func TestPodmanJobReceivesTheNewValueOfASecretTheNextTimeThatItRuns(t *testing.T
 	if drift := admin.jobNow().Drift; len(drift) != 0 {
 		t.Errorf("the job has the drift %+v, want none", drift)
 	}
+}
+
+// Podman gets the secrets one after the other, so with many of them there is time to cancel the
+// run when it has only some.
+func TestPodmanCancelledRunOfAJobLeavesNothingOfTheNewValue(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	first, second := rand.Text(), rand.Text()
+	admin.createSecret("blog/PASSWORD", first)
+	args := []string{
+		"app", "create", "blog/migrate", "--job", "--no-wait", "--file", admin.personFile("migrate.conf", "level = info", 0o600) + ":/etc/migrate.conf",
+		"--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}),
+	}
+	for i := range 30 {
+		args = append(args, "--secret-file", fmt.Sprintf("PASSWORD:/run/secrets/%d", i))
+	}
+	ends := func(started appOperation) {
+		t.Helper()
+		m.signalsJob(admin.jobNow(), "TERM")
+		waitAtMost(t, operationPatience, "the job ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		if o := admin.operation(started.ID); o.Result != "succeeded" {
+			t.Fatalf("the job has %s (%s)", o.Result, o.Reason)
+		}
+	}
+	started := readJSON[appOperation](admin, args...)
+	admin.waitForJob(started.ID)
+	if r := admin.replaceSecret("PASSWORD", second); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	ends(started)
+	job := admin.jobNow()
+	files := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(m.filesOf(appPrefix + job.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
+	traces, filesBefore := m.traces(m.projects[0]), files()
+
+	cancelled := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
+	waitAtMost(t, operationPatience, "Podman has the new value", func() bool {
+		return strings.Contains(m.run("podman", "secret", "ls", "--format", "{{.Name}}"), appPrefix+job.ID+"-"+cancelled.ID+"-")
+	})
+	if r := admin.cancel(cancelled.ID); r.exitCode != 0 {
+		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if o := admin.operation(cancelled.ID); o.Result != "cancelled" || slices.Contains(o.steps(), "starting") {
+		t.Fatalf("the run has %s (%s) with the steps %v, want cancelled before it started the job", o.Result, o.Reason, o.steps())
+	}
+	m.checkForgot(second)
+	if now := m.traces(m.projects[0]); now != traces {
+		t.Errorf("after the run was cancelled, the machine has\n%s\nwant what it had before:\n%s", now, traces)
+	}
+	if now := files(); !slices.Equal(now, filesBefore) {
+		t.Errorf("after the run was cancelled, the machine has the files %v of the job, want %v", now, filesBefore)
+	}
+	m.checkGone("migrate", job)
+
+	next := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
+	admin.waitForJob(next.ID)
+	if _, content := m.fileOf(job, "/run/secrets/29"); content != second {
+		t.Error("the next run does not have the new value")
+	}
+	m.checkForgot(first)
+	ends(next)
 }
