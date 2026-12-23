@@ -35,8 +35,8 @@ func (c *converter) createDocuments() {
 		if err == nil {
 			err = document.CheckSecrets(sizes)
 		}
-		if errors.Is(err, app.ErrSecretProgram) {
-			return nil // checkProgram stopped the import already, with the option that corrects it
+		if errors.Is(err, app.ErrSecretProgram) || errors.Is(err, app.ErrSecretCheck) {
+			return nil // checkPrograms stopped the import already, with the option that corrects it
 		}
 		return err
 	}

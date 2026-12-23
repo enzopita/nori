@@ -429,7 +429,7 @@ The user and the group are the numbers that they have in the image. An app can h
 
 The command, the entrypoint and a [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before it creates or changes an app that does this, updates its image, or takes it back to a revision that does this. Give the app the secret in a variable or in a file instead, if its program can read it from there.
 
-The name of the program that the app runs cannot have a secret, because Podman writes that name in the logs if the program cannot run. If the image has no entrypoint, the command begins with that name. Nori then finds out after it downloads the image, before anything changes. This rule also applies to jobs. A command also cannot have a secret with a character that systemd does not take, such as U+0080, and then nothing changes.
+The name of the program that the app runs cannot have a secret, because Podman writes that name in the logs if the program cannot run. If the image has no entrypoint, the command begins with that name. Nori then finds out after it downloads the image, before anything changes. This rule also applies to jobs, and to the program of a health check. The arguments of these programs can have a secret. A command also cannot have a secret with a character that systemd does not take, such as U+0080, and then nothing changes.
 
 `nori secret list` shows which apps use each secret and when it changed, and needs only `read`. A secret that an app or an operation uses cannot be deleted, and storing one whose name exists is refused:
 
@@ -446,7 +446,7 @@ This has limits:
 
 - On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, unless its entrypoint, its command or its health check has them, but whoever can act as the user `nori` there can read them, because the apps need them.
 - An app can write a secret to its own log.
-- The journal of the machine keeps the arguments of the programs that write to it. So Podman does not write there about an app with a secret in its entrypoint, its command or its health check. Its errors are copied there without the secret when the app stops, or does not start.
+- The journal of the machine keeps the arguments of the programs that write to it. So the Podman that starts an app with a secret in its entrypoint, its command or its health check writes nothing there. Its errors are copied there without the secret when the app stops, or does not start. The Podman that runs the health check later does write there, but its arguments have no secret. If the program of the check cannot run, some versions write its name, which is why that name cannot have one.
 - Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
 
 ### Replacing a secret

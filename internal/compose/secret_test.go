@@ -278,9 +278,12 @@ func TestOnlyTheNameOfTheProgramCannotHaveASecret(t *testing.T) {
 		"in the command, after an entrypoint":        {"entrypoint: ['/opt/run'], command: ['${KEY}']", "", "command"},
 		"in the command, after a program":            {"entrypoint: [], command: ['/opt/run', '${KEY}']", "", "command"},
 		"in the command, which only the image knows": {"command: ['${KEY}', serve]", "", "command"},
-		"in the program of a health check":           {"healthcheck: {test: [CMD, '/opt/${KEY}/check']}", "", "healthcheck.test"},
+		"in the program of a health check":           {"healthcheck: {test: [CMD, '/opt/${KEY}/check', x]}", "healthcheck.test", ""},
+		"in an argument of a health check":           {"healthcheck: {test: [CMD, /opt/check, '${KEY}']}", "", "healthcheck.test"},
+		"in the text of a health check":              {"healthcheck: {test: '${KEY} check'}", "", "healthcheck.test"},
 		"nowhere, because it is escaped":             {"entrypoint: ['/opt/$${KEY}/run']", "", ""},
 		"nowhere, because the command has it so":     {"entrypoint: [], command: ['/opt/$${KEY}/run']", "", ""},
+		"nowhere, because the check has it so":       {"healthcheck: {test: [CMD, '/opt/$${KEY}/check']}", "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -297,7 +300,7 @@ func TestOnlyTheNameOfTheProgramCannotHaveASecret(t *testing.T) {
 			if got := strings.Join(stops, " "); got != test.stops {
 				t.Errorf("the import is stopped by %q, want %q: %+v", got, test.stops, plan.Stops)
 			}
-			if stop := (finding{"web", test.stops, "in the name of the program, and KEY is one", "--not-secret KEY"}); test.stops != "" && !stop.isIn(plan.Stops) {
+			if stop := (finding{"web", test.stops, "and KEY is one. Its arguments can have one", "--not-secret KEY"}); test.stops != "" && !stop.isIn(plan.Stops) {
 				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, stop)
 			}
 			if got := strings.Join(warns, " "); test.stops == "" && got != test.warns {

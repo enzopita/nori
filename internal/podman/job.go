@@ -67,6 +67,9 @@ func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.C
 	if made.Tried.IsZero() {
 		if order.GivesAgain() {
 			err = a.prepareRunAnew(ctx, order, confidential, journal)
+			if err != nil && !interrupted(ctx) {
+				err = withCleanup(err, clearAgain(ctx, order))
+			}
 		} else {
 			err = prepareRun(ctx, order, journal)
 		}
@@ -100,8 +103,8 @@ func prepareRun(ctx context.Context, order app.Order, journal Journal) error {
 }
 
 // prepareRunAnew does what prepareRun does, and gives the job its secrets and the rest of
-// its revision again. If it fails, the job is as it was, unless something interrupted that
-// too.
+// its revision again. If it fails, the job has its unit from before, unless something
+// interrupted that too, and what this prepared is left.
 func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	made, err := journal.Made()
 	if err != nil {
@@ -109,9 +112,6 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 	}
 	if made.Image == "" {
 		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
-			if !interrupted(ctx) {
-				err = withCleanup(err, clearAgain(ctx, order))
-			}
 			return err
 		}
 		if made, err = journal.Made(); err != nil {
@@ -131,7 +131,7 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		if !interrupted(ctx) {
-			err = withCleanup(err, errors.Join(writeUnit(ctx, order.App.ID, []byte(before)), clearAgain(ctx, order)))
+			err = withCleanup(err, writeUnit(ctx, order.App.ID, []byte(before)))
 		}
 		return err
 	}

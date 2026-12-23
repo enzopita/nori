@@ -148,13 +148,16 @@ func (p *imported) checkStarts(t *testing.T, job string, want int) {
 func (p *imported) checkKanbn(t *testing.T) {
 	t.Helper()
 	database, web := p.app(t, "postgres"), p.app(t, "kanbn")
-	var said string
+	var said result
+	defer func() {
+		t.Logf("the app of %s answers with the status and the length %s%s", p.name, said.stdout, said.stderr)
+	}()
 	waitUntil(t, "the app of "+p.name+" answers", func() bool {
-		said = strings.TrimSpace(p.run(t, "sudo -iu nori podman exec nori-app-"+web.ID+
-			` node -e 'fetch("http://kanbn:3000/login").then(async r => console.log(r.status, (await r.text()).length))'`).stdout)
-		return strings.HasPrefix(said, "200 ")
+		// The image has no other program, and its PATH does not have this one.
+		said = p.run(t, "sudo -iu nori podman exec nori-app-"+web.ID+
+			` /nodejs/bin/node -e 'fetch("http://kanbn:3000/login").then(async r => console.log(r.status, (await r.text()).length))'`)
+		return strings.HasPrefix(said.stdout, "200 ")
 	})
-	t.Logf("the app of %s answers with the status and the length %s", p.name, said)
 	tables := strings.TrimSpace(p.must(t, "sudo -iu nori podman exec nori-app-"+database.ID+
 		` psql -U kan -d kan_db -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"`))
 	t.Logf("the database of %s has %s tables", p.name, tables)

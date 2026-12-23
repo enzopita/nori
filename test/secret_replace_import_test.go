@@ -113,6 +113,62 @@ func TestSecretIsReplacedWhileTheJobOfAnImportRuns(t *testing.T) {
 	s.admin.waitForResult(next.ID, "succeeded")
 }
 
+func TestJobOfACancelledImportRunsWithTheNewValue(t *testing.T) {
+	t.Parallel()
+	replaces := func(s *siteImport) {
+		s.t.Helper()
+		if r := s.admin.operateWith(newSecretValue, "secret", "replace", "umami/SEED_TOKEN", "--yes"); r.exitCode != 0 {
+			s.t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+		}
+	}
+	cancels := func(s *siteImport) {
+		s.t.Helper()
+		if r := s.admin.cancel(s.id); r.exitCode != 0 {
+			s.t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+		}
+		s.checkResults(s.admin.endedImport(s.id), "cancelled", nil)
+	}
+	for name, test := range map[string]struct {
+		leaves   func(t *testing.T) *siteImport
+		receives string // what the job has until it runs again
+	}{
+		"if the job ran": {func(t *testing.T) *siteImport {
+			t.Helper()
+			s := runsJobOfImport(t)
+			replaces(s)
+			cancels(s)
+			return s
+		}, "quiet-otter"},
+		"if the job never ran": {func(t *testing.T) *siteImport {
+			t.Helper()
+			s := preparesSite(t)
+			s.web.checksAppsWith("false")
+			s.id = s.admin.startsImport(siteWithSecrets, besideSiteWithSecrets).ID
+			s.waitForStep("migrate", "waiting")
+			cancels(s)
+			replaces(s)
+			s.web.checksAppsWith("true")
+			s.admin.changed("start", "umami/db")
+			return s
+		}, newSecretValue},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := test.leaves(t)
+			s.checkReceives("migrate", "TOKEN", test.receives)
+
+			next := readJSON[appOperation](s.admin, "app", "run", "umami/migrate", "--no-wait")
+			s.admin.waitForStep(next.ID, "running")
+			s.checkReceives("migrate", "TOKEN", newSecretValue)
+			if got := s.web.valuesInPodman(); slices.Contains(got, "quiet-otter") {
+				t.Errorf("Podman has the values %q, want none from before", got)
+			}
+			s.web.endsJob(s.app("migrate").ID, 0)
+			s.admin.waitForResult(next.ID, "succeeded")
+		})
+	}
+}
+
 func TestReplacementDownloadsAgainAnImageThatPodmanCannotRead(t *testing.T) {
 	t.Parallel()
 	for name, replaces := range map[string]func(admin, web *computer) (appID string){

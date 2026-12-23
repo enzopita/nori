@@ -476,7 +476,7 @@ func (c *converter) rank(s *secret) int {
 func (c *converter) checkArguments() {
 	for _, name := range c.names {
 		document := &c.apps[name].Document
-		c.checkProgram(name, document)
+		c.checkPrograms(name, document)
 		for _, place := range []struct {
 			key   string
 			texts []Text
@@ -500,20 +500,30 @@ func (c *converter) checkArguments() {
 	}
 }
 
-// checkProgram refuses a secret in the name of the program of a service, as the document
-// does. If the command begins with the program because the image has no entrypoint, only
-// the machine finds out.
-func (c *converter) checkProgram(service string, document *Document) {
+// checkPrograms refuses a secret in the name of the program of a service, or of its health
+// check, as the document does. If the command begins with the program because the image has
+// no entrypoint, only the machine finds out.
+func (c *converter) checkPrograms(service string, document *Document) {
 	key, words := "entrypoint", document.Entrypoint
 	if words != nil && len(words) == 0 {
 		key, words = "command", document.Command
 	}
-	if len(words) == 0 {
-		return
+	if len(words) != 0 {
+		c.refuseSecretIn(service, key, "in the name of the program", words[0])
 	}
-	for _, p := range words[0].parts {
+	test := document.HealthCheck.test()
+	for i := range test {
+		if app.IsLogged(test[0].Value(), i) {
+			c.refuseSecretIn(service, "healthcheck.test", "in the name of the program that checks the app", test[i])
+		}
+	}
+}
+
+// refuseSecretIn stops the import if a text, which is somewhere in a service, has a secret.
+func (c *converter) refuseSecretIn(service, key, where string, text Text) {
+	for _, p := range text.parts {
 		if p.kind == secretPart {
-			c.stop(service, key, refusesIt+", in the name of the program, and "+p.use.variable+" is one", c.notSecret(p.use.variable)...)
+			c.stop(service, key, refusesIt+", "+where+", and "+p.use.variable+" is one. Its arguments can have one", c.notSecret(p.use.variable)...)
 			return
 		}
 	}
