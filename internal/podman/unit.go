@@ -583,7 +583,7 @@ func imageIn(unit string) string {
 
 // isOfOperation reports whether an operation gave an app the configuration in its unit.
 func isOfOperation(unit, operation string) bool {
-	return strings.Contains(unit, "\nLogOpt=tag="+operation+"\n")
+	return strings.Contains(unit, "\n"+logMark+"="+operation+"\n")
 }
 
 // unitPath returns where Quadlet looks for the unit of an app.

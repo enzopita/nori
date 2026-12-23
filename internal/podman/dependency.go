@@ -290,9 +290,7 @@ func (a *awaited) whyNotThere(failures int) error {
 	default:
 		fmt.Fprintf(&reason, "whose health check did not pass within %s.", a.check.timeout)
 	}
-	if a.exitCode != "" {
-		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), a.exitCode)
-	}
+	reason.WriteString(endedByItself(failures, a.exitCode))
 	return fmt.Errorf("%s %s", reason.String(), a.whereToLook())
 }
 

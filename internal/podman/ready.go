@@ -170,10 +170,17 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	default:
 		return c.whyUnknown()
 	}
-	if exitCode != "" {
-		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), exitCode)
-	}
+	reason.WriteString(endedByItself(failures, exitCode))
 	return fmt.Errorf("%s %s", reason.String(), whereToLook(c.app))
+}
+
+// endedByItself says how often an app ended by itself, and the exit code of the last time. It
+// goes after another sentence, and says nothing without an exit code.
+func endedByItself(failures int, exitCode string) string {
+	if exitCode == "" {
+		return ""
+	}
+	return fmt.Sprintf(" It ended by itself %s with the exit code %s.", times(failures), exitCode)
 }
 
 // lastExitCode returns the exit code to tell a person of an app that ended by itself again,
