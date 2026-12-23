@@ -51,10 +51,12 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		waitAtMost(t, creationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
 	}
 
-	// The library of Compose takes memory when it is first used.
-	if plan := admin.planOf(admin.writeCompose(umami, besideUmami)); !plan.Importable {
+	// Nothing takes as much memory as a plan of the largest size. The server is idle again
+	// once it gave that memory back.
+	if plan := admin.planOf(admin.writeCompose(largestCompose())); !plan.Importable {
 		t.Fatalf("the stops of the plan are %+v, want none", plan.Stops)
 	}
+	waitAtMost(t, patience, "the server gives back the memory of the plan", func() bool { return s.residentMemory() <= serverBudget })
 
 	// Nothing tells that memory will not grow any more, so this waits only to
 	// catch what grows while nobody asks for anything. The highest value counts.
@@ -71,7 +73,7 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		{"server", serverUse, serverBudget},
 		{"agent", agentUse, agentBudget},
 	}
-	summary := "### Memory of an idle server that made a plan, with one connected agent that has 5 apps\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
+	summary := "### Memory of an idle server that made a large plan, with one connected agent that has 5 apps\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
 	for _, m := range memories {
 		summary += fmt.Sprintf("| %s | %s | %s |\n", m.process, megabytes(m.use), megabytes(m.budget))
 	}
@@ -86,6 +88,17 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 			}
 		})
 	}
+}
+
+// largestCompose returns a Compose file and what is beside it, with almost as much as
+// nori sends.
+func largestCompose() (text string, beside map[string]string) {
+	text, beside = "services:\n", map[string]string{}
+	for i := range 16 {
+		text += fmt.Sprintf("  app-%d: {image: nginx, volumes: ['./file-%d:/file']}\n", i, i)
+		beside[fmt.Sprintf("file-%d", i)] = strings.Repeat("a line of text\n", 17_000)
+	}
+	return text, beside
 }
 
 func megabytes(bytes int) string { return fmt.Sprintf("%.2f MB", float64(bytes)/1e6) }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -247,7 +248,15 @@ type PlannedHost struct {
 // where a quote or the end of a line takes two bytes.
 const maxImport = 2*compose.MaxSize + 1<<20
 
+// giveBackAfter is how long the server waits after a plan before it gives the memory that
+// it took back to the system. A person who corrects a plan asks for several in a row.
+const giveBackAfter = 2 * time.Second
+
 func (r routes) registerImports() {
+	// Go would keep the memory of a large plan for minutes, and an idle server has to
+	// leave it to the apps.
+	giveBack := time.AfterFunc(giveBackAfter, debug.FreeOSMemory)
+	giveBack.Stop() // until the first plan
 	type planResponse struct{ Body ImportPlan }
 	register(r.api, huma.Operation{
 		OperationID:   "plan-import",
@@ -257,6 +266,10 @@ func (r routes) registerImports() {
 		Description:   "It creates nothing, and keeps nothing of what it receives. The plan has everything that stops the import, at once.",
 		DefaultStatus: http.StatusOK,
 		MaxBodyBytes:  maxImport,
+		Middlewares: huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+			defer giveBack.Reset(giveBackAfter)
+			next(ctx)
+		}},
 	}, []failure{permissionDenied, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct{ Body ImportSource }) (*planResponse, error) {
 		source := sourceOf(request.Body)
 		if sizeOf(source) > compose.MaxSize {
