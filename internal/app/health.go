@@ -2,7 +2,10 @@ package app
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // HealthCheck is a command that says whether an app works. Podman runs it in the app
@@ -33,6 +36,8 @@ var (
 	errDisabledCheck = errors.New("a health check that is disabled has no other option")
 	errNoTest        = errors.New("a health check needs a command to run, also to change only the times of the one of the image")
 	errTest          = errors.New("it is not a health check, which is CMD with a program and its arguments, or CMD-SHELL with one text for the shell of the app")
+	errPodmanWord    = errors.New("a program with this name needs its path, because Podman takes the words CMD, CMD-SHELL and NONE for something else")
+	errSpaceInTest   = errors.New("a program without arguments cannot have a space in its name, because Podman takes what follows it for an argument")
 	errLongTest      = errors.New("it has more than 16 KiB. A longer one has to be a script in the image")
 	errCheckTime     = errors.New("it is not a time, such as 1m30s, in whole seconds, from 1 second to 1 day")
 	errStartPeriod   = errors.New("it is not a time, such as 1m30s, in whole seconds, up to 1 day")
@@ -59,6 +64,15 @@ func (h HealthCheck) Command(secrets map[string]Hidden) ([]Hidden, error) {
 	if err := checkTest(texts, sizesOf(secrets)); err != nil {
 		return nil, err
 	}
+	command := h.fill(texts, secrets)
+	if err := checkProgram(command); err != nil {
+		return nil, err
+	}
+	return command, nil
+}
+
+// fill returns the command of a test with the values of the secrets.
+func (h HealthCheck) fill(texts []template, secrets map[string]Hidden) []Hidden {
 	command := make([]Hidden, 0, len(texts)+2)
 	if h.Test[0] == forShell {
 		command = append(command, "/bin/sh", "-c") // as Docker does
@@ -66,7 +80,20 @@ func (h HealthCheck) Command(secrets map[string]Hidden) ([]Hidden, error) {
 	for _, text := range texts {
 		command = append(command, text.fill(secrets).Text)
 	}
-	return command, nil
+	return command
+}
+
+// checkProgram returns an InvalidError if Podman would take the program of a command for
+// something else.
+func checkProgram(command []Hidden) error {
+	program := string(command[0])
+	if slices.Contains([]string{"CMD", "CMD-SHELL", "NONE"}, strings.ToUpper(program)) {
+		return InvalidError{testOption, errPodmanWord}
+	}
+	if len(command) == 1 && strings.ContainsFunc(program, unicode.IsSpace) {
+		return InvalidError{testOption, errSpaceInTest}
+	}
+	return nil
 }
 
 // parseTest reads the texts that come after the kind of the test, or none if it is
@@ -140,6 +167,12 @@ func (h HealthCheck) check() error {
 	// Without the values of the secrets, only what the person wrote counts.
 	if err := checkTest(texts, func(string) (int, bool) { return 0, true }); err != nil {
 		return err
+	}
+	// Only the machine knows the name of a program that has a secret.
+	if !h.Disabled && len(texts[0].secrets()) == 0 {
+		if err := checkProgram(h.fill(texts, nil)); err != nil {
+			return err
+		}
 	}
 	if _, err := h.Times(); err != nil {
 		return err

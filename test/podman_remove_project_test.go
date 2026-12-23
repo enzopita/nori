@@ -1,6 +1,8 @@
 package test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -24,6 +26,9 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 	counts := registry.push("2", appImage{command: []string{"count", "/data"}, volume: "/data"})
 	web := admin.createdApp("blog/web", "--image", image, "--variable", "A=\uffff") // which needs a secret of Podman
 	db := admin.createdApp("blog/db", "--image", counts, "--volume", "more:/more")
+	admin.createSecret("blog/KEY", secretValue)
+	job := admin.createdApp("blog/migrate", "--job", "--image", image, "-e", "EXPECTED="+asSecret("KEY"), "--", "same", asSecret("KEY"))
+	exposesSecrets(t, job.ID)
 	other := admin.createdApp("shop/db", "--image", counts)
 	admin.changed("stop", "blog/web")
 	unmanaged := m.startService()
@@ -31,6 +36,7 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 		return m.container(other) + m.run("podman", "container", "inspect", "--format", "{{.Id}} {{.State.Pid}}", unmanaged)
 	}
 	before := running()
+	m.waitForImages(2)
 
 	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
 		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
@@ -38,8 +44,11 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 	if left := m.traces(m.projects[0]); left != "" {
 		t.Errorf("the machine still has:\n%s", left)
 	}
-	if left := m.servicesOf(web, db); left != "" {
+	if left := m.servicesOf(web, db, job); left != "" {
 		t.Errorf("systemd still has:\n%s", left)
+	}
+	if left, err := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), appPrefix+job.ID+"*")); err != nil || len(left) != 0 {
+		t.Errorf("the machine still has %q of the job (%v), want nothing", left, err)
 	}
 	if now := running(); now != before {
 		t.Errorf("the containers of the other project and of someone else were %q, and are %q", before, now)
@@ -47,6 +56,8 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 	if got := m.counted(other); got != "1" {
 		t.Errorf("the app of the other project started %s times, want 1", got)
 	}
+	m.waitForImages(1) // the one that the other project has too
+	waitUntilForgotten(t, m.data)
 }
 
 func TestPodmanProjectStaysWhileSomeoneElseUsesItsNetwork(t *testing.T) {

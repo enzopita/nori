@@ -26,7 +26,7 @@ func (c *computer) startsWithMachine(id string) bool {
 	return strings.Contains(c.unitOfApp(id), "\n[Install]\nWantedBy=default.target\n")
 }
 
-// change runs nori app change, start, stop, restart or remove to its end.
+// change runs nori app change, go-back, update-image, start, stop, restart or remove to its end.
 func (c *computer) change(action, name string, args ...string) result {
 	c.t.Helper()
 	args = append([]string{"app", action, name}, args...)
@@ -37,7 +37,7 @@ func (c *computer) change(action, name string, args ...string) result {
 }
 
 // argumentsOf are the ones that an action needs besides the name of the app.
-var argumentsOf = map[string][]string{"change": {"--variable", "CHANGED=1"}}
+var argumentsOf = map[string][]string{"change": {"--variable", "CHANGED=1"}, "go-back": {"1"}}
 
 // changed is change, which has to work.
 func (c *computer) changed(action, name string, args ...string) {
@@ -226,7 +226,7 @@ func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
 	start := len(admin.auditLog())
 
 	var denied []entry
-	for _, action := range []string{"change", "start", "stop", "restart", "remove"} {
+	for _, action := range []string{"change", "update-image", "start", "stop", "restart", "apply", "remove"} {
 		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
 		if r.exitCode != exitConflict {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitConflict)
@@ -253,8 +253,11 @@ func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
 	web.failsToRunApps()
 	second := readJSON[appOperation](admin, "app", "start", "blog/web", "--no-wait")
 	admin.waitForStep(second.ID, "checking")
-	if refused := parseFailure(t, admin.change("stop", "blog/web", "--json").stderr); refused.Operation != second.ID {
-		t.Errorf("while the app is starting, app stop was refused because of %q, want %s", refused.Operation, second.ID)
+	for _, action := range []string{"stop", "go-back"} {
+		refused := parseFailure(t, admin.change(action, "blog/web", append(argumentsOf[action], "--json")...).stderr)
+		if refused.Operation != second.ID {
+			t.Errorf("while the app is starting, app %s was refused because of %q, want %s", action, refused.Operation, second.ID)
+		}
 	}
 }
 
@@ -314,11 +317,11 @@ func TestChangingAnAppNeedsPermission(t *testing.T) {
 		code                string
 		exitCode            int
 	}{
-		"read over the project":         {"read", "blog", []string{"change", "start", "stop", "restart"}, "permission-denied", exitDenied},
-		"operate over the project":      {"operate", "blog", []string{"start", "stop", "restart"}, "", 0},
-		"operate, to change and remove": {"operate", "blog", []string{"change", "remove"}, "permission-denied", exitDenied},
-		"admin over the project":        {"admin", "blog", []string{"change", "stop", "start", "restart", "remove"}, "", 0},
-		"operate over another one":      {"operate", "shop", []string{"start", "stop", "restart"}, "project-not-found", exitFailure},
+		"read over the project":         {"read", "blog", []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply"}, "permission-denied", exitDenied},
+		"operate over the project":      {"operate", "blog", []string{"start", "stop", "restart", "apply"}, "", 0},
+		"operate, to change and remove": {"operate", "blog", []string{"change", "go-back", "update-image", "remove"}, "permission-denied", exitDenied},
+		"admin over the project":        {"admin", "blog", []string{"change", "go-back", "update-image", "stop", "start", "restart", "apply", "remove"}, "", 0},
+		"operate over another one":      {"operate", "shop", []string{"start", "stop", "restart", "apply"}, "project-not-found", exitFailure},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -358,12 +361,13 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 	agent := web.join(admin, "web")
 	admin.createProject("blog")
 	created := admin.createdApp("blog/web")
+	admin.changed("change", "blog/web", "--variable", "A=1") // so that there is something to go back to
 	agent.stop()
 	admin.waitForMachine("web", false)
 	start := len(admin.auditLog())
 
 	var denied []entry
-	for _, action := range []string{"change", "start", "stop", "restart", "remove"} {
+	for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply", "remove"} {
 		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
 		if r.exitCode != exitOffline {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitOffline)
@@ -387,7 +391,7 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 func TestMissingAppCannotBeChanged(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, action := range []string{"change", "start", "stop", "restart", "remove"} {
+	for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply", "remove"} {
 		if got, want := parseFailure(t, admin.change(action, "blog/nothing", append(argumentsOf[action], "--json")...).stderr).Code, "app-not-found"; got != want {
 			t.Errorf("the code of app %s is %q, want %q", action, got, want)
 		}
@@ -400,10 +404,11 @@ func TestAppDoesNotReplaceAContainerOfSomeoneElse(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
+	admin.changed("change", "blog/web", "--variable", "A=1") // so that there is something to go back to
 	admin.changed("stop", "blog/web")
 	web.podmanLists([]byte(`[{"Names":["` + appPrefix + created.ID + `"],"Image":"nginx","State":"exited","Labels":null}]`))
 
-	for _, action := range []string{"change", "start", "restart"} {
+	for _, action := range []string{"change", "go-back", "update-image", "start", "restart", "apply"} {
 		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
 		if r.exitCode != exitNotDone {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitNotDone)

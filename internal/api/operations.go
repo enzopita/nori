@@ -18,7 +18,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject, app.Import, app.Download)
+	return enumOf(app.Create, app.Change, app.GoBack, app.UpdateImage, app.Start, app.Stop, app.Restart, app.Run, app.Apply, app.Remove, app.DeleteVolume, app.RemoveProject, app.Import, app.Download)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -74,6 +74,7 @@ type Operation struct {
 	Project         ProjectName       `json:"project" doc:"Name of the project that the operation is about, or of its app or its volume"`
 	App             AppName           `json:"app,omitempty" doc:"Name of the app. It is missing if the operation is not about one"`
 	AppID           string            `json:"app_id,omitempty" doc:"ID of the app. Another app can have the name later"`
+	Job             bool              `json:"job,omitempty" doc:"Whether the app is a job"`
 	Volume          VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is not about one"`
 	VolumeID        string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
 	Machine         MachineName       `json:"machine,omitempty" doc:"Name of the machine where the operation happens. It is missing if the operation has parts, which then have it"`
@@ -82,12 +83,14 @@ type Operation struct {
 	Ports           []OpenPort        `json:"ports" doc:"Ports that the document opens on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
 	Volumes         []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
 	Revision        int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
+	BackTo          int64             `json:"back_to,omitempty" doc:"Number of the older revision that the operation gives to the app again, if it goes back to one"`
 	Result          OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, or why it does not go on now while it runs, for a person"`
 	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
 	StopRequested   bool              `json:"stop_requested,omitempty" doc:"Whether someone stopped the job that the operation runs, and the operation did not end since"`
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order. If it has parts, they have the steps"`
 	Parts           []OperationPart   `json:"parts" doc:"What ends separately in an operation on a whole project. A removal has one part for each machine. An import has one that downloads every image, and then one for each app, after the ones that it depends on. The result of the operation is unknown while the one of a part is, then running while a part runs, and then abandoned if a part was. Otherwise it succeeded only if every part did"`
+	Drift           []Drift           `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app. Only the answer to a change that asks for what the app has already can have it, because that repairs nothing"`
 	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
@@ -122,9 +125,17 @@ func begunStepOf(s store.BegunStep) BegunStep {
 	return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 }
 
+// startedOf describes an operation on an app that existed, with what is not as Nori
+// recorded it in the app.
+func startedOf(started project.StartedChange) Operation {
+	described := operationOf(started.Operation)
+	described.Drift = driftOf(started.Drift)
+	return described
+}
+
 func operationOf(o project.Operation) Operation {
 	described := Operation{
-		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
+		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID, Job: o.App.Document.Job,
 		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Ports: []OpenPort{},
 		Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested, StopRequested: o.StopRequested,
 		Steps: each(o.Steps, begunStepOf), Parts: each(o.Parts, operationPartOf),
@@ -132,6 +143,9 @@ func operationOf(o project.Operation) Operation {
 	}
 	if o.Document != nil {
 		described.Ports, described.Exposed = openPorts(*o.Document, o.App), o.Document.ExposedSecrets()
+	}
+	if o.BackTo != nil {
+		described.BackTo = o.BackTo.Number
 	}
 	if !o.EndedAt.IsZero() {
 		described.EndedAt = &o.EndedAt

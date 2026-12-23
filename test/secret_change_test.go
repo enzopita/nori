@@ -152,11 +152,9 @@ func TestAgentGivesSecretsToAChangedAppWithoutTheServer(t *testing.T) {
 	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "-e", "A="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/a",
 		"--health-cmd", "check "+asSecret("TOKEN"), "--no-wait")
 	exposesSecrets(t, created.ID)
-	i.admin.waitForStep(started.ID, "stopping")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	i.server.stop()
-	release()
+	waitUntil(t, "systemd has to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+	i.stopsBothSides()
+	i.web.restartsMachine(release) // otherwise the container from before runs, and the agent waits for the server
 	// An agent that something kills while it writes the record leaves a part of it, which
 	// has the unit too.
 	record := filepath.Join(filepath.Dir(i.web.agentFile()), "operations", started.ID, "record.json")

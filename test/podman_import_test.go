@@ -55,7 +55,7 @@ volumes: {data: }
 }
 
 func besidePodmanImport() map[string]string {
-	return map[string]string{".env": "DB_PASSWORD=" + secretValue + "\n", "conf/app.conf": "hello from the file\n"}
+	return map[string]string{".env": "DB_PASSWORD='" + secretValue + "'\n", "conf/app.conf": "hello from the file\n"}
 }
 
 // starts starts the import, whose project the machine then cleans.

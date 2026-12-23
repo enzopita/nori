@@ -86,6 +86,40 @@ func TestJobRunsOnceAndSaysHowItEnded(t *testing.T) {
 	}
 }
 
+// systemd can say that a job ended well which did not.
+func TestJobDoesNotEndWellOnlyBecauseSystemdSaysSo(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		ends   func(web *computer, id string)
+		reason string
+	}{
+		"when it ended with an error": {func(web *computer, id string) { web.endsJob(id, 3) }, "it ended with the exit code 3"},
+		"when its container is gone":  {(*computer).endsJobWithoutContainer, "something removed its container"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.holdsJobs()
+			web.endsJobsUnseen()
+			started := admin.startsJob()
+			admin.waitForStep(started.ID, "running")
+			waiting := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx:1.29", "--depends-on", "migrate=ended-well", "--no-wait")
+			admin.waitForStep(waiting.ID, "waiting")
+
+			test.ends(web, started.AppID)
+			if o := admin.ended(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, test.reason) {
+				t.Errorf("the operation has %s (%s), want failed (%s)", o.Result, o.Reason, test.reason)
+			}
+			if state := admin.jobNow().State; state != "failed" {
+				t.Errorf("the job is %s, want failed", state)
+			}
+			if o := admin.ended(waiting.ID); o.Result == "succeeded" {
+				t.Error("the app that needs the job started")
+			}
+		})
+	}
+}
+
 func TestCreatingAJobSaysHowItEnded(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

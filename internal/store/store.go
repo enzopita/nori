@@ -26,7 +26,7 @@ const databaseName = "nori.db"
 
 // firstVersion is the version of the data that the first migration makes. Nori
 // does not read the ones before it, which no release had.
-const firstVersion = 40
+const firstVersion = 41
 
 // migrations bring a database from any version since the first one to the current
 // one. A released migration never changes: add a new one instead.
@@ -275,6 +275,18 @@ var migrations = []string{
 		PRIMARY KEY (operation_id, secret_id)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
+
+	// What an action relaxed in an app, in JSON, or NULL if it relaxed nothing.
+	`ALTER TABLE audit_log ADD COLUMN relaxed TEXT;`,
+
+	// Number of the revision of the app that the operation goes back to, if it does.
+	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
+
+	// How Nori left the unit of an app on its machine, and whether the machine starts the
+	// app, which is not so for one that a person wants to run and that was never ready.
+	// Both are NULL while nobody knows.
+	`ALTER TABLE apps ADD COLUMN unit TEXT;
+	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
 
 	// Each time that a job ran, or may do so because of an operation that did not end. The
 	// ID grows with each one, and never comes back. The operation says how it ended. The

@@ -26,14 +26,19 @@ type App struct {
 	ChosenPorts map[int]int
 	Volumes     []PlacedVolume // the ones that it has with that document
 	Revision    *Revision      // the current one, or nil while the app is being created
+	// Unit is how the last operation that got to it left the unit of the app.
+	Unit app.Unit
 	// Changing is the action of the operation that did not end, or empty if there is
 	// none.
 	Changing app.Action
-	// Removing says that a machine began to remove the whole project, or is about to.
-	Removing bool
 	// LastRun is the last time that the job ran, or may be running, or nil if there is
 	// none.
 	LastRun *Run
+	// LastOperation is the ID of the newest one of the app. If it is still the same and
+	// ended, Nori did not touch the app since.
+	LastOperation string
+	// Removing says that a machine began to remove the whole project, or is about to.
+	Removing bool
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -71,10 +76,12 @@ const (
 		(SELECT json_group_object(container_port, port) FROM ports WHERE app_id = apps.id AND chosen_by_nori),
 		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.image_has_check IS FALSE, revisions.operation_id, revisions.created_at,
+		coalesce(apps.unit, ''), coalesce(apps.starts, apps.should_run, FALSE),
 		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
-		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved + `,
+		coalesce((SELECT id FROM operations WHERE app_id = apps.id ORDER BY rowid DESC LIMIT 1), ''),
 		last_run.id, last_run.result, last_run.ended_at,
-		EXISTS (SELECT 1 FROM json_each(last_run.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `')`
+		EXISTS (SELECT 1 FROM json_each(last_run.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `'),
+		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
@@ -97,7 +104,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
-		&a.Changing, &a.Removing, &run, &runResult, &runEndedAt, &runBegan,
+		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation, &run, &runResult, &runEndedAt, &runBegan, &a.Removing,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
@@ -131,6 +138,12 @@ func (v View) Apps(ctx context.Context) ([]App, error) {
 // AppsOfProject returns the ones of the project with an ID, if it is covered.
 func (v View) AppsOfProject(ctx context.Context, project string) ([]App, error) {
 	return apps(ctx, v.db, `apps.removed_at IS NULL AND projects.id = ?2 AND `+coveredByToken, v.by, project)
+}
+
+// AppsNamed returns the only app that has a name in the project with a name, or none if
+// there is no such app or if the project is not covered.
+func (v View) AppsNamed(ctx context.Context, project, name string) ([]App, error) {
+	return apps(ctx, v.db, `apps.removed_at IS NULL AND projects.removed_at IS NULL AND projects.name = ?2 AND apps.name = ?3 AND `+coveredByToken, v.by, project, name)
 }
 
 // App returns the app with a name of the project with an ID. It returns

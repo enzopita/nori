@@ -1,8 +1,10 @@
 package test
 
 import (
+	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +51,37 @@ func TestPodmanVolumeKeepsTheDataOfAnApp(t *testing.T) {
 	}
 }
 
+// The container has what the person put there, and Podman adds nothing for the image.
+func TestPodmanPlaceThatAPersonFilledGetsNoVolumeForTheImage(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	inMemory := admin.createdApp("blog/in-memory", "--tmpfs", "/data",
+		"--image", registry.push("1", appImage{command: []string{"count", "/data"}, volume: "/data"}))
+	file := admin.createdApp("blog/file", "--file", admin.personFile("app.conf", "of the person", 0o600)+":/app.conf",
+		"--image", registry.push("2", appImage{command: []string{"serve", "hello"}, volume: "/app.conf"}))
+
+	for _, created := range []app{inMemory, file} {
+		if len(created.Volumes) != 0 {
+			t.Errorf("the app %s has the volumes %+v, want none", created.Name, created.Volumes)
+		}
+		m.checkVolumes(created)
+	}
+	if got := m.counted(inMemory); got != "1" {
+		t.Errorf("the app in-memory started %s times, want 1", got)
+	}
+	if mounts := m.read(inMemory, "/proc/mounts"); !strings.Contains(mounts, "\ntmpfs /data tmpfs rw,") {
+		t.Errorf("the app in-memory has %s, want /data in memory", mounts)
+	}
+	if got, want := m.read(file, "/app.conf"), "of the person"; got != want {
+		t.Errorf("the app file reads %q in its config file, want %q", got, want)
+	}
+	if left := m.volumesOf(m.projects[0]); len(left) != 0 {
+		t.Errorf("the machine has the volumes %v, want none", left)
+	}
+}
+
 // checkVolumes checks that the container of an app has the volumes that the server says,
 // and no others. Podman gives one without a name to a folder of the image that has none.
 func (m *podmanMachine) checkVolumes(of app) {
@@ -57,7 +90,10 @@ func (m *podmanMachine) checkVolumes(of app) {
 	for _, volume := range of.Volumes {
 		want = append(want, volumePrefix+volume.ID+" "+volume.Folder)
 	}
-	mounts := strings.Split(m.inspect(of, `{{range .Mounts}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}`), "\n")
+	var mounts []string
+	for line := range strings.Lines(m.inspect(of, `{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}`)) {
+		mounts = append(mounts, strings.TrimSpace(line))
+	}
 	slices.Sort(want)
 	slices.Sort(mounts)
 	if !slices.Equal(mounts, want) {
@@ -107,6 +143,51 @@ func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
 	}
 	if r := admin.deleteVolume("blog/web-config", "--yes"); r.exitCode != 0 {
 		t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	counts := []string{"count", "/data"}
+	admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: counts, volume: "/data"}))
+	registry.push("1", appImage{command: counts}) // the tag has a newer version now
+	for _, step := range []struct {
+		args   []string
+		starts string // with the data that the app has after the step
+	}{
+		{[]string{"change", "blog/web", "--volume", "other:/data"}, "1"},
+		{[]string{"go-back", "blog/web", "1"}, "2"},
+		{[]string{"update-image", "blog/web"}, "3"},
+	} {
+		admin.changed(step.args[0], step.args[1], step.args[2:]...)
+		now := admin.appNow()
+		if got := m.counted(now); got != step.starts {
+			t.Errorf("after app %s, the app started %s times with its data, want %s", step.args[0], got, step.starts)
+		}
+		m.checkVolumes(now)
+	}
+}
+
+func TestPodmanApplyingAgainKeepsTheDataOfAnApp(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}, volume: "/data"})
+	created := admin.createdApp("blog/web", "--image", image, "--volume", "files:/files")
+	unit := m.unitOf(created.ID)
+
+	admin.changed("apply", "blog/web")
+	now := admin.appNow()
+	if got := m.counted(now); got != "2" {
+		t.Errorf("the app started %s times, want 2", got)
+	}
+	m.checkVolumes(now)
+	m.checkDrift(admin)
+	if got := m.unitOf(created.ID); got != unit {
+		t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
 	}
 }
 
@@ -191,4 +272,69 @@ func TestPodmanVolumeIsDeletedWithItsData(t *testing.T) {
 	if left := m.volumesOf(m.projects[0]); len(left) != 0 {
 		t.Errorf("the machine still has the volumes %v", left)
 	}
+}
+
+// An app that is between two attempts, or stopped, has no container, and Podman would
+// delete its data. After a change that was abandoned, only its unit says that it has the
+// volume.
+func TestPodmanVolumeInTheUnitOfAnAppIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, agent := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	counts := registry.push("1", appImage{command: []string{"count", "/data"}})
+	created := admin.createdApp("blog/db", "--image", counts, "--volume", "data:/data")
+	name := volumePrefix + created.Volumes[0].ID
+	folder := strings.TrimSpace(m.run("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", name))
+	admin.changed("remove", "blog/db")
+	web := admin.createdApp("blog/web", "--image", registry.push("2", appImage{command: []string{"serve", "hello"}}))
+
+	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", counts, "--volume", "data:/data", "--no-wait")
+	admin.waitForStep(started.ID, "checking") // the new container runs already
+	m.losesOperation(admin, agent, started.ID)
+	if o := admin.operation(started.ID); o.Result != "abandoned" {
+		t.Fatalf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	m.run("systemctl", "--user", "stop", appPrefix+web.ID)
+	if users := m.run("podman", "ps", "--all", "--filter", "volume="+name, "--format", "{{.Names}}"); users != "" {
+		t.Fatalf("the containers %q have the volume, so Podman refuses to delete it by itself", users)
+	}
+
+	checkFailure(t, admin.deleteVolume("blog/data", "--yes", "--json"), "failed", "the app blog/web still has the volume on the machine")
+	if _, err := os.Stat(folder); err != nil {
+		t.Errorf("the data is gone: %v", err)
+	}
+	m.run("systemctl", "--user", "start", appPrefix+web.ID)
+	waitUntil(t, "the app has what db and its first start kept", func() bool { return m.counted(web) == "3" })
+
+	admin.changed("apply", "blog/web") // it has the volumes that the server knows again
+	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
+		t.Errorf("after app apply, volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the machine still has %s: %v", folder, err)
+	}
+}
+
+// losesOperation kills the agent of the machine, and lets in one without the record of an
+// operation, as after a backup is restored.
+func (m *podmanMachine) losesOperation(admin *computer, agent *process, id string) {
+	m.t.Helper()
+	kill(agent.cmd)
+	<-agent.exited
+	record := filepath.Join(m.data, "operations", id)
+	if _, err := os.Stat(record); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.RemoveAll(record); err != nil {
+		m.t.Fatal(err)
+	}
+	refused := start(m.t, m.command(context.Background(), "agent", "--data", m.data))
+	refused.waitForMessage(saysMissingOperation)
+	if r := admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		m.t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	refused.stop()
+	m.startAgent("agent", "--data", m.data)
+	admin.waitForMachine("web", true)
 }

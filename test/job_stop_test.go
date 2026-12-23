@@ -212,3 +212,15 @@ func TestStoppingAJobNeedsItsMachine(t *testing.T) {
 		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
 	}
 }
+
+// Without a time of its own, systemd ends any container that takes 90 seconds to stop.
+func TestJobHasTheTimeToStopThatItAsksFor(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job", "--stop-timeout", "2m")
+	for _, want := range []string{"StopTimeout=120", "TimeoutStopSec=180"} {
+		if unit := web.unitOfApp(job.ID); !strings.Contains(unit, "\n"+want+"\n") {
+			t.Errorf("the unit of the job does not have %s:\n%s", want, unit)
+		}
+	}
+}

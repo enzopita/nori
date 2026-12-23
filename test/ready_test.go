@@ -93,6 +93,27 @@ func TestTimeToBecomeReadyNeverStartsOver(t *testing.T) {
 	}
 }
 
+// The container is gone between two attempts, and that is no reason that a person can use.
+func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.keepsFile("container-is-gone", "")
+	started := readJSON[appOperation](admin, "app", "restart", "blog/web", "--no-wait")
+	admin.waitForStep(started.ID, "checking") // before that, nori inspects it to look for drift
+	asked := len(web.askedOfPodman())
+	waitUntil(t, "nori inspects the container", func() bool {
+		return slices.Contains(web.askedOfPodman()[asked:], "container inspect "+appPrefix+created.ID)
+	})
+	web.endsApp(created.ID, 1)
+
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	const want = "it did not run for 200ms in a row within 3s. It ended by itself once, with the exit code 1."
+	if o := admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, want) {
+		t.Errorf("the operation has %s (%s), want it to have failed and to say %q", o.Result, o.Reason, want)
+	}
+}
+
 func TestAppThatDoesNotGoBackStaysAtTheNewRevision(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

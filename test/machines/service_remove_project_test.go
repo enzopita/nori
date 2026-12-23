@@ -33,6 +33,9 @@ func (i *interrupted) startRemoval(t *testing.T) *removal {
 				t.Fatalf("%s has this of the project, want a unit, a container, a network and a volume:\n%s", m.system, has)
 			}
 		}
+		if !m.hasDatabaseImage(t) {
+			t.Fatalf("%s does not list the image of its database", m.system)
+		}
 	}
 	deaf := "nori-app-" + i.on.app(t, "db").ID
 	process := strings.TrimSpace(i.on.must(t, "sudo -iu nori podman container inspect --format {{.State.Pid}} "+deaf))
@@ -94,6 +97,13 @@ func (r *removal) left(t *testing.T, of *machine) string {
 	}, "; ")+"'")
 }
 
+// hasDatabaseImage reports whether the machine has the image of the databases.
+func (m *machine) hasDatabaseImage(t *testing.T) bool {
+	t.Helper()
+	repository, _, _ := strings.Cut(databaseImage, ":")
+	return strings.Contains(m.must(t, "sudo -iu nori podman image ls --format {{.Repository}}"), repository)
+}
+
 // checkIsGone checks that neither the server nor the machines have anything of the project.
 func (r *removal) checkIsGone(t *testing.T) {
 	t.Helper()
@@ -139,6 +149,9 @@ func TestProjectIsRemovedFromTwoMachines(t *testing.T) {
 				t.Errorf("the operation ended as %s (%s), want succeeded", o.Result, o.Reason)
 			}
 			r.checkIsGone(t)
+			for _, m := range pair {
+				waitUntil(t, m.system+" has no image of the project", func() bool { return !m.hasDatabaseImage(t) })
+			}
 		})
 	}
 	t.Run("one of them does not know of it anymore, and is let in again", func(t *testing.T) {

@@ -84,6 +84,7 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.keepsDataIn("/data")
+	conf := admin.personFile("app.conf", "a", 0o600)
 	first := admin.createdApp("blog/web", "--volume", "files:/files").Volumes
 	if got, want := placed(first), []string{"/data web-data", "/files files"}; !slices.Equal(got, want) {
 		t.Fatalf("the app has the volumes %q, want %q", got, want)
@@ -101,6 +102,8 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 		{"nothing in its place anymore", nil, []string{"--remove-volume", "/data"}, []string{"/data web-data", "/files files"}},
 		{"a folder in memory in its place", []string{"/data"}, []string{"--tmpfs", "/data"}, []string{"/files files"}},
 		{"nothing in memory anymore", []string{"/data"}, []string{"--remove-tmpfs", "/data"}, []string{"/data web-data", "/files files"}},
+		{"a config file in its place", []string{"/data"}, []string{"--file", conf + ":/data"}, []string{"/files files"}},
+		{"no config file anymore", []string{"/data"}, []string{"--remove-file", "/data"}, []string{"/data web-data", "/files files"}},
 	} {
 		web.keepsDataIn(step.folders...)
 		admin.changed("change", "blog/web", step.args...)
@@ -171,12 +174,14 @@ func TestChangeThatDoesNotWorkKeepsItsNewVolumes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
+			admin.createdApp("blog/db", "--volume", "shared:/data")
+			admin.changed("remove", "blog/db")
 			web.keepsDataIn("/data")
 			before := admin.createdApp("blog/web", "--volume", "files:/files")
 			web.keepsDataIn("/data", "/config")
 			test.fails(web)
 
-			r := admin.change("change", "blog/web", "--image", "caddy", "--variable", "BAD=1", "--volume", "more:/more")
+			r := admin.change("change", "blog/web", "--image", "caddy", "--variable", "BAD=1", "--volume", "more:/more", "--volume", "shared:/shared")
 			if r.exitCode != exitNotDone {
 				t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
 			}
@@ -190,7 +195,7 @@ func TestChangeThatDoesNotWorkKeepsItsNewVolumes(t *testing.T) {
 				t.Errorf("the app has the volumes %q, want the ones from before, %q", got, want)
 			}
 			web.checkMounts(now)
-			for _, name := range []string{"more", "web-config"} {
+			for _, name := range []string{"more", "web-config", "shared"} { // db had the last one before
 				unused := admin.volumeNamed("blog/" + name)
 				if len(unused.Apps) != 0 || unused.LastUse == nil || unused.LastUse.App != "web" {
 					t.Errorf("the volume %s is %+v, want it without an app, and used by web last", name, unused)

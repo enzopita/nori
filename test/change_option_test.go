@@ -17,7 +17,7 @@ func (c *computer) filesOfApps() []string {
 	var contents []string
 	folder := filepath.Join(c.home, ".local", "share", "nori-apps")
 	err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil || entry.IsDir() || entry.Name() == "written.json" { // which is about the unit
 			return err
 		}
 		content, err := os.ReadFile(path)
@@ -167,6 +167,7 @@ func TestOptionThatAnAppDoesNotHaveCannotBeTakenOut(t *testing.T) {
 		"a tmpfs twice":   {[]string{"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/tmp"}, "invalid-command", `no tmpfs "/tmp"`},
 		"a config file":   {[]string{"--remove-file", "/x"}, "invalid-command", `no config file "/x"`},
 		"a limit":         {[]string{"--remove-ulimit", "core"}, "invalid-command", `no ulimit "core"`},
+		"a capability":    {[]string{"--remove-capability", "NET_ADMIN"}, "invalid-command", `no capability "NET_ADMIN"`},
 		"a host":          {[]string{"--remove-extra-host", "db"}, "invalid-command", `no extra host "db"`},
 		"with more names": {[]string{"nginx"}, "invalid-command", "goes after --"},
 	} {
@@ -209,13 +210,13 @@ func TestChangeOfFilesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		step         string
-		hold         func(*computer) (release func())
+		hold         func(*computer) (release func()) // while the change is in the step
 		fails        bool
 		result, want string // how the change ends, and the content of the only file
 	}{
 		"while downloading":             {"downloading", (*computer).holdsDownloads, false, "succeeded", "new"},
-		"while checking":                {"checking", (*computer).holdsChecks, false, "succeeded", "new"},
-		"while checking, and goes back": {"checking", (*computer).holdsChecks, true, "undone", "old"},
+		"while checking":                {"starting", (*computer).holdsStarts, false, "succeeded", "new"},
+		"while checking, and goes back": {"starting", (*computer).holdsStarts, true, "undone", "old"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -228,6 +229,12 @@ func TestChangeOfFilesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--file", i.admin.personFile("x.conf", "new", 0o600)+":/x",
 				"--variable", "BAD=1", "--no-wait")
 			i.admin.waitForStep(started.ID, test.step)
+			if test.step == "starting" { // the machine also looks at the app before it begins
+				letsStart := release
+				release = i.web.holdsChecks()
+				letsStart()
+				i.admin.waitForStep(started.ID, "checking")
+			}
 			kill(i.agent.cmd)
 			<-i.agent.exited
 			release()
