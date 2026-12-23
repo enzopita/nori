@@ -17,7 +17,7 @@ import (
 //
 // Until its container is replaced, a failure leaves the app as it was. If the app does
 // not become ready after that, it gets its unit from before again, once. The journal
-// has that unit, so that the machine can go on or go back after an interruption. The
+// has both units, so that the machine can go on or go back after an interruption. The
 // volumes that the change created then stay, because the app can have written in them.
 func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
@@ -86,6 +86,10 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
+	next, err := prepared.unit()
+	if err != nil {
+		return err
+	}
 	if !order.Stopped { // otherwise, whoever starts the app opens them
 		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
 			return err
@@ -96,7 +100,8 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 		return err
 	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.ImageHasCheck, m.Unit = prepared.image, prepared.dataFolders, prepared.imageHasCheck, unit
+		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
+		m.Unit, m.Next = unit, string(next)
 	})
 }
 
@@ -109,19 +114,11 @@ func clearChange(ctx context.Context, order app.Order) error {
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
 // replaces the container, and returns why the app did not become ready, if it did not.
 func applyChange(ctx context.Context, order app.Order, made Made, journal Journal) error {
-	variables, err := deliver(order)
-	if err != nil {
-		return err
-	}
-	content, err := configurationOf(order, made.Image, made.DataFolders, variables).unit()
-	if err != nil {
-		return err
-	}
 	if order.Stopped {
 		if err := journal.Commit(); err != nil {
 			return err
 		}
-		return writeUnit(ctx, order.App.ID, content)
+		return writeUnit(ctx, order.App.ID, []byte(made.Next))
 	}
 	if !made.Replaced {
 		if err := journal.Begin(app.Stopping); err != nil {
@@ -129,7 +126,7 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 		}
 		// systemd learns the unit while the container from before still runs, so that the
 		// app is down for as little as possible.
-		if err := writeUnit(ctx, order.App.ID, startingWithMachine(string(content))); err != nil {
+		if err := writeUnit(ctx, order.App.ID, startingWithMachine(made.Next)); err != nil {
 			return err
 		}
 		if err := stopUnit(ctx, order.App.ID); err != nil {

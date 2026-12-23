@@ -109,9 +109,9 @@ Give the app variables with `--variable`, or `-e`, once for each one:
 nori app create blog/web --image nginx:1.29 -e TZ=America/Sao_Paulo -e 'GREETING=Hello, "world"'
 ```
 
-The app receives each value exactly as you wrote it, also with quotes, `%`, `$` or several lines. Only `${` is different, because it is kept for secrets: write `$${` where the app has to receive `${`, between single quotes so that your shell does not change it. A name has up to 255 letters, digits, `_`, `.` and `-`, and starts with a letter or `_`. A variable can have 128 KiB with its name, because Linux starts no program with a larger one. All of them together can have 1 MiB, and an app can have 1000.
+The app receives each value exactly as you wrote it, also with quotes, `%`, `$` or several lines. Only `${` is different, because it is for [secrets](#secrets): write `$${` where the app has to receive `${`, between single quotes so that your shell does not change it. A name has up to 255 letters, digits, `_`, `.` and `-`, and starts with a letter or `_`. A variable can have 128 KiB with its name, because Linux starts no program with a larger one. All of them together can have 1 MiB, and an app can have 1000.
 
-Do not put a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Nori has no secrets yet.
+Do not write a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Use a secret.
 
 The command shows what happens, and ends when the app is ready, which is when its [health check](#health-checks) passes. An app without one is ready once it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready, or as long as you say with `--ready-timeout 5m`. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
 
@@ -294,6 +294,53 @@ What happens to the database later does not touch the app: stopping, restarting 
 
 An app that others depend on cannot be removed. The code is `in-use`, and the error names them: remove those first, or take the dependency from them.
 
+### Secrets
+
+A secret is a password, a key or a token that the apps of a project use by its name. Storing one needs `admin` over the project. `nori` asks for the value without showing it:
+
+```sh
+nori secret create blog/DB_PASSWORD
+nori app create blog/web --image ghcr.io/octocat/site:1 -e 'DB_URL=postgres://blog:${DB_PASSWORD}@db/blog'
+```
+
+The app receives the value in the place of `${DB_PASSWORD}`, exactly as it is. Nori does not encode it, so a password with an `@` or a `/` breaks an address like this one. Use single quotes, or your shell replaces `${DB_PASSWORD}` before `nori` sees it. A name that the project does not have is refused before anything changes, and so is any other use of `${`.
+
+In a script, send the value through the standard input: `nori secret create blog/TLS_KEY <key.pem`. A value of one line loses the line break at its end, which `echo` and most editors add. A value of several lines, such as a private key, stays exactly as it is. A secret is a text in UTF-8 of up to 256 KiB, and its name has up to 255 letters, digits and `_`, and starts with a letter or `_`.
+
+The server can also make the value, of 32 letters and digits. Nobody sees it, unless you add `--show`, which prints it only this once:
+
+```sh
+nori secret create blog/DB_PASSWORD --generate
+```
+
+For a program that reads a password, a key or a certificate from a file, give it the whole secret as one, with the user, the group and the mode that the program needs. Without them, the file is of root, and every user of the app can read it:
+
+```sh
+nori app create blog/db --image ghcr.io/octocat/db:1 -e PASSWORD_FILE=/run/secrets/password \
+  --secret-file DB_PASSWORD:/run/secrets/password \
+  --secret-file TLS_KEY:/run/secrets/tls.key:user=999,group=999,mode=0400
+```
+
+The user and the group are the numbers that they have in the image. An app can have 100 of these files, with 1 MiB together. A secret that is too large for a variable fits in a file. `nori app change` replaces the file that has the same path, and removes one with `--remove-secret-file /run/secrets/password`.
+
+A [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before each creation and each change that does this. Give the app the secret in a variable or in a file instead, and let the program of the check read it from there.
+
+`nori secret list` shows which apps use each secret and when it changed, and needs only `read`. A secret that an app or an operation uses cannot be deleted, and storing one whose name exists is refused:
+
+```sh
+nori secret list blog
+nori secret delete blog/DB_PASSWORD
+```
+
+A new secret with the name of a deleted one is another secret.
+
+The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`. This has limits:
+
+- On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, unless its health check has them, but whoever can act as the user `nori` there can read them, because the apps need them.
+- An app can write a secret to its own log.
+- The journal of the machine keeps the arguments of the programs that write to it. Podman starts an app with a secret in its health check without writing there, but the error of a start that fails can still bring the secret with it.
+- Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
+
 ### Private images
 
 To use images from a private registry, give the project a credential for it, which needs `admin` over the project. `nori` asks for the password without showing it:
@@ -398,7 +445,7 @@ If the connection breaks before the answer to a change, the code is `answer-lost
 nori app create blog/web --image nginx:1.29 --request-key <key>
 ```
 
-It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token or a join token is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
+It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token, a join token or a secret that the server generated is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
 
 An error names the field that is wrong, and never repeats what you wrote there, because it can be a password in the wrong place.
 
@@ -428,7 +475,7 @@ Then call the API:
 curl --cacert nori-ca.pem --header @header.txt https://100.64.0.1:6674/api/v1/machines
 ```
 
-A request that changes something can have a key too, in the header `Request-Key`: up to 64 letters, digits, dots, hyphens and underscores, and another one for each change. If the tool loses the answer, it sends the same request with the same key again. The server then gives the same answer and changes nothing, except for an access token or a join token, which only the first answer has. The same key with something else is refused with `request-key-reused`. `GET /api/v1/request-keys/<key>` says what the request did, and answers `request-key-not-found` if it changed nothing. A key belongs to the access token that used it, and lasts 7 days.
+A request that changes something can have a key too, in the header `Request-Key`: up to 64 letters, digits, dots, hyphens and underscores, and another one for each change. If the tool loses the answer, it sends the same request with the same key again. The server then gives the same answer and changes nothing, except for an access token, a join token or a secret that it generated, which only the first answer has. The same key with something else is refused with `request-key-reused`. `GET /api/v1/request-keys/<key>` says what the request did, and answers `request-key-not-found` if it changed nothing. A key belongs to the access token that used it, and lasts 7 days.
 
 ```sh
 curl --cacert nori-ca.pem --header @header.txt --header 'Request-Key: shop-1' \

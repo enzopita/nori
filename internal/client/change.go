@@ -210,3 +210,23 @@ func (c *Change) RemoveRegistryCredential(ctx context.Context, project, registry
 	}
 	return c.send(ctx, http.MethodDelete, path, nil, nil)
 }
+
+// CreateSecret stores a new secret of a project.
+func (c *Change) CreateSecret(ctx context.Context, project string, secret api.NewSecret) (api.CreatedSecret, error) {
+	path, err := secretsOf(project)
+	if err != nil {
+		return api.CreatedSecret{}, err
+	}
+	return send[api.CreatedSecret](ctx, c, http.MethodPost, path, secret)
+}
+
+// DeleteSecret deletes a secret of a project. It fails with the code revision-changed if
+// the secret with the name is not the one with this ID, and with in-use if an app uses
+// it.
+func (c *Change) DeleteSecret(ctx context.Context, project string, name api.SecretName, id string) error {
+	path, err := pathOfSecret(project, name)
+	if err != nil {
+		return err
+	}
+	return c.send(ctx, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil, nil)
+}

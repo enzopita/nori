@@ -72,6 +72,12 @@ func startPrivateRegistry(t *testing.T, home *machine, on []*machine) *privateRe
 func (m *machine) findPassword(t *testing.T, password string) string {
 	t.Helper()
 	encoded := base64.StdEncoding.EncodeToString([]byte("octocat:" + password[:4]))
+	return m.findTexts(t, password[:12], encoded)
+}
+
+// findTexts lists where a machine has one of these texts, as findPassword says.
+func (m *machine) findTexts(t *testing.T, texts ...string) string {
+	t.Helper()
 	// In an argument, the search would find itself.
 	r := m.runWith(t, `cat >patterns && sudo sh -c '
 grep -rlsF --devices=skip --exclude-dir=overlay --exclude-dir=volumes -f patterns /home/nori /run/user /tmp /var/tmp /etc
@@ -82,9 +88,9 @@ for process in /proc/[0-9]*; do
 	done
 done
 journalctl --no-pager --output export | grep -qF -f patterns && echo the journal
-true'; rm patterns`, strings.NewReader(password[:12]+"\n"+encoded+"\n"), nil)
+true'; rm patterns`, strings.NewReader(strings.Join(texts, "\n")+"\n"), nil)
 	if r.exitCode != 0 {
-		t.Fatalf("looking for the password exited with %d: %s", r.exitCode, r.stderr)
+		t.Fatalf("looking for these texts exited with %d: %s", r.exitCode, r.stderr)
 	}
 	return r.stdout
 }

@@ -59,6 +59,13 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 		admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 		return change{"DELETE", "/api/v1/projects/blog/registry-credentials/ghcr.io", ""}
 	},
+	"post /api/v1/projects/{project}/secrets": func(*testing.T, *computer, *computer) change {
+		return change{"POST", "/api/v1/projects/blog/secrets", `{"name":"PASSWORD","generate":true,"show":true}`}
+	},
+	"delete /api/v1/projects/{project}/secrets/{secret}": func(_ *testing.T, admin, _ *computer) change {
+		admin.createSecret("blog/PASSWORD", secretValue)
+		return change{"DELETE", "/api/v1/projects/blog/secrets/PASSWORD?id=" + admin.secrets("blog")[0].ID, ""}
+	},
 	"post /api/v1/operations/{operation}/cancel": func(t *testing.T, admin, web *computer) change {
 		t.Helper()
 		web.holdsDownloads()
@@ -139,7 +146,7 @@ func (tool *tool) sendWithKey(c change, authorization, key string) (status int, 
 }
 
 // shownOnce takes what only the first answer to a request has.
-var shownOnce = regexp.MustCompile(`,?"(access_token|join_token)":"[^"]*",?`)
+var shownOnce = regexp.MustCompile(`,?"(access_token|join_token|value)":"[^"]*",?`)
 
 func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 	t.Parallel()
@@ -158,7 +165,7 @@ func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 			if againStatus != status {
 				t.Errorf("the second time, the server answered %d, and %d the first time: %s", againStatus, status, again)
 			}
-			if want := withoutShownOnce(first); withoutShownOnce(again) != want {
+			if want := withoutShownOnce(first); again != want {
 				t.Errorf("the second time, the server answered\n%s\nwant\n%s", again, want)
 			}
 			if token := tokenPattern.FindString(again); token != "" {

@@ -99,6 +99,10 @@ var (
 	logsUnreadable             = failure{status: http.StatusServiceUnavailable, code: "logs-unreadable", cause: app.ErrLogsUnreadable}
 	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
+	secretNotFound             = failure{status: http.StatusNotFound, code: "secret-not-found", cause: project.ErrSecretNotFound}
+	secretNameTaken            = failure{status: http.StatusConflict, code: "secret-name-taken", cause: project.ErrSecretNameTaken}
+	secretInUse                = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrSecretInUse}
+	secretChanged              = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherSecret}
 	revisionChanged            = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
 	appInUse                   = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrAppInUse}

@@ -56,11 +56,17 @@ var (
 // It returns errNothingGiven, errTooLong if the value has more bytes than the limit,
 // or errNotText, because JSON would change what is not text.
 func readHidden(command *cobra.Command, question string, limit int) (app.Hidden, error) {
+	return readExactly(command, question, limit, withoutLineBreak)
+}
+
+// readExactly does what readHidden says, and takes out of the text only what trim
+// does.
+func readExactly(command *cobra.Command, question string, limit int, trim func(string) string) (app.Hidden, error) {
 	input, err := readInput(command, question, limit+len("\r\n"))
 	if err != nil {
 		return "", err
 	}
-	text := strings.TrimSuffix(strings.TrimSuffix(string(input), "\n"), "\r")
+	text := trim(string(input))
 	switch {
 	case text == "":
 		return "", errNothingGiven
@@ -70,6 +76,11 @@ func readHidden(command *cobra.Command, question string, limit int) (app.Hidden,
 		return "", errNotText
 	}
 	return app.Hidden(text), nil
+}
+
+// withoutLineBreak takes out the line break at the end of a text, if there is one.
+func withoutLineBreak(text string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
 }
 
 var (

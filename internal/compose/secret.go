@@ -468,7 +468,7 @@ func (c *converter) checkVariables() {
 // cannotReceive returns why no app can receive these variables, if that is so. It never
 // has the value of one.
 func cannotReceive(variables map[string]string) error {
-	_, err := app.Document{Variables: variables}.Environment()
+	_, err := app.Document{Variables: variables}.Environment(nil)
 	return whyInvalid(err)
 }
 
