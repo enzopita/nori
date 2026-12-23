@@ -194,7 +194,7 @@ func TestFolderWithSomethingInIt(t *testing.T) {
 		return made
 	}
 	as := func(use compose.FolderUse) compose.Choices {
-		return compose.Choices{Folders: map[string]compose.FolderUse{"./conf/": use}}
+		return compose.Choices{Folders: []compose.FolderChoice{{Path: "./conf/", Use: use}}}
 	}
 	t.Run("stops the import", func(t *testing.T) {
 		t.Parallel()
@@ -377,7 +377,33 @@ secrets: {b: {file: b.txt}}
 volumes: {named: }
 `
 	got := compose.Paths(compose.Source{File: file, Found: env("DATA=./data")}, compose.Choices{Without: []string{"old"}})
-	if want := []string{".env", "a.txt", "app.env", "b.txt", "data/db", "nginx.conf"}; !slices.Equal(got, want) {
-		t.Errorf("the paths are %q, want %q", got, want)
+	want := []compose.Wanted{{Path: ".env"}, {Path: "a.txt"}, {Path: "app.env"}, {Path: "b.txt"}, {Path: "data/db"}, {Path: "nginx.conf"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("the paths are %+v, want %+v", got, want)
+	}
+}
+
+// A choice names a folder as the file has it, or as the plan shows it.
+func TestPathsSayWhichFoldersBecomeFiles(t *testing.T) {
+	t.Parallel()
+	const file = "{services: {web: {image: nginx, volumes: ['./${DIR}:/a', './more:/b', '/etc:/c']}}}"
+	for name, test := range map[string]struct {
+		choices  []compose.FolderChoice
+		hasFiles bool
+	}{
+		"nobody chose":             {nil, false},
+		"a volume":                 {[]compose.FolderChoice{{Path: "conf", Use: compose.FolderAsVolume}}, false},
+		"files":                    {[]compose.FolderChoice{{Path: "conf", Use: compose.FolderAsFiles}}, true},
+		"files, by another path":   {[]compose.FolderChoice{{Path: "./a/../conf/", Use: compose.FolderAsFiles}}, true},
+		"files, by the shown path": {[]compose.FolderChoice{{Path: "./${DIR}", Use: compose.FolderAsFiles}}, true},
+		"a path of the machine":    {[]compose.FolderChoice{{Path: "/etc", Use: compose.FolderAsFiles}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := compose.Paths(compose.Source{File: file, Found: env("DIR=conf")}, compose.Choices{Folders: test.choices})
+			if want := []compose.Wanted{{Path: ".env"}, {Path: "conf", HasFiles: test.hasFiles}, {Path: "more"}}; !slices.Equal(got, want) {
+				t.Errorf("the paths are %+v, want %+v", got, want)
+			}
+		})
 	}
 }

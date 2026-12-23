@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 
@@ -43,6 +42,7 @@ type converter struct {
 	runsOnce    map[string]said // services that Docker never starts again, with the key that says so
 	runsAlways  map[string]bool // services that Docker always starts again
 	wanted      map[string]bool // paths beside the Compose file
+	asFiles     map[string]bool // the ones that become files if a folder is there
 	usedFolders map[string]bool // of Choices.Folders, by path
 }
 
@@ -56,26 +56,25 @@ func Convert(source Source, choices Choices, machine Machine) Plan {
 
 // Paths returns the paths beside a Compose file that its plan needs, for a caller to
 // say what is there. None leaves the folder of the file, unless a link there does.
-func Paths(source Source, choices Choices) []string {
+func Paths(source Source, choices Choices) []Wanted {
 	c := newConverter(source, choices, Machine{})
 	c.convert()
-	return slices.Sorted(maps.Keys(c.wanted))
+	paths := make([]Wanted, 0, len(c.wanted))
+	for _, name := range slices.Sorted(maps.Keys(c.wanted)) {
+		paths = append(paths, Wanted{Path: name, HasFiles: c.asFiles[name]})
+	}
+	return paths
 }
 
 func newConverter(source Source, choices Choices, machine Machine) *converter {
 	// The library writes warnings to the log of the process, for whoever runs Docker.
 	logrus.SetOutput(io.Discard)
-	folders := map[string]FolderUse{}
-	for folder, use := range choices.Folders {
-		folders[path.Clean(folder)] = use
-	}
-	choices.Folders = folders
 	return &converter{
 		source: source, choices: choices, machine: machine,
 		services: map[string]map[string]any{}, left: map[string]bool{},
 		own: map[string]string{}, given: map[string]string{}, origins: map[string]Origin{}, promoted: map[string]bool{},
 		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{}, unreadPorts: map[string]bool{},
-		apps: map[string]*App{}, runsOnce: map[string]said{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, usedFolders: map[string]bool{},
+		apps: map[string]*App{}, runsOnce: map[string]said{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, asFiles: map[string]bool{}, usedFolders: map[string]bool{},
 	}
 }
 

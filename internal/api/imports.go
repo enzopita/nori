@@ -331,8 +331,9 @@ func (r routes) registerImports() {
 // importOf returns what a caller sent as the server uses it.
 func importOf(sent ImportSource) (project.NewImport, error) {
 	wanted := project.NewImport{
-		Machine: string(sent.Machine), Source: sourceOf(sent), Choices: choicesOf(sent.Choices), Passwords: map[string]app.Hidden{},
+		Machine: string(sent.Machine), Passwords: map[string]app.Hidden{},
 	}
+	wanted.Source, wanted.Choices = sent.ForConverter()
 	if sizeOf(wanted.Source) > compose.MaxSize {
 		return project.NewImport{}, InvalidField("body.beside", errors.New("the Compose file and the files beside it have more than 4 MiB together"))
 	}
@@ -358,30 +359,35 @@ func sizeOf(source compose.Source) int {
 	return size
 }
 
-func sourceOf(sent ImportSource) compose.Source {
+// ForConverter returns the source and the choices as the converter takes them. Whoever
+// collects the files uses it too, so the paths that the plan needs are the same for both.
+func (s ImportSource) ForConverter() (compose.Source, compose.Choices) {
+	return s.source(), s.Choices.forConverter()
+}
+
+func (s ImportSource) source() compose.Source {
 	source := compose.Source{
-		File: sent.File, Folder: sent.Folder, Override: sent.Override,
+		File: s.File, Folder: s.Folder, Override: s.Override,
 		Found: map[string]compose.Found{}, Values: map[string]compose.Answer{},
 	}
-	for _, file := range sent.Beside {
+	for _, file := range s.Beside {
 		source.Found[file.Path] = compose.Found{Kind: compose.FoundKind(file.Kind), Content: file.Content, Executable: file.Executable}
 	}
-	for _, value := range sent.Values {
+	for _, value := range s.Values {
 		source.Values[value.Name] = compose.Answer{Value: value.Value, Generated: value.Generated}
 	}
 	return source
 }
 
-func choicesOf(sent ImportCorrection) compose.Choices {
+func (c ImportCorrection) forConverter() compose.Choices {
 	choices := compose.Choices{
-		Project: string(sent.Project), Without: sent.Without, Secrets: sent.Secrets, NotSecrets: sent.NotSecrets,
-		Jobs: sent.Jobs, NotJobs: sent.NotJobs, Folders: map[string]compose.FolderUse{},
-		Registries: map[string]string{},
+		Project: string(c.Project), Without: c.Without, Secrets: c.Secrets, NotSecrets: c.NotSecrets,
+		Jobs: c.Jobs, NotJobs: c.NotJobs, Registries: map[string]string{},
 	}
-	for _, folder := range sent.Folders {
-		choices.Folders[folder.Path] = compose.FolderUse(folder.Use)
+	for _, folder := range c.Folders {
+		choices.Folders = append(choices.Folders, compose.FolderChoice{Path: folder.Path, Use: compose.FolderUse(folder.Use)})
 	}
-	for _, port := range sent.Ports {
+	for _, port := range c.Ports {
 		choices.Ports = append(choices.Ports, compose.PortChoice(port))
 	}
 	return choices

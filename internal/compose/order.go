@@ -202,9 +202,9 @@ func (c *converter) checkChoices() {
 		}
 		c.plan.Registries = append(c.plan.Registries, registry)
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.choices.Folders)) {
-		if !c.usedFolders[name] {
-			c.stop("", "", say("--folder %s=%s: no service has this folder, or it has nothing in it", written(name), said(c.choices.Folders[name])))
+	for _, choice := range c.choices.Folders {
+		if !c.usedFolders[choice.Path] {
+			c.stop("", "", say("--folder %s=%s: no service has this folder, or it has nothing in it", written(choice.Path), said(choice.Use)))
 		}
 	}
 }

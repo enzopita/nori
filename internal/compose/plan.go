@@ -72,11 +72,18 @@ type Choices struct {
 	Without             []string
 	Secrets, NotSecrets []string // names of variables
 	Jobs, NotJobs       []string // names of services
-	Folders             map[string]FolderUse
+	Folders             []FolderChoice
 	Ports               []PortChoice
 	// Registries are the names of the users of the credentials that the import has, by the
 	// registry. Nothing here has their passwords.
 	Registries map[string]string
+}
+
+// Wanted is a path beside a Compose file that its plan needs.
+type Wanted struct {
+	Path string
+	// HasFiles is whether a folder there becomes files, so the plan needs each one in it.
+	HasFiles bool
 }
 
 // PortChoice is the port of the machine that a person wants for one port of a service. The
@@ -84,6 +91,13 @@ type Choices struct {
 type PortChoice struct {
 	Service            string
 	Machine, Container int
+}
+
+// FolderChoice is what a person wants a folder to become. Its path is the one of the file
+// or the one that the plan shows, which has names of variables instead of their values.
+type FolderChoice struct {
+	Path string
+	Use  FolderUse
 }
 
 // FolderUse is what a folder with something in it becomes.

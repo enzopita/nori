@@ -8,7 +8,6 @@ import (
 	"io"
 	"math/big"
 	"os"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,21 +210,6 @@ func startImport(command *cobra.Command, with *client.Change, source api.ImportS
 	return imported{Operation: started}, err
 }
 
-// collectSource returns a source with the files as they are now.
-func collectSource(args []string, source api.ImportSource) (api.ImportSource, error) {
-	name := ""
-	if len(args) == 1 {
-		name = args[0]
-	}
-	read, folder, err := readComposeFile(name)
-	if err != nil {
-		return api.ImportSource{}, err
-	}
-	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
-	source.Beside, err = besideOf(source, folder)
-	return source, err
-}
-
 // showOnlyPlan answers with a plan that nothing is created from, and returns why that is
 // not possible, if it is not.
 func showOnlyPlan(command *cobra.Command, plan api.ImportPlan) error {
@@ -333,27 +317,6 @@ func withValue(values []api.GivenValue, value api.GivenValue) []api.GivenValue {
 		}
 	}
 	return append(values, value)
-}
-
-// besideOf collects what the Compose file names in its folder. The module that converts
-// the file says what that is, so both sides agree.
-func besideOf(sent api.ImportSource, folder string) ([]api.BesideFile, error) {
-	source := compose.Source{File: sent.File, Folder: sent.Folder, Values: map[string]compose.Answer{}}
-	for _, value := range sent.Values {
-		source.Values[value.Name] = compose.Answer{Value: value.Value, Generated: value.Generated}
-	}
-	uses := map[string]compose.FolderUse{}
-	for _, choice := range sent.Choices.Folders {
-		uses[path.Clean(choice.Path)] = compose.FolderUse(choice.Use)
-	}
-	choices := compose.Choices{Project: string(sent.Choices.Project), Without: sent.Choices.Without, Folders: uses}
-	// Its values can be in the paths of the other files.
-	env, err := collect(folder, len(sent.File), []string{compose.EnvName}, nil)
-	if err != nil {
-		return nil, err
-	}
-	source.Found = map[string]compose.Found{compose.EnvName: {Kind: compose.FoundKind(env[0].Kind), Content: env[0].Content}}
-	return collect(folder, len(sent.File), compose.Paths(source, choices), uses)
 }
 
 // askValue asks the person at a terminal for the value of a variable.

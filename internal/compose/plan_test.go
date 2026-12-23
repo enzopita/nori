@@ -259,7 +259,7 @@ func TestAnOptionThatChangesNothingStops(t *testing.T) {
 		"--not-job web: it would not become a job, so there is nothing to correct": {NotJobs: []string{"web"}},
 		"--secret DB_PAS: no service has or uses this variable":                    {Secrets: []string{"DB_PAS"}},
 		"--not-secret DB_PAS: no service has or uses this variable":                {NotSecrets: []string{"DB_PAS"}},
-		"--folder conf=files: no service has this folder, or it has nothing in it": {Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
+		"--folder conf=files: no service has this folder, or it has nothing in it": {Folders: []compose.FolderChoice{{Path: "conf", Use: compose.FolderAsFiles}}},
 	} {
 		t.Run(want, func(t *testing.T) {
 			t.Parallel()

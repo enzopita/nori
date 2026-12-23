@@ -232,11 +232,13 @@ func (c *converter) hasVolume(name string) bool {
 // pathMount converts a file or a folder that Docker takes from the machine.
 func (s *service) pathMount(key said, loaded option, mount types.ServiceVolumeConfig) {
 	from, target := loaded.text(mount.Source), loaded.cleaned(mount.Target)
+	clean := path.Clean(mount.Source)
+	uses := s.folderUses(from)
+	s.asFiles[clean] = s.asFiles[clean] || slices.Contains(uses, FolderAsFiles)
 	found, ok := s.beside(key, from)
 	if !ok {
 		return
 	}
-	clean := path.Clean(mount.Source)
 	asVolume := func() {
 		name := from
 		if !from.has(givenPart) {
@@ -246,7 +248,6 @@ func (s *service) pathMount(key said, loaded option, mount types.ServiceVolumeCo
 	}
 	// There are no files that a folder like this could become, so it is no choice.
 	const correctPath said = "correct the path in volumes of the Compose file"
-	use, hasUse := s.folderUse(from)
 	switch {
 	case found.Kind == FoundFile:
 		if !mount.ReadOnly {
@@ -259,11 +260,13 @@ func (s *service) pathMount(key said, loaded option, mount types.ServiceVolumeCo
 	case found.Kind == FoundEmptyFolder:
 		asVolume()
 		s.warn(s.name, key, say("%s is an empty folder, so it becomes a volume. If the app needs files from it, put them there, or %s", from, correctPath))
-	case found.Kind == FoundFolder && !hasUse:
+	case found.Kind == FoundFolder && len(uses) == 0:
 		s.stopAt(key, say(
 			"%s is a folder with something in it. Say whether it becomes configuration files, which the app can only read, or a new volume, which starts without what the folder has", from),
 			folderOption(from, FolderAsFiles), folderOption(from, FolderAsVolume))
-	case found.Kind == FoundFolder && use == FolderAsVolume:
+	case found.Kind == FoundFolder && len(uses) > 1:
+		s.stopAt(key, say("--folder says two things about %s. Give it only once", from))
+	case found.Kind == FoundFolder && uses[0] == FolderAsVolume:
 		asVolume()
 		s.choose(s.name, key, say("%s becomes a new volume, without what the folder has", from), folderOption(from, FolderAsFiles))
 	case found.Kind == FoundFolder:
@@ -278,15 +281,21 @@ func folderOption(from Text, use FolderUse) said {
 	return say("--folder %s=%s", written(path.Clean(from.Shown())), said(use))
 }
 
-// folderUse returns what a person chose for a folder, by its path as they see it too.
-func (s *service) folderUse(from Text) (FolderUse, bool) {
-	for _, name := range []string{path.Clean(from.Value()), path.Clean(from.Shown())} {
-		if use, isChosen := s.choices.Folders[name]; isChosen {
-			s.usedFolders[name] = true
-			return use, true
+// folderUses returns what a person chose for a folder, by its path as they see it too. It
+// is one use, unless the choices are not the same.
+func (s *service) folderUses(from Text) []FolderUse {
+	var uses []FolderUse
+	for _, choice := range s.choices.Folders {
+		name := path.Clean(choice.Path)
+		if name != path.Clean(from.Value()) && name != path.Clean(from.Shown()) {
+			continue
+		}
+		s.usedFolders[choice.Path] = true
+		if !slices.Contains(uses, choice.Use) {
+			uses = append(uses, choice.Use)
 		}
 	}
-	return "", false
+	return uses
 }
 
 // folderFiles makes a configuration file of each file in a folder.
@@ -296,6 +305,10 @@ func (s *service) folderFiles(key said, folder string, from, target Text) {
 		if strings.HasPrefix(name, folder+"/") {
 			names = append(names, name)
 		}
+	}
+	if len(names) == 0 {
+		s.stopAt(key, say("there is no file in %s that could become a configuration file", from), folderOption(from, FolderAsVolume))
+		return
 	}
 	slices.Sort(names)
 	if target.Value() == "/" { // which what is inside starts with

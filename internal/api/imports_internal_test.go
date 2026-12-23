@@ -59,7 +59,7 @@ func TestPlanIsTheSameWithAnyValueOfTheEnv(t *testing.T) {
 		return map[string]compose.Found{"${V}": {Kind: kind, Content: "A=b"}, "${V}/a": file}
 	}
 	as := func(path string, use compose.FolderUse) compose.Choices {
-		return compose.Choices{Folders: map[string]compose.FolderUse{path: use}}
+		return compose.Choices{Folders: []compose.FolderChoice{{Path: path, Use: use}}}
 	}
 	for name, test := range map[string]struct {
 		service string // what it has besides its image
