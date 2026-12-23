@@ -25,10 +25,13 @@ const (
 )
 
 // stopsPodman ends everything of the user nori that uses the store: the agent, the units of
-// the apps, and the process that keeps the namespaces of Podman.
+// the apps, and the process that keeps the namespaces of Podman. It also deletes the file
+// with the number of that process: with a damaged database, no command of Podman ever does,
+// and every later one fails because it cannot join the namespaces of a process that is gone.
 const stopsPodman = userSystemctl + `stop nori-agent 'nori-app-*' nori-shared-network
 sudo pkill --uid nori --exact catatonit
-while sudo pgrep --uid nori --exact 'conmon|podman|catatonit' >/dev/null; do sleep 0.2; done`
+while sudo pgrep --uid nori --exact 'conmon|podman|catatonit' >/dev/null; do sleep 0.2; done
+sudo rm -f /run/user/$(id -u nori)/libpod/tmp/pause.pid`
 
 // usesOwnStore gives the user nori a new store until the test ends, also for the units of
 // the apps. It comes before install, so that the store is still there while that cleans up.
