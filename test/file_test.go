@@ -133,6 +133,10 @@ func (tool *tool) createLarge(machine *computer, name, document string) {
 	tool.waitForLarge(machine, tool.createWith(name, document))
 }
 
+// largePatience is how long an operation with a large document can take. With the race
+// detector and 4 CPUs, the largest one takes 13 seconds alone, and CI runs other tests too.
+const largePatience = time.Minute
+
 // waitForLarge waits until the app of an operation that began is ready with a large
 // document, and the machine has nothing left to do for it. It looks for that on the
 // machine, because every answer about the operation has the whole document.
@@ -146,7 +150,7 @@ func (tool *tool) waitForLarge(machine *computer, response *http.Response) {
 	if err := json.Unmarshal([]byte(answered), &started); err != nil {
 		tool.t.Fatal(err)
 	}
-	waitAtMost(tool.t, answerLimit, "the agent and the server finish the operation", func() bool {
+	waitAtMost(tool.t, largePatience, "the agent and the server finish the operation", func() bool {
 		return strings.Contains(machine.record(started.ID), `"closed":true`)
 	})
 	if !machine.hasReady(started.AppID) {
