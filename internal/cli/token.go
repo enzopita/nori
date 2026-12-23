@@ -27,8 +27,9 @@ func newTokenCreateCommand() *cobra.Command {
 
 With --project, it covers only the projects that you name, and sees nothing of the
 others. Without it, the access token covers the whole installation, also the
-projects that you create later. What belongs to no project, such as machines,
-access tokens and the audit log, needs admin over the whole installation.
+projects that you create later. Every access token sees the names and the state of
+all machines. The rest that belongs to no project, such as to add or remove a
+machine, access tokens and the audit log, needs admin over the whole installation.
 
 A new project with the name of one that was removed is another project, which the
 access token does not cover.

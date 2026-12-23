@@ -392,7 +392,7 @@ func TestDocumentThatIsNotValidChangesNothing(t *testing.T) { //nolint:tparallel
 		})
 	}
 	r := admin.change("change", "blog/web", "--remove-variable", "A", "--json")
-	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, `the app has no variable "A"`) {
+	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, "--remove-variable names a variable that the app does not have") {
 		t.Errorf("removing a variable that is not there printed %q", r.stderr)
 	}
 	if got := web.containersOf(before.ID); got != 1 {

@@ -31,7 +31,7 @@ Nori runs apps in containers on one or more machines, without root. You act thro
 If the code is `not-signed-in`, ask the person for the address of the server, and for a file with an access token for you. They create one with `nori token create assistant --permission read`, and add `--project blog` to cover only that project. Then:
 
 ```sh
-nori login 100.64.0.1 <token.txt
+nori login 100.64.0.1 --json <token.txt
 ```
 
 | Permission | Allows |
@@ -116,7 +116,7 @@ The `apps` of the operation say what happened to each one. An app that is `outda
    nori import compose.yaml --project shop --plan <mark> --json
    ```
 
-The volumes start empty, without the data of Docker. If an app fails, the others stay, and the ones that need it are created but not started. The `parts` of the operation say which ones.
+The volumes do not have the data that the person has in Docker. They start empty or with the files that the image has in that folder. If an app fails, the others stay, and the ones that need it are created but not started. The `parts` of the operation say which ones.
 
 ## Find out why it did not work
 

@@ -250,7 +250,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
 		for _, variable := range removed {
 			if _, exists := change.Document.Variables[variable]; !exists {
-				return api.Operation{}, usageError{fmt.Errorf("the app has no variable %q", variable)}
+				return api.Operation{}, doesNotHave("remove-variable", "a variable")
 			}
 			delete(change.Document.Variables, variable)
 		}
@@ -489,15 +489,10 @@ func removeApp(command *cobra.Command, c *client.Client, with *client.Change, pr
 		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
-		if !yes {
-			removes, err := confirm(command, fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",
-				fullName(found.Project, found.Name), found.Machine, found.ID, found.Document.Image, stateText(&found)))
-			if err != nil {
-				return api.Operation{}, err
-			}
-			if !removes {
-				return api.Operation{}, errNotConfirmed
-			}
+		question := fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",
+			fullName(found.Project, found.Name), found.Machine, found.ID, found.Document.Image, stateText(&found))
+		if err := consent(command, yes, nil, question); err != nil {
+			return api.Operation{}, err
 		}
 		started, err := with.RemoveApp(command.Context(), project, name, found.Seen())
 		refused, ok := errors.AsType[*api.Error](err)

@@ -33,7 +33,7 @@ func TestSkillPrintsInstructionsThatAnAIAgentCanInstall(t *testing.T) {
 }
 
 var (
-	codeBlock   = regexp.MustCompile("(?ms)^```sh\n(.*?)\n```$")
+	codeBlock   = regexp.MustCompile("(?ms)^ *```sh\n(.*?)\n *```$")
 	codeSpan    = regexp.MustCompile("`([^`\n]+)`")
 	optionName  = regexp.MustCompile(`^--[a-z][a-z-]*`)
 	placeholder = regexp.MustCompile(`^<[^<>]+>`)
@@ -57,6 +57,20 @@ func mentioned(t *testing.T, text string) (commands, spans [][]string) {
 		}
 	}
 	return commands, spans
+}
+
+func TestCommandInsideAListIsMentioned(t *testing.T) {
+	t.Parallel()
+	commands, _ := mentioned(t, instructions(t))
+	for _, want := range []string{
+		"nori secret replace blog/SESSION_KEY --generate --yes --json",
+		"nori import compose.yaml --project shop --plan <mark> --json",
+		"nori app remove blog/web --if-revision $id:$number --yes --json",
+	} {
+		if !slices.ContainsFunc(commands, func(words []string) bool { return strings.Join(words, " ") == want }) {
+			t.Errorf("the commands of the instructions are %q, want %q too", commands, want)
+		}
+	}
 }
 
 // wordsOf splits a command as a shell does, for what the documents have: quotes, and files
@@ -190,6 +204,16 @@ func checkTaken(c *computer, args []string) {
 func TestEveryCommandAndOptionOfTheInstructionsExists(t *testing.T) {
 	t.Parallel()
 	checkMentioned(t, instructions(t))
+}
+
+func TestInstructionsAskForJSONInEachCommand(t *testing.T) {
+	t.Parallel()
+	commands, _ := mentioned(t, instructions(t))
+	for _, words := range commands {
+		if !slices.Contains(words, "--json") {
+			t.Errorf("the instructions have %q, want it with --json", words)
+		}
+	}
 }
 
 func TestEveryCommandAndOptionOfTheDocumentsExists(t *testing.T) {

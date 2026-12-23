@@ -66,7 +66,7 @@ func TestChangeOfTheAppsThatAnotherOneWaitsFor(t *testing.T) {
 		t.Errorf("the unit is\n%s\nwant it without %s, on which the app does not depend anymore", unit, cache.ID)
 	}
 	r := admin.change("change", "blog/web", "--remove-dependency", "cache", "--json")
-	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, `the app does not depend on "cache"`) {
+	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, "--remove-dependency names a dependency that the app does not have") {
 		t.Errorf("removing a dependency that is not there printed %q", r.stderr)
 	}
 }

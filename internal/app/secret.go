@@ -1,7 +1,9 @@
 package app
 
 import (
+	"crypto/rand"
 	"errors"
+	"math/big"
 	"regexp"
 	"slices"
 	"strings"
@@ -204,4 +206,16 @@ func (t template) fill(secrets map[string]Hidden) Value {
 		hasSecret = true
 	}
 	return Value{Text: Hidden(text.String()), HasSecret: hasSecret}
+}
+
+// NewSecretValue returns a value that nobody can guess, of 32 letters and digits. Every
+// program and every address takes these characters as they are.
+func NewSecretValue() Hidden {
+	const characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	value := make([]byte, 32)
+	for i := range value {
+		chosen, _ := rand.Int(rand.Reader, big.NewInt(int64(len(characters)))) //nolint:errcheck // reading from rand.Reader never fails
+		value[i] = characters[chosen.Int64()]
+	}
+	return Hidden(value)
 }

@@ -155,18 +155,19 @@ func refusal(contents Contents, confirmed Confirmed, unfinished string) error {
 		}
 		return fmt.Errorf("the project has volumes (%s), and %w", strings.Join(names, ", "), ErrVolumesNotConfirmed)
 	case len(contents.Offline) > 0:
-		return offlineError{contents.Offline}
+		return OfflineError{contents.Offline}
 	default:
 		return nil
 	}
 }
 
-// offlineError is an ErrMachineOffline that says which machines are not connected.
-type offlineError struct{ machines []string }
+// OfflineError is an ErrMachineOffline that says which machines of a project are not
+// connected.
+type OfflineError struct{ Machines []string }
 
-func (e offlineError) Error() string {
+func (e OfflineError) Error() string {
 	return fmt.Sprintf("a project is removed only while all of its machines are online, and %s %s not, so nothing was removed",
-		strings.Join(e.machines, " and "), isOrAre(e.machines))
+		strings.Join(e.Machines, " and "), isOrAre(e.Machines))
 }
 
 func isOrAre(names []string) string {
@@ -177,4 +178,4 @@ func isOrAre(names []string) string {
 }
 
 // Is reports whether target is ErrMachineOffline.
-func (offlineError) Is(target error) bool { return target == ErrMachineOffline }
+func (OfflineError) Is(target error) bool { return target == ErrMachineOffline }

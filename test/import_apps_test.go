@@ -276,6 +276,69 @@ func TestImportShowsThePlanAgainIfItChangedWhileThePersonRead(t *testing.T) {
 	i.admin.checkNothingImported(i.web)
 }
 
+// checkKeyIsOf checks that the command with the key finds the import that it started only
+// with the files that were imported, and not with the ones that it began with.
+func (i *plannedImport) checkKeyIsOf(imported, begunWith []byte) {
+	i.t.Helper()
+	repeats := func(content []byte) result {
+		if err := os.WriteFile(i.path, content, 0o600); err != nil {
+			i.t.Fatal(err)
+		}
+		return i.admin.nori("", "import", i.path, "--no-wait", "--json", "--request-key", "key-1")
+	}
+	checkFailureSays(i.t, repeats(begunWith), "request-key-reused", "")
+	again := repeats(imported)
+	if again.exitCode != 0 {
+		i.t.Fatalf("the same command exited with %d: %s", again.exitCode, again.stderr)
+	}
+	if o := parseJSON(i.t, again.stdout); o["action"] != "import" {
+		i.t.Errorf("the same command printed %s, want the operation that it started", again.stdout)
+	}
+}
+
+func (i *plannedImport) content() []byte {
+	i.t.Helper()
+	content, err := os.ReadFile(i.path)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return content
+}
+
+func TestRequestKeyIsOfTheFilesOfThePlanThatThePersonAccepted(t *testing.T) {
+	t.Parallel()
+	i := plansImport(t)
+	begunWith := i.content()
+	term := i.admin.openTerminal("import", i.path, "--no-wait", "--request-key", "key-1")
+	term.waitFor("[y/N] ")
+	i.replaces("compose.yaml", "postgres:16-alpine", "postgres:17-alpine")
+	term.typeKeys("yes\r")
+	asksAgain := regexp.MustCompile(`(?s)Nothing was created.*\[y/N\] $`)
+	waitUntil(t, "it asks again", func() bool { return asksAgain.MatchString(term.screen.String()) })
+	term.typeKeys("yes\r")
+	if code := term.exitCode(); code != 0 {
+		t.Fatalf("import exited with %d: %s", code, term.screen.String())
+	}
+	i.checkKeyIsOf(i.content(), begunWith)
+}
+
+func TestRequestKeyIsOfTheFilesAfterThePersonTypedTheValues(t *testing.T) {
+	t.Parallel()
+	i := plansImport(t)
+	begunWith := []byte("services:\n  web:\n    image: nginx:1\n    volumes: [\"./${SITE_NAME}.conf:/etc/nginx/nginx.conf\"]\n")
+	i.path = i.admin.writeCompose(string(begunWith), map[string]string{"blog.conf": "events {}"})
+	term := i.admin.openTerminal("import", i.path, "--no-wait", "--request-key", "key-1")
+	term.waitFor("SITE_NAME (web): ")
+	i.replaces("compose.yaml", "nginx:1", "nginx:2")
+	term.typeKeys("blog\r")
+	term.waitFor("[y/N] ")
+	term.typeKeys("yes\r")
+	if code := term.exitCode(); code != 0 {
+		t.Fatalf("import exited with %d: %s", code, term.screen.String())
+	}
+	i.checkKeyIsOf(i.content(), begunWith)
+}
+
 func TestOnlyTheServerCanMakeTheMarkOfAPlan(t *testing.T) {
 	t.Parallel()
 	first, second := plansImport(t), plansImport(t)
