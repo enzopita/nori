@@ -202,6 +202,8 @@ func TestPortThatCannotBeChosenStopsTheImport(t *testing.T) {
 	_, admin, _ := startServerWithMachine(t)
 	free, used := freePort(t), freePort(t)
 	takePort(t, "127.0.0.1", used)
+	ofApp := admin.createdApp("blog/web", "--port", "80").Ports[0].Machine
+	admin.changed("stop", "blog/web") // so that nothing listens there
 	path := admin.writeCompose(`
 services:
   api: {image: api, ports: [80]}
@@ -222,6 +224,7 @@ services:
 		"twice, and the same":               {append(choice("site", free, 80), choice("site", free, 80)...), "site", portRepeated},
 		"for two apps":                      {append(choice("api", free, 80), choice("site", free, 80)...), "site", portShared},
 		"that something on the machine has": {choice("site", used, 80), "site", portInUse},
+		"that an app has, which is stopped": {choice("site", ofApp, 80), "site", portInUse},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
