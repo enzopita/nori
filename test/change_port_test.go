@@ -65,36 +65,38 @@ func TestAppHasThePortsOfBothRevisionsDuringAChange(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		works bool
-		left  func(before, after appPort) (kept, freed appPort)
+		left  func(before, after []appPort) (kept, freed []appPort)
 	}{
-		"that works":     {true, func(before, after appPort) (kept, freed appPort) { return after, before }},
-		"that goes back": {false, func(before, after appPort) (kept, freed appPort) { return before, after }},
+		"that works":     {true, func(before, after []appPort) (kept, freed []appPort) { return after, before }},
+		"that goes back": {false, func(before, after []appPort) (kept, freed []appPort) { return before, after }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			before, after := openPort(freePort(t), 80), openPort(freePort(t), 80)
-			admin.createdApp("blog/web", "--port", fmt.Sprintf("%d:80", before.Machine))
+			moved := freePort(t)
+			before := admin.createdApp("blog/web", "--port", fmt.Sprintf("%d:80", freePort(t))).Ports
 			if !test.works {
 				web.failsToRunAppsWith("BAD=1")
 			}
 			release := web.holdsStarts()
-			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--port", fmt.Sprintf("%d:80", after.Machine), "--variable", "BAD=1", "--no-wait")
-			if want := []appPort{after}; !slices.Equal(started.Ports, want) {
-				t.Errorf("the operation has the ports %+v, want %+v", started.Ports, want)
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--port", fmt.Sprintf("%d:80", moved), "--port", "443", "--variable", "BAD=1", "--no-wait")
+			after := started.Ports
+			if len(after) != 2 || after[0] != openPort(moved, 80) || after[1].Container != 443 {
+				t.Fatalf("the operation has the ports %+v, want %d for 80, and another one for 443", after, moved)
 			}
 			admin.waitForStep(started.ID, "starting")
-			if now := admin.appNow(); !slices.Equal(now.Ports, []appPort{before}) {
+			if now := admin.appNow(); !slices.Equal(now.Ports, before) {
 				t.Errorf("during the change, the app has the ports %+v, want %+v", now.Ports, before)
 			}
-			admin.checkTaken(before.Machine, "a part of the change")
-			admin.checkTaken(after.Machine, "a part of the change")
+			for _, port := range slices.Concat(before, after) {
+				admin.checkTaken(port.Machine, "a part of the change")
+			}
 
 			release()
 			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 			kept, freed := test.left(before, after)
-			admin.checkPorts(web, []appPort{kept}, "the change")
-			admin.checkFree([]appPort{freed})
+			admin.checkPorts(web, kept, "the change")
+			admin.checkFree(freed)
 		})
 	}
 }
@@ -233,7 +235,7 @@ func TestChangeThatWasInterruptedLeavesThePortsOfOneRevision(t *testing.T) {
 }
 
 // Nobody knows which of the two revisions the machine has after its change was
-// abandoned, so the app keeps the ports of both until the next change.
+// abandoned, so the app keeps the ports of both until a change works.
 func TestAppHasThePortsOfBothRevisionsAfterItsChangeWasAbandoned(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
@@ -248,8 +250,15 @@ func TestAppHasThePortsOfBothRevisionsAfterItsChangeWasAbandoned(t *testing.T) {
 	release()
 	i.abandons(backup)
 	i.waitForEnd("abandoned")
+	i.web.pullsWith("echo 'manifest unknown' >&2; exit 125")
+	third := openPort(freePort(t), 80)
+	if r := i.admin.change("change", "blog/web", "--image", "nginx:1.30", "--port", fmt.Sprintf("%d:80", third.Machine)); r.exitCode != exitNotDone {
+		t.Errorf("a change to an image that does not exist exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	i.web.pullsWith("")
 	i.admin.checkTaken(before.Machine, "the change was abandoned")
 	i.admin.checkTaken(after.Machine, "the change was abandoned")
+	i.admin.checkFree([]appPort{third})
 
 	// The container of the app has the port that the same change asks for once more.
 	takePort(t, "127.0.0.1", after.Machine)

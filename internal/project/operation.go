@@ -414,13 +414,13 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil // only the revision from before is known, and the machine can have the ports of both
 		}
 		if !outcome.Applied {
-			return change.KeepPorts(ctx, change.Operation.App.Document)
+			return change.ReturnPorts(ctx)
 		}
 		tried := change.Operation.App.ShouldRun
 		if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
 			return err
 		}
-		return change.KeepPorts(ctx, *change.Operation.Document)
+		return change.KeepPorts(ctx)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil

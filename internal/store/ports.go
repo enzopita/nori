@@ -26,15 +26,15 @@ var ErrNoFreePort = errors.New("no port is free")
 
 // ReservePorts gives the app of an operation that this change started the ports of its
 // machine that the document of the operation has, and one of the free ones wherever the
-// document leaves that to Nori. The app keeps the ones that it has, also the ones that
-// only its current revision needs, until KeepPorts. No two apps of a machine ever have
-// the same one, whether they run or not. It returns the operation with the ports, or a
+// document leaves that to Nori. The app also keeps the ones that it has, until the
+// operation ends with ReturnPorts or KeepPorts. No two apps of a machine ever have the
+// same one, whether they run or not. It returns the operation with the ports, or a
 // PortTakenError or ErrNoFreePort.
 func (c *ProjectChange) ReservePorts(ctx context.Context, started Operation, free []int) (Operation, error) {
 	reserve := func(port int, of app.Port) (bool, error) {
-		return changesRow(ctx, c.tx, `INSERT INTO ports (machine_id, port, app_id, container_port, chosen_by_nori)
-			SELECT machine_id, ?, id, ?, ? FROM apps WHERE id = ? ON CONFLICT (machine_id, port) DO NOTHING`,
-			port, of.Container, of.Machine == 0, started.App.ID)
+		return changesRow(ctx, c.tx, `INSERT INTO ports (machine_id, port, app_id, container_port, chosen_by_nori, operation_id)
+			SELECT machine_id, ?, id, ?, ?, ? FROM apps WHERE id = ? ON CONFLICT (machine_id, port) DO NOTHING`,
+			port, of.Container, of.Machine == 0, started.ID, started.App.ID)
 	}
 	// The ones that a person chose come first, so that Nori chooses none of them.
 	for i, port := range started.Document.Ports {
@@ -96,11 +96,18 @@ func (c *ProjectChange) whoHasPort(ctx context.Context, started Operation, index
 	}
 }
 
-// KeepPorts frees the ports of the app that a person chose, except the ones of a
-// document, which is the one that the app has once the operation ends.
-func (c *OperationChange) KeepPorts(ctx context.Context, document app.Document) error {
+// ReturnPorts frees the ports that the operation gave to the app. It is for one that
+// left the app as it was.
+func (c *OperationChange) ReturnPorts(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `DELETE FROM ports WHERE operation_id = ?`, c.Operation.ID)
+	return err
+}
+
+// KeepPorts frees the ports of the app that a person chose, except the ones of the
+// document of the operation. It is for one that gave the app that document.
+func (c *OperationChange) KeepPorts(ctx context.Context) error {
 	kept := []int{}
-	for _, port := range document.Ports {
+	for _, port := range c.Operation.Document.Ports {
 		if port.Machine != 0 {
 			kept = append(kept, port.Machine)
 		}
