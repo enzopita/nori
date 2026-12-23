@@ -65,6 +65,7 @@ const (
 // a caller without a valid access token. A valid join token lets a machine join,
 // and nothing else.
 func NewHandler(control *access.Control, projects *project.Manager, agents Agents, authority *trust.Authority, listensOn string) (http.Handler, error) {
+	huma.DefaultArrayNullable = false // no list is null, not even an empty one
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
