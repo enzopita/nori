@@ -79,8 +79,9 @@ func (c *ProjectChange) ReservePorts(ctx context.Context, started Operation, fre
 		}
 	}
 	for _, port := range started.Document.Ports {
-		_, reserved := started.App.ChosenPorts[port.Container]
-		for reserved = reserved || port.Machine != 0; !reserved; {
+		_, kept := started.App.ChosenPorts[port.Container]
+		reserved := kept || port.Machine != 0
+		for !reserved {
 			if len(free) == 0 {
 				return Operation{}, ErrNoFreePort
 			}
