@@ -1,0 +1,180 @@
+package podman
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// madeContainer is what the machine keeps of the container that an operation gave to an
+// app, to notice that the one that it has now is different.
+type madeContainer struct {
+	// Podman is the version that made it. Another one can describe the same container in
+	// other words.
+	Podman  string   `json:"podman"`
+	Options []option `json:"options"`
+}
+
+// Everything that a container has when it starts is in the command that made it, and
+// podman update changes only these options after that. The list is explicit, because
+// Podman also says things that are of one container, or of the machine at that moment.
+var (
+	updatedConfig = []string{"Healthcheck", "HealthcheckOnFailureAction"}
+	updatedHost   = []string{
+		"Memory", "MemoryReservation", "MemorySwap", "MemorySwappiness", "NanoCpus", "CpuShares", "CpuPeriod", "CpuQuota", "CpusetCpus",
+		"CpusetMems", "PidsLimit", "BlkioWeight", "BlkioWeightDevice", "BlkioDeviceReadBps", "BlkioDeviceWriteBps", "BlkioDeviceReadIOps",
+		"BlkioDeviceWriteIOps", "RestartPolicy",
+	}
+)
+
+// ofOneContainer are the variables that Podman sets by itself in each container, and
+// that podman update takes out of what it says.
+var ofOneContainer = []string{"HOSTNAME", "HOME"}
+
+const imageOption = "Image"
+
+// inspect returns the options of the containers of some apps, by the ID of the app. One
+// that Podman does not have is not there: it can end at any moment.
+func inspect(ctx context.Context, ids []string) (map[string][]option, error) {
+	if len(ids) == 0 {
+		return map[string][]option{}, nil
+	}
+	command := []string{"container", "inspect"}
+	for _, id := range ids {
+		command = append(command, containerName(id))
+	}
+	output, err := run(ctx, command...)
+	if err != nil {
+		if len(ids) == 1 {
+			return map[string][]option{}, ctx.Err()
+		}
+		// Podman says nothing of the others then, so each one has a question of its own.
+		found := map[string][]option{}
+		for _, id := range ids {
+			one, err := inspect(ctx, []string{id})
+			if err != nil {
+				return nil, err
+			}
+			found[id] = one[id]
+		}
+		return found, nil
+	}
+	var listed []struct {
+		Name       string                     `json:"Name"`
+		Image      string                     `json:"Image"` // its ID
+		Config     map[string]json.RawMessage `json:"Config"`
+		HostConfig map[string]json.RawMessage `json:"HostConfig"`
+	}
+	if err := json.Unmarshal(output, &listed); err != nil {
+		return nil, fmt.Errorf("cannot read what Podman says of the containers of the apps: %w", err)
+	}
+	found := map[string][]option{}
+	for _, c := range listed {
+		var variables []string
+		if text := c.Config["Env"]; text != nil {
+			if err := json.Unmarshal(text, &variables); err != nil {
+				return nil, fmt.Errorf("cannot read the variables of a container: %w", err)
+			}
+		}
+		options := []option{{imageOption, digestOf(c.Image)}, {"CreateCommand", digestOf(string(c.Config["CreateCommand"]))}}
+		for _, variable := range variables {
+			if name, _, _ := strings.Cut(variable, "="); !slices.Contains(ofOneContainer, name) {
+				options = append(options, option{nameOf("Environment", variable), digestOf(variable)})
+			}
+		}
+		for _, name := range updatedConfig {
+			options = append(options, option{name, digestOf(string(c.Config[name]))})
+		}
+		for _, name := range updatedHost {
+			options = append(options, option{name, digestOf(string(c.HostConfig[name]))})
+		}
+		found[strings.TrimPrefix(c.Name, containerPrefix)] = options
+	}
+	return found, nil
+}
+
+// keepContainer keeps how the container of an app is once an operation ended. An app that
+// does not run then has none, and the one from before counts while its unit is the same.
+// Without it, only a difference in the container goes unnoticed, so a failure is only for
+// the log.
+func keepContainer(ctx context.Context, appID string) {
+	if err := tryToKeepContainer(ctx, appID); err != nil && ctx.Err() == nil {
+		slog.Warn("could not keep how the container of an app is, so what someone changes in it goes unnoticed", "app", appID, "error", err)
+	}
+}
+
+func tryToKeepContainer(ctx context.Context, appID string) error {
+	now, err := look(ctx, appID)
+	if err != nil || now.phase != running {
+		return err
+	}
+	found, err := inspect(ctx, []string{appID})
+	if err != nil || found[appID] == nil {
+		return err
+	}
+	version, err := Version(ctx)
+	if err != nil {
+		return err
+	}
+	kept, err := readWritten(appID)
+	if err != nil {
+		return err
+	}
+	kept.Container = &madeContainer{version, found[appID]}
+	return keep(appID, kept)
+}
+
+// compareContainers returns how the container of each app that runs is not as the one that
+// Nori gave it, if it is not.
+func compareContainers(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string]app.Drift, error) {
+	expected := map[string]madeContainer{}
+	var ids []string
+	for id := range recorded {
+		if seen[id].phase != running {
+			continue
+		}
+		kept, err := readWritten(id)
+		if err != nil {
+			return nil, err
+		}
+		if kept.Container != nil && kept.Unit.Digest == recorded[id].Digest { // otherwise, it is of another revision
+			expected[id] = *kept.Container
+			ids = append(ids, id)
+		}
+	}
+	found, err := inspect(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	version := ""
+	different := map[string]app.Drift{}
+	for id, options := range found {
+		if options == nil || slices.Equal(expected[id].Options, options) {
+			continue
+		}
+		if version == "" { // most of the time, nobody needs it
+			if version, err = Version(ctx); err != nil {
+				return nil, err
+			}
+		}
+		before := expected[id].Options
+		if version != expected[id].Podman {
+			before, options = onlyImage(before), onlyImage(options)
+		}
+		if names := changedOptions(before, options); len(names) > 0 {
+			different[id] = app.Drift{Kind: app.ContainerChanged, Options: names}
+		}
+	}
+	return different, nil
+}
+
+// onlyImage returns the option of a container that every version of Podman says in the
+// same words.
+func onlyImage(options []option) []option {
+	return slices.DeleteFunc(slices.Clone(options), func(o option) bool { return o.Name != imageOption })
+}

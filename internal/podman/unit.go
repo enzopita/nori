@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,7 +137,7 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app       app.App
-	operation string // ID of the one that gives the app this configuration
+	operation string // ID of the one that first gave the app this configuration
 	image     string // exact version
 	// imageHasCheck is for the server. The unit does not say it.
 	imageHasCheck bool
@@ -156,13 +157,19 @@ type configuration struct {
 func configurationOf(order app.Order, image string, dataFolders []string) configuration {
 	mounts := slices.Clone(order.Volumes)
 	for _, folder := range dataFolders {
-		mounts = append(mounts, app.Mount{Volume: app.DataVolume(order.Operation, folder), Folder: folder, New: true})
+		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(order), folder), Folder: folder, New: true})
 	}
+	// So the unit is the same once the server knows the volumes of the image too.
+	slices.SortFunc(mounts, func(a, b app.Mount) int { return strings.Compare(a.Folder, b.Folder) })
 	return configuration{
-		app: order.App, operation: order.Operation, image: image,
+		app: order.App, operation: madeRevision(order), image: image,
 		mounts: mounts, dataFolders: dataFolders, document: *order.Document, dependencies: order.Dependencies,
 	}
 }
+
+// madeRevision returns the ID of the operation that made the revision that an order gives
+// to its app. It is another one than the operation of the order only for Apply.
+func madeRevision(order app.Order) string { return cmp.Or(order.Revision, order.Operation) }
 
 // unit returns the unit of the app, which does not start with the machine.
 func (c configuration) unit() ([]byte, error) {
@@ -401,6 +408,9 @@ func writeUnit(ctx context.Context, appID string, content []byte) error {
 	if err := replace(settings, []byte(firewallSettings)); err != nil {
 		return err
 	}
+	if err := keepWritten(appID, string(content)); err != nil {
+		return err
+	}
 	if err := removeUnfinishedUnit(appID); err != nil {
 		return err
 	}
@@ -420,14 +430,36 @@ func replace(path string, content []byte) error {
 	return file.Replace(content)
 }
 
-// removeUnit undoes writeUnit, whether it worked or not. The container has to be
-// stopped already. The settings and the service stay, because the other apps need them.
+// dropAdditions removes the files that change how systemd runs an app and that Nori did
+// not write, which are the ones that make drift besides its unit. systemd has to read
+// the units after that.
+func dropAdditions(ctx context.Context, appID string) error {
+	path, err := unitPath(appID)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(path + ".d"); err != nil {
+		return err
+	}
+	_, err = systemd.Control(ctx, "revert", service(appID)) // it does nothing if there are none
+	return err
+}
+
+// removeUnit undoes writeUnit, whether it worked or not, and what someone else added to
+// the unit. The container has to be stopped already. The settings and the service stay,
+// because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
 	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path)); err != nil {
+		return err
+	}
+	if err := dropAdditions(ctx, appID); err != nil {
+		return err
+	}
+	if err := removeFiles(appID); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")

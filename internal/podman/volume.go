@@ -15,7 +15,7 @@ import (
 func volumeName(id string) string { return "nori-volume-" + id }
 
 // createVolumes creates the new volumes of an order on the machine. What an attempt
-// before left of the same order is not in the way. It fails if the machine does not have
+// before left of the same revision is not in the way, and the app gets it. It fails if the machine does not have
 // one of the others: Podman would create an empty one in its place each time that the
 // app starts, and it would look as if the data was lost.
 func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) error {
@@ -33,7 +33,7 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 		i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
 		found := i >= 0
 		switch {
-		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != order.Operation):
+		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != madeRevision(order)):
 			return fmt.Errorf("the machine has %s, which Nori did not create for this app", kept[i])
 		case found || created[mount.Volume]:
 			continue
@@ -41,7 +41,7 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 			return fmt.Errorf("the machine does not have the volume %s anymore, which the app keeps in %s", name, mount.Folder)
 		}
 		if _, err := run(ctx, "volume", "create", "--label", projectLabel+"="+project.ID,
-			"--label", rangeLabel+"="+strconv.Itoa(project.IDRange), "--label", operationLabel+"="+order.Operation, name); err != nil {
+			"--label", rangeLabel+"="+strconv.Itoa(project.IDRange), "--label", operationLabel+"="+madeRevision(order), name); err != nil {
 			return err
 		}
 		created[mount.Volume] = true

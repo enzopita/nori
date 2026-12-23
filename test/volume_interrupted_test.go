@@ -71,14 +71,13 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		step   string
-		hold   func(*computer) (release func())
 		fails  bool
 		result string
 		want   []string // the volumes of the app
 	}{
-		"while downloading":             {"downloading", (*computer).holdsDownloads, false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
-		"while checking":                {"checking", (*computer).holdsChecks, false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
-		"while checking, and goes back": {"checking", (*computer).holdsChecks, true, "undone", []string{"/data web-data"}},
+		"while downloading":             {"downloading", false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
+		"while checking":                {"checking", false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
+		"while checking, and goes back": {"checking", true, "undone", []string{"/data web-data"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -89,8 +88,18 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			if test.fails {
 				i.web.failsToRunAppsWith("BAD=1")
 			}
-			release := test.hold(i.web)
+			hold := i.web.holdsStarts
+			if test.step == "downloading" {
+				hold = i.web.holdsDownloads
+			}
+			release := hold()
 			started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--volume", "files:/files", "--variable", "BAD=1", "--no-wait")
+			if test.step == "checking" { // the machine also checks the app before it begins
+				i.admin.waitForStep(started.ID, "starting")
+				letsStart := release
+				release = i.web.holdsChecks()
+				letsStart()
+			}
 			i.admin.waitForStep(started.ID, test.step)
 			kill(i.agent.cmd)
 			<-i.agent.exited

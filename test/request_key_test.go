@@ -42,6 +42,7 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/apps/{app}/start":   changeOfApp("start"),
 	"post /api/v1/projects/{project}/apps/{app}/stop":    changeOfApp("stop"),
 	"post /api/v1/projects/{project}/apps/{app}/restart": changeOfApp("restart"),
+	"post /api/v1/projects/{project}/apps/{app}/apply":   changeOfApp("apply"),
 	"delete /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
 		return change{"DELETE", "/api/v1/projects/blog/apps/web?revision=1&id=" + admin.createdApp("blog/web").ID, ""}
 	},
@@ -213,6 +214,28 @@ func TestRequestAboutAnAppIsRepeatedWhileItsMachineIsAway(t *testing.T) {
 				t.Errorf("without the machine, the server answered\n%s\nwant\n%s", again, first)
 			}
 		})
+	}
+}
+
+// Whoever repeats a request asks what it did, and not how the app is now.
+func TestRepeatedRequestForTheSameDocumentTellsTheDriftOfThen(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+	request := change{"PUT", "/api/v1/projects/blog/apps/web", `{"id":"` + created.ID + `","revision":1,"document":{"image":"nginx:1.29"}}`}
+	first := newTool(t, s).changeWithKey(request, "Bearer "+s.token())
+	var answered appOperation
+	if err := json.Unmarshal([]byte(first), &answered); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := kindsOf(answered.Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+		t.Fatalf("the answer has the drift %v, want %v", got, want)
+	}
+
+	admin.changed("apply", "blog/web")
+	if again := newTool(t, s).changeWithKey(request, "Bearer "+s.token()); again != first {
+		t.Errorf("the second time, the server answered\n%s\nwant\n%s", again, first)
 	}
 }
 

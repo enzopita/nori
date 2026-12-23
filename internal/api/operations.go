@@ -18,7 +18,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume, app.RemoveProject)
+	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Apply, app.Remove, app.DeleteVolume, app.RemoveProject)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -86,6 +86,7 @@ type Operation struct {
 	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order. If it has parts, they have the steps"`
 	Parts           []OperationPart   `json:"parts" doc:"What each machine does in an operation that covers several, by machine. Each part ends separately. The result of the operation is unknown while the one of a part is, then running while a part runs, and then abandoned if a part was. Otherwise it succeeded only if every part did"`
+	Drift           []Drift           `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app. Only the answer to a change that asks for the document that the app has already can have it, because that repairs nothing"`
 	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
@@ -105,6 +106,14 @@ func operationPartOf(o project.Operation) OperationPart {
 
 func begunStepOf(s store.BegunStep) BegunStep {
 	return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
+}
+
+// startedOf describes an operation on an app that existed, with what is not as Nori
+// recorded it in the app.
+func startedOf(started project.StartedChange) Operation {
+	described := operationOf(started.Operation)
+	described.Drift = driftOf(started.Drift)
+	return described
 }
 
 func operationOf(o project.Operation) Operation {

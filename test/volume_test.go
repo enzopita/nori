@@ -480,7 +480,7 @@ func TestVolumesOfAnAppThatDidNotBecomeReadyAreKept(t *testing.T) {
 // the app has one already, or where none can be.
 func TestVolumesThatAMachineCannotHaveCreatedAreNotKept(t *testing.T) {
 	t.Parallel()
-	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","data_folders":`
+	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true},"data_folders":`
 	t.Run("where the document has one", func(t *testing.T) {
 		t.Parallel()
 		admin := hostileMachine(t, created+`["/data","/more"]}}`, nil)

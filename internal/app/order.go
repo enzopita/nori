@@ -13,20 +13,22 @@ type Action string
 // The actions. A new one is a constant here, a case in each switch over the
 // actions, and a method of the project package that starts it.
 const (
-	Create       Action = "create"
-	Change       Action = "change"
-	Start        Action = "start"
-	Stop         Action = "stop"
-	Restart      Action = "restart"
+	Create  Action = "create"
+	Change  Action = "change"
+	Start   Action = "start"
+	Stop    Action = "stop"
+	Restart Action = "restart"
+	// Apply makes an app as Nori recorded it again, with everything that it receives.
+	Apply        Action = "apply"
 	Remove       Action = "remove"
 	DeleteVolume Action = "delete-volume"
 	// RemoveProject removes all that a project has on the machine.
 	RemoveProject Action = "remove-project"
 )
 
-// Downloads reports whether the action downloads the image of the app. Only then does
-// the machine need the credential of the registry.
-func (a Action) Downloads() bool { return a == Create || a == Change }
+// Downloads reports whether the action can download the image of the app. Only then
+// does the machine need the credential of the registry.
+func (a Action) Downloads() bool { return a == Create || a == Change || a == Apply }
 
 // Project is what a machine needs to know of the project of an app.
 type Project struct {
@@ -53,7 +55,7 @@ type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
 	App       App       `json:"app"`                // for DeleteVolume and RemoveProject, only its project
-	Document  *Document `json:"document,omitempty"` // only for Create and Change
+	Document  *Document `json:"document,omitempty"` // only for Create, Change and Apply
 	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
 	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 	// Apps are the IDs of the apps that the server knows of the project, on the machine
@@ -62,20 +64,37 @@ type Order struct {
 	// DeleteVolumes says that a person confirmed that RemoveProject deletes the volumes of
 	// the project. It is not done on a machine that has some otherwise.
 	DeleteVolumes bool `json:"delete_volumes,omitempty"`
-	// Image is the exact version that the app has. It is only for Change, and only if
-	// the document names the same image as before, so that the app keeps the version.
+	// Image is the exact version that the app has. It is only for Change, if the document
+	// names the same image as before, so that the app keeps the version, and for Apply, if
+	// the server knows it.
 	Image string `json:"image,omitempty"`
-	// Stopped says that nobody wants the app to run. It is only for Change, which then
-	// starts nothing.
+	// Stopped says that nobody wants the app to run. It is only for Change and Apply,
+	// which then start nothing.
 	Stopped bool `json:"stopped,omitempty"`
 	// ReadyTimeout is how long the revision that the app has now has to become ready, as
 	// its document has it. It is only for Start and Restart, and for Change, which can go
 	// back to that revision.
 	ReadyTimeout string `json:"ready_timeout,omitempty"`
 	// Dependencies are the apps for which this one waits before it starts, in the order
-	// of the document that it gets or has. It is only for the actions that start an app.
+	// of the document that it gets or has. It is only for the actions that start an app
+	// or give it a document.
 	Dependencies []Awaited `json:"dependencies,omitempty"`
+	// Revision is the ID of the operation that made the revision that the app has. It is
+	// only for Apply, so that what the app writes goes on being of that revision.
+	Revision string `json:"revision,omitempty"`
+	// Recorded is how the server recorded the unit of the app. It is only for Change,
+	// Start, Stop and Restart, which do nothing if the app is not like that.
+	Recorded *Unit `json:"recorded,omitempty"`
 }
+
+// NeedsNoDrift reports whether the action is refused for an app that is not as Nori
+// recorded it, because it could lose what someone changed, or run it as if Nori knew it.
+func (a Action) NeedsNoDrift() bool {
+	return a == Change || a == Start || a == Stop || a == Restart
+}
+
+// KeepsApp reports whether there is an app, with its unit, once the action was applied.
+func (a Action) KeepsApp() bool { return a != Remove && a != DeleteVolume && a != RemoveProject }
 
 // idLength is how many characters an ID has.
 const idLength = 12
@@ -135,7 +154,10 @@ type Outcome struct {
 	// work like that, or that the volume is gone. Otherwise, what a person wanted before
 	// still holds.
 	Applied bool   `json:"applied"`
-	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
+	Image   string `json:"image,omitempty"` // exact version that the app has, if Create, Change or Apply was applied
+	// Unit is how the operation left the unit of the app, also if it went back. It is nil
+	// if the operation did not get to it, or if nobody knows.
+	Unit *Unit `json:"unit,omitempty"`
 	// KeepsVolumes says that the volumes that the operation created are on the machine
 	// although it was not applied, because the app had them for a while. They can have
 	// data. If it was applied, they are always there.
@@ -144,7 +166,7 @@ type Outcome struct {
 	// volume. The agent created the DataVolume of each one, if the volumes are there.
 	DataFolders []string `json:"data_folders,omitempty"`
 	// ImageHasCheck says whether the image has a health check, if Create or Change was
-	// applied.
+	// applied, or Apply without the Image of the order.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
 }
 
@@ -211,6 +233,11 @@ func (p Progress) Check() error {
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
 	}
+	if p.Outcome.Unit != nil {
+		if err := p.Outcome.Unit.Check(); err != nil {
+			return err
+		}
+	}
 	if p.Outcome.Image == "" {
 		return nil
 	}
@@ -218,6 +245,11 @@ func (p Progress) Check() error {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
 	return checkDataFolders(p.Outcome.DataFolders)
+}
+
+// isPrintable reports whether a text can go to a terminal as it is, in one line.
+func isPrintable(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
 // maxReason is how many characters the reason of a result can have.
@@ -259,16 +291,19 @@ const (
 )
 
 // Status is what a machine says of an app: StateStarting, StateRunning, StateHealthy,
-// StateUnhealthy or StateRestarting.
+// StateUnhealthy or StateRestarting. It is StateStopped or StateFailed only for an app
+// with drift.
 type Status struct {
 	State State `json:"state"`
 	// Failures is how many times the app ended by itself since someone started it, or
 	// since it ran for long enough for the machine to forget the ones before.
 	Failures int `json:"failures,omitempty"`
+	// Drift is what is not as Nori recorded it, or empty if nothing is.
+	Drift []Drift `json:"drift,omitempty"`
 }
 
-// Statuses says what happens to each app of a machine that did not end for good, by
-// its ID. The server knows whether someone wanted that of the others.
+// Statuses says what happens to each app of a machine that did not end for good or that
+// has drift, by its ID. The server knows whether someone wanted that of the others.
 type Statuses map[string]Status
 
 // Check returns why the statuses are not safe to show, if they are not.
@@ -276,8 +311,15 @@ func (s Statuses) Check() error {
 	for id, status := range s {
 		switch status.State {
 		case StateStarting, StateRunning, StateHealthy, StateUnhealthy, StateRestarting:
+		case StateStopped, StateFailed:
+			if len(status.Drift) == 0 {
+				return errors.New("the machine says that an app ended without saying what is different")
+			}
 		default:
 			return errors.New("the machine has an app in a state that nobody knows")
+		}
+		if err := checkDrift(status.Drift); err != nil {
+			return err
 		}
 		if !IsID(id) || status.Failures < 0 {
 			return errors.New("the machine says something of an app that cannot be")

@@ -203,8 +203,22 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
-		return errors.New("the server sent an order with what only a change of an app uses")
+	if order.Action != app.Change && order.Action != app.Apply && (order.Image != "" || order.Stopped) {
+		return errors.New("the server sent an order with what only a change of an app uses, or applying it again")
+	}
+	if (order.Action == app.Apply) != (order.Revision != "") {
+		return errors.New("the server sent an order that says which operation made the revision although its action does not need it, or the opposite")
+	}
+	if order.Revision != "" && !app.IsID(order.Revision) {
+		return errors.New("the server sent an order with an ID of a revision that it does not create")
+	}
+	if order.Action.NeedsNoDrift() != (order.Recorded != nil) {
+		return errors.New("the server sent an order that says how the app was recorded although its action does not need it, or the opposite")
+	}
+	if order.Recorded != nil {
+		if err := (app.Recorded{order.App.ID: *order.Recorded}).Check(); err != nil {
+			return err
+		}
 	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
@@ -212,7 +226,8 @@ func check(order app.Order) error {
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
-	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
+	hasDocument := order.Action == app.Create || order.Action == app.Change || order.Action == app.Apply
+	if !hasDocument && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
 	if order.Action != app.RemoveProject && (len(order.Apps) > 0 || order.DeleteVolumes) {
@@ -240,9 +255,9 @@ func check(order app.Order) error {
 		return err
 	}
 	switch order.Action {
-	case app.Create, app.Change:
+	case app.Create, app.Change, app.Apply:
 		if order.Document == nil {
-			return errors.New("the server sent an order to create or change an app without its configuration")
+			return errors.New("the server sent an order to create, change or apply an app without its configuration")
 		}
 		if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
 			return errors.New("the server sent an order with a port that it did not choose")
@@ -296,7 +311,7 @@ func (o *operations) resume() error {
 		return err
 	}
 	for id, kept := range records {
-		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
+		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart || kept.Order.Action == app.Apply
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}
@@ -619,7 +634,12 @@ func (o *operations) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort
 	return podman.UsedPorts(ctx, ports)
 }
 
-func (o *operations) States(ctx context.Context) (app.Statuses, error) { return podman.States(ctx) }
+func (o *operations) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
+	if err := recorded.Check(); err != nil {
+		return nil, err
+	}
+	return podman.States(ctx, recorded)
+}
 
 // journal is where an operation that this process carries out writes down how far it
 // is.
@@ -698,7 +718,11 @@ func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 func (o onlyKept) UsedPorts(context.Context, []int) ([]app.UsedPort, error) {
 	return nil, errOnlyChecks
 }
-func (o onlyKept) States(context.Context) (app.Statuses, error) { return nil, errOnlyChecks }
+
+func (o onlyKept) States(context.Context, app.Recorded) (app.Statuses, error) {
+	return nil, errOnlyChecks
+}
+
 func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {
 	return app.Logs{}, errOnlyChecks
 }

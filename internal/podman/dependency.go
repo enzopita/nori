@@ -46,7 +46,7 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 			return err
 		}
 		if len(missing) == 0 {
-			return journal.Keep(func(m *Made) { m.Waited = true })
+			break
 		}
 		if err := journal.Begin(app.Waiting); err != nil {
 			return err
@@ -55,6 +55,13 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 			return err
 		}
 	}
+	// That can take minutes, and what comes next would lose what someone did meanwhile.
+	if len(order.Dependencies) > 0 && order.Recorded != nil {
+		if err := refuseDrift(ctx, order); err != nil {
+			return err
+		}
+	}
+	return journal.Keep(func(m *Made) { m.Waited = true })
 }
 
 // awaited is an app for which another one waits.

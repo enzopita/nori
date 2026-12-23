@@ -66,7 +66,7 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 		"before the app ended by itself":        {"checking", func(web *computer, id string) { web.endsApp(id, 1) }, "failed", 1},
 		"before the machine started again":      {"checking", (*computer).losesApp, "succeeded", 2},
 	} {
-		for _, action := range []string{"create", "start", "restart", "change"} {
+		for _, action := range []string{"create", "start", "restart", "change", "apply"} {
 			t.Run(action+" "+moment, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)
@@ -284,6 +284,7 @@ func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 	for name, args := range map[string][]string{
 		"to create": {"create", "blog/web", "--image", "ghcr.io/owner/site:2", "-e", "A=" + asSecret("PASSWORD")},
 		"to change": {"change", "blog/web", "-e", "A=" + asSecret("PASSWORD")},
+		"to apply":  {"apply", "blog/web"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -291,8 +292,11 @@ func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 			i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 			i.admin.createSecret("blog/PASSWORD", secretValue)
 			i.web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
-			if args[0] == "change" {
+			switch args[0] {
+			case "change":
 				i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+			case "apply":
+				i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2", "-e", "A="+asSecret("PASSWORD"))
 			}
 			i.startsPrivate("starting", i.web.holdsStarts(), args...)
 			i.damages(damagedCredentials + "; " + damagedSecrets)
@@ -305,6 +309,9 @@ func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 			}
 			if got := i.web.downloads(); got != downloads {
 				t.Errorf("the machine downloaded the image %d times, want %d", got, downloads)
+			}
+			if got := i.web.variablesInSecrets(i.admin.operation(i.operation).AppID)["A"]; got != secretValue {
+				t.Errorf("the app receives %q, want %q", got, secretValue)
 			}
 		})
 	}
@@ -445,8 +452,12 @@ func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 		{User: "admin", AccessTokenName: "first", Action: "accept-machine", Target: "web", Result: "success"},
 	})
 	admin.waitLongerForMachine(lettingIn, "web", true)
-	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "failed" {
-		t.Errorf("the app is %s, want failed, because it does not run", state)
+	now := admin.appNow()
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped, because the machine never had it", now.State)
+	}
+	if got, want := kindsOf(now.Drift), []string{"unit-missing", "stopped"}; !slices.Equal(got, want) {
+		t.Errorf("the drift is %v, want %v", got, want)
 	}
 }
 
@@ -800,6 +811,7 @@ func TestAgentFinishesTheReplacementOfAContainerWithoutTheServer(t *testing.T) {
 		"when the new revision works":         {[]string{"change", "blog/web", "--variable", "A=2"}, "succeeded", `Environment="A=2"`},
 		"when the new revision does not work": {[]string{"change", "blog/web", "--variable", "BROKEN=1"}, "undone", `Environment="A=1"`},
 		"when the app was only restarting":    {[]string{"restart", "blog/web"}, "succeeded", `Environment="A=1"`},
+		"when the app was applied again":      {[]string{"apply", "blog/web"}, "succeeded", `Environment="A=1"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

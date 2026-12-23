@@ -152,6 +152,18 @@ func (c *ProjectChange) UseSecrets(ctx context.Context, operation string, names 
 	return sizes, nil
 }
 
+// UseSecretsAgain records that an operation uses the secrets of the revision that its app
+// has. They are the same ones, and not others that got their names.
+func (c *ProjectChange) UseSecretsAgain(ctx context.Context, operation Operation) error {
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO operation_secrets (operation_id, secret_id, version)
+		SELECT ?, secrets.id, secrets.version FROM apps
+		JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
+		JOIN operation_secrets AS used ON used.operation_id = revisions.operation_id
+		JOIN secrets ON secrets.id = used.secret_id
+		WHERE apps.id = ?`, operation.ID, operation.App.ID)
+	return err
+}
+
 // UnreadableSecretError is ErrUnreadable for the secret with a name.
 type UnreadableSecretError struct {
 	Name string

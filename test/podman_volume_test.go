@@ -110,6 +110,26 @@ func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
 	}
 }
 
+func TestPodmanApplyingAgainKeepsTheDataOfAnApp(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}, volume: "/data"})
+	created := admin.createdApp("blog/web", "--image", image, "--volume", "files:/files")
+	unit := m.unitOf(created.ID)
+
+	admin.changed("apply", "blog/web")
+	now := admin.appNow()
+	if got := m.counted(now); got != "2" {
+		t.Errorf("the app started %s times, want 2", got)
+	}
+	m.checkVolumes(now)
+	m.checkDrift(admin)
+	if got := m.unitOf(created.ID); got != unit {
+		t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
+	}
+}
+
 func TestPodmanVolumeIsSharedOnlyInItsProject(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)

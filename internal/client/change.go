@@ -157,6 +157,11 @@ func (c *Change) RestartApp(ctx context.Context, project, name string) (api.Oper
 	return c.changeApp(ctx, project, name, "restart")
 }
 
+// ApplyApp starts the operation that makes an app as Nori recorded it again.
+func (c *Change) ApplyApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "apply")
+}
+
 func (c *Change) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {
 	path, err := pathOfApp(project, name)
 	if err != nil {

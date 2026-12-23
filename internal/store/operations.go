@@ -324,9 +324,25 @@ func (c *OperationChange) SetImageHasCheck(ctx context.Context, has bool) error 
 	return err
 }
 
-// SetShouldRun records whether a person wants the app to run.
+// SetShouldRun records whether a person wants the app to run, and so whether its machine
+// should start it.
 func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ? WHERE id = ?`, shouldRun, c.Operation.App.ID)
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ?1, starts = ?1 WHERE id = ?2`, shouldRun, c.Operation.App.ID)
+	return err
+}
+
+// SetUnit records how the operation left the unit of the app.
+func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET unit = ?, starts = ? WHERE id = ?`, unit.Digest, unit.Starts, c.Operation.App.ID)
+	return err
+}
+
+// SetImage records the exact version of the image that the app has, and whether that one
+// has a health check, if nobody knew it, because the operation that made the revision was
+// abandoned.
+func (c *OperationChange) SetImage(ctx context.Context, image string, hasCheck bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET image = ?2, image_has_check = ?3
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1) AND image = ''`, c.Operation.App.ID, image, hasCheck)
 	return err
 }
 

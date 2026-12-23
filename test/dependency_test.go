@@ -165,6 +165,20 @@ func TestHealthCheckOfAnImageCountsForTheAppsThatWait(t *testing.T) {
 	admin.createdApp("blog/api", "--depends-on", "db=healthy")
 }
 
+// The server never heard how the creation ended, so it learns what the image has from the
+// next operation that gives the app its image.
+func TestHealthCheckOfAnImageIsKnownOnceTheAppIsAppliedAgain(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.abandonsCreation()
+	i.admin.changed("apply", "blog/web")
+
+	refused := parseFailure(t, i.admin.createApp("blog/api", "--image", "nginx:1.29", "--depends-on", "web=healthy", "--json").stderr)
+	if want := "the app has no health check"; refused.Code != "invalid-request" || !strings.Contains(refused.Error, want) {
+		t.Errorf("the refusal has the code %q and says %q, want invalid-request and %q", refused.Code, refused.Error, want)
+	}
+}
+
 func TestCommandNamesEachDependencyOnce(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
@@ -286,7 +300,7 @@ func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	i.admin.waitForMachine("web", true)
 
-	for _, action := range []string{"start", "restart"} {
+	for _, action := range []string{"start", "restart", "apply"} {
 		refused := parseFailure(t, i.admin.change(action, "blog/web", "--json").stderr)
 		if want := "dependency-gone"; refused.Code != want {
 			t.Errorf("%s: the code is %q, want %q", action, refused.Code, want)

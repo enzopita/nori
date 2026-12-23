@@ -104,7 +104,7 @@ func machineThatNeverStopsWriting(t *testing.T) (*server, *computer) {
 // blog/web, which says this while the server follows the log of the app.
 func machineThatWritesLog(t *testing.T, writesLog func(server io.Writer)) (*server, *computer) {
 	t.Helper()
-	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
+	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
 	t.Cleanup(connectHostile(t, s, &hostile.Machine{

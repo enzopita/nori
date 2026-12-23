@@ -36,8 +36,10 @@ esac`,
 func TestAppWaitsForAnOperationThatTheMachineDidNotHearOf(t *testing.T) { //nolint:paralleltest // it changes the environment
 	hasNoApps(t)
 	o, _ := openNew(t)
-	order := app.Order{Operation: validOrder.Operation, Action: app.Start, App: validOrder.App, Dependencies: []app.Awaited{awaitedApp}}
-	order.Dependencies[0].Operation = "cdefghijklmn"
+	order := validOrder
+	waitingFor(func(a *app.Awaited) { a.Operation = "cdefghijklmn" })(&order)
+	// This action needs neither a registry nor a unit from before.
+	order.Action, order.Revision, order.Image = app.Apply, order.Operation, "docker.io/library/nginx@sha256:"+strings.Repeat("0", 64)
 	if err := o.Accept(order); err != nil {
 		t.Fatal(err)
 	}

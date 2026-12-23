@@ -63,6 +63,12 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 			o.Image = "docker.io/library/nginx@sha256:" + strings.Repeat("0", 64)
 		},
 		"that creates a stopped app": func(o *app.Order) { o.Stopped = true },
+		"that applies an app again without its configuration": func(o *app.Order) {
+			o.Action, o.Document, o.Revision = app.Apply, nil, o.Operation
+		},
+		"that applies an app again with a folder of the machine": func(o *app.Order) {
+			o.Action, o.Revision, o.Volumes = app.Apply, o.Operation, []app.Mount{{Volume: "/etc", Folder: "/data"}}
+		},
 		"with a line in the name of a variable": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A=\nNetwork": "host"})
 		},

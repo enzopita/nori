@@ -21,7 +21,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppApplyCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -228,7 +228,10 @@ running. The machine does not restart an app because it is unhealthy.
 
 An app that ended by itself is restarting: the machine starts it again after 1 second,
 then after about twice as long each time, up to 1 minute. The number of times that it
-failed is forgotten once it ran for 10 minutes in a row.`,
+failed is forgotten once it ran for 10 minutes in a row.
+
+An app with drift was changed on its machine by something other than Nori. To see how:
+nori app show <project>/<app>`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Apps(command.Context())
@@ -272,6 +275,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
+			text += shownDrift(found.Drift, fullName(found.Project, found.Name))
 			return answer(command, found, text+portLines(found)+shownReadiness(found.Document)+
 				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables)+shownSecretFiles(found.Document.SecretFiles))
 		}),
@@ -308,6 +312,15 @@ starts. It goes on running while it waits for the apps that it depends on. It en
 nori app start does.
 
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).RestartApp)
+}
+
+func newAppApplyCommand() *cobra.Command {
+	return newAppActionCommand("apply", "Make an app as Nori recorded it again, and wait until it is ready", `Make an app as Nori recorded it again, and wait until it is ready. The app gets its
+current revision again with a new container, and loses what is different on its machine,
+which nori app show says. Its data stays.
+
+An app that should be stopped stays stopped. Any other one ends as with nori app start.
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).ApplyApp)
 }
 
 func newAppRemoveCommand() *cobra.Command {
@@ -395,14 +408,33 @@ func newAppActionCommand(action, short, long string,
 // stateText says what happens to an app, and how often it failed. An app that runs
 // for a while and then ends, again and again, must not look as if it works.
 func stateText(a *api.App) string {
+	text := string(a.State)
 	switch a.Failures {
 	case 0:
-		return string(a.State)
 	case 1:
-		return fmt.Sprintf("%s (failed once)", a.State)
+		text += " (failed once)"
 	default:
-		return fmt.Sprintf("%s (failed %d times)", a.State, a.Failures)
+		text += fmt.Sprintf(" (failed %d times)", a.Failures)
 	}
+	if len(a.Drift) > 0 {
+		text += ", with drift"
+	}
+	return text
+}
+
+// shownDrift says how an app is not as Nori recorded it, and what a person can do. It is
+// empty if the app is as Nori recorded it.
+func shownDrift(drift []api.Drift, name string) string {
+	if len(drift) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	text.WriteString("Drift:    this app is not as Nori recorded it\n")
+	for _, d := range drift {
+		fmt.Fprintf(&text, "  - %s\n", app.Drift(d))
+	}
+	fmt.Fprintf(&text, "  To make it as Nori recorded it again, which loses those changes: nori app apply %s\n", name)
+	return text.String()
 }
 
 // exposedSecretsWarning is empty unless a document puts secrets where every user of the

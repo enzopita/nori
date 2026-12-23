@@ -577,7 +577,7 @@ func TestOperationThatStartedNothingHasNoLog(t *testing.T) {
 func TestLogThatAMachineCannotSendIsNotShown(t *testing.T) {
 	t.Parallel()
 	const (
-		created  = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
+		created  = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`
 		position = "s=0123456789abcdef0123456789abcdef;i=1;b=0123456789abcdef0123456789abcdef;m=1;t=1;x=1"
 		line     = `{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":"aGlkZGVu","operation":"aaaaaaaaaaaa","container":"0123456789ab"}` // hidden
 	)

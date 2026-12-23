@@ -30,6 +30,7 @@ var changingCommands = map[string]struct {
 	"app start":      {args: []string{"app", "start", "blog/web"}, prepare: createsWeb},
 	"app stop":       {args: []string{"app", "stop", "blog/web"}, prepare: createsWeb},
 	"app restart":    {args: []string{"app", "restart", "blog/web"}, prepare: createsWeb},
+	"app apply":      {args: []string{"app", "apply", "blog/web"}, prepare: createsWeb},
 	"app remove":     {args: []string{"app", "remove", "blog/web", "--yes"}, prepare: createsWeb},
 	"volume delete": {
 		args: []string{"volume", "delete", "blog/data", "--yes"},

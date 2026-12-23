@@ -1,0 +1,117 @@
+package podman
+
+import (
+	"context"
+	"errors"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// apply makes an app as its order says, whatever someone did to it outside Nori, and
+// waits until it is ready if someone wants it to run. The app gets everything again: its
+// unit, a new container and what it receives, which is as the order has it now. Only its
+// volumes are the same ones. If the machine does not have one of them, nothing changes.
+//
+// Until the unit is replaced, a failure leaves the app as it was. After that, the app is
+// as Nori recorded it, and there is nothing to go back to: if it does not become ready,
+// systemd goes on trying.
+func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
+	made, err := journal.Made()
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	if made.Image == "" {
+		if err := prepareAgain(ctx, order, confidential, journal); err != nil {
+			if interrupted(ctx) {
+				return app.Outcome{}, ErrInterrupted
+			}
+			return outcomeOf(ctx, false, errors.Join(err, clearAgain(ctx, order)))
+		}
+		if made, err = journal.Made(); err != nil {
+			return app.Outcome{}, err
+		}
+	}
+	if !made.Replaced {
+		if err := a.replaceAll(ctx, order, made, journal); err != nil {
+			return outcomeOf(ctx, false, err)
+		}
+	}
+	if !order.Stopped {
+		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
+	}
+	outcome, err := outcomeOf(ctx, true, err)
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = made.Image, made.DataFolders, made.ImageHasCheck
+	cleanBefore(ctx, order)
+	return outcome, nil
+}
+
+// prepareAgain does all that comes before apply changes something that the app has. It
+// can run again after an interruption. If the server does not know the folders where the
+// image keeps data, because it never heard how the creation ended, this gives each one the
+// volume that the creation gave it. Such a volume can have data, so it stays also if this
+// fails.
+func prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
+		return err
+	}
+	prepared, err := obtain(ctx, order, confidential, journal)
+	if err != nil {
+		return err
+	}
+	next, err := prepared.unit()
+	if err != nil {
+		return err
+	}
+	if !order.Stopped { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
+	}
+	return journal.Keep(func(m *Made) {
+		m.Image, m.DataFolders, m.ImageHasCheck, m.Next = prepared.image, prepared.dataFolders, prepared.imageHasCheck, string(next)
+	})
+}
+
+// clearAgain removes what prepareAgain left of an order that will not happen, except for
+// the image and the volumes.
+func clearAgain(ctx context.Context, order app.Order) error {
+	return removeSecrets(ctx, ofOperation(order))
+}
+
+// replaceAll gives a prepared app its unit again, and ends the container that it has.
+func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journal Journal) error {
+	content := []byte(made.Next)
+	if !order.Stopped {
+		content = startingWithMachine(made.Next)
+	}
+	if err := a.replaceUnit(ctx, order, content, journal); err != nil {
+		return err
+	}
+	if err := stopUnit(ctx, order.App.ID); err != nil {
+		return err
+	}
+	if err := removeContainers(ctx, order.App.ID); err != nil {
+		return err
+	}
+	return journal.Keep(func(m *Made) { m.Replaced = true })
+}
+
+// replaceUnit replaces the unit of an app and what someone added to it. The app gets the
+// network of its project too, which goes with the last unit that uses it.
+func (a *Apps) replaceUnit(ctx context.Context, order app.Order, content []byte, journal Journal) error {
+	a.reserving.Lock()
+	defer a.reserving.Unlock()
+	if err := journal.Begin(app.Stopping); err != nil {
+		return err
+	}
+	if err := reserve(ctx, order.App, true); err != nil {
+		return err
+	}
+	if err := dropAdditions(ctx, order.App.ID); err != nil {
+		return err
+	}
+	return writeUnit(ctx, order.App.ID, content)
+}

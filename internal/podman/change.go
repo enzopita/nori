@@ -95,6 +95,11 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 			return err
 		}
 	}
+	// The download and the other apps can take minutes, and the change would lose what
+	// someone did meanwhile.
+	if err := refuseDrift(ctx, order); err != nil {
+		return err
+	}
 	unit, err := readUnit(order.App.ID)
 	if err != nil {
 		return err
