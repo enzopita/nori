@@ -4,7 +4,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,10 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/enzopita/nori/internal/agent"
-	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/private"
-	"github.com/enzopita/nori/internal/trust"
 )
 
 // Exit codes, so that a tool can tell failures apart without reading messages.
@@ -30,25 +26,11 @@ const (
 	exitUntrusted       = 4
 	exitDenied          = 5
 	exitNotReady        = 6
+	exitNotDone         = 7
+	exitConflict        = 8
+	exitOffline         = 9
+	exitNotKnown        = 10
 )
-
-func exitCode(err error) int {
-	switch {
-	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken), errors.Is(err, errTokenInJournal),
-		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
-		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined),
-		errors.Is(err, agent.ErrRefused):
-		return exitUnauthenticated
-	case errors.Is(err, trust.ErrUntrustedServer):
-		return exitUntrusted
-	case errors.Is(err, client.ErrDenied):
-		return exitDenied
-	case errors.Is(err, errNotReady):
-		return exitNotReady
-	default:
-		return exitFailure
-	}
-}
 
 // Run executes one command and returns its exit code.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -63,7 +45,13 @@ Exit codes:
   3  the access token, the join token or the machine was refused, or is missing
   4  the server is not the one that created the token
   5  the permission of the access token is not enough
-  6  nori doctor found that this machine is not ready`,
+  6  nori doctor found that this machine is not ready
+  7  the change did not work, was canceled, or nobody will know its result
+  8  it changed meanwhile, or something is in the way: look at it again before you decide
+  9  the machine is offline, and nothing changed
+ 10  the result is not known yet: find it out before you repeat the command
+
+With --json, an error has a code that tells more.`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
@@ -82,6 +70,15 @@ Exit codes:
 		readFlags = false
 		return err
 	})
+	// Whatever fails before the command starts is a mistake in how it was called.
+	started := false
+	root.PersistentPreRunE = func(command *cobra.Command, _ []string) error {
+		if err := command.ValidateFlagGroups(); err != nil { // Cobra would do it after this
+			return err
+		}
+		started = true
+		return nil
+	}
 
 	// A command that only groups others shows its help and succeeds, but a tool
 	// that asked for JSON cannot read the help. Cobra itself shows the help of
@@ -97,18 +94,22 @@ Exit codes:
 	})
 
 	command, err := root.ExecuteContextC(ctx)
+	if err != nil && !started {
+		err = usageError{withoutValue(err)}
+	}
 	if err == nil {
 		err = groupErr
 	}
 	if err == nil {
 		return exitOK
 	}
+	shown := show(err)
 	if asksForJSON(command, readFlags, args) {
-		_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()}) //nolint:errcheck // nothing else can take the error
+		_ = json.NewEncoder(stderr).Encode(shown) //nolint:errcheck // nothing else can take the error
 	} else {
-		fmt.Fprintln(stderr, "Error:", err) //nolint:errcheck // nothing else can take the error
+		fmt.Fprintln(stderr, "Error:", shown.Text) //nolint:errcheck // nothing else can take the error
 	}
-	return exitCode(err)
+	return exitCode(shown.Code)
 }
 
 // asksForJSON reports whether the arguments ask for JSON. The command that
@@ -159,7 +160,7 @@ func groupError(group *cobra.Command) error {
 			commands = append(commands, command.CommandPath())
 		}
 	}
-	return fmt.Errorf("%s only groups other commands. Use one of these: %s", group.CommandPath(), strings.Join(commands, ", "))
+	return usageError{fmt.Errorf("%s only groups other commands. Use one of these: %s", group.CommandPath(), strings.Join(commands, ", "))}
 }
 
 // answer prints the result of a command: value for a tool that asked for JSON,

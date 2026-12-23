@@ -22,7 +22,7 @@ standard input. The address is a host name or an IP address, with an optional po
 		RunE: func(command *cobra.Command, args []string) error {
 			address := withPort(args[0])
 			if err := client.CheckAddress(address); err != nil {
-				return err
+				return usageError{err}
 			}
 			token, err := readToken(command)
 			if err != nil {

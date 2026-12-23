@@ -209,7 +209,7 @@ func (m membership) dial(ctx context.Context, certificate tls.Certificate) (net.
 // that a second agent that is refused does not undo what the first one did.
 func join(ctx context.Context, j Join, description api.MachineDescription, path string) (membership, error) {
 	name := api.MachineName(j.Name)
-	if err := name.Check(); err != nil {
+	if err := api.InvalidField("body.name", name.Check()); err != nil {
 		return membership{}, err
 	}
 	fingerprint, err := trust.ParseCredential(j.Token)
