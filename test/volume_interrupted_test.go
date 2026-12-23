@@ -187,6 +187,43 @@ func TestVolumeStaysWhenItsDeletionIsAbandoned(t *testing.T) {
 	}
 }
 
+// Nobody knows whether the app has the volumes that an abandoned change gave it. So nori
+// says that it used them, and the machine deletes none that it still has.
+func TestVolumeOfAnAbandonedChangeIsNotDeletedWhileTheMachineHasIt(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.admin.createdApp("blog/db", "--volume", "data:/data")
+	i.admin.changed("remove", "blog/db")
+	i.admin.createdApp("blog/web")
+	backup := i.web.backUpAgent()
+	release := i.web.holdsChecks()
+	i.operation = readJSON[appOperation](i.admin, "app", "change", "blog/web", "--volume", "data:/data", "--no-wait").ID
+	i.admin.waitForStep(i.operation, "checking") // the new container runs already
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	release()
+	i.abandons(backup)
+	if o := i.admin.operation(i.operation); o.Result != "abandoned" {
+		t.Fatalf("the operation is %s, want abandoned", o.Result)
+	}
+
+	unused := i.admin.volumeNamed("blog/data")
+	if len(unused.Apps) != 0 || unused.LastUse == nil || unused.LastUse.App != "web" {
+		t.Errorf("the volume is %+v, want it without an app, and used by web last", unused)
+	}
+	r := i.admin.deleteVolume("blog/data", "--yes", "--json")
+	checkFailure(t, r, "failed", "the app blog/web still has the volume on the machine")
+	if kept := i.web.keptVolumes(); !slices.Contains(kept, volumePrefix+unused.ID) {
+		t.Errorf("the machine has the volumes %v, and not the one that the app has", kept)
+	}
+
+	// After any other change, the server and the machine agree again.
+	i.admin.changed("change", "blog/web", "--variable", "A=1")
+	if r := i.admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
+		t.Errorf("after another change, volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
 // startsDeletion starts the operation that deletes the only volume, blog/data, in which
 // Podman runs a script first.
 func (i *interruption) startsDeletion(script string) {

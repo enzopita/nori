@@ -21,7 +21,9 @@ import (
 type thing struct {
 	kind, name string
 	labels     map[string]string
-	isolated   bool // for a network
+	isolated   bool     // for a network
+	app        string   // for a unit, the name of its app
+	volumes    []string // for a unit, the names of the ones that its app has
 }
 
 func (t thing) String() string { return "the " + t.kind + " " + t.name }
@@ -44,7 +46,7 @@ func networks(ctx context.Context) ([]thing, error) {
 	}
 	found := make([]thing, 0, len(listed))
 	for _, n := range listed {
-		found = append(found, thing{"network", n.Name, n.Labels, n.Options["isolate"] == "strict"})
+		found = append(found, thing{kind: "network", name: n.Name, labels: n.Labels, isolated: n.Options["isolate"] == "strict"})
 	}
 	return found, nil
 }
@@ -82,14 +84,20 @@ func units() ([]thing, error) {
 		if err != nil {
 			return nil, err
 		}
-		labels := map[string]string{}
+		unit := thing{kind: "unit", name: filepath.Base(file), labels: map[string]string{}}
 		for line := range strings.Lines(string(content)) {
-			if label, isLabel := strings.CutPrefix(strings.TrimSpace(line), "Label="); isLabel {
-				name, value, _ := strings.Cut(label, "=")
-				labels[name] = value
+			switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
+			case "Label":
+				name, value, _ := strings.Cut(value, "=")
+				unit.labels[name] = value
+			case "NetworkAlias":
+				unit.app = value
+			case "Volume":
+				name, _, _ := strings.Cut(value, ":")
+				unit.volumes = append(unit.volumes, name)
 			}
 		}
-		found = append(found, thing{kind: "unit", name: filepath.Base(file), labels: labels})
+		found = append(found, unit)
 	}
 	return found, nil
 }
