@@ -175,13 +175,13 @@ func (o *logOutput) show(line api.LogLine, more bool) error {
 	return o.out.Flush()
 }
 
-// end shows what is left of a line that did not end.
+// end shows what is left: of a line that did not end, and the lines that show kept because
+// more followed.
 func (o *logOutput) end() error {
-	if o.inJSON {
-		return nil
-	}
-	if err := o.printer.end(); err != nil {
-		return err
+	if !o.inJSON {
+		if err := o.printer.end(); err != nil {
+			return err
+		}
 	}
 	return o.out.Flush()
 }

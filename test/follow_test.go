@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -119,6 +121,39 @@ func TestFollowingInJSONGivesAnObjectForEachLine(t *testing.T) {
 	}
 	if said := following.stderr.String(); said != "" {
 		t.Errorf("app logs said %q, although a tool asked", said)
+	}
+}
+
+// A server, or what is between it and nori, can send the end together with the last lines.
+func TestFollowingShowsTheLinesThatCameWithTheEnd(t *testing.T) {
+	t.Parallel()
+	const line = `{"line":{"at":"2026-12-23T10:00:00Z","stream":"stdout","text":"last words","operation":"abcdefgh2345"}}` + "\n"
+	for name, test := range map[string]struct {
+		sent, code string
+	}{
+		"when the server ends it":  {line + `{"end":{"status":404,"code":"app-not-found","detail":"the project has no app with this name"}}` + "\n", "app-not-found"},
+		"when the server hangs up": {line + `{"line":{"at":"2026`, "server-unreachable"},
+	} {
+		for how, args := range map[string][]string{"for a person": nil, "in JSON": {"--json"}} {
+			t.Run(name+" "+how, func(t *testing.T) {
+				t.Parallel()
+				c := newComputer(t)
+				c.signInToStandIn(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, test.sent) }) //nolint:errcheck // then the command shows nothing
+				r := c.nori("", append([]string{"app", "logs", "blog/web", "--follow", "--lines", "0"}, args...)...)
+				if r.exitCode != exitFailure {
+					t.Errorf("app logs exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+				}
+				if got := strings.Count(r.stdout, "last words"); got != 1 {
+					t.Errorf("app logs printed %q, want the last line once", r.stdout)
+				}
+				if args == nil {
+					return
+				}
+				if got := parseFailure(t, r.stderr).Code; got != test.code {
+					t.Errorf("the code is %q, want %q", got, test.code)
+				}
+			})
+		}
 	}
 }
 
