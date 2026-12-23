@@ -802,6 +802,27 @@ func TestForgettingAMachineEndsItsOperation(t *testing.T) {
 	}
 }
 
+// A job has no time limit, so nothing else would end the operation that runs it.
+func TestForgettingAMachineEndsItsJob(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	job := i.admin.createdApp("blog/migrate", "--job")
+	i.web.holdsJobs()
+	running := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+	i.admin.waitForStep(running.ID, "running")
+
+	i.admin.forgetMachine()
+	if o := i.admin.operation(running.ID); o.Result != "abandoned" || o.EndedAt == "" {
+		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	}
+	if state := i.web.systemd().appState(appPrefix + job.ID).Active; state != "activating" && state != "active" {
+		t.Errorf("the job is %s on the machine, want it to go on", state)
+	}
+	if r := i.admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
 func TestListShowsTheAppsOfAMachineThatDoesNotAnswerAsUnknown(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
