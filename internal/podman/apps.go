@@ -115,7 +115,8 @@ type Made struct {
 	// Failure is why a change goes back, or why a job did not end well. It is empty if
 	// that is not so.
 	Failure string `json:"failure,omitempty"`
-	// Restored says that the change stopped its own container for good.
+	// Restored says that the app has its unit from before a change again, and that the change
+	// stopped its own container for good.
 	Restored bool `json:"restored,omitempty"`
 	// Tried is when the first attempt to start the container ended, and TriedAgain is
 	// the same for the one that a change goes back to. From then on, systemd starts it
@@ -150,17 +151,27 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 		}
 	}
 	outcome, err := a.carryOut(ctx, order, confidential, journal)
-	// One that was not applied and began from what the server recorded can still have gone
-	// back to it, which is the only time that this unit is not the one of the order.
 	if err != nil || !order.Action.KeepsApp() || !outcome.Applied && order.Recorded == nil {
 		return outcome, err
 	}
-	keepContainer(ctx, order.App.ID)
+	made, err := journal.Made()
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	// What runs after a change that could not go back can be the container of the change.
+	if outcome.Applied || made.Failure == "" || made.Restored {
+		keepContainer(ctx, order.App.ID)
+	}
 	kept, err := readWritten(order.App.ID)
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	outcome.Unit = &kept.Unit
+	// Without having been applied, the operation changed at most whether the app starts with
+	// the machine. Any other unit is one that it could not take back. The server must not
+	// record that one, so that the app shows what is different.
+	if outcome.Applied || kept.Unit.Digest == order.Recorded.Digest {
+		outcome.Unit = &kept.Unit
+	}
 	return outcome, nil
 }
 

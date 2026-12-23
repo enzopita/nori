@@ -74,7 +74,14 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil && interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
-	cleanAfter(ctx, order, ofOperation(order))
+	now, readErr := journal.Made()
+	if readErr != nil {
+		return app.Outcome{}, readErr
+	}
+	// Otherwise, the app can still need what the change gave it.
+	if now.Restored || !now.Replaced && hasUnit(order.App.ID, now.Unit) {
+		cleanAfter(ctx, order, ofOperation(order))
+	}
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
 		var interruption error
@@ -172,16 +179,18 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 
 // goBack gives an app its unit from before a change again, and waits until it is
 // ready. If someone wants the app to run and it does not become ready, systemd goes on
-// trying.
+// trying. If this fails before Made.Restored, the app can still have the unit or the
+// container of the change.
 func goBack(ctx context.Context, order app.Order, made Made, journal Journal) error {
 	if err := journal.Begin(app.GoingBack); err != nil {
 		return err
 	}
-	if order.Stopped {
-		return writeUnit(ctx, order.App.ID, []byte(made.Unit))
-	}
 	if !made.Restored {
-		if err := writeUnit(ctx, order.App.ID, startingWithMachine(made.Unit)); err != nil {
+		unit := []byte(made.Unit)
+		if !order.Stopped {
+			unit = startingWithMachine(made.Unit)
+		}
+		if err := writeUnit(ctx, order.App.ID, unit); err != nil {
 			return err
 		}
 		if made.Replaced { // otherwise, the container from before can still run
@@ -192,6 +201,9 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 		if err := journal.Keep(func(m *Made) { m.Restored = true }); err != nil {
 			return err
 		}
+	}
+	if order.Stopped {
+		return nil
 	}
 	since, err := startOnce(ctx, order.App.ID, journal, func(m *Made) *time.Time { return &m.TriedAgain })
 	if err != nil {

@@ -24,6 +24,15 @@ type written struct {
 	Lines []option `json:"lines"`
 	// Container is the one that the app got with the unit, or nil if nobody saw it run.
 	Container *madeContainer `json:"container,omitempty"`
+	// Before is the container that the app had with another unit before this one. If a change
+	// gives the app that unit again, its container has to be like this one.
+	Before *containerBefore `json:"before,omitempty"`
+}
+
+// containerBefore is a container that an app got with the unit that has a digest.
+type containerBefore struct {
+	Unit      string        `json:"unit"`
+	Container madeContainer `json:"container"`
 }
 
 const writtenName = "written.json"
@@ -67,15 +76,22 @@ func readWritten(appID string) (written, error) {
 }
 
 // keepWritten keeps what Nori gives to an app as its unit. If only whether the app starts
-// with the machine changes, its container is still the same.
+// with the machine changes, its container is still the same. If the app gets its unit from
+// before again, the container that it had with that one counts again.
 func keepWritten(appID, content string) error {
 	kept, err := readWritten(appID)
 	if err != nil {
 		return err
 	}
-	now := written{Unit: unitOf(content), Lines: linesOf(content)}
-	if kept.Unit.Digest == now.Unit.Digest {
-		now.Container = kept.Container
+	now := written{Unit: unitOf(content), Lines: linesOf(content), Container: kept.Container, Before: kept.Before}
+	if kept.Unit.Digest != now.Unit.Digest {
+		now.Container, now.Before = nil, nil
+		if kept.Before != nil && kept.Before.Unit == now.Unit.Digest {
+			now.Container = &kept.Before.Container
+		}
+		if kept.Container != nil {
+			now.Before = &containerBefore{kept.Unit.Digest, *kept.Container}
+		}
 	}
 	return keep(appID, now)
 }

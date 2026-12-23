@@ -410,6 +410,9 @@ func (s systemd) runForApp(command, unit string) error {
 		if err := s.waitWhile("stops-held"); err != nil {
 			return err
 		}
+		if _, err := os.Stat(s.state("stops-fail")); err == nil {
+			return fmt.Errorf("Job for %s.service canceled", unit)
+		}
 		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, stoppedApp))
 	case "reset-failed":
 		state := s.appState(unit)

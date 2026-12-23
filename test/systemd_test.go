@@ -111,7 +111,13 @@ func (s systemd) run(args []string) error {
 		return os.Remove(s.state(unit))
 	case "":
 		if unit == "daemon-reload" {
-			return errors.Join(s.waitWhile("reloads-held"), s.reload())
+			if err := s.waitWhile("reloads-held"); err != nil {
+				return err
+			}
+			if _, err := os.Stat(s.state("reloads-fail")); err == nil {
+				return errors.New("Failed to reload daemon: Connection timed out")
+			}
+			return s.reload()
 		}
 	}
 	return fmt.Errorf("the stand-in for systemctl does not know %v", args)
