@@ -453,6 +453,27 @@ func TestLogsOfOneRevisionAreReadApart(t *testing.T) {
 	}
 }
 
+func TestEachLineIsOfTheRevisionThatWroteIt(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, written{text: "of the first"})
+	admin.changed("change", "blog/web", "--variable", "A=1")
+	web.appWrites(created.ID, written{text: "of the second"})
+	web.failsToRunAppsWith("BAD=1")
+	undone := admin.change("change", "blog/web", "--variable", "BAD=1")
+	web.appWrites(created.ID, written{text: "after going back"})
+
+	for revision, want := range map[string]string{"1": "of the first\n", "2": "of the second\nafter going back\n"} {
+		if got := admin.logsOf("blog/web", "--revision", revision).stdout; got != want {
+			t.Errorf("app logs printed %q of the revision %s, want %q", got, revision, want)
+		}
+	}
+	operation := admin.auditLog("--limit", "1")[0].Operation
+	if want := "To see what the app wrote: nori app logs blog/web --operation " + operation + "\n"; !strings.HasSuffix(undone.stderr, want) {
+		t.Errorf("app change said %q, want %q at the end", undone.stderr, want)
+	}
+}
+
 func TestLogsNeedARevisionOfTheApp(t *testing.T) {
 	t.Parallel()
 	_, admin, _, _ := startServerWithApp(t)
@@ -595,7 +616,10 @@ func TestTokenCreateSaysThatLogsCanHaveSecrets(t *testing.T) {
 	t.Parallel()
 	r := newComputer(t).nori("", "token", "create", "--help")
 	help := strings.Join(strings.Fields(r.stdout), " ") // wherever its lines end
-	for _, part := range []string{"The permission read also shows the logs of the apps", "An app can write a secret to its own log"} {
+	for _, part := range []string{
+		"The permission read also shows the logs of the apps", "An app can write a secret to its own log",
+		"What a health check prints counts as a log",
+	} {
 		if !strings.Contains(help, part) {
 			t.Errorf("the help does not say %q:\n%s", part, r.stdout)
 		}

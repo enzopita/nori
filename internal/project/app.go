@@ -35,9 +35,9 @@ var (
 	ErrAppNameTaken = errors.New("another app of the project already has this name")
 	// ErrMachineRequired means that the server cannot choose the machine of an app.
 	ErrMachineRequired = errors.New("the app needs a machine")
-	// ErrOtherApp means that the app that was confirmed is not the one that has the
-	// name now.
-	ErrOtherApp = errors.New("another app has this name now, and nothing was removed")
+	// ErrRevisionChanged means that an app is not as whoever asked for something knew
+	// it. An OtherRevisionError says how it is.
+	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
 	// ErrBusy means that an app has an operation that did not end. A BusyError says
 	// which one.
 	ErrBusy = errors.New("the app has another operation that did not end yet, and nothing changed")
@@ -52,6 +52,24 @@ type BusyError struct{ Operation string }
 func (BusyError) Error() string { return ErrBusy.Error() }
 
 func (BusyError) Unwrap() error { return ErrBusy }
+
+// Seen is the revision of an app that whoever asks for something knows.
+type Seen struct {
+	App      string // its ID
+	Revision int64  // 0 if the app had none, because it was being created
+}
+
+// OtherRevisionError is ErrRevisionChanged with the revision that the app has now.
+type OtherRevisionError struct{ Seen, Current Seen }
+
+func (e OtherRevisionError) Error() string {
+	if e.Current.App != e.Seen.App {
+		return "another app has this name now, and nothing changed"
+	}
+	return fmt.Sprintf("the app is at the revision %d now, and not at %d anymore, so nothing changed", e.Current.Revision, e.Seen.Revision)
+}
+
+func (OtherRevisionError) Unwrap() error { return ErrRevisionChanged }
 
 // Apps describes every app that the access token covers.
 func (m *Manager) Apps(ctx context.Context, by access.Identity) ([]App, error) {
@@ -176,7 +194,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
-	case a.Changing == app.Start, a.Changing == app.Restart:
+	case a.Changing == app.Start, a.Changing == app.Restart, a.Changing == app.Change && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return app.Status{State: app.StateFailed}
@@ -240,33 +258,76 @@ func (m *Manager) begin(started Operation) {
 // an operation that did not end, and ErrMachineOffline if the machine is not
 // connected. It records in the audit log what it accepted or denied.
 func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, app.Start, project, name, "")
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, project, name, plainly(app.Start))
 }
 
 // StopApp starts the operation that makes an app stay stopped until someone starts
 // it, as StartApp does.
 func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStopApp, app.Stop, project, name, "")
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStopApp, project, name, plainly(app.Stop))
 }
 
 // RestartApp starts the operation that stops an app, if it runs, and starts it
 // again, as StartApp does.
 func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, app.Restart, project, name, "")
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, project, name, plainly(app.Restart))
 }
 
 // RemoveApp starts the operation that removes an app, as StartApp does. It needs
-// admin permission over the project. The ID is of the app that a person confirmed. If
-// another app has the name since then, it returns ErrOtherApp.
-func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name, id string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionRemoveApp, app.Remove, project, name, id)
+// admin permission over the project, and the revision that a person confirmed. If the
+// app has another one now, or another app has the name, it returns an
+// OtherRevisionError.
+func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name string, confirmed Seen) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionRemoveApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			if current := seenOf(found); current != confirmed {
+				return Operation{}, OtherRevisionError{confirmed, current}
+			}
+			return change.StartOperation(ctx, found.ID, app.Remove, nil)
+		})
 }
 
-// changeApp starts an operation on an app that exists, which needs to have the ID
-// confirmed, unless that is empty. The audit log has it under the name audited.
-func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs access.Permission, audited string, action app.Action,
-	project, name, confirmed string,
-) (Operation, error) {
+// ChangeApp starts the operation that gives an app another document, as StartApp does.
+// It needs admin permission over the project, and the revision from which whoever asks
+// made the document. If the app is not at that one, it returns an OtherRevisionError.
+// If the app has that document already, the operation ended when it returns, and did
+// nothing.
+func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionChangeApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			if current := seenOf(found); current != from {
+				return Operation{}, OtherRevisionError{from, current}
+			}
+			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
+			if err == nil && document.Is(found.Document) {
+				return change.EndAtOnce(ctx, started)
+			}
+			return started, err
+		})
+}
+
+// seenOf is what someone knows who sees an app now.
+func seenOf(a store.App) Seen {
+	seen := Seen{App: a.ID}
+	if a.Revision != nil {
+		seen.Revision = a.Revision.Number
+	}
+	return seen
+}
+
+// starting starts an operation on an app that was found, or says why not.
+type starting func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error)
+
+// plainly starts an operation that needs nothing but its action.
+func plainly(action app.Action) starting {
+	return func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+		return change.StartOperation(ctx, found.ID, action, nil)
+	}
+}
+
+// changeApp starts an operation on an app that exists. The audit log has it under the
+// name audited.
+func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs access.Permission, audited, project, name string, start starting) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return Operation{}, err
@@ -280,15 +341,18 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 		if err != nil {
 			return err
 		}
-		if confirmed != "" && confirmed != found.ID {
-			return access.RefusedError{Reason: ErrOtherApp}
-		}
-		started, err = change.StartOperation(ctx, found.ID, action, nil)
+		started, err = start(ctx, change, found)
 		if busy, ok := errors.AsType[store.BusyError](err); ok {
 			return access.RefusedError{Reason: BusyError{busy.Operation}}
 		}
+		if errors.Is(err, ErrRevisionChanged) {
+			return access.RefusedError{Reason: err}
+		}
 		if err != nil {
 			return err
+		}
+		if !started.EndedAt.IsZero() {
+			return nil
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
@@ -298,7 +362,9 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 	if err != nil {
 		return Operation{}, err
 	}
-	m.begin(started)
+	if started.EndedAt.IsZero() {
+		m.begin(started)
+	}
 	return started, nil
 }
 

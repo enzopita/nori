@@ -195,6 +195,10 @@ var migrations = []string{
 		PRIMARY KEY (operation_id, secret_id)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
+
+	// A revision of an app that was stopped was not tried until the app starts.
+	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
+	UPDATE revisions SET tried_at = created_at;`,
 }
 
 // Store is an open database.

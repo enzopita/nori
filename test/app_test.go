@@ -29,6 +29,7 @@ type app struct {
 	Image    string `json:"image"`
 	Revision *struct {
 		Number    int    `json:"number"`
+		Tried     bool   `json:"tried"`
 		Ready     bool   `json:"ready"`
 		Operation string `json:"operation"`
 	} `json:"revision"`
@@ -44,6 +45,7 @@ type appOperation struct {
 	Machine string `json:"machine"`
 	Result  string `json:"result"`
 	Reason  string `json:"reason"`
+	Made    int    `json:"revision"`
 	Steps   []struct {
 		Step string `json:"step"`
 	} `json:"steps"`

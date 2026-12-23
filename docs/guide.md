@@ -111,7 +111,7 @@ The app receives each value exactly as you wrote it, also with quotes, `%`, `$` 
 
 Do not write a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Use a secret.
 
-The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
+The command shows what happens, and ends when the app is ready, which is when its [health check](#health-checks) passes. An app without one is ready once it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready, or as long as you say with `--ready-timeout 5m`. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
 
 Creating an app is an operation, which goes on even if you close the terminal or the connection fails. Ctrl+C stops only the watching, and `--no-wait` does not watch at all. Both print how to follow the operation, which anyone who can read the project can do:
 
@@ -126,6 +126,20 @@ The name of an app follows the rule of the names of projects, but it cannot be `
 
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
 
+Change several options of an app at once, with a single interruption. It needs `admin` over its project, and what you do not name stays as it is:
+
+```sh
+nori app change blog/web --image nginx:1.30 -e LEVEL=debug --remove-variable TZ
+```
+
+The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. That restores the configuration and the image, but never data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
+
+The app keeps the exact version of its image until you name another one, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
+
+If someone else changes the app between the moment when the command reads it and the moment when it changes it, nothing happens, and the code is `revision-changed`. Look at the app again before you repeat it.
+
+If the agent or the machine stops while a change or a restart has the app stopped, the agent finishes it, or goes back, as soon as it runs again, without waiting for the server.
+
 Starting, stopping and restarting an app need `operate` over its project, and removing one needs `admin`:
 
 ```sh
@@ -135,9 +149,9 @@ nori app restart blog/web
 nori app remove blog/web
 ```
 
-An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready within 2 minutes, they fail, and the machine goes on starting the app until it works or you stop it.
+An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready in time, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it. The image stays on the machine, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If another app got the name since you were asked, nothing is removed, and it asks again. Another app can then have the name.
+Removing an app removes its container and what Nori created for it. The image stays on the machine, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
@@ -160,6 +174,24 @@ The logs stay in the journal of the machine, also after it restarts, for as long
 Everyone whose access token covers the project can read them, also with `read`. An app can write a secret to its own log, such as a password in an error, so look at what your app writes before you give someone access.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Health checks
+
+An app that runs does not always work. Give it a command that ends well only if it does, and Nori waits for it before it says that the app is ready:
+
+```sh
+nori app change blog/web --health-cmd 'curl --fail http://localhost/' --health-interval 10s
+```
+
+The command runs inside the container, with its `/bin/sh`, so the image needs both the shell and the programs that you use. The other options are `--health-timeout`, `--health-retries` and `--health-start-period`, which work as in Docker, and `nori app change --help` has what each one is without you. An app without a check of its own uses the one of its image, if Podman finds one: it does in images in the format of Docker, and not in those in the format of OCI, which has no place for it. `--no-healthcheck` does without both.
+
+The app is then `starting` until its check decides, and after that `healthy` or `unhealthy`. One without a health check is `running`. Nori shows an app that becomes `unhealthy` later, but does not restart it. While Nori waits for an app to become ready, it also runs the command itself, so it can run more often than its interval says.
+
+What a health check prints counts as a log, because it can have a secret too. It is in no error and not in the audit log, and Nori does not show it. Podman keeps the last ones on the machine, for the user `nori`:
+
+```sh
+podman inspect --format '{{json .State.Health}}' nori-app-<id>
+```
 
 ### Secrets
 
@@ -283,6 +315,8 @@ An error names the field that is wrong, and never repeats what you wrote there, 
 ### From another tool
 
 Another tool can use the API of the server, as `nori` does. `/api/openapi.json` describes it, and needs an access token like the rest. Every error has the same `code` as in `nori --json`, and the API refuses a field that it does not know instead of ignoring it.
+
+To change an app, read it, edit its `document`, and send the whole document back: what is not in it goes back to its default. Send also the `id` of the app and the number of the revision that you read. If the app has another one by then, the API changes nothing, and the error `revision-changed` has the current one in `current`. Removing an app needs both too.
 
 First, let the tool verify the server, so that it never sends an access token to another one. The server has a certificate authority of its own, which no system knows. Get it on a computer where you are signed in. `nori` checks that it is the one of your server:
 

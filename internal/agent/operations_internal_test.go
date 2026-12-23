@@ -38,6 +38,15 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
 		"that creates nothing":               func(o *app.Order) { o.Document = nil },
 		"that stops and configures":          func(o *app.Order) { o.Action = app.Stop },
+		"that changes nothing":               func(o *app.Order) { o.Action, o.Document = app.Change, nil },
+		"that keeps an image that can move": func(o *app.Order) {
+			o.Action, o.Image = app.Change, "docker.io/library/nginx:1.29"
+		},
+		"that keeps an image that is a flag": func(o *app.Order) { o.Action, o.Image = app.Change, "--root=/" },
+		"that creates with a kept image": func(o *app.Order) {
+			o.Image = "docker.io/library/nginx@sha256:" + strings.Repeat("0", 64)
+		},
+		"that creates a stopped app": func(o *app.Order) { o.Stopped = true },
 		"with a line in the name of a variable": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A=\nNetwork": "host"})
 		},

@@ -1,0 +1,422 @@
+package test
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestAppChangesInSeveralOptionsWithOneInterruption(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--variable", "OLD=1", "--variable", "KEPT=2")
+
+	r := admin.change("change", "blog/web", "--image", "nginx:1.30", "--variable", "NEW=3", "--remove-variable", "OLD")
+	if r.exitCode != 0 {
+		t.Fatalf("app change exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Changed the app blog/web on web to the revision 2, and it is running\n"; r.stdout != want {
+		t.Errorf("app change printed %q, want %q", r.stdout, want)
+	}
+	if want := "Downloading nginx:1.30 on web\nStopping the container\nStarting the container\nWaiting until the app is ready\n"; r.stderr != want {
+		t.Errorf("app change showed the progress %q, want %q", r.stderr, want)
+	}
+	now := admin.appNow()
+	if now.ID != created.ID || now.State != "running" {
+		t.Errorf("the app is %+v, want the same one, running", now)
+	}
+	if now.Revision == nil || now.Revision.Number != 2 || !now.Revision.Ready || now.Revision.Operation == created.Revision.Operation {
+		t.Errorf("the revision is %+v, want the second one, ready and of another operation", now.Revision)
+	}
+	if want := map[string]string{"KEPT": "2", "NEW": "3"}; now.Document.Image != "nginx:1.30" || !maps.Equal(now.Document.Variables, want) {
+		t.Errorf("the document is %+v, want nginx:1.30 with %v", now.Document, want)
+	}
+	if got := web.containersOf(created.ID); got != 2 {
+		t.Errorf("the app had %d containers, want the one from before and the new one", got)
+	}
+	if !web.startsWithMachine(created.ID) {
+		t.Error("the app does not start with the machine")
+	}
+}
+
+// replace asks the API to give the app blog/web a document, starting from a revision
+// of an app.
+func (tool *tool) replace(from app, document string) *http.Response {
+	tool.t.Helper()
+	return tool.send(http.MethodPut, "/api/v1/projects/blog/apps/web", "Bearer "+tool.server.token(),
+		strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":%d,"document":%s}`, from.ID, from.Revision.Number, document)))
+}
+
+func TestAPIReplacesTheWholeDocument(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--variable", "OLD=1")
+	tool := newTool(t, s)
+
+	response := tool.replace(created, `{"image":"nginx:1.29"}`)
+	answered := readAll(t, response)
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("the server answered %s: %s", response.Status, answered)
+	}
+	waitForSuccess(t, admin, answered)
+	if got, want := tool.document("web"), `{"image":"nginx:1.29"}`; got != want {
+		t.Errorf("the document is %s, want %s", got, want)
+	}
+}
+
+func TestChangeFromAnOldRevisionIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		meanwhile func(admin *computer)
+		revision  int
+	}{
+		"when someone changed the app": {
+			func(admin *computer) { admin.changed("change", "blog/web", "--variable", "A=1") }, 2,
+		},
+		"when the app was removed and created again": {
+			func(admin *computer) {
+				admin.changed("remove", "blog/web")
+				admin.createdApp("blog/web")
+			}, 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, _ := startServerWithMachine(t)
+			read := admin.createdApp("blog/web")
+			test.meanwhile(admin)
+			before, start := admin.appNow(), len(admin.auditLog())
+
+			response := newTool(t, s).replace(read, `{"image":"nginx:1.30"}`)
+			if response.StatusCode != http.StatusConflict {
+				t.Errorf("the server answered %s, want 409", response.Status)
+			}
+			var refused struct {
+				Code    string `json:"code"`
+				Current struct {
+					ID       string `json:"id"`
+					Revision int    `json:"revision"`
+				} `json:"current"`
+			}
+			if err := json.Unmarshal([]byte(readAll(t, response)), &refused); err != nil {
+				t.Fatal(err)
+			}
+			if want := "revision-changed"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if refused.Current.ID != before.ID || refused.Current.Revision != test.revision {
+				t.Errorf("the current revision is %+v, want %d of %s", refused.Current, test.revision, before.ID)
+			}
+			if now := admin.appNow(); now.Document.Image != before.Document.Image || *now.Revision != *before.Revision {
+				t.Errorf("the app is %+v, want %+v", now, before)
+			}
+			checkEntries(t, admin.auditLog()[start:], []entry{
+				{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Result: "denied"},
+			})
+		})
+	}
+}
+
+// checkFailure checks how a command that changed an app says in JSON that the change
+// did not work.
+func checkFailure(t *testing.T, r result, code string, says ...string) failure {
+	t.Helper()
+	if r.exitCode != exitNotDone {
+		t.Errorf("app change exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	refused := parseFailure(t, r.stderr)
+	if refused.Code != code {
+		t.Errorf("the code is %q, want %q", refused.Code, code)
+	}
+	for _, want := range says {
+		if !strings.Contains(refused.Error, want) {
+			t.Errorf("printed %q, want it to say %q", refused.Error, want)
+		}
+	}
+	return refused
+}
+
+func TestChangeThatDoesNotWorkGoesBack(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	before := admin.createdApp("blog/web", "--variable", "A=1")
+	unit, start := web.unitOfApp(before.ID), len(admin.auditLog())
+	web.failsToRunAppsWith("BAD=1")
+
+	r := admin.change("change", "blog/web", "--image", "nginx:1.30", "--variable", "BAD=1", "--json")
+	refused := checkFailure(t, r, "undone",
+		"the app blog/web did not become ready, so Nori went back to the revision that it had, and it runs",
+		"but no data", "It ended by itself once, with the exit code 3")
+	if undone := admin.operation(refused.Operation); undone.Result != "undone" || undone.Made != 0 {
+		t.Errorf("the operation is %+v, want it undone, without a revision", undone)
+	}
+	now := admin.appNow()
+	if now.State != "running" || *now.Revision != *before.Revision || now.Image != before.Image {
+		t.Errorf("the app is %+v, want %+v", now, before)
+	}
+	if now.Document.Image != "nginx:1.29" || !maps.Equal(now.Document.Variables, map[string]string{"A": "1"}) {
+		t.Errorf("the document is %+v, want %+v", now.Document, before.Document)
+	}
+	if got := web.unitOfApp(before.ID); got != unit {
+		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+	if got := web.containersOf(before.ID); got != 3 {
+		t.Errorf("the app had %d containers, want the first one, the new one and one more", got)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Operation: refused.Operation, Result: "accepted"},
+		{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Operation: refused.Operation, Result: "undone"},
+	})
+
+	// The next change that stays makes the revision 2, because this one made none.
+	admin.changed("change", "blog/web", "--variable", "A=2")
+	if number := admin.appNow().Revision.Number; number != 2 {
+		t.Errorf("the next revision is %d, want 2", number)
+	}
+}
+
+func TestChangeThatCannotGoBackFails(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	before := admin.createdApp("blog/web")
+	unit := web.unitOfApp(before.ID)
+	web.failsToRunApps()
+
+	r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
+	refused := checkFailure(t, r, "failed",
+		"the app blog/web did not become ready, and the revision that it had did not either after Nori went back to it",
+		"Its machine goes on starting it", "but no data")
+	if failed := admin.operation(refused.Operation); failed.Result != "failed" || failed.Made != 0 {
+		t.Errorf("the operation is %+v, want it failed, without a revision", failed)
+	}
+	now := admin.appNow()
+	if now.State != "restarting" || *now.Revision != *before.Revision || len(now.Document.Variables) != 0 {
+		t.Errorf("the app is %+v, want %+v, restarting", now, before)
+	}
+	if got := web.unitOfApp(before.ID); got != unit {
+		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+}
+
+func TestStoppedAppStaysStoppedThroughAChange(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+
+	r := admin.change("change", "blog/web", "--image", "nginx:1.30", "--variable", "A=1")
+	if r.exitCode != 0 {
+		t.Fatalf("app change exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Changed the app blog/web on web to the revision 2. It is stopped, so nobody tried that revision yet\n"; r.stdout != want {
+		t.Errorf("app change printed %q, want %q", r.stdout, want)
+	}
+	now := admin.appNow()
+	if now.State != "stopped" || now.Document.Image != "nginx:1.30" {
+		t.Errorf("the app is %+v, want it stopped, with nginx:1.30", now)
+	}
+	if now.Revision.Number != 2 || now.Revision.Tried || now.Revision.Ready {
+		t.Errorf("the revision is %+v, want the second one, not tried and not ready", now.Revision)
+	}
+	if text := admin.nori("", "app", "show", "blog/web").stdout; !strings.Contains(text, "Revision: 2 (not tried yet)\n") {
+		t.Errorf("app show printed %q, want it to say that nobody tried the revision", text)
+	}
+	if got := web.containersOf(created.ID); got != 1 {
+		t.Errorf("the app had %d containers, want only the first one", got)
+	}
+	if web.startsWithMachine(created.ID) {
+		t.Error("the app starts with the machine")
+	}
+
+	admin.changed("start", "blog/web")
+	if now := admin.appNow(); now.State != "running" || !now.Revision.Tried || !now.Revision.Ready {
+		t.Errorf("the app that was started is %+v, want it running, with a revision that is ready", now)
+	}
+	if unit := web.unitOfApp(created.ID); !strings.Contains(unit, `"A=1"`) {
+		t.Errorf("the app was started with the unit\n%s\nwant the one of the new revision", unit)
+	}
+}
+
+func TestAppWhoseFirstRevisionFailedStartsWithTheNextOne(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.failsToRunAppsWith("BAD=1")
+	if r := admin.createApp("blog/web", "--image", "nginx:1.29", "--variable", "BAD=1"); r.exitCode != exitNotDone {
+		t.Fatalf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+
+	admin.changed("change", "blog/web", "--remove-variable", "BAD")
+	now := admin.appNow()
+	if now.State != "running" || now.Revision.Number != 2 || !now.Revision.Ready {
+		t.Errorf("the app is %+v, want it running, with the second revision ready", now)
+	}
+	if !web.startsWithMachine(now.ID) {
+		t.Error("the app does not start with the machine")
+	}
+}
+
+func TestChangeThatFailsBeforeItStopsTheAppLeavesItAsItWas(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		breaks func(web *computer)
+		reason string
+	}{
+		"because the image does not exist": {
+			func(web *computer) { web.pullsWith("echo 'Error: manifest unknown' >&2; exit 125") }, "the image docker.io/library/nginx:1.30 does not exist",
+		},
+		"because the image is for another architecture": {
+			func(web *computer) { web.downloadsVersion(digestOfImage, "riscv64") }, "has no version for " + runtime.GOARCH,
+		},
+		"because Podman does not keep a variable": {
+			func(web *computer) { web.keepsSecretsWith("echo 'Error: no space left on device' >&2; exit 125") }, "cannot keep the variable A",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			before := admin.createdApp("blog/web", "--variable", "A=x\uffff")
+			traces, unit := web.traces(), web.unitOfApp(before.ID)
+			test.breaks(web)
+
+			r := admin.change("change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--json")
+			refused := checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", test.reason)
+			if steps := admin.operation(refused.Operation).steps(); !slices.Equal(steps, []string{"downloading"}) {
+				t.Errorf("the operation began %v, want only downloading", steps)
+			}
+			if got := web.containersOf(before.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if got := web.unitOfApp(before.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+			if now := admin.appNow(); now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
+				t.Errorf("the app is %+v, want %+v", now, before)
+			}
+		})
+	}
+}
+
+func TestDocumentThatIsNotValidChangesNothing(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	before := admin.createdApp("blog/web")
+	start := len(admin.auditLog())
+	for name, arguments := range map[string][]string{
+		"with an image that is no image": {"--image", "NGINX"},
+		"with a variable without a name": {"--variable", "=x"},
+	} {
+		if r := admin.change("change", "blog/web", append(arguments, "--json")...); parseFailure(t, r.stderr).Code != "invalid-request" {
+			t.Errorf("a change %s printed %q, want invalid-request", name, r.stderr)
+		}
+	}
+	r := admin.change("change", "blog/web", "--remove-variable", "A", "--json")
+	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, `the app has no variable "A"`) {
+		t.Errorf("removing a variable that is not there printed %q", r.stderr)
+	}
+	if got := web.containersOf(before.ID); got != 1 {
+		t.Errorf("the app had %d containers, want the one from before", got)
+	}
+	checkEntries(t, admin.auditLog()[start:], nil)
+}
+
+func TestAppKeepsTheExactVersionOfItsImage(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	const moved = "sha256:bb0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
+	before := admin.createdApp("blog/web")
+	web.downloadsVersion(moved, runtime.GOARCH)
+
+	for _, arguments := range [][]string{
+		{"--variable", "A=1"},
+		{"--variable", "A=2", "--image", "docker.io/library/nginx:1.29"}, // the same image, with its whole name
+	} {
+		admin.changed("change", "blog/web", arguments...)
+		if now := admin.appNow(); now.Image != before.Image {
+			t.Errorf("after %v, the app has %s, want the version from before, %s", arguments, now.Image, before.Image)
+		}
+		if unit := web.unitOfApp(before.ID); !strings.Contains(unit, "\nImage="+before.Image+"\n") {
+			t.Errorf("after %v, the machine has the unit\n%s\nwant the image %s", arguments, unit, before.Image)
+		}
+	}
+	// The registry says each time whether the project can still have it.
+	if got, want := web.downloaded()[1:], []string{before.Image, before.Image}; !slices.Equal(got, want) {
+		t.Errorf("Podman downloaded %v, want %v", got, want)
+	}
+
+	admin.changed("change", "blog/web", "--image", "nginx")
+	if now, want := admin.appNow(), "docker.io/library/nginx@"+moved; now.Image != want {
+		t.Errorf("after another image, the app has %s, want %s", now.Image, want)
+	}
+}
+
+func TestSameDocumentAgainChangesNothing(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	before := admin.createdApp("blog/web", "--variable", "A=1")
+	tool, start := newTool(t, s), len(admin.auditLog())
+
+	response := tool.replace(before, tool.document("web"))
+	if response.StatusCode != http.StatusAccepted {
+		t.Errorf("the server answered %s, want 202", response.Status)
+	}
+	var answered appOperation
+	if err := json.Unmarshal([]byte(readAll(t, response)), &answered); err != nil {
+		t.Fatal(err)
+	}
+	if answered.Result != "succeeded" || len(answered.Steps) != 0 || answered.Made != 0 || answered.EndedAt == "" {
+		t.Errorf("the server answered %+v, want an operation that succeeded and did nothing", answered)
+	}
+	r := admin.change("change", "blog/web", "--image", "nginx:1.29", "--variable", "A=1")
+	if want := "The app blog/web is like that already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
+		t.Errorf("app change exited with %d and printed %q, want %q", r.exitCode, r.stdout, want)
+	}
+
+	if now := admin.appNow(); *now.Revision != *before.Revision || now.State != "running" {
+		t.Errorf("the app is %+v, want %+v", now, before)
+	}
+	if got := web.containersOf(before.ID); got != 1 {
+		t.Errorf("the app had %d containers, want the one from before", got)
+	}
+	if got := web.downloads(); got != 1 {
+		t.Errorf("Podman was asked for %d images, want the one of the creation", got)
+	}
+	var results []string
+	for _, e := range admin.auditLog()[start:] {
+		results = append(results, e.Action+" "+e.Result)
+	}
+	if want := []string{"change-app succeeded", "change-app succeeded"}; !slices.Equal(results, want) {
+		t.Errorf("the audit log has %v, want %v", results, want)
+	}
+}
+
+func TestEveryChangeAsksTheRegistryWhetherTheProjectCanHaveTheImage(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != 0 {
+		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+	admin.changed("change", "blog/web", "--variable", "A=1")
+
+	if r := admin.nori("", "registry", "remove", "blog", "ghcr.io"); r.exitCode != 0 {
+		t.Fatalf("registry remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	before := admin.appNow()
+	r := admin.change("change", "blog/web", "--variable", "A=2", "--json")
+	checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", "the project blog has no credential for ghcr.io")
+	if got := web.containersOf(before.ID); got != 2 {
+		t.Errorf("the app had %d containers, want 2: the first one and the one of the first change", got)
+	}
+	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
+		t.Errorf("the app is %+v, want %+v", now, before)
+	}
+}

@@ -31,6 +31,7 @@ type App struct {
 type Revision struct {
 	Number    int64
 	Image     string // exact version
+	Tried     bool   // whether the app was started with it
 	Ready     bool   // whether the app became ready with it
 	Operation string // ID of the operation that made it
 	CreatedAt time.Time
@@ -41,7 +42,7 @@ const (
 	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
 		machines.architecture, apps.should_run,
 		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
-		revisions.number, revisions.image, revisions.ready, revisions.operation_id, revisions.created_at,
+		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.operation_id, revisions.created_at,
 		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), '')`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
@@ -52,12 +53,12 @@ const (
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
 	var document string
-	var number, createdAt sql.NullInt64
+	var number, triedAt, createdAt sql.NullInt64
 	var image, operation sql.NullString
 	var ready sql.NullBool
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
-		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &ready, &operation, &createdAt,
+		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &triedAt, &ready, &operation, &createdAt,
 		&a.Changing,
 	}, more...)...); err != nil {
 		return App{}, err
@@ -67,7 +68,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	}
 	if number.Valid {
 		a.Revision = &Revision{
-			Number: number.Int64, Image: image.String, Ready: ready.Bool, Operation: operation.String,
+			Number: number.Int64, Image: image.String, Tried: triedAt.Valid, Ready: ready.Bool, Operation: operation.String,
 			CreatedAt: time.Unix(createdAt.Int64, 0).UTC(),
 		}
 	}
