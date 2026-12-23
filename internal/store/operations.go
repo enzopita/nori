@@ -54,6 +54,8 @@ type Operation struct {
 	Steps    []BegunStep
 	Result   app.Result
 	Reason   string // why it did not succeed, or why it does not go on now while it runs
+	// Unrestored is the one of app.Outcome.
+	Unrestored bool
 	// Allowed says that the machine may have changed something.
 	Allowed bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
@@ -102,7 +104,7 @@ type BegunStep struct {
 
 const (
 	operationColumns = appColumns + `, operations.id, operations.action, coalesce(operations.document_id, 0), coalesce(given.outline, 'null'), operations.steps, operations.result,
-		operations.reason, operations.allowed_at IS NOT NULL,
+		operations.reason, operations.unrestored, operations.allowed_at IS NOT NULL,
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
 		coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0),
@@ -173,7 +175,7 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 		var endedAt, backTo sql.NullInt64
 		var oldImage sql.NullString
 		var oldLacksCheck bool
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &o.document, &outline, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &o.document, &outline, &steps, &o.Result, &o.Reason, &o.Unrestored, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
 			&o.Run, &o.RunsAnew, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &images,
 			&o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
@@ -550,6 +552,12 @@ func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) erro
 // SetUnit records how the operation left the unit of the app.
 func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET unit = ?, starts = ? WHERE id = ?`, unit.Digest, unit.Starts, c.Operation.App.ID)
+	return err
+}
+
+// MarkUnrestored records that the app can still have something of the change that failed.
+func (c *OperationChange) MarkUnrestored(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET unrestored = TRUE WHERE id = ?`, c.Operation.ID)
 	return err
 }
 

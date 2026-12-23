@@ -187,7 +187,7 @@ func changeJob(ctx context.Context, order app.Order, made Made, journal Journal)
 		if isAsBefore, err := configureJob(ctx, order, made, journal); err != nil {
 			outcome, interruption := outcomeOf(ctx, false, err)
 			if interruption == nil && !isAsBefore {
-				outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+				outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, true
 			}
 			return outcome, interruption
 		}

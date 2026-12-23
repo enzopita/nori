@@ -779,6 +779,11 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 	if err := settleApp(ctx, change, outcome); err != nil {
 		return err
 	}
+	if outcome.Unrestored {
+		if err := change.MarkUnrestored(ctx); err != nil {
+			return err
+		}
+	}
 	if outcome.Unit == nil {
 		return nil // the one from before counts, unless nobody knows, and then the machine shows it
 	}

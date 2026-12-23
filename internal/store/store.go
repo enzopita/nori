@@ -347,6 +347,9 @@ var migrations = []string{
 	-- The version for the next time, if someone replaced the secret while the operation ran a
 	-- job with the one that it received.
 	ALTER TABLE operation_secrets ADD COLUMN next_version INTEGER;`,
+
+	// Whether a change failed whose machine could not give the app back what it had.
+	`ALTER TABLE operations ADD COLUMN unrestored INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is an open database.

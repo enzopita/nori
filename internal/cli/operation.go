@@ -457,6 +457,15 @@ func goesOnText(o api.Operation) string {
 	return fmt.Sprintf(". Its machine goes on starting it, which nori app stop %s ends", subject(o))
 }
 
+// leftOfChangeText says what a person can do about an app that Nori could not give back what
+// it had, if the app still exists.
+func leftOfChangeText(o api.Operation) string {
+	if o.Gone {
+		return ""
+	}
+	return fmt.Sprintf(". It can still have what the change gave it, until nori app apply %s makes it as Nori recorded it again", subject(o))
+}
+
 // subject is the full name of what an operation is about.
 func subject(o api.Operation) string {
 	of := cmp.Or(string(o.App), string(o.Volume), string(o.Secret))
@@ -486,6 +495,10 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	case action == app.Create:
 		return fmt.Sprintf("the app %s was not created", name)
+	case action.Changes() && o.Unrestored:
+		return fmt.Sprintf("the change of %s did not work, and Nori could not give it back the revision that it had%s", name, leftOfChangeText(o))
+	case action.Changes() && began(o, api.StepGoingBack) && !began(o, api.StepStarting):
+		return fmt.Sprintf("the app %s was not changed, and has the configuration and the image that it had", name)
 	case o.Result == api.OperationUndone:
 		return fmt.Sprintf("the app %s did not become ready, so Nori went back to the revision that it had, and it runs. "+
 			"That restored its configuration and its image, but no data", name)

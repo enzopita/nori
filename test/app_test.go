@@ -71,6 +71,7 @@ type appOperation struct {
 		Step string `json:"step"`
 	} `json:"steps"`
 	Volumes         []placedVolume `json:"volumes"`
+	Unrestored      bool           `json:"unrestored"`
 	EndedAt         string         `json:"ended_at"`
 	Drift           []drift        `json:"drift"`
 	CancelRequested bool           `json:"cancel_requested"`
