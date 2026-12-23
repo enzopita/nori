@@ -97,12 +97,17 @@ func TestPodmanChangeGivesOptionsAndGoingBackKeepsThem(t *testing.T) {
 		if got, want := m.inspect(changed, "{{.Config.StopSignal}}"), "SIGINT"; got != want {
 			t.Errorf("the signal that stops the app is %s, want %s", got, want)
 		}
-		operations, err := filepath.Glob(filepath.Join(m.filesOf(appPrefix+changed.ID), "*"))
+		files, err := filepath.Glob(filepath.Join(m.filesOf(appPrefix+changed.ID), "*"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{filepath.Join(m.filesOf(appPrefix+changed.ID), changed.Revision.Operation)}; !slices.Equal(operations, want) {
-			t.Errorf("the machine has the files %q, want only %q", operations, want)
+		want := []string{changed.Revision.Operation, "written.json"} // the second one is about the unit
+		slices.Sort(want)
+		for i := range files {
+			files[i] = filepath.Base(files[i])
+		}
+		if !slices.Equal(files, want) {
+			t.Errorf("the machine has the files %q, want only %q", files, want)
 		}
 	}
 	check()
