@@ -25,7 +25,7 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order))))
+			return outcomeOf(ctx, false, errors.Join(err, clearAgain(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -71,6 +71,12 @@ func prepareAgain(ctx context.Context, order app.Order, confidential app.Confide
 	})
 }
 
+// clearAgain removes what prepareAgain left of an order that will not happen, except for
+// the image and the volumes.
+func clearAgain(ctx context.Context, order app.Order) error {
+	return removeSecrets(ctx, ofOperation(order))
+}
+
 // replaceAll gives a prepared app its unit again, and ends the container that it has.
 func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journal Journal) error {
 	variables, err := deliver(order)
@@ -101,10 +107,10 @@ func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journ
 func (a *Apps) replaceUnit(ctx context.Context, order app.Order, content []byte, journal Journal) error {
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := reserve(ctx, order.App, true); err != nil {
+	if err := journal.Begin(app.Stopping); err != nil {
 		return err
 	}
-	if err := journal.Begin(app.Stopping); err != nil {
+	if err := reserve(ctx, order.App, true); err != nil {
 		return err
 	}
 	if err := dropAdditions(ctx, order.App.ID); err != nil {

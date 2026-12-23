@@ -1,10 +1,12 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
@@ -34,6 +36,7 @@ type Agents interface {
 type Agent interface {
 	Accept(ctx context.Context, order app.Order) error
 	Allow(ctx context.Context, operation string, confidential app.Confidential) error
+	Cancel(ctx context.Context, operation string) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
 	// UsedPorts returns which of these ports of app.Loopback something of the machine
@@ -76,6 +79,93 @@ func (m *Manager) Operation(ctx context.Context, by access.Identity, id string) 
 		}
 	}
 	return found, nil
+}
+
+// ErrTooLate means that an operation cannot be cancelled anymore.
+var ErrTooLate = errors.New("it is too late to cancel the operation, and nothing changed")
+
+// Cancel cancels an operation, and returns it. It needs the permission that starting the
+// operation needs. An operation that its machine did not begin ends at once. Otherwise
+// the machine hears it, now or when it connects again, and the operation ends as
+// app.Cancelled unless it began to replace what runs before that.
+//
+// It returns ErrOperationNotFound if there is no such operation that the access token
+// covers, an access.DeniedError if the permission is not enough, and ErrTooLate if the
+// operation ended or began to replace what runs. It records in the audit log what it
+// accepted or denied.
+func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Operation, error) {
+	found, err := m.control.View(by).Operation(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return Operation{}, m.control.NotFound(ctx, by, access.ActionCancelOperation, id, ErrOperationNotFound)
+	}
+	if err != nil {
+		return Operation{}, err
+	}
+	project, tooLate := found.App.Project.Name, "it began to change the container of the app"
+	if found.Action == app.DeleteVolume {
+		tooLate = "it began to delete the data"
+	}
+	// What the operation is about is an app or a volume.
+	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name))
+	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
+		func(change *store.ProjectChange) (Operation, error) {
+			cancelled, err := change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
+				switch {
+				case slices.ContainsFunc(change.Operation.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() }):
+					return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, tooLate)}
+				case !change.Operation.Allowed:
+					return end(ctx, change, app.Outcome{Result: app.Cancelled})
+				default:
+					return change.Cancel(ctx)
+				}
+			})
+			if errors.Is(err, store.ErrNotFound) {
+				return Operation{}, access.RefusedError{Reason: ErrTooLate} // it ended
+			}
+			return cancelled, err
+		})
+	if errors.Is(err, ErrTooLate) {
+		return Operation{}, m.whyTooLate(ctx, by, id, err)
+	}
+	if err != nil {
+		return Operation{}, err
+	}
+	if cancelled.EndedAt.IsZero() {
+		// If the server is stopping, the machine hears it when it connects again.
+		_ = m.work.Go(func(ctx context.Context) { m.tellCancelled(ctx, cancelled) }) //nolint:errcheck // see above
+	}
+	return cancelled, nil
+}
+
+// whyTooLate adds to ErrTooLate how the operation ended, if it did.
+func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string, refused error) error {
+	now, err := m.control.View(by).Operation(ctx, id)
+	if err != nil || now.EndedAt.IsZero() {
+		return refused
+	}
+	return fmt.Errorf("%w: it ended already, and its result is %s", ErrTooLate, now.Result)
+}
+
+// tellCancelled tells the machine of an operation that someone cancelled it, if the
+// machine is connected. A connection that comes later finds what was recorded.
+func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
+	agent, err := m.agents.Of(operation.App.Machine.Fingerprint)
+	if err == nil {
+		m.insist(ctx, agent, operation, func() error { return agent.Cancel(ctx, operation.ID) })
+	}
+}
+
+// permissions are the ones over its project that starting each action needs, and so does
+// canceling it. Nobody can cancel an action that is missing here.
+var permissions = map[app.Action]access.Permission{
+	app.Create:       access.PermissionAdmin,
+	app.Change:       access.PermissionAdmin,
+	app.Start:        access.PermissionOperate,
+	app.Stop:         access.PermissionOperate,
+	app.Restart:      access.PermissionOperate,
+	app.Apply:        access.PermissionOperate,
+	app.Remove:       access.PermissionAdmin,
+	app.DeleteVolume: access.PermissionAdmin,
 }
 
 // Resume ends the operations that no machine was let begin before the server stopped.
@@ -279,6 +369,9 @@ const (
 // operation goes, and the next connection follows it. Two can follow the same one at
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
+	if operation.CancelRequested && !m.insist(ctx, agent, operation, func() error { return agent.Cancel(ctx, operation.ID) }) {
+		return
+	}
 	ended := false
 	allowed := m.insist(ctx, agent, operation, func() error {
 		confidential, err := m.confidentialFor(ctx, operation)
@@ -318,6 +411,9 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 			}
 			if progress.Outcome == nil {
 				return nil
+			}
+			if progress.Outcome.Result == app.Cancelled && !change.Operation.CancelRequested {
+				return end(ctx, change, app.Outcome{Result: app.Failed, Reason: "the machine says that the operation was cancelled, and nobody asked for that"})
 			}
 			return end(ctx, change, *progress.Outcome)
 		})

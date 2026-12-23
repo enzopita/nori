@@ -25,6 +25,8 @@ const (
 	shortMaxLength = 64
 	// projectMaxLength is the one of an app. Their names follow the same rule.
 	projectMaxLength = app.MaxName
+	// intentMaxLength is enough for a hash of 512 bits in hexadecimal.
+	intentMaxLength = 128
 	// podmanMaxLength is far more than the name or the image of a container takes.
 	// Podman itself does not limit the name.
 	podmanMaxLength = 1024
@@ -81,6 +83,8 @@ var (
 		"the user of a registry",
 		regexp.MustCompile(`^[\x21-\x39\x3b-\x7e]+$`), "made of ASCII characters that can be printed, without spaces and colons", userMaxLength,
 	}
+	requestKeyRule    = textRule{"the key of a request", namePattern, nameDescription, shortMaxLength}
+	requestIntentRule = textRule{"what stands for what a caller wanted", namePattern, nameDescription, intentMaxLength}
 	podmanVersionRule = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),

@@ -57,9 +57,10 @@ type appOperation struct {
 	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
-	Volumes []placedVolume `json:"volumes"`
-	EndedAt string         `json:"ended_at"`
-	Drift   []drift        `json:"drift"`
+	Volumes         []placedVolume `json:"volumes"`
+	EndedAt         string         `json:"ended_at"`
+	Drift           []drift        `json:"drift"`
+	CancelRequested bool           `json:"cancel_requested"`
 }
 
 func (o appOperation) steps() []string {

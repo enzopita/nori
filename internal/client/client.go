@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -123,30 +124,17 @@ func (c *Client) Address() string { return c.address }
 
 // WhoAmI returns who the server says is behind the access token.
 func (c *Client) WhoAmI(ctx context.Context) (api.Identity, error) {
-	return fetch[api.Identity](ctx, c, http.MethodGet, api.WhoAmIPath, nil)
-}
-
-// CreateToken creates an access token for the user of this client.
-func (c *Client) CreateToken(ctx context.Context, token api.NewAccessToken) (api.CreatedAccessToken, error) {
-	return fetch[api.CreatedAccessToken](ctx, c, http.MethodPost, api.AccessTokensPath, token)
+	return fetch[api.Identity](ctx, c, api.WhoAmIPath)
 }
 
 // Tokens lists the access tokens.
 func (c *Client) Tokens(ctx context.Context) (api.AccessTokens, error) {
-	return fetch[api.AccessTokens](ctx, c, http.MethodGet, api.AccessTokensPath, nil)
-}
-
-// RevokeToken revokes an access token.
-func (c *Client) RevokeToken(ctx context.Context, name string) error {
-	if err := api.InvalidField("path.name", api.AccessTokenName(name).Check()); err != nil {
-		return err
-	}
-	return c.call(ctx, http.MethodDelete, api.AccessTokensPath+"/"+url.PathEscape(name), nil, nil)
+	return fetch[api.AccessTokens](ctx, c, api.AccessTokensPath)
 }
 
 // CertificateAuthority returns what another tool needs to verify the server.
 func (c *Client) CertificateAuthority(ctx context.Context) (api.CertificateAuthority, error) {
-	return fetch[api.CertificateAuthority](ctx, c, http.MethodGet, api.CertificateAuthorityPath, nil)
+	return fetch[api.CertificateAuthority](ctx, c, api.CertificateAuthorityPath)
 }
 
 // AuditLog returns the newest entries of the audit log. It asks the server for as
@@ -156,7 +144,7 @@ func (c *Client) AuditLog(ctx context.Context, limit int) (api.AuditLog, error) 
 	query := url.Values{}
 	for {
 		query.Set("limit", strconv.Itoa(min(limit, api.AuditLogMaxEntries)))
-		part, err := fetch[api.AuditLog](ctx, c, http.MethodGet, api.AuditLogPath+"?"+query.Encode(), nil)
+		part, err := fetch[api.AuditLog](ctx, c, api.AuditLogPath+"?"+query.Encode())
 		if err != nil {
 			return api.AuditLog{}, err
 		}
@@ -172,30 +160,7 @@ func (c *Client) AuditLog(ctx context.Context, limit int) (api.AuditLog, error) 
 
 // Machines lists the machines.
 func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
-	return fetch[api.Machines](ctx, c, http.MethodGet, api.MachinesPath, nil)
-}
-
-// AcceptMachine accepts the agent of a machine that the server refused. It fails
-// with the code refusal-changed if the last refusal of the machine is not the one
-// with this ID.
-func (c *Client) AcceptMachine(ctx context.Context, name, refusal string) error {
-	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
-		return err
-	}
-	return c.call(ctx, http.MethodPost, api.MachinesPath+"/"+url.PathEscape(name)+"/accept", api.Acceptance{Refusal: refusal}, nil)
-}
-
-// RemoveMachine removes a machine.
-func (c *Client) RemoveMachine(ctx context.Context, name string) error {
-	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
-		return err
-	}
-	return c.call(ctx, http.MethodDelete, api.MachinesPath+"/"+url.PathEscape(name), nil, nil)
-}
-
-// CreateProject creates a project.
-func (c *Client) CreateProject(ctx context.Context, name string) (api.Project, error) {
-	return fetch[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})
+	return fetch[api.Machines](ctx, c, api.MachinesPath)
 }
 
 // Project returns the project with a name.
@@ -203,17 +168,17 @@ func (c *Client) Project(ctx context.Context, name string) (api.Project, error) 
 	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
 		return api.Project{}, err
 	}
-	return fetch[api.Project](ctx, c, http.MethodGet, api.ProjectsPath+"/"+url.PathEscape(name), nil)
+	return fetch[api.Project](ctx, c, api.ProjectsPath+"/"+url.PathEscape(name))
 }
 
 // Projects lists the projects that the access token covers.
 func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
-	return fetch[api.Projects](ctx, c, http.MethodGet, api.ProjectsPath, nil)
+	return fetch[api.Projects](ctx, c, api.ProjectsPath)
 }
 
 // Apps lists the apps of every project that the access token covers.
 func (c *Client) Apps(ctx context.Context) (api.Apps, error) {
-	return fetch[api.Apps](ctx, c, http.MethodGet, api.AppsPath, nil)
+	return fetch[api.Apps](ctx, c, api.AppsPath)
 }
 
 // App returns the app with a name of a project.
@@ -222,7 +187,7 @@ func (c *Client) App(ctx context.Context, project, name string) (api.App, error)
 	if err != nil {
 		return api.App{}, err
 	}
-	return fetch[api.App](ctx, c, http.MethodGet, path, nil)
+	return fetch[api.App](ctx, c, path)
 }
 
 // Logs returns the newest lines that the app with a name of a project wrote, among
@@ -238,7 +203,7 @@ func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery)
 	var newest api.LogPosition
 	for {
 		parameters.Set("lines", strconv.Itoa(min(left, api.LogMaxLines)))
-		part, err := fetch[api.Logs](ctx, c, http.MethodGet, path+"/logs?"+parameters.Encode(), nil)
+		part, err := fetch[api.Logs](ctx, c, path+"/logs?"+parameters.Encode())
 		if err != nil {
 			return api.Logs{}, err
 		}
@@ -288,64 +253,6 @@ func (q LogQuery) parameters() url.Values {
 	return parameters
 }
 
-// CreateApp starts the operation that creates an app in a project.
-func (c *Client) CreateApp(ctx context.Context, project string, app api.NewApp) (api.Operation, error) {
-	path, err := appsOf(project)
-	if err != nil {
-		return api.Operation{}, err
-	}
-	return fetch[api.Operation](ctx, c, http.MethodPost, path, app)
-}
-
-// ChangeApp starts the operation that gives an app another document. It fails with the
-// code revision-changed if the app is not at the revision that the change starts from.
-func (c *Client) ChangeApp(ctx context.Context, project, name string, change api.ChangedApp) (api.Operation, error) {
-	path, err := pathOfApp(project, name)
-	if err != nil {
-		return api.Operation{}, err
-	}
-	return fetch[api.Operation](ctx, c, http.MethodPut, path, change)
-}
-
-// StartApp starts the operation that starts an app.
-func (c *Client) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
-	return c.changeApp(ctx, project, name, "start")
-}
-
-// StopApp starts the operation that stops an app.
-func (c *Client) StopApp(ctx context.Context, project, name string) (api.Operation, error) {
-	return c.changeApp(ctx, project, name, "stop")
-}
-
-// RestartApp starts the operation that stops an app and starts it again.
-func (c *Client) RestartApp(ctx context.Context, project, name string) (api.Operation, error) {
-	return c.changeApp(ctx, project, name, "restart")
-}
-
-// ApplyApp starts the operation that makes an app as Nori recorded it again.
-func (c *Client) ApplyApp(ctx context.Context, project, name string) (api.Operation, error) {
-	return c.changeApp(ctx, project, name, "apply")
-}
-
-// RemoveApp starts the operation that removes an app. It fails with the code
-// revision-changed if the app with the name is not at the revision that was confirmed.
-func (c *Client) RemoveApp(ctx context.Context, project, name string, confirmed api.SeenApp) (api.Operation, error) {
-	path, err := pathOfApp(project, name)
-	if err != nil {
-		return api.Operation{}, err
-	}
-	query := url.Values{"id": {string(confirmed.ID)}, "revision": {strconv.FormatInt(confirmed.Revision, 10)}}
-	return fetch[api.Operation](ctx, c, http.MethodDelete, path+"?"+query.Encode(), nil)
-}
-
-func (c *Client) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {
-	path, err := pathOfApp(project, name)
-	if err != nil {
-		return api.Operation{}, err
-	}
-	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/"+action, nil)
-}
-
 // pathOfApp returns the path of an app of a project.
 func pathOfApp(project, name string) (string, error) {
 	path, err := appsOf(project)
@@ -364,34 +271,7 @@ func (c *Client) RegistryCredentials(ctx context.Context, project string) (api.R
 	if err != nil {
 		return api.RegistryCredentials{}, err
 	}
-	return fetch[api.RegistryCredentials](ctx, c, http.MethodGet, path, nil)
-}
-
-// AddRegistryCredential gives a project the credential of a registry.
-func (c *Client) AddRegistryCredential(ctx context.Context, project string, credential api.NewRegistryCredential) (api.RegistryCredential, error) {
-	path, err := registryCredentialsOf(project)
-	if err != nil {
-		return api.RegistryCredential{}, err
-	}
-	return fetch[api.RegistryCredential](ctx, c, http.MethodPost, path, credential)
-}
-
-// ReplaceRegistryCredential replaces the credential of a project for a registry.
-func (c *Client) ReplaceRegistryCredential(ctx context.Context, project, registry string, replacement api.RegistryCredentialReplacement) (api.RegistryCredential, error) {
-	path, err := registryCredentialOf(project, registry)
-	if err != nil {
-		return api.RegistryCredential{}, err
-	}
-	return fetch[api.RegistryCredential](ctx, c, http.MethodPut, path, replacement)
-}
-
-// RemoveRegistryCredential deletes the credential of a project for a registry.
-func (c *Client) RemoveRegistryCredential(ctx context.Context, project, registry string) error {
-	path, err := registryCredentialOf(project, registry)
-	if err != nil {
-		return err
-	}
-	return c.call(ctx, http.MethodDelete, path, nil, nil)
+	return fetch[api.RegistryCredentials](ctx, c, path)
 }
 
 // registryCredentialOf returns the path of the credential of a project for a registry.
@@ -424,7 +304,7 @@ func appsOf(project string) (string, error) {
 
 // Volumes lists the volumes of every project that the access token covers.
 func (c *Client) Volumes(ctx context.Context) (api.Volumes, error) {
-	return fetch[api.Volumes](ctx, c, http.MethodGet, api.VolumesPath, nil)
+	return fetch[api.Volumes](ctx, c, api.VolumesPath)
 }
 
 // Volume returns the volume with a name of a project.
@@ -433,17 +313,7 @@ func (c *Client) Volume(ctx context.Context, project, name string) (api.Volume, 
 	if err != nil {
 		return api.Volume{}, err
 	}
-	return fetch[api.Volume](ctx, c, http.MethodGet, path, nil)
-}
-
-// DeleteVolume starts the operation that deletes a volume with its data. It fails with
-// the code revision-changed if the volume with the name is not the one with this ID.
-func (c *Client) DeleteVolume(ctx context.Context, project, name, id string) (api.Operation, error) {
-	path, err := pathOfVolume(project, name)
-	if err != nil {
-		return api.Operation{}, err
-	}
-	return fetch[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+	return fetch[api.Volume](ctx, c, path)
 }
 
 func pathOfVolume(project, name string) (string, error) {
@@ -461,12 +331,16 @@ func (c *Client) Operation(ctx context.Context, id string) (api.Operation, error
 	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {
 		return api.Operation{}, err
 	}
-	return fetch[api.Operation](ctx, c, http.MethodGet, api.OperationsPath+"/"+url.PathEscape(id), nil)
+	return fetch[api.Operation](ctx, c, api.OperationsPath+"/"+url.PathEscape(id))
 }
 
 // PlanImport returns what importing a Compose file would create, and creates nothing.
 func (c *Client) PlanImport(ctx context.Context, source api.ImportSource) (api.ImportPlan, error) {
-	return fetch[api.ImportPlan](ctx, c, http.MethodPost, api.ImportPlansPath, source)
+	var plan api.ImportPlan
+	if err := c.call(ctx, http.MethodPost, api.ImportPlansPath, nil, source, &plan); err != nil {
+		return api.ImportPlan{}, err
+	}
+	return plan, nil
 }
 
 // Containers lists the containers of the machine with a name, or of every machine
@@ -476,30 +350,32 @@ func (c *Client) Containers(ctx context.Context, machine string) (api.Containers
 	if machine != "" {
 		path += "?" + url.Values{"machine": {machine}}.Encode()
 	}
-	return fetch[api.Containers](ctx, c, http.MethodGet, path, nil)
-}
-
-// CreateJoinToken creates a join token, with which one machine can join.
-func (c *Client) CreateJoinToken(ctx context.Context) (api.CreatedJoinToken, error) {
-	return fetch[api.CreatedJoinToken](ctx, c, http.MethodPost, api.JoinTokensPath, nil)
+	return fetch[api.Containers](ctx, c, path)
 }
 
 // Join joins a machine. It needs a client with a join token.
 func (c *Client) Join(ctx context.Context, machine api.JoiningMachine) (api.JoinedMachine, error) {
 	// The agent then opens a connection of another kind, and needs no other.
 	defer c.http.CloseIdleConnections()
-	joined, err := fetch[api.JoinedMachine](ctx, c, http.MethodPost, api.JoinPath, machine)
+	var joined api.JoinedMachine
+	err := c.call(ctx, http.MethodPost, api.JoinPath, nil, machine, &joined)
 	if refused, ok := errors.AsType[*api.Error](err); ok && refused.Status == http.StatusUnauthorized {
 		return api.JoinedMachine{}, explainedError{fmt.Sprintf("the server refused the join token: it was used already, it expired, or %s does not know it. "+
 			"Create another one with nori machine add", c.address), refused}
 	}
-	return joined, err
+	if errors.Is(err, ErrAnswerLost) {
+		return api.JoinedMachine{}, fmt.Errorf("%w. Look before you repeat the command", err)
+	}
+	if err != nil {
+		return api.JoinedMachine{}, err
+	}
+	return joined, nil
 }
 
-// fetch calls the server and returns its answer, or only an error.
-func fetch[T any](ctx context.Context, c *Client, method, path string, body any) (T, error) {
+// fetch asks the server something and returns its answer, or only an error.
+func fetch[T any](ctx context.Context, c *Client, path string) (T, error) {
 	var answer T
-	if err := c.call(ctx, method, path, body, &answer); err != nil {
+	if err := c.call(ctx, http.MethodGet, path, nil, nil, &answer); err != nil {
 		var nothing T
 		return nothing, err
 	}
@@ -508,7 +384,7 @@ func fetch[T any](ctx context.Context, c *Client, method, path string, body any)
 
 // call sends body, if there is one, and reads the answer into answer, if there
 // is one.
-func (c *Client) call(ctx context.Context, method, path string, body, answer any) error {
+func (c *Client) call(ctx context.Context, method, path string, headers http.Header, body, answer any) error {
 	var content bytes.Buffer
 	if body != nil {
 		encoder := json.NewEncoder(&content)
@@ -524,6 +400,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 	if err != nil {
 		return err
 	}
+	maps.Copy(request.Header, headers)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -535,7 +412,13 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusMultipleChoices {
-		return c.refusal(response)
+		err := c.refusal(response)
+		if changes && errors.Is(err, ErrUnexpectedAnswer) {
+			// Something between nori and the server can answer like that after the
+			// server made the change.
+			return c.disconnected(changes, err)
+		}
+		return err
 	}
 	if answer == nil {
 		return nil
@@ -566,7 +449,7 @@ func withoutURL(err error) error {
 // may have reached the server, nobody knows whether it was made.
 func (c *Client) disconnected(sentChange bool, why error) error {
 	if sentChange {
-		return fmt.Errorf("%w, so %s may have made the change or not (%w). Look before you repeat the command", ErrAnswerLost, c.address, why)
+		return fmt.Errorf("%w, so %s may have made the change or not (%w)", ErrAnswerLost, c.address, why)
 	}
 	return fmt.Errorf("%w at %s: %w", ErrUnreachable, c.address, why)
 }

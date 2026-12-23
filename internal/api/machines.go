@@ -80,6 +80,12 @@ type Acceptance struct {
 	Refusal string `json:"refusal" maxLength:"64" doc:"ID of the refusal of the machine, as the list of machines has it. If the agent or the reason changed since, nothing is accepted"`
 }
 
+// AcceptedAgent is an agent that the server refused, and that can connect now.
+type AcceptedAgent struct {
+	Machine MachineName   `json:"machine" doc:"Name of the machine"`
+	Reason  RefusalReason `json:"reason" doc:"Why the server had refused the agent"`
+}
+
 func machineOf(machine access.Machine) Machine {
 	var refusal *Refusal
 	if machine.Refusal != nil {
@@ -101,9 +107,9 @@ type Machines struct {
 }
 
 // CreatedJoinToken is a new join token, along with what a machine needs to use
-// it.
+// it. A request that repeats the one that created it does not get the token.
 type CreatedJoinToken struct {
-	Secret    string    `json:"join_token" doc:"The join token itself. The server does not keep it, so it cannot be shown again"`
+	Secret    string    `json:"join_token,omitempty" doc:"The join token itself. The server does not keep it, so only the first answer to a request has it. If it was lost, create another. The lost one expires by itself"`
 	ExpiresAt time.Time `json:"expires_at" doc:"When the join token stops working, unless a machine uses it before"`
 	ListensOn string    `json:"listens_on" doc:"Address that the server listens on, which other machines may know by another name"`
 }
@@ -135,51 +141,45 @@ func (r routes) registerMachines() {
 		return &listResponse{Body: Machines{Machines: each(machines, machineOf)}}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChangeWithoutAnswer(r, huma.Operation{
 		OperationID: "remove-machine",
 		Method:      http.MethodDelete,
 		Path:        MachinesPath + "/{name}",
 		Summary:     "Remove a machine, whose agent is disconnected and cannot connect again",
-	}, []failure{permissionDenied, machineNotFound}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, machineNotFound}, func(ctx context.Context, by access.Identity, request *struct {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
-	) (*struct{}, error) {
-		if err := r.projects.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
-			return nil, err
-		}
-		return nil, nil //nolint:nilnil // Huma answers that there is no content
+	) error {
+		return r.projects.RemoveMachine(ctx, by, string(request.Name))
 	})
 
-	register(r.api, huma.Operation{
-		OperationID:   "accept-machine",
-		Method:        http.MethodPost,
-		Path:          MachinesPath + "/{name}/accept",
-		Summary:       "Accept the agent of a machine that the server refused, which then connects by itself",
-		DefaultStatus: http.StatusNoContent,
-	}, []failure{permissionDenied, machineNotFound, refusalChanged}, func(ctx context.Context, request *struct {
+	accepted := func(agent access.AcceptedAgent) AcceptedAgent {
+		return AcceptedAgent{Machine: MachineName(agent.Machine), Reason: RefusalReason(agent.Reason)}
+	}
+	registerChange(r, huma.Operation{
+		OperationID: "accept-machine",
+		Method:      http.MethodPost,
+		Path:        MachinesPath + "/{name}/accept",
+		Summary:     "Accept the agent of a machine that the server refused, which then connects by itself",
+	}, []failure{permissionDenied, machineNotFound, refusalChanged}, accepted, func(ctx context.Context, by access.Identity, request *struct {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 		Body Acceptance
 	},
-	) (*struct{}, error) {
-		if err := r.projects.AcceptMachine(ctx, identityFrom(ctx), string(request.Name), request.Body.Refusal); err != nil {
-			return nil, err
-		}
-		return nil, nil //nolint:nilnil // Huma answers that there is no content
+	) (access.AcceptedAgent, error) {
+		return r.projects.AcceptMachine(ctx, by, string(request.Name), request.Body.Refusal)
 	})
 
-	type createResponse struct{ Body CreatedJoinToken }
-	register(r.api, huma.Operation{
+	created := func(token access.NewJoinToken) CreatedJoinToken {
+		return CreatedJoinToken{Secret: token.Secret, ExpiresAt: token.ExpiresAt, ListensOn: r.listensOn}
+	}
+	registerChange(r, huma.Operation{
 		OperationID:   "create-join-token",
 		Method:        http.MethodPost,
 		Path:          JoinTokensPath,
 		Summary:       "Create a join token, with which one machine can join",
 		DefaultStatus: http.StatusCreated,
-	}, []failure{permissionDenied}, func(ctx context.Context, _ *struct{}) (*createResponse, error) {
-		token, expiresAt, err := r.control.CreateJoinToken(ctx, identityFrom(ctx))
-		if err != nil {
-			return nil, err
-		}
-		return &createResponse{Body: CreatedJoinToken{Secret: token, ExpiresAt: expiresAt, ListensOn: r.listensOn}}, nil
+	}, []failure{permissionDenied}, created, func(ctx context.Context, by access.Identity, _ *struct{}) (access.NewJoinToken, error) {
+		return r.control.CreateJoinToken(ctx, by)
 	})
 
 	type joinResponse struct{ Body JoinedMachine }

@@ -222,6 +222,26 @@ var migrations = []string{
 	CREATE INDEX ports_of_apps ON ports (app_id);
 	CREATE UNIQUE INDEX ports_that_nori_chose ON ports (app_id, container_port) WHERE chosen_by_nori;`,
 
+	// What a request with a key did, and what the server answered. The content and the
+	// intent are digests that need the key of the data, because they can have a secret
+	// that is easy to guess. The project is NULL if the change belongs to none, and the
+	// operation is empty if it started none.
+	`CREATE TABLE request_keys (
+		access_token_id INTEGER NOT NULL REFERENCES access_tokens (id),
+		key             TEXT NOT NULL,
+		content         BLOB NOT NULL,
+		intent          BLOB NOT NULL,
+		project_id      TEXT REFERENCES projects (id),
+		action          TEXT NOT NULL,
+		target          TEXT NOT NULL,
+		operation_id    TEXT NOT NULL,
+		answer          TEXT NOT NULL,
+		used_at         INTEGER NOT NULL,
+		PRIMARY KEY (access_token_id, key)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
+	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
+
 	// How Nori left the unit of an app on its machine, and whether the machine starts the
 	// app, which is not so for one that a person wants to run and that was never ready.
 	// Both are NULL while nobody knows.
