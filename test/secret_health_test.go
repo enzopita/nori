@@ -56,6 +56,28 @@ func TestHealthCheckReceivesItsSecrets(t *testing.T) {
 	}
 }
 
+// The program of the app cannot. Nothing writes the one of a health check to a log.
+func TestHealthCheckCanHaveASecretInTheNameOfItsProgram(t *testing.T) {
+	t.Parallel()
+	for name, options := range map[string]string{"of an app": "", "of an app with an entrypoint": `"entrypoint":["/bin/run"],`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			web.checksAppsWith("")
+			admin.createSecret("blog/PASSWORD", "walrus-7")
+			document := `{"image":"nginx:1.29",` + options + `"health_check":{"test":["CMD","/opt/${PASSWORD}/check","x"]}}`
+			waitForSuccess(t, admin, readAll(t, newTool(t, s).createWith("web", document)))
+			created := admin.appNow()
+			exposesSecrets(t, created.ID)
+			checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--health-cmd=[\"/opt/walrus-7/check\",\"x\"]"`)
+			if got, want := admin.operation(created.Revision.Operation).Exposed, []string{"PASSWORD"}; !slices.Equal(got, want) {
+				t.Errorf("the operation says that it exposes %q, want %q", got, want)
+			}
+			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+		})
+	}
+}
+
 // Podman runs with the command and the health check in its arguments, and the journal keeps
 // the arguments of what writes to it. Podman writes its events there, the ID of a new
 // container, and why it cannot start one.
