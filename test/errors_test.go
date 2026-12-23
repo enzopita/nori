@@ -152,9 +152,8 @@ func TestFailureOfTheServerHasItsCode(t *testing.T) {
 			if strings.Contains(body, table) {
 				t.Errorf("the answer says how the server works: %s", body)
 			}
-			if log := s.stderr.String(); !strings.Contains(log, table) {
-				t.Errorf("the log does not say what failed: %s", log)
-			}
+			// What nori prints can arrive after its answer.
+			waitUntil(t, "the log says what failed", func() bool { return strings.Contains(s.stderr.String(), table) })
 		})
 	}
 }
@@ -216,6 +215,8 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		"post /api/v1/access-tokens 422":          {"invalid-request"},
 		"post /api/v1/access-tokens 404":          {"project-not-found"},
 		"get /api/v1/projects/{project} 404":      {"project-not-found"},
+		"post /api/v1/machines/{name}/accept 404": {"machine-not-found"},
+		"post /api/v1/machines/{name}/accept 409": {"refusal-changed"},
 		"post /api/v1/projects 409":               {"project-name-taken", "too-many-projects"},
 		"get /api/v1/machines 401":                {"unauthenticated"},
 		"get /api/v1/machines 500":                {"internal-error"},

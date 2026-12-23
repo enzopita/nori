@@ -100,6 +100,7 @@ const noticed = 30 * time.Second
 // go away. The person uses another one.
 type machineInNetwork struct {
 	admin   *computer
+	machine *computer
 	agent   *process
 	network *network
 }
@@ -111,10 +112,11 @@ func joinInNetwork(t *testing.T) machineInNetwork {
 	if r := admin.nori(s.token(), "login", "127.0.0.1:6674"); r.exitCode != 0 {
 		t.Fatalf("login exited with %d: %s", r.exitCode, r.stderr)
 	}
-	agent := newMachine(t, "5.4.2").inNetworkOf(s).startAgent(
+	m := newMachine(t, "5.4.2").inNetworkOf(s)
+	agent := m.startAgent(
 		"agent", "--server", "10.0.0.1:6674", "--join-token", admin.addMachine().JoinToken, "--name", "web")
 	admin.waitForMachine("web", true)
-	return machineInNetwork{admin, agent, s.network}
+	return machineInNetwork{admin, m, agent, s.network}
 }
 
 func (m machineInNetwork) loseNetwork() {

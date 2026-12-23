@@ -29,6 +29,38 @@ func readToken(command *cobra.Command) (string, error) {
 	return token, nil
 }
 
+var (
+	// errNeedsYes means that nobody can be asked.
+	errNeedsYes = errors.New("this asks first, and there is no terminal to ask in. To go on without asking, use --yes")
+	// errNotConfirmed means that the person was asked, and did not say yes.
+	errNotConfirmed = errors.New("nothing changed, because the answer was not yes")
+)
+
+// confirm asks the person at the terminal, and reports whether the answer is yes.
+// It returns errNeedsYes if there is no terminal.
+func confirm(command *cobra.Command, question string) (bool, error) {
+	file, ok := command.InOrStdin().(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
+		return false, errNeedsYes
+	}
+	if _, err := fmt.Fprintf(command.ErrOrStderr(), "%s [y/N] ", question); err != nil {
+		return false, err
+	}
+	line, err := waitFor(command.Context(), func() ([]byte, error) {
+		line := make([]byte, maxInput)
+		n, err := file.Read(line) // a terminal gives one line at a time
+		return line[:n], err
+	})
+	if errors.Is(err, io.EOF) {
+		line, err = nil, nil // Ctrl+D
+	}
+	if err != nil {
+		return false, err
+	}
+	answer := strings.ToLower(strings.TrimSpace(string(line)))
+	return answer == "y" || answer == "yes", nil
+}
+
 // maxInput is far more than an access token takes, and far less than what
 // would fill the memory.
 const maxInput = 4096

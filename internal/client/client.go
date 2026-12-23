@@ -175,6 +175,16 @@ func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
 	return fetch[api.Machines](ctx, c, http.MethodGet, api.MachinesPath, nil)
 }
 
+// AcceptMachine accepts the agent of a machine that the server refused. It fails
+// with the code refusal-changed if the last refusal of the machine is not the one
+// with this ID.
+func (c *Client) AcceptMachine(ctx context.Context, name, refusal string) error {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
+		return err
+	}
+	return c.call(ctx, http.MethodPost, api.MachinesPath+"/"+url.PathEscape(name)+"/accept", api.Acceptance{Refusal: refusal}, nil)
+}
+
 // RemoveMachine removes a machine.
 func (c *Client) RemoveMachine(ctx context.Context, name string) error {
 	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {

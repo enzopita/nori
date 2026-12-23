@@ -127,6 +127,9 @@ func Refused(ctx context.Context, conn *tls.Conn) bool {
 	return !failed && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)
 }
 
+// Fingerprint identifies the certificate of the key.
+func (k AgentKey) Fingerprint() Fingerprint { return fingerprintOfRaw(k.Certificate) }
+
 // TLS returns the key in the form that a connection takes.
 func (k AgentKey) TLS() (tls.Certificate, error) {
 	private, err := parseKey(k.Private)

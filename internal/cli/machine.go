@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -9,11 +11,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/client"
 )
 
 func newMachineCommand() *cobra.Command {
-	return newGroupCommand("machine", "Manage machines", newMachineAddCommand(), newMachineListCommand(), newMachineRemoveCommand())
+	return newGroupCommand("machine", "Manage machines",
+		newMachineAddCommand(), newMachineListCommand(), newMachineAcceptCommand(), newMachineRemoveCommand())
 }
 
 func newMachineAddCommand() *cobra.Command {
@@ -95,11 +99,116 @@ func newMachineListCommand() *cobra.Command {
 				if machine.Online {
 					status, lastSeen = "online", "now"
 				}
+				if machine.Refusal != nil {
+					status = fmt.Sprintf("offline (%s)", machine.Refusal.Reason)
+					warn(command, fmt.Sprintf("%s. If you know that it is the right one: nori machine accept %s", refusalText(machine), machine.Name))
+				}
 				rows = append(rows, []string{string(machine.Name), status, lastSeen, machine.Architecture, string(machine.PodmanVersion)})
 			}
 			return answer(command, list, table(rows))
 		}),
 	}
+}
+
+// refusalText says why the server refused the agent of a machine that has a
+// refusal.
+func refusalText(machine api.Machine) string {
+	why := "for a reason that only a newer version of Nori knows: " + string(machine.Refusal.Reason)
+	if machine.Refusal.Reason == api.ReasonOldNumber {
+		why = "because it does not have the number of the last connection of the machine. " +
+			"It is a copy, or the machine or the server was restored from a backup"
+	}
+	return fmt.Sprintf("the server refused the agent of %s, %s", machine.Name, why)
+}
+
+func newMachineAcceptCommand() *cobra.Command {
+	var yes bool
+	command := &cobra.Command{
+		Use:   "accept <name>",
+		Short: "Let in the agent of a machine that the server refused",
+		Long: `Let in the agent of a machine that the server refused, which nori machine list
+shows. The agent goes on trying, and connects by itself within half a minute.
+
+The server refuses an agent that does not have the number of the last connection
+of its machine. It is a copy, or the machine or the server was restored from a
+backup. Accept it only if you know that it is the right one: from then on, the
+server refuses the agent that was connected before.
+
+It shows the reason and asks first. If the agent or the reason changes meanwhile,
+it accepts nothing, and asks again.`,
+		Args: cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			accepted, err := acceptMachine(command, c, args[0], yes)
+			if err != nil {
+				return err
+			}
+			return answer(command, struct {
+				Name   api.MachineName   `json:"name"`
+				Reason api.RefusalReason `json:"reason"`
+			}{accepted.Name, accepted.Refusal.Reason},
+				fmt.Sprintf("Accepted the agent of %s, which connects by itself within half a minute.\n", accepted.Name))
+		}),
+	}
+	command.Flags().BoolVar(&yes, "yes", false, "accept the agent without asking")
+	return command
+}
+
+// acceptMachine shows why the server refused the agent of a machine, and accepts
+// that agent if the person says so. It returns the machine as it was shown.
+func acceptMachine(command *cobra.Command, c *client.Client, name string, yes bool) (api.Machine, error) {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
+		return api.Machine{}, err
+	}
+	for {
+		machine, err := refusedMachine(command.Context(), c, name)
+		if err != nil {
+			return api.Machine{}, err
+		}
+		if yes {
+			warn(command, refusalText(machine))
+		} else {
+			accepts, err := confirm(command, fmt.Sprintf("Warning: %s.\nAccept it?", refusalText(machine)))
+			if err != nil {
+				return api.Machine{}, err
+			}
+			if !accepts {
+				return api.Machine{}, errNotConfirmed
+			}
+		}
+		err = c.AcceptMachine(command.Context(), name, machine.Refusal.ID)
+		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "refusal-changed" && !yes {
+			fmt.Fprintln(command.ErrOrStderr(), "Nothing was accepted: meanwhile, the server refused another agent, or for another reason.") //nolint:errcheck // the question that follows fails too
+			continue
+		}
+		if err != nil {
+			return api.Machine{}, err
+		}
+		return machine, nil
+	}
+}
+
+var (
+	errMachineNotFound = errors.New("no machine has this name")
+	errNothingToAccept = errors.New("the server is not refusing an agent")
+)
+
+// refusedMachine returns the machine with a name, or an error if the server is
+// not refusing its agent.
+func refusedMachine(ctx context.Context, c *client.Client, name string) (api.Machine, error) {
+	list, err := c.Machines(ctx)
+	if err != nil {
+		return api.Machine{}, err
+	}
+	for _, machine := range list.Machines {
+		if string(machine.Name) != name {
+			continue
+		}
+		if machine.Refusal == nil {
+			return api.Machine{}, fmt.Errorf("%w of %s, so there is nothing to accept", errNothingToAccept, name)
+		}
+		return machine, nil
+	}
+	return api.Machine{}, errMachineNotFound
 }
 
 func newMachineRemoveCommand() *cobra.Command {
