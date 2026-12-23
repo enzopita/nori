@@ -172,8 +172,6 @@ The server keeps the password encrypted, and no command shows it. A machine rece
 
 If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer.
 
-### Access tokens and the audit log
-
 ### Compose files
 
 See the project that a Compose file would create. Nori shows the plan and creates nothing, because it cannot import it yet. A plan needs `admin` over the whole installation, and the machine to be online:
@@ -198,6 +196,8 @@ nori import --without traefik --folder conf=files --not-secret KEYBOARD
 - **Jobs:** a service that another one waits for until it ends well, or that has `restart: "no"`, becomes a job, which runs once. Change that with `--job` and `--not-job`.
 
 If something stops the import, the command exits with 1 after it shows the plan. With `--json`, the code is `import-stopped`, or `missing-values`.
+
+### Access tokens and the audit log
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 
