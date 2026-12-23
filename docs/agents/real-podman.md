@@ -17,9 +17,11 @@ Choose tests with `-run`, as in `mise run test:podman:machine -run TestPodmanCon
 ## Writing a test
 
 - **Start its name with `TestPodman`** and the test with `newPodmanMachine(t)`, which skips it in `mise run test`. It returns the computer that runs the tests, as it is: the home directory, the Podman and the systemd are those of the user.
-- **Run only the agent there**, with `m.join(admin, name)`. The server and the people are computers of their own, as in the other tests, from `startServerAndSignIn(t)`.
+- **Run only the agent there**, with `m.join(admin)`, or with `m.joinWithProjects(names...)` for a test that creates apps. It gives the projects ranges of user IDs that no other test has, because Nori refuses two projects with the same range on one machine. The server and the people are computers of their own, as in the other tests, from `startServerAndSignIn(t)`.
 - **The tests run at the same time, and the user can have containers.** Name what you create after `m.name`, and look only at that, as `containerNamed` does.
-- **`m.clean` removes what has that name**, also after a failure, and fails the test if `m.leftovers` still finds something. When a test creates another kind of thing, such as a volume, a network or a secret, add it to both.
-- **Use `m.createImage()`**, which makes a small image with `sh` and `sleep` and needs no registry. The registries limit how much CI can download.
+- **`m.clean` removes what has that name**, also after a failure, and fails the test if `m.leftovers` still finds something. It knows what Nori creates for `m.projects`. When a test creates another kind of thing, such as a volume or a secret, add it to both.
+- **The images of apps come from `m.startRegistry()`**, a registry in the test that answers for Docker Hub. Its `push` adds an image whose only program is the one of the tests, which `runAsApp` starts: `serve` answers over HTTP, `end` ends after a while, and `fetch`, with `podman exec`, asks another app. `hold` makes a download wait. No test downloads from the internet, because the registries limit how much CI can.
+- **For a container that Nori does not manage, use `m.createImage()`**, which makes a small image with `sh` and `sleep`.
+- **They drive the nori that is released**, which waits 10 seconds for an app to be ready, so each app costs that. Create several at once with `--no-wait`. The other tests build a nori that waits less.
 - **`m.run` runs a program that the test needs to go on**, such as `m.run("systemctl", "--user", "restart", service)`. `m.journal` returns what a service printed. The journal receives it a moment later, so wait for it with `waitUntil`.
 - **Restarting the machine is for `test/machines`**, as in `docs/agents/virtual-machines.md`.

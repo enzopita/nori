@@ -35,6 +35,9 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == systemctlName {
 		os.Exit(standInForSystemctl(os.Args[1:]))
 	}
+	if filepath.Base(os.Args[0]) == appProgram {
+		os.Exit(runAsApp(os.Args[1:]))
+	}
 	os.Exit(run(m))
 }
 

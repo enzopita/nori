@@ -284,21 +284,23 @@ func TestInstallationHasAtMost256Projects(t *testing.T) {
 }
 
 // startServerWithProjects starts a server whose data a statement changed, because
-// no command removes a project yet. It returns the computer of an administrator.
-func startServerWithProjects(t *testing.T, statement string) *computer {
+// no command removes a project yet. It returns it with the computer of an
+// administrator.
+func startServerWithProjects(t *testing.T, statement string) (s *server, admin *computer) {
 	t.Helper()
-	admin, data := newComputer(t), t.TempDir()
-	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin = newComputer(t)
+	data := t.TempDir()
+	s = admin.startServer("--data", data, "--listen", ownAddress())
 	admin.signIn(s)
 	s.stop()
 	changeData(t, data, statement)
-	admin.startServer("--data", data, "--listen", s.address)
-	return admin
+	s = admin.startServer("--data", data, "--listen", s.address)
+	return s, admin
 }
 
 func TestNewProjectHasNothingOfTheOneThatHadItsName(t *testing.T) {
 	t.Parallel()
-	admin := startServerWithProjects(t, `INSERT INTO projects (id, name, id_range, removed_at) VALUES ('old', 'blog', 0, 100)`)
+	_, admin := startServerWithProjects(t, `INSERT INTO projects (id, name, id_range, removed_at) VALUES ('old', 'blog', 0, 100)`)
 	if projects := admin.projects(); len(projects) != 0 {
 		t.Errorf("a project that was removed is listed: %+v", projects)
 	}
@@ -314,7 +316,7 @@ func TestNewProjectHasNothingOfTheOneThatHadItsName(t *testing.T) {
 
 func TestNewProjectGetsTheRangeThatIsFreeForLongestOnceAllHadOne(t *testing.T) {
 	t.Parallel()
-	admin := startServerWithProjects(t, `WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < 255)
+	_, admin := startServerWithProjects(t, `WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < 255)
 		INSERT INTO projects (id, name, id_range, removed_at)
 			SELECT n, 'project-' || n, n, CASE n WHEN 7 THEN 200 WHEN 9 THEN 100 END FROM numbers
 			UNION ALL SELECT 'older', 'older', 7, 50`)

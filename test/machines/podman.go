@@ -49,7 +49,7 @@ func testPodman(ctx context.Context, testFlags []string) (err error) {
 
 	command := []string{
 		"sudo -iu nori env --chdir=" + remote + "/test NORI_TEST_PODMAN=1 NORI_TEST_RELEASE=1",
-		"./tests -test.v -test.run '^TestPodman'",
+		"./tests -test.v -test.parallel 8 -test.run '^TestPodman'", // they mostly wait
 	}
 	for _, flag := range testFlags {
 		command = append(command, quote(testBinaryFlag(flag)))

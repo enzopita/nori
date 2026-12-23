@@ -2,10 +2,12 @@ package test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +43,8 @@ func checkPodman() error {
 // starts with the one of the machine, and is gone when the test ends.
 type podmanMachine struct {
 	*computer
-	name string
+	name     string
+	projects []string // the IDs of the ones whose apps the machine has
 }
 
 // newPodmanMachine returns the computer that runs the tests, for one of them.
@@ -160,18 +163,66 @@ func (m *podmanMachine) journal(service string) string {
 	return m.run("journalctl", "--user", "--unit", service, "--output", "cat", "--no-pager")
 }
 
-// leftovers lists what exists with the name of a machine in it: services,
-// containers, images and units.
-func (m *podmanMachine) leftovers(name string) string {
+// leftovers lists what the test created and the machine still has: services,
+// containers, images, networks, units and the settings of its registry.
+func (m *podmanMachine) leftovers() string {
 	m.t.Helper()
+	name := m.name
 	found := m.run("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", name+"*") +
 		m.run("podman", "ps", "--all", "--filter", "name="+name, "--format", "container {{.Names}}") +
-		m.run("podman", "images", "--filter", "reference="+name+"*", "--format", "image {{.Repository}}")
-	units, err := filepath.Glob(filepath.Join(m.units(), name+"*"))
+		m.run("podman", "images", "--filter", "reference="+name+"*", "--format", "image {{.Repository}}") +
+		m.run("podman", "network", "ls", "--filter", "name="+name, "--format", "network {{.Name}}")
+	for _, pattern := range []string{filepath.Join(m.units(), name+"*"), m.registrySettings()} {
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		for _, file := range files {
+			found += "file " + file + "\n"
+		}
+	}
+	for _, image := range m.images() {
+		found += "image " + image + "\n"
+	}
+	for _, project := range m.projects {
+		found += m.traces(project)
+	}
+	return found
+}
+
+// traces lists what Nori created on the machine for the project with an ID: units,
+// containers and networks.
+func (m *podmanMachine) traces(project string) string {
+	m.t.Helper()
+	found := m.run("podman", "ps", "--all", "--filter", "label=nori.project="+project, "--format", "container {{.Names}}") +
+		m.run("podman", "network", "ls", "--filter", "label=nori.project="+project, "--format", "network {{.Name}}")
+	for _, unit := range m.unitsOf(project) {
+		found += "unit " + unit + "\n"
+	}
+	return found
+}
+
+// unitsOf returns the names of the units that Nori wrote for the apps of a project.
+func (m *podmanMachine) unitsOf(project string) []string {
+	m.t.Helper()
+	files, err := filepath.Glob(filepath.Join(m.units(), appPrefix+"*.container"))
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	return found + strings.Join(units, "\n")
+	var found []string
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // another test removed it
+		}
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		if strings.Contains(string(content), "nori.project="+project+"\n") {
+			found = append(found, strings.TrimSuffix(filepath.Base(file), ".container"))
+		}
+	}
+	return found
 }
 
 // clean removes what the test created. What does not exist is no failure,
@@ -183,23 +234,43 @@ func (m *podmanMachine) clean() {
 			problems = append(problems, err)
 		}
 	}
-	try("systemctl", "--user", "stop", m.name)
-	if err := os.RemoveAll(filepath.Join(m.units(), m.name+".container")); err != nil {
-		problems = append(problems, err)
+	services := []string{m.name}
+	for _, project := range m.projects {
+		services = append(services, m.unitsOf(project)...)
+	}
+	files := []string{m.registrySettings()}
+	for _, service := range services {
+		try("systemctl", "--user", "stop", service)
+		files = append(files, filepath.Join(m.units(), service+".container"))
+	}
+	for _, file := range files {
+		if err := os.RemoveAll(file); err != nil {
+			problems = append(problems, err)
+		}
 	}
 	try("systemctl", "--user", "daemon-reload")
+	for _, service := range services[1:] {
+		try("systemctl", "--user", "reset-failed", service)
+	}
 	try("systemctl", "--user", "reset-failed", m.name)
 	try("podman", "rm", "--force", "--ignore", "--time", "0", m.name)
 	try("podman", "rmi", "--force", "--ignore", "localhost/"+m.name+"-image")
-	if left := m.leftovers(m.name); left != "" {
+	for _, image := range m.images() {
+		try("podman", "rmi", "--force", "--ignore", image)
+	}
+	for _, project := range m.projects {
+		try("podman", "network", "rm", "--force", "nori-project-"+project)
+	}
+	try("podman", "network", "rm", "--force", m.name)
+	if left := m.leftovers(); left != "" {
 		m.t.Errorf("the test left this behind:\n%s\n%v", left, problems)
 	}
 }
 
-// join runs an agent on the machine that joins the server of admin.
-func (m *podmanMachine) join(admin *computer, name string) *process {
+// join runs an agent on the machine that joins the server of admin, as web.
+func (m *podmanMachine) join(admin *computer) *process {
 	m.t.Helper()
-	return m.startAgent(append(admin.addMachine().arguments(m.t), "--name", name, "--data", m.t.TempDir())...)
+	return m.startAgent(append(admin.addMachine().arguments(m.t), "--name", "web", "--data", m.t.TempDir())...)
 }
 
 // containerNamed returns what "nori container list" says of a container, or
@@ -220,7 +291,7 @@ func TestPodmanContainerThatIsAServiceIsListed(t *testing.T) {
 	m := newPodmanMachine(t)
 	service := m.startService()
 	_, admin := startServerAndSignIn(t)
-	m.join(admin, "web")
+	m.join(admin)
 
 	got := admin.containerNamed(service)
 	created, err := time.Parse(time.RFC3339, got.CreatedAt)
@@ -241,7 +312,7 @@ func TestPodmanContainerGoesOnRunningWithoutNori(t *testing.T) {
 	m := newPodmanMachine(t)
 	service := m.startService()
 	s, admin := startServerAndSignIn(t)
-	agent := m.join(admin, "web")
+	agent := m.join(admin)
 	if state := admin.containerNamed(service).State; state != "running" {
 		t.Fatalf("the container is %q before nori stops", state)
 	}
@@ -262,7 +333,7 @@ func TestPodmanContainerIsListedAfterItsServiceRestarts(t *testing.T) {
 	m := newPodmanMachine(t)
 	service := m.startService()
 	_, admin := startServerAndSignIn(t)
-	m.join(admin, "web")
+	m.join(admin)
 	before := m.run("podman", "container", "inspect", "--format", "{{.Id}}", service)
 
 	m.run("systemctl", "--user", "restart", service)
@@ -288,23 +359,38 @@ func TestPodmanFailure(t *testing.T) {
 	m := newPodmanMachine(t)
 	m.name = name
 	m.startService()
-	t.Fatal("failed as asked, after " + m.leftovers(name))
+	takenRanges.Store(255) // the test that runs this one counts from the other end
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	if r := admin.createApp("blog/web", "--image", image); r.exitCode != 0 {
+		t.Fatal(r.stderr)
+	}
+	t.Fatalf("failed as asked, with the project %s, after\n%s", m.projects[0], m.leftovers())
 }
 
 func TestPodmanMachineIsCleanAfterATestFails(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
-	name := m.name + "-failure"
+	failed := &podmanMachine{computer: m.computer, name: m.name + "-failure"}
 	failing := exec.Command(os.Args[0], "-test.run", "^TestPodmanFailure$")
-	failing.Env = append(os.Environ(), failsVariable+"="+name)
+	failing.Env = append(os.Environ(), failsVariable+"="+failed.name)
 	output, err := failing.CombinedOutput()
 	if err == nil {
 		t.Fatalf("the test did not fail:\n%s", output)
 	}
-	if created := "container " + name; !strings.Contains(string(output), created) {
-		t.Fatalf("the test failed before it created the container:\n%s", output)
+	project := regexp.MustCompile(`failed as asked, with the project (\w+)`).FindSubmatch(output)
+	if project == nil {
+		t.Fatalf("the test failed before it created everything:\n%s", output)
 	}
-	if left := m.leftovers(name); left != "" {
+	failed.projects = []string{string(project[1])}
+	for _, created := range []string{
+		"container " + failed.name, "container " + appPrefix, "network nori-project-", "unit " + appPrefix, "image localhost/" + failed.name, "image [0-9a-f]{64}\\n",
+	} {
+		if !regexp.MustCompile(created).Match(output) {
+			t.Errorf("the test did not create a %s:\n%s", created, output)
+		}
+	}
+	if left := failed.leftovers(); left != "" {
 		t.Errorf("the test that failed left this behind:\n%s", left)
 	}
 }
