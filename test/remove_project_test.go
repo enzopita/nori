@@ -611,7 +611,7 @@ func TestProjectWhoseNetworkSomeoneElseUsesIsNotRemoved(t *testing.T) {
 	if r.exitCode != exitNotDone {
 		t.Errorf("project remove exited with %d, want %d", r.exitCode, exitNotDone)
 	}
-	for _, want := range []string{"the project blog was not removed, and is as it was", "Disconnect them first: site"} {
+	for _, want := range []string{"the project blog was not removed, and is as it was", "Disconnect or remove it first: the container site"} {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("printed %q, want it to say %q", r.stderr, want)
 		}

@@ -222,7 +222,7 @@ func TestPortsOfAForgottenMachineAreFreeOnTheNextOneWithItsName(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
 	created := i.admin.createdApp("blog/web", "--port", "80")
-	i.admin.forgetMachine("web")
+	i.admin.forgetMachine()
 	newMachine(t, "5.4.2").join(i.admin, "web")
 	i.admin.checkFree(created.Ports)
 }

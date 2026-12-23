@@ -93,7 +93,7 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	},
 	"post /api/v1/machines/{name}/forget": func(_ *testing.T, admin, _ *computer) change {
 		admin.createdApp("blog/web")
-		return change{"POST", "/api/v1/machines/web/forget", admin.forgetsMachine("web")}
+		return change{"POST", "/api/v1/machines/web/forget", admin.forgetsMachine()}
 	},
 	"post /api/v1/machines/{name}/accept": func(t *testing.T, admin, _ *computer) change {
 		t.Helper()

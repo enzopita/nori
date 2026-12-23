@@ -2,6 +2,8 @@ package test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,20 +31,22 @@ func (i *interruption) leaves() {
 	i.admin.waitForMachine("web", false)
 }
 
-func (c *computer) forgetMachine(name string) {
+// forgetMachine forgets the machine web.
+func (c *computer) forgetMachine() {
 	c.t.Helper()
-	if r := c.nori("", "machine", "forget", name, "--yes"); r.exitCode != 0 {
+	if r := c.nori("", "machine", "forget", "web", "--yes"); r.exitCode != 0 {
 		c.t.Fatalf("machine forget exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
 
-// forgetsMachine is the body of the request that forgets a machine with what it has now.
-func (c *computer) forgetsMachine(name string) string {
+// forgetsMachine is the body of the request that forgets the machine web with what it has
+// now.
+func (c *computer) forgetsMachine() string {
 	c.t.Helper()
-	response := newTool(c.t, c.server).call("GET", "/api/v1/machines/"+name+"/contents", "Bearer "+c.server.token())
+	response := newTool(c.t, c.server).call("GET", "/api/v1/machines/web/contents", "Bearer "+c.server.token())
 	seen := regexp.MustCompile(`"seen":"[0-9a-f]{64}"`).FindString(readAll(c.t, response))
 	if seen == "" {
-		c.t.Fatalf("the server does not say what %s has", name)
+		c.t.Fatal("the server does not say what the machine has")
 	}
 	return "{" + seen + "}"
 }
@@ -229,7 +233,7 @@ func TestForgettingAMachineAsksAgainWhenItGotSomething(t *testing.T) {
 func TestServerForgetsOnlyWhatWasSeen(t *testing.T) {
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
-	seen := admin.forgetsMachine("web")
+	seen := admin.forgetsMachine()
 	admin.createdApp("blog/web")
 	start := len(admin.auditLog())
 
@@ -287,11 +291,107 @@ func TestWhoFollowsALogHearsThatTheAppWasForgotten(t *testing.T) {
 	following := admin.followsLogs("--json")
 	waitUntil(t, "the machine follows the log", func() bool { return web.followers() == 1 })
 
-	admin.forgetMachine("web")
+	admin.forgetMachine()
 	if code := following.exitCode(); code != exitFailure {
 		t.Errorf("app logs exited with %d, want %d", code, exitFailure)
 	}
 	if got, want := parseFailure(t, following.stderr.String()).Code, "app-not-found"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)
+	}
+}
+
+// comesBack forgets the machine web while it is offline, and joins it again.
+func (i *interruption) comesBack() {
+	i.t.Helper()
+	i.leaves()
+	i.admin.forgetMachine()
+	i.agent = i.web.join(i.admin, "web")
+	i.admin.waitForMachine("web", true)
+}
+
+func TestForgottenMachineJoinsAgainAsANewOne(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	forgotten := i.admin.createdApp("blog/web", "--volume", "data:/data")
+	name := appPrefix + forgotten.ID
+	i.web.podmanLists([]byte(`[{"Names":["` + name + `"],"Image":"nginx","State":"running","Labels":{"nori.app":"` + forgotten.ID + `"}}]`))
+	if listed := i.admin.containers().Containers[0]; listed.Name != name || listed.Kind != "app" || listed.App != "web" {
+		t.Fatalf("before the machine was forgotten, the container is %+v, want it to belong to the app", listed)
+	}
+	i.comesBack()
+
+	if listed := i.admin.containers().Containers[0]; listed.Name != name || listed.Kind != "unmanaged" || listed.App != "" || listed.AppID != "" {
+		t.Errorf("the container is %+v, want it to be unmanaged", listed)
+	}
+	if apps, volumes := i.admin.apps(), i.admin.volumes(); len(apps)+len(volumes) != 0 {
+		t.Errorf("the server has the apps %+v and the volumes %+v, want none", apps, volumes)
+	}
+}
+
+// A container of the forgotten project could read what one of the new project writes,
+// because both have the same user IDs (ADR 0013).
+func TestMachineThatCameBackRefusesAnotherProjectWithTheSameRange(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	forgotten := i.admin.createdApp("blog/web", "--volume", "data:/data")
+	i.leaves()
+	i.admin.forgetMachine()
+	if r := i.admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.server.stop()
+	changeData(t, i.data, `WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < 255)
+		INSERT INTO projects (id, name, id_range) SELECT 'other-' || n, 'other-' || n, n FROM numbers WHERE n NOT IN (SELECT id_range FROM projects)`)
+	i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.admin.createProject("shop") // with the only range that is free, the one of blog
+	i.web.join(i.admin, "web")
+	before := slices.Concat(i.web.traces(), i.web.keptVolumes())
+
+	r := i.admin.createApp("shop/web", "--image", "nginx:1.29", "--json")
+	if r.exitCode != exitNotDone {
+		t.Fatalf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	reason := parseFailure(t, r.stderr).Error
+	for _, want := range []string{"same range of user IDs", "Remove it from the machine first", appPrefix + forgotten.ID, volumePrefix + forgotten.Volumes[0].ID} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the operation failed because %q, want it to say %s", reason, want)
+		}
+	}
+	if after := slices.Concat(i.web.traces(), i.web.keptVolumes()); !slices.Equal(after, before) {
+		t.Errorf("the machine has %v, want %v, as before", after, before)
+	}
+}
+
+// Both have the project in their labels, but only one of them belongs to it now.
+func TestRemovedProjectLeavesWhatAForgottenMachineHad(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	forgotten := i.admin.createdApp("blog/web", "--volume", "data:/data")
+	i.comesBack()
+	i.admin.createdApp("blog/web", "--volume", "data:/data")
+	before := slices.Concat(i.web.traces(), i.web.keptVolumes())
+
+	r := i.admin.removeProject("blog", "--yes", "--delete-volumes")
+	if name := appPrefix + forgotten.ID; r.exitCode != exitNotDone || !strings.Contains(r.stderr, name) {
+		t.Errorf("project remove exited with %d, want %d and that it names %s: %s", r.exitCode, exitNotDone, name, r.stderr)
+	}
+	if after := slices.Concat(i.web.traces(), i.web.keptVolumes()); !slices.Equal(after, before) {
+		t.Errorf("the machine has %v, want %v, as before", after, before)
+	}
+
+	i.web.removeUnit(forgotten.ID)
+	if r := i.admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
+		t.Fatalf("without the container, project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if left, want := slices.Concat(i.web.traces(), i.web.keptVolumes()), []string{volumePrefix + forgotten.Volumes[0].ID}; !slices.Equal(left, want) {
+		t.Errorf("the machine has %v, want only the volume %v, which nobody confirmed", left, want)
+	}
+}
+
+// removeUnit removes the unit of an app, as a person does on the machine.
+func (c *computer) removeUnit(id string) {
+	c.t.Helper()
+	if err := os.Remove(filepath.Join(c.systemd().quadlets(), appPrefix+id+".container")); err != nil {
+		c.t.Fatal(err)
 	}
 }

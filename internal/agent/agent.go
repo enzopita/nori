@@ -57,6 +57,7 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	if err != nil {
 		return err
 	}
+	apps.apps.Unmanaged = m.Unmanaged
 	if err := apps.resume(); err != nil {
 		return err
 	}
@@ -269,6 +270,10 @@ func join(ctx context.Context, j Join, description api.MachineDescription, path 
 	if err != nil {
 		return membership{}, err
 	}
+	unmanaged, err := podman.Existing(ctx)
+	if err != nil {
+		return membership{}, err
+	}
 	key, request, err := trust.NewAgentKey()
 	if err != nil {
 		return membership{}, err
@@ -292,6 +297,7 @@ func join(ctx context.Context, j Join, description api.MachineDescription, path 
 		Name:        j.Name,
 		Key:         key.Private,
 		Certificate: joined.Certificate,
+		Unmanaged:   unmanaged,
 	}
 	if err := m.save(file); err != nil {
 		return membership{}, fmt.Errorf("the machine joined, but its certificate could not be kept: %w", err)
