@@ -120,12 +120,11 @@ func TestImageThatStaysDamagedIsDownloadedTwiceAtMost(t *testing.T) {
 	}
 }
 
-// holdsFlush makes nori wait until the test calls release, between a download and the moment
-// in which its files are on the disk.
-func (c *computer) holdsFlush() (release func()) {
+// holdsFlush makes nori wait until the computer goesOn, between a download and the moment in
+// which its files are on the disk.
+func (c *computer) holdsFlush() {
 	c.t.Helper()
 	c.write(filepath.Join(c.home, "flush.sh"), waitsToGoOn, 0o600)
-	return c.goesOn
 }
 
 // losesAgent stops the agent, and leaves a file without its content in the images of some
