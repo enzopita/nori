@@ -119,6 +119,25 @@ func (m *podmanMachine) units() string {
 	return filepath.Join(config, "containers", "systemd")
 }
 
+// useIptables makes the Podman of the user write the rules of the firewall with
+// iptables, as people who also have Docker are told to do. The other tests that run
+// get it too, and have to work with either.
+func (m *podmanMachine) useIptables() {
+	m.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(m.podmanSettings()), 0o700); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(m.podmanSettings(), []byte("[network]\nfirewall_driver = \"iptables\"\n"), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// podmanSettings is the file with what the test changes of the Podman of the user.
+func (m *podmanMachine) podmanSettings() string {
+	m.t.Helper()
+	return filepath.Join(filepath.Dir(m.units()), "containers.conf.d", m.name+".conf")
+}
+
 // startService starts a container as a service of the user, from a unit of
 // Quadlet, and returns the name that both have. It says "started" and runs until
 // something stops it.
@@ -164,7 +183,8 @@ func (m *podmanMachine) journal(service string) string {
 }
 
 // leftovers lists what the test created and the machine still has: services,
-// containers, images, networks, volumes, units and the settings of its registry.
+// containers, images, networks, volumes, units and the settings of its registry and of
+// Podman.
 func (m *podmanMachine) leftovers() string {
 	m.t.Helper()
 	name := m.name
@@ -173,7 +193,7 @@ func (m *podmanMachine) leftovers() string {
 		m.run("podman", "images", "--filter", "reference="+name+"*", "--format", "image {{.Repository}}") +
 		m.run("podman", "network", "ls", "--filter", "name="+name, "--format", "network {{.Name}}") +
 		m.run("podman", "volume", "ls", "--filter", "name="+name, "--format", "volume {{.Name}}")
-	for _, pattern := range []string{filepath.Join(m.units(), name+"*"), m.registrySettings()} {
+	for _, pattern := range []string{filepath.Join(m.units(), name+"*"), m.registrySettings(), m.podmanSettings()} {
 		files, err := filepath.Glob(pattern)
 		if err != nil {
 			m.t.Fatal(err)
@@ -248,7 +268,7 @@ func (m *podmanMachine) clean() {
 	for _, project := range m.projects {
 		services = append(services, m.unitsOf(project)...)
 	}
-	files := []string{m.registrySettings()}
+	files := []string{m.registrySettings(), m.podmanSettings()}
 	for _, service := range services {
 		try("systemctl", "--user", "stop", service)
 		files = append(files, filepath.Join(m.units(), service+".container"))

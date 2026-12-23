@@ -94,7 +94,8 @@ func configure(order app.Order, image downloaded) configuration {
 }
 
 // prepare does all that comes before the container, and returns what the container
-// will run. If it fails, the machine is as it was, except for the image.
+// will run. If it fails, the machine is as it was, except for the image and the
+// settings that all apps share.
 func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (configuration, error) {
 	if err := begin(app.Downloading); err != nil {
 		return configuration{}, err
