@@ -789,6 +789,13 @@ func (c *computer) bringsBackVolume(id string) {
 	c.keepsFile("volume-"+name, `{"Name":"`+name+`","Labels":{}}`+"\n")
 }
 
+// hasVolumeOfAnother makes Podman list a volume as one that someone else created with that
+// name.
+func (c *computer) hasVolumeOfAnother(name string) {
+	c.t.Helper()
+	c.keepsFile("volume-"+name, `{"Name":"`+name+`","Labels":{"owner":"someone"}}`+"\n")
+}
+
 // keepsSecretsWith runs a script each time that Podman creates a secret.
 func (c *computer) keepsSecretsWith(script string) {
 	c.t.Helper()

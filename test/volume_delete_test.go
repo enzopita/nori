@@ -223,9 +223,8 @@ func TestVolumeThatTheMachineDoesNotHaveIsDeleted(t *testing.T) {
 func TestVolumeOfSomeoneElseIsNotDeleted(t *testing.T) {
 	t.Parallel()
 	_, admin, web, _ := startServerWithUnusedVolume(t)
-	id := admin.volumeNamed("blog/data").ID
-	name := volumePrefix + id
-	web.bringsBackVolume(id)
+	name := volumePrefix + admin.volumeNamed("blog/data").ID
+	web.hasVolumeOfAnother(name)
 	r := admin.deleteVolume("blog/data", "--yes")
 	if want := name + ", which Nori did not create"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
 		t.Errorf("volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)

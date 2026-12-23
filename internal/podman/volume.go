@@ -47,6 +47,8 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 		i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
 		found := i >= 0
 		switch {
+		case found && !mount.New && hasLostLabels(kept[i]):
+			return lostVolumesError{[]string{name}}
 		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != creator):
 			return fmt.Errorf("the machine has %s, which Nori did not create for this app", kept[i])
 		case found || created[mount.Volume]:
@@ -89,6 +91,11 @@ func (e lostVolumesError) Error() string {
 	return fmt.Sprintf("the machine has volumes whose project Podman does not know anymore, so nothing was changed: %s. "+
 		"See “If Podman reports database damage” in the Nori guide.", strings.Join(e.names, ", "))
 }
+
+// hasLostLabels reports whether a volume with a name that Nori gives has no label. So is one
+// that the unit of an app brings back when it starts with another database of Podman than the
+// one that knew the volume.
+func hasLostLabels(volume thing) bool { return len(volume.labels) == 0 }
 
 // volumeFolder returns the folder where Podman keeps the volumes, each one in a folder with
 // its name.
@@ -242,6 +249,9 @@ func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applie
 	i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
 	if i < 0 {
 		return deleteUnlisted(ctx, order, name, journal)
+	}
+	if hasLostLabels(kept[i]) {
+		return false, lostVolumesError{[]string{name}}
 	}
 	if kept[i].labels[projectLabel] != project.ID {
 		return false, fmt.Errorf("the machine has %s, which Nori did not create for this project", kept[i])
