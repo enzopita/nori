@@ -200,6 +200,12 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	if err != nil {
 		return configuration{}, err
 	}
+	var check []app.Hidden
+	if order.Document.HealthCheck != nil {
+		if check, err = order.Document.HealthCheck.Command(confidential.Secrets); err != nil {
+			return configuration{}, err
+		}
+	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return configuration{}, err
 	}
@@ -209,7 +215,7 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	// The registry was asked whether the project can still have the version that the
 	// app keeps, which can have two digests.
-	c := configuration{app: order.App, operation: order.Operation, image: cmp.Or(order.Image, image), variables: variables, files: files, document: *order.Document}
+	c := configuration{app: order.App, operation: order.Operation, image: cmp.Or(order.Image, image), variables: variables, files: files, check: check, document: *order.Document}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}

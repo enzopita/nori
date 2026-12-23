@@ -220,7 +220,9 @@ nori app create blog/db --image ghcr.io/octocat/db:1 -e PASSWORD_FILE=/run/secre
   --secret-file TLS_KEY:/run/secrets/tls.key:user=999,group=999,mode=0400
 ```
 
-The user and the group are the numbers that they have in the image. An app can have 100 of these files, with 1 MiB together. A secret that is too large for a variable fits in a file.
+The user and the group are the numbers that they have in the image. An app can have 100 of these files, with 1 MiB together. A secret that is too large for a variable fits in a file. `nori app change` replaces the file that has the same path, and removes one with `--remove-secret-file /run/secrets/password`.
+
+A [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before each creation and each change that does this. Give the app the secret in a variable or in a file instead, and let the program of the check read it from there.
 
 `nori secret list` shows which apps use each secret and when it changed, and needs only `read`. A secret that an app or an operation uses cannot be deleted, and storing one whose name exists is refused:
 
@@ -233,8 +235,9 @@ A new secret with the name of a deleted one is another secret.
 
 The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`. This has limits:
 
-- On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, but whoever can act as the user `nori` there can read them, because the apps need them.
+- On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, unless its health check has them, but whoever can act as the user `nori` there can read them, because the apps need them.
 - An app can write a secret to its own log.
+- The journal of the machine keeps the arguments of the programs that write to it. Podman starts an app with a secret in its health check without writing there, but the error of a start that fails can still bring the secret with it.
 - Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
 
 ### Private images

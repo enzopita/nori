@@ -58,6 +58,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if err := options.change(&document); err != nil {
 				return err
 			}
+			warn(command, exposedSecretsWarning(document))
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
 				Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
 			})
@@ -165,6 +166,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if err := options.change(&change.Document); err != nil {
 				return err
 			}
+			warn(command, exposedSecretsWarning(change.Document))
 			started, err := c.ChangeApp(command.Context(), project, name, change)
 			if err != nil {
 				return err
@@ -370,6 +372,17 @@ func stateText(a *api.App) string {
 	default:
 		return fmt.Sprintf("%s (failed %d times)", a.State, a.Failures)
 	}
+}
+
+// exposedSecretsWarning is empty unless a document puts secrets where every user of the
+// machine can see them. The names come from the document, so they are only letters,
+// digits and _.
+func exposedSecretsWarning(document app.Document) string {
+	exposed := document.ExposedSecrets()
+	if len(exposed) == 0 {
+		return ""
+	}
+	return "every user of the machine can see the value of these secrets, because the health check has them: " + strings.Join(exposed, ", ")
 }
 
 // readVariables reads the variables of a command, each one as NAME=value. A mistake

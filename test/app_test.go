@@ -25,6 +25,9 @@ type app struct {
 		Image     string            `json:"image"`
 		Variables map[string]string `json:"variables"`
 		Files     []secretFile      `json:"secret_files"`
+		Health    struct {
+			Test []string `json:"test"`
+		} `json:"health_check"`
 	} `json:"document"`
 	Image    string `json:"image"`
 	Revision *struct {
@@ -37,15 +40,16 @@ type app struct {
 
 // appOperation is what nori says about one operation.
 type appOperation struct {
-	ID      string `json:"id"`
-	Action  string `json:"action"`
-	Project string `json:"project"`
-	App     string `json:"app"`
-	AppID   string `json:"app_id"`
-	Machine string `json:"machine"`
-	Result  string `json:"result"`
-	Reason  string `json:"reason"`
-	Made    int    `json:"revision"`
+	ID      string   `json:"id"`
+	Action  string   `json:"action"`
+	Project string   `json:"project"`
+	App     string   `json:"app"`
+	AppID   string   `json:"app_id"`
+	Machine string   `json:"machine"`
+	Result  string   `json:"result"`
+	Reason  string   `json:"reason"`
+	Made    int      `json:"revision"`
+	Exposed []string `json:"exposed_secrets"`
 	Steps   []struct {
 		Step string `json:"step"`
 	} `json:"steps"`

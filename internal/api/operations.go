@@ -71,6 +71,7 @@ type Operation struct {
 	AppID     string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
 	Document  *app.Document   `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
+	Exposed   []string        `json:"exposed_secrets,omitempty" doc:"Names of the secrets that every user of the machine can see, because the operation puts them in the health check of the app"`
 	Revision  int64           `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
 	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason    string          `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
@@ -87,6 +88,9 @@ func operationOf(o project.Operation) Operation {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),
 		CreatedAt: o.CreatedAt,
+	}
+	if o.Document != nil {
+		described.Exposed = o.Document.ExposedSecrets()
 	}
 	if !o.EndedAt.IsZero() {
 		described.EndedAt = &o.EndedAt

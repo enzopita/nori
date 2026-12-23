@@ -2,6 +2,7 @@ package test
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -66,8 +67,9 @@ func TestChangeWithASecretThatDoesNotExistChangesNothing(t *testing.T) {
 		arguments []string
 		location  string
 	}{
-		"in a variable": {[]string{"-e", "A=" + asSecret("NOBODY")}, "body.document.variables.A"},
-		"in a file":     {[]string{"--secret-file", "NOBODY:/run/a"}, "body.document.secret_files[0].secret"},
+		"in a variable":       {[]string{"-e", "A=" + asSecret("NOBODY")}, "body.document.variables.A"},
+		"in a file":           {[]string{"--secret-file", "NOBODY:/run/a"}, "body.document.secret_files[0].secret"},
+		"in the health check": {[]string{"--health-cmd", "check " + asSecret("NOBODY")}, "body.document.health_check.test"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -140,9 +142,13 @@ func TestAgentGivesSecretsToAChangedAppWithoutTheServer(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
 	i.admin.createSecret("blog/PASSWORD", secretValue)
+	i.admin.createSecret("blog/TOKEN", "walrus-8")
+	i.web.checksAppsWith("")
 	created := i.admin.createdApp("blog/web")
 	release := i.web.makesSystemd("reloads-held")
-	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "-e", "A="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/a", "--no-wait")
+	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "-e", "A="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/a",
+		"--health-cmd", "check "+asSecret("TOKEN"), "--no-wait")
+	exposesSecrets(t, created.ID)
 	i.admin.waitForStep(started.ID, "stopping")
 	kill(i.agent.cmd)
 	<-i.agent.exited
@@ -160,10 +166,11 @@ func TestAgentGivesSecretsToAChangedAppWithoutTheServer(t *testing.T) {
 	if state := i.web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
 		t.Errorf("without the server, the app is %+v, want it to run", state)
 	}
-	if unit := i.web.unitOfApp(created.ID); strings.Contains(unit, secretValue) {
-		t.Errorf("the unit has the secret:\n%s", unit)
+	if unit := i.web.unitOfApp(created.ID); !strings.Contains(unit, `check walrus-8\"]`) || strings.Contains(unit, "walrus-7") {
+		t.Errorf("without the server, the health check does not have its secret, or something else has one:\n%s", unit)
 	}
 
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).Result == "succeeded" })
+	waitUntilForgotten(t, filepath.Dir(i.web.agentFile()))
 }

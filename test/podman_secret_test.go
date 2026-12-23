@@ -1,8 +1,11 @@
 package test
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -139,4 +142,58 @@ func TestPodmanAppReceivesAsManySecretsAsItCanHave(t *testing.T) {
 			t.Errorf("%s has %d bytes, and not the %d of its secret", path, len(got), len(content))
 		}
 	}
+}
+
+func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	mark := rand.Text()
+	hostile := mark
+	for _, name := range slices.Sorted(maps.Keys(hostileValues)) {
+		hostile += " " + hostileValues[name]
+	}
+	newTool(t, s).createSecretExactly(admin.createToken("tool", "admin"), "HOSTILE", hostile)
+	document, err := json.Marshal(map[string]any{
+		"image": image, "variables": map[string]string{"EXPECTED": asSecret("HOSTILE")},
+		"health_check": map[string]any{"test": []string{"CMD", "/" + appProgram, "same", asSecret("HOSTILE")}, "interval": "1s"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response := newTool(t, s).createWith("web", string(document))
+	answered := readAll(t, response)
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("the server answered %s: %s", response.Status, answered)
+	}
+	var started appOperation
+	if err := json.Unmarshal([]byte(answered), &started); err != nil {
+		t.Fatal(err)
+	}
+	exposesSecrets(t, started.AppID)
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		t.Fatalf("the operation has %s: %s", o.Result, o.Reason)
+	}
+	created := admin.appNow()
+	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+	admin.changed("change", "blog/web", "-e", "LEVEL=debug")
+	if got := admin.appNow().State; got != "healthy" {
+		t.Errorf("the app is %s, want healthy", got)
+	}
+	var test []string
+	inspected := m.run("podman", "container", "inspect", "--format", "{{json .Config.Healthcheck.Test}}", appPrefix+created.ID)
+	if err := json.Unmarshal([]byte(inspected), &test); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"CMD", "/" + appProgram, "same", hostile}; !slices.Equal(test, want) {
+		t.Errorf("Podman runs %q, want %q", test, want)
+	}
+	// It keeps the arguments of the programs that write to it.
+	if strings.Contains(m.journalWith(created), mark) {
+		t.Error("the journal has the secret")
+	}
+	waitUntilForgotten(t, m.data)
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/enzopita/nori/internal/app"
@@ -135,6 +136,7 @@ type configuration struct {
 	image     string // exact version
 	variables []variable
 	files     []secretFile
+	check     []app.Hidden // what the health check of the document runs, if it has one
 	document  app.Document // for the options that need nothing else
 }
 
@@ -177,12 +179,22 @@ func (c configuration) unit() ([]byte, error) {
 	if err := c.writeHealthCheck(&u); err != nil {
 		return nil, err
 	}
+	// The journal keeps the arguments of every program that writes to it, for longer
+	// than the app has the secret. So Podman writes nothing there while it starts an app
+	// with a secret in its arguments, except for why it cannot.
+	exposes := len(c.document.ExposedSecrets()) > 0
+	if exposes {
+		u.set("GlobalArgs", "--events-backend=none")
+	}
 	// What the app writes goes to the journal of the machine, with the name of the
 	// container and this mark in each line. Podman may have another default.
 	u.set("LogDriver", "journald")
 	u.set("LogOpt", "tag="+c.operation)
 
 	u.section("Service")
+	if exposes {
+		u.set("StandardOutput", "null") // where Podman writes the ID of the container
+	}
 	// %E is the folder of the configuration of the user.
 	u.text.WriteString("Environment=CONTAINERS_CONF_OVERRIDE=%E/containers/" + firewallFile + "\n")
 	// The first start copies the files of the image for the user IDs of the project,
@@ -206,21 +218,17 @@ func (c configuration) writeHealthCheck(u *unit) error {
 	if check == nil {
 		return nil
 	}
-	command, err := check.Command()
-	if err != nil {
-		return err
-	}
-	if command == nil {
+	if check.Disabled {
 		u.set("HealthCmd", "none")
 		return nil
 	}
 	// Podman reads a list in JSON as a program with its arguments, and gives any other
 	// text to a shell. Quadlet does not take a text with quotes in HealthCmd.
-	list, err := json.Marshal(command)
+	list, err := json.Marshal(c.check)
 	if err != nil {
 		return err
 	}
-	u.setText("PodmanArgs", "--health-cmd="+string(list))
+	u.setText("PodmanArgs", "--health-cmd="+escapeForUnit(list))
 	times, err := check.Times()
 	if err != nil {
 		return err
@@ -237,6 +245,22 @@ func (c configuration) writeHealthCheck(u *unit) error {
 		u.set("HealthRetries", strconv.Itoa(check.Retries))
 	}
 	return nil
+}
+
+// escapeForUnit writes the characters of a JSON that a unit cannot have with their
+// numbers, as only JSON can.
+func escapeForUnit(content []byte) string {
+	var text strings.Builder
+	for _, r := range string(content) {
+		if holds(string(r)) {
+			text.WriteRune(r)
+			continue
+		}
+		for _, half := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&text, `\u%04x`, half)
+		}
+	}
+	return text.String()
 }
 
 // installSection is the end of the unit of an app that starts with the machine.

@@ -18,14 +18,16 @@ import (
 // Every secret of a test is looked for in everything that Nori writes in that test
 // and in its subtests: what each command prints, what the server and the agents
 // print, their data, and the homes of the computers, which have the unit files. No
-// test has to ask for it. The only place where one can be is the answer of a command
-// that shows a new secret on request.
+// test has to ask for it. The only places where one can be are the answer of a command
+// that shows a new secret on request, and the unit of an app that exposesSecrets names.
 
 var (
 	searchedMutex sync.Mutex
 	// searched are the secrets that nobody may find, in each way in which a program
 	// could write one, by the name of the test.
 	searched = map[string][][]byte{}
+	// exposing are the files that can have a secret of a test, by the name of the test.
+	exposing = map[string][]string{}
 )
 
 // shortestSearched is how many bytes a secret needs for the tests to look for it.
@@ -38,6 +40,9 @@ func testAround(t *testing.T) string {
 	name, _, _ := strings.Cut(t.Name(), "/")
 	return name
 }
+
+// markPattern finds the part of most secrets of the tests that nothing else has.
+var markPattern = regexp.MustCompile(`walrus-[0-9]`)
 
 // searchFor makes the test fail if Nori writes a secret from now on.
 func searchFor(t *testing.T, value string) {
@@ -59,11 +64,24 @@ func searchFor(t *testing.T, value string) {
 		value, inJSON(true), inJSON(false), quoted[1 : len(quoted)-1],
 		base64.RawStdEncoding.EncodeToString([]byte(value)), base64.RawURLEncoding.EncodeToString([]byte(value)),
 	}
+	// A unit writes quotes and other characters in ways of its own, but not this.
+	if mark := markPattern.FindString(value); mark != "" {
+		ways = append(ways, mark)
+	}
 	searchedMutex.Lock()
 	defer searchedMutex.Unlock()
 	for _, way := range ways {
 		searched[testAround(t)] = append(searched[testAround(t)], []byte(way))
 	}
+}
+
+// exposesSecrets says that an app has a secret in its health check, so that its unit has
+// it too, and the service that systemd makes from it.
+func exposesSecrets(t *testing.T, appID string) {
+	t.Helper()
+	searchedMutex.Lock()
+	defer searchedMutex.Unlock()
+	exposing[testAround(t)] = append(exposing[testAround(t)], appPrefix+appID+".container", appPrefix+appID+".service")
 }
 
 // searchForNewSecret does what searchFor says for a command that creates a secret,
@@ -108,13 +126,13 @@ func checkNoSecret(t *testing.T, where string, texts ...[]byte) {
 func checkNoSecretIn(t *testing.T, dir string) {
 	t.Helper()
 	searchedMutex.Lock()
-	nothing := len(searched[testAround(t)]) == 0
+	nothing, exposed := len(searched[testAround(t)]) == 0, slices.Clone(exposing[testAround(t)])
 	searchedMutex.Unlock()
 	if nothing {
 		return
 	}
 	err := filepath.WalkDir(dir, func(path string, file fs.DirEntry, err error) error {
-		if err != nil || !file.Type().IsRegular() || strings.HasPrefix(file.Name(), "secret-") {
+		if err != nil || !file.Type().IsRegular() || strings.HasPrefix(file.Name(), "secret-") || slices.Contains(exposed, file.Name()) {
 			return err
 		}
 		content, err := os.ReadFile(path)

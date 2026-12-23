@@ -25,7 +25,7 @@ var SecretNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var ErrUnknownSecret = errors.New("the project has no secret with this name")
 
 var (
-	errNUL       = errors.New("it has the character NUL, which no variable can have")
+	errNUL       = errors.New("it has the character NUL, which no program can receive")
 	errReference = errors.New("it has ${ without the name of a secret and } after it. Write $${ where the app has to receive ${")
 )
 
@@ -56,19 +56,34 @@ func (d Document) Secrets() ([]string, error) {
 	if err := d.checkSecretFiles(); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(d.SecretFiles))
+	names := d.ExposedSecrets()
 	for _, file := range d.SecretFiles {
 		names = append(names, file.Secret)
 	}
 	for _, written := range variables {
-		for _, p := range written {
-			if p.secret != "" {
-				names = append(names, p.secret)
-			}
-		}
+		names = append(names, written.secrets()...)
 	}
 	slices.Sort(names)
 	return slices.Compact(names), nil
+}
+
+// ExposedSecrets returns the names of the secrets that every user of the machine can
+// see, in order, because the health check of the document has them: Podman receives it
+// as an argument. A document that Check refuses can have others.
+func (d Document) ExposedSecrets() []string {
+	if d.HealthCheck == nil {
+		return nil
+	}
+	texts, err := d.HealthCheck.parseTest()
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, text := range texts {
+		names = append(names, text.secrets()...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // CheckSecrets returns an InvalidError if the document uses a secret that is not one of
@@ -82,6 +97,15 @@ func (d Document) CheckSecrets(sizes map[string]int) error {
 	sizeOf := func(name string) (int, bool) { size, found := sizes[name]; return size, found }
 	if err := checkVariables(variables, sizeOf); err != nil {
 		return err
+	}
+	if d.HealthCheck != nil {
+		texts, err := d.HealthCheck.parseTest()
+		if err != nil {
+			return err
+		}
+		if err := checkTest(texts, sizeOf); err != nil {
+			return err
+		}
 	}
 	return d.checkSizeOfFiles(sizeOf)
 }
@@ -128,6 +152,17 @@ func parse(written string) (template, error) {
 		literal.Reset()
 		written = rest
 	}
+}
+
+// secrets returns the names of the secrets that the text uses, as often as it does.
+func (t template) secrets() []string {
+	var names []string
+	for _, p := range t {
+		if p.secret != "" {
+			names = append(names, p.secret)
+		}
+	}
+	return names
 }
 
 // size returns how many bytes the text has with the values of the secrets. It returns

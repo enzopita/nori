@@ -10,7 +10,7 @@ import (
 type HealthCheck struct {
 	Disabled bool `json:"disabled,omitempty" doc:"Whether the app has no health check, not even the one of its image. It takes no other option then"`
 	// Test is as a person wrote it. Command says what runs.
-	Test        []string `json:"test,omitempty" maxItems:"1000" doc:"What runs in the app, and ends with the exit code 0 if the app works. As in Docker, it is CMD with a program and its arguments, or CMD-SHELL with one text for the shell of the app. In each text, $${ becomes ${, and any other ${ is refused, because it is kept for secrets. All of them have at most 16 KiB together"`
+	Test        []string `json:"test,omitempty" maxItems:"1000" doc:"What runs in the app, and ends with the exit code 0 if the app works. As in Docker, it is CMD with a program and its arguments, or CMD-SHELL with one text for the shell of the app. In each text, ${NAME} becomes the value of the secret NAME of the project, which every user of the machine can then see, and $${ becomes ${. Any other ${ is refused. All of them have at most 16 KiB together, with the values of the secrets"`
 	Interval    string   `json:"interval,omitempty" minLength:"1" maxLength:"64" doc:"How long the machine waits from one check to the next, such as 1m30s, from 1 second to 1 day. Without it, 30 seconds. While Nori waits for the app to become ready, it also checks more often"`
 	Timeout     string   `json:"timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long a check can take before it counts as failed, from 1 second to 1 day. Without it, 30 seconds"`
 	StartPeriod string   `json:"start_period,omitempty" minLength:"1" maxLength:"64" doc:"For how long after the start of its container the checks that fail do not make the app unhealthy, up to 1 day. Without it, 0s"`
@@ -39,41 +39,75 @@ var (
 	errRetries       = errors.New("it goes from 1 to 1000")
 )
 
-// Command returns the program that the health check runs, with its arguments, or nil if
-// it is disabled. It returns an InvalidError if no app can have the test.
-func (h HealthCheck) Command() ([]string, error) {
-	const option = "health_check.test"
-	const program, shell = "CMD", "CMD-SHELL"
+const testOption = "health_check.test"
+
+// The kinds of a test, as Docker names them.
+const (
+	forProgram = "CMD"
+	forShell   = "CMD-SHELL"
+)
+
+// Command returns the program that the health check runs, with its arguments and the
+// values of the secrets, or nil if it is disabled. It returns an InvalidError if no app
+// can have the test.
+func (h HealthCheck) Command(secrets map[string]Hidden) ([]Hidden, error) {
+	texts, err := h.parseTest()
+	if err != nil || h.Disabled {
+		return nil, err
+	}
+	// The size comes first, because a short text can ask for the same secret many times.
+	if err := checkTest(texts, sizesOf(secrets)); err != nil {
+		return nil, err
+	}
+	command := make([]Hidden, 0, len(texts)+2)
+	if h.Test[0] == forShell {
+		command = append(command, "/bin/sh", "-c") // as Docker does
+	}
+	for _, text := range texts {
+		command = append(command, text.fill(secrets).Text)
+	}
+	return command, nil
+}
+
+// parseTest reads the texts that come after the kind of the test, or none if it is
+// disabled. It returns an InvalidError if the test is wrong whatever the secrets are.
+func (h HealthCheck) parseTest() ([]template, error) {
 	if h.Disabled {
 		return nil, nil
 	}
 	if len(h.Test) == 0 {
-		return nil, InvalidError{option, errNoTest}
+		return nil, InvalidError{testOption, errNoTest}
 	}
-	kind, texts := h.Test[0], h.Test[1:]
-	if len(texts) == 0 || texts[0] == "" || (kind != program && kind != shell) || (kind == shell && len(texts) > 1) {
-		return nil, InvalidError{option, errTest}
+	kind, written := h.Test[0], h.Test[1:]
+	if len(written) == 0 || written[0] == "" || (kind != forProgram && kind != forShell) || (kind == forShell && len(written) > 1) {
+		return nil, InvalidError{testOption, errTest}
 	}
-	command, size := make([]string, 0, len(texts)+2), 0
-	if kind == shell {
-		command = append(command, "/bin/sh", "-c") // as Docker does
-	}
-	for _, written := range texts {
-		parsed, err := parse(written)
+	texts := make([]template, 0, len(written))
+	for _, text := range written {
+		parsed, err := parse(text)
 		if err != nil {
-			return nil, InvalidError{option, err}
+			return nil, InvalidError{testOption, err}
 		}
-		value := parsed.fill(nil)
-		if value.HasSecret {
-			return nil, InvalidError{option, errReference}
+		texts = append(texts, parsed)
+	}
+	return texts, nil
+}
+
+// checkTest returns an InvalidError if a test uses a secret that sizeOf does not know,
+// or if it is too large with the values.
+func checkTest(texts []template, sizeOf func(secret string) (int, bool)) error {
+	all := 0
+	for _, text := range texts {
+		size, err := text.size(sizeOf)
+		if err != nil {
+			return InvalidError{testOption, err}
 		}
-		text := string(value.Text)
-		command, size = append(command, text), size+len(text)
+		all += size
 	}
-	if size > maxTest {
-		return nil, InvalidError{option, errLongTest}
+	if all > maxTest {
+		return InvalidError{testOption, errLongTest}
 	}
-	return command, nil
+	return nil
 }
 
 // Times returns the times that a person chose, or an InvalidError.
@@ -99,7 +133,12 @@ func (h HealthCheck) check() error {
 	if h.Disabled && (len(h.Test) > 0 || times != "" || h.Retries != 0) {
 		return InvalidError{"health_check", errDisabledCheck}
 	}
-	if _, err := h.Command(); err != nil {
+	texts, err := h.parseTest()
+	if err != nil {
+		return err
+	}
+	// Without the values of the secrets, only what the person wrote counts.
+	if err := checkTest(texts, func(string) (int, bool) { return 0, true }); err != nil {
 		return err
 	}
 	if _, err := h.Times(); err != nil {
