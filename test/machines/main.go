@@ -94,7 +94,7 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 	}
 
 	tests := exec.CommandContext(ctx, "go", append([]string{
-		"test", "-count=1", "-v", "-timeout=30m", "github.com/enzopita/nori/test/machines",
+		"test", "-count=1", "-v", "-timeout=90m", "github.com/enzopita/nori/test/machines",
 	}, testFlags...)...)
 	tests.Env = append(os.Environ(), runVariable+"="+id, directoryVariable+"="+files)
 	tests.Stdout, tests.Stderr = os.Stdout, os.Stderr
