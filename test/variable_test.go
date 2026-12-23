@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // variableArguments are the ones of nori app create for some variables.
@@ -136,6 +137,28 @@ func TestVariableCanHaveAnyText(t *testing.T) {
 		if got := created.Document.Variables[name]; got != want {
 			t.Errorf("%s is %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestVariablesNeverControlATerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web", variableArguments(hostileValues)...)
+	for name, args := range map[string][]string{
+		"for a person": {"app", "show", "blog/web"},
+		"for a tool":   {"app", "show", "blog/web", "--json"},
+		"in the list":  {"app", "list", "--json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori("", args...)
+			if r.exitCode != 0 {
+				t.Fatalf("exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if i := strings.IndexFunc(r.stdout, func(r rune) bool { return r != '\n' && !unicode.IsPrint(r) }); i >= 0 {
+				t.Errorf("printed %q", r.stdout[max(0, i-20):min(len(r.stdout), i+20)])
+			}
+		})
 	}
 }
 
