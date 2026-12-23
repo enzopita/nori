@@ -157,7 +157,13 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 	if err != nil {
 		return "", err
 	}
-	content, err := configuration{app: order.App, document: *order.Document, image: got.exact, arguments: arguments, variables: variables}.unit()
+	files, err := writeFiles(order)
+	if err != nil {
+		return "", err
+	}
+	content, err := configuration{
+		app: order.App, document: *order.Document, image: got.exact, arguments: arguments, variables: variables, files: files,
+	}.unit()
 	if err != nil {
 		return "", err
 	}
@@ -187,7 +193,7 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = removeUnit(ctx, of.ID)
 	}
-	return errors.Join(err, removeSecrets(ctx, secretsOf(of.ID)), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, secretsOf(of.ID)), removeFiles(of.ID), removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -289,7 +295,7 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := removeUnit(ctx, of.ID); err != nil {
 		return false, err
 	}
-	if err := removeSecrets(ctx, secretsOf(of.ID)); err != nil {
+	if err := errors.Join(removeSecrets(ctx, secretsOf(of.ID)), removeFiles(of.ID)); err != nil {
 		return false, err
 	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {

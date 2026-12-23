@@ -39,6 +39,7 @@ type Document struct {
 	ExtraHosts       []ExtraHost       `json:"extra_hosts,omitempty" doc:"Hosts that the app reaches by a name, although no DNS server knows them"`
 	StopSignal       string            `json:"stop_signal,omitempty" minLength:"1" maxLength:"64" doc:"Signal that asks the app to stop, such as SIGINT. Without it, the one of the image, or SIGTERM"`
 	StopTimeout      string            `json:"stop_timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long the app has to stop before Linux ends it, such as 1m30s, up to 1 hour. Without it, 10 seconds"`
+	Files            []File            `json:"files,omitempty" doc:"Config files of the app, which can read them and not change them. Each one can have 256 KiB, and all of them 1 MiB together, as the app reads them"`
 }
 
 // InvalidError says what is wrong with an option of a document. It never has the

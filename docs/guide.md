@@ -120,6 +120,14 @@ nori app create blog/job --image alpine:3.22 --user 1000:1000 --stop-timeout 1m3
 
 What follows `--` is the command, with one argument in each word: no shell reads it, unless the command is one. `--entrypoint` takes the place of the program of the image, and then the app does not run the command of the image either. Each argument reaches the app exactly as you wrote it, with `$${` for `${` as in a variable. The entrypoint and the command can have 128 KiB together.
 
+Give the app config files of your computer with `--file`, once for each one, with the place in the app after the colon:
+
+```sh
+nori app create blog/web --image nginx:1.29 --file ./nginx.conf:/etc/nginx/nginx.conf
+```
+
+The app can read the file and not change it, and reads exactly what you wrote: nothing is replaced inside it, not even `${`. A file that you can run is one that the app can run too. It has to be text in UTF-8, with at most 256 KiB, and an app can have 1 MiB of them. The file becomes part of the app, so changing the one on your computer later does nothing. Do not put a password in it: like the variables, everyone who can read the project can read it with `nori app show --json`.
+
 An option that Nori does not know, or a value that makes no sense, is refused before anything changes. So is a limit that the machine cannot apply, which Podman would ignore without a word: `--memory`, `--cpus` and `--processes` need what `nori doctor` checks, and `--ulimit` cannot give more than the user `nori` has. With `--read-only`, the app can still write in memory: in the folders of `--tmpfs`, and in `/tmp`, `/var/tmp`, `/run` and `/dev/shm`. When the whole machine stops, an app has only as long as systemd gives to all of them, even if its `--stop-timeout` is longer.
 
 The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready. If it does not, it is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:

@@ -312,8 +312,8 @@ func (c *computer) hasReady(appID string) bool {
 	return strings.Contains(string(unit), "\n[Install]\n")
 }
 
-// traces returns what Nori created on the computer for its apps: units, networks
-// and secrets.
+// traces returns what Nori created on the computer for its apps: units, networks,
+// secrets and the folders of their files.
 func (c *computer) traces() []string {
 	c.t.Helper()
 	units, err := os.ReadDir(c.systemd().quadlets())
@@ -325,6 +325,11 @@ func (c *computer) traces() []string {
 		c.t.Fatal(err)
 	}
 	found = append(found, c.secretsOfPodman()...)
+	files, err := filepath.Glob(filepath.Join(c.home, ".local", "share", "nori-apps", "*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	found = append(found, files...)
 	for _, unit := range units {
 		found = append(found, unit.Name())
 	}

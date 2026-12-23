@@ -97,6 +97,10 @@ func makeDirectory(path string) error {
 	return syncDirectory(parent)
 }
 
+// Chmod changes the permissions of the file, for a file that others use in a way that
+// does not go through its directory.
+func (f *File) Chmod(mode os.FileMode) error { return f.temporary.Chmod(mode) }
+
 // Replace writes the content, and replaces the file that was there as a whole.
 // Once it returns, not even a loss of power brings that file back. If it fails,
 // the file is either the one that was there or the new one.

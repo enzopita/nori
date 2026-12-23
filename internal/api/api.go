@@ -8,9 +8,11 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -106,8 +108,26 @@ var exactJSON = huma.Format{
 // its own, only for the bodies that it reads.
 func keepDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(struct{ http.ResponseWriter }{w}, r)
+		next.ServeHTTP(deadlinesKept{w}, r)
 	})
+}
+
+// deadlinesKept is an answer whose deadlines only this package can change.
+type deadlinesKept struct{ http.ResponseWriter }
+
+// waitFor gives the request of an operation this long to arrive, instead of what the
+// server gives to every request.
+func waitFor(limit time.Duration) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		_, w := humago.Unwrap(ctx)
+		if hidden, ok := w.(deadlinesKept); ok {
+			w = hidden.ResponseWriter
+		}
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(limit)); err != nil {
+			slog.Error("a large request has only as long as any other to arrive", "error", err)
+		}
+		next(ctx)
+	}
 }
 
 // routes registers the operations of the API.

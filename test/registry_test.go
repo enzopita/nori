@@ -74,6 +74,22 @@ func runAsApp(args []string) int {
 		got := <-received
 		time.Sleep(after)
 		return 100 + int(got.(syscall.Signal)) //nolint:forcetypeassert // Linux has no others
+	case "write", "open": // changes the content of a file that exists, or its permissions
+		file, err := os.OpenFile(args[1], os.O_WRONLY, 0)
+		if args[0] == "open" {
+			err = os.Chmod(args[1], 0o666)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if file == nil {
+			return 0
+		}
+		if _, err := file.WriteString("changed"); err != nil {
+			return 1
+		}
+		return 0
 	case "read": // prints a file, such as what Linux says of the first program of the container
 		content, err := os.ReadFile(args[1])
 		if err != nil {

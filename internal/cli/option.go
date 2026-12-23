@@ -3,7 +3,10 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,12 +21,12 @@ import (
 // optionFlags are the flags for how an app runs. Each one gives an option of its
 // document, and has the name of that option, in the singular if it can be repeated.
 type optionFlags struct {
-	entrypoint, tmpfs, ulimits, extraHosts []string
-	user, workingDirectory                 string
-	memory, cpus, shmSize                  string
-	processes                              int64
-	init, readOnly                         bool
-	stopSignal, stopTimeout                string
+	entrypoint, tmpfs, ulimits, extraHosts, files []string
+	user, workingDirectory                        string
+	memory, cpus, shmSize                         string
+	processes                                     int64
+	init, readOnly                                bool
+	stopSignal, stopTimeout                       string
 }
 
 func (o *optionFlags) addTo(command *cobra.Command) {
@@ -36,6 +39,7 @@ func (o *optionFlags) addTo(command *cobra.Command) {
 	flags.Int64Var(&o.processes, "processes", 0, "most processes and threads that the app can have (2048 without this)")
 	flags.StringVar(&o.shmSize, "shm-size", "", "size of /dev/shm, such as 256m (64m without this)")
 	flags.StringArrayVar(&o.tmpfs, "tmpfs", nil, "folder that is in memory, such as /tmp or /tmp:size=64m,mode=1777 (repeat it for each one)")
+	flags.StringArrayVar(&o.files, "file", nil, "config file of this computer that the app can read, as ./nginx.conf:/etc/nginx/nginx.conf (repeat it for each one)")
 	flags.StringArrayVar(&o.ulimits, "ulimit", nil, "limit of each process, as name=soft:hard, such as nofile=1024:2048 or core=0, where -1 is no limit (repeat it for each one)")
 	flags.BoolVar(&o.init, "init", false, "run a small program first, which passes signals to the app and collects the processes that end")
 	flags.BoolVar(&o.readOnly, "read-only", false, "let the app write only to its volumes and in memory")
@@ -74,6 +78,7 @@ func (o *optionFlags) apply(command *cobra.Command, words []string, document *ap
 		}},
 		{"shm-size", func() error { return readInto(&document.ShmSize, "shm_size", o.shmSize, readSize) }},
 		{"tmpfs", func() error { return readAllInto(&document.Tmpfs, "tmpfs", o.tmpfs, readTmpfs) }},
+		{"file", func() error { return readAllInto(&document.Files, "files", o.files, readFile) }},
 		{"ulimit", func() error { return readAllInto(&document.Ulimits, "ulimits", o.ulimits, readUlimit) }},
 		{"init", func() error { document.Init = o.init; return nil }},
 		{"read-only", func() error { document.ReadOnly = o.readOnly; return nil }},
@@ -209,6 +214,38 @@ func shownTmpfs(t app.Tmpfs) string {
 	return t.Folder + ":" + strings.Join(options, ",")
 }
 
+// readFile reads a config file of this computer, written with its place in the app
+// after it. The document says what is wrong with a file that was read.
+func readFile(text string) (app.File, error) {
+	colon := strings.LastIndex(text, ":/") // the place in the app cannot have another one
+	if colon <= 0 || strings.Contains(text[colon+1:], ":") {
+		return app.File{}, errors.New("it is not a file with its place in the app, as in ./nginx.conf:/etc/nginx/nginx.conf. " +
+			"Nothing goes after them, because no app can change its config files")
+	}
+	file, err := os.Open(text[:colon])
+	if err != nil {
+		return app.File{}, withoutPath(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return app.File{}, withoutPath(err)
+	}
+	content, err := io.ReadAll(io.LimitReader(file, app.MaxFile+1)) // enough to see that it is too large
+	if err != nil {
+		return app.File{}, withoutPath(err)
+	}
+	return app.File{Path: text[colon+1:], Content: string(content), Executable: info.Mode()&0o111 != 0}, nil
+}
+
+// withoutPath is why a file could not be read, without the path that a person wrote.
+func withoutPath(err error) error {
+	if failed, ok := errors.AsType[*fs.PathError](err); ok {
+		err = failed.Err
+	}
+	return fmt.Errorf("cannot read the file: %w", err)
+}
+
 func readUlimit(text string) (app.Ulimit, error) {
 	name, value, found := strings.Cut(text, "=")
 	softText, hardText, both := strings.Cut(value, ":")
@@ -273,6 +310,13 @@ func shownOptions(d app.Document) string {
 	}
 	show("stop_signal", d.StopSignal, d.StopSignal != "")
 	show("stop_timeout", d.StopTimeout, d.StopTimeout != "")
+	for _, file := range d.Files {
+		size := fmt.Sprintf("%d bytes", len(file.Content))
+		if file.Executable {
+			size += ", executable"
+		}
+		show("files", fmt.Sprintf("%s (%s)", file.Path, size), true)
+	}
 	if text.Len() == 0 {
 		return ""
 	}

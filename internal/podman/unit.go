@@ -214,10 +214,17 @@ func quote(text string) string {
 	return quoted.String()
 }
 
+// maxUnit is how large a unit can be. Quadlet writes almost all of it in one line, where
+// a space takes four characters, and systemd ignores a unit with a line of 1 MiB.
+const maxUnit = 1<<20 - 16<<10
+
 // content returns the file, unless a value cannot be in it.
 func (u *unit) content() ([]byte, error) {
 	if u.err != nil {
 		return nil, u.err
+	}
+	if u.text.Len()+3*strings.Count(u.text.String(), " ") > maxUnit {
+		return nil, errors.New("the options of the app are too large together for systemd. A shorter command, or fewer variables and files, solve this")
 	}
 	return []byte(u.text.String()), nil
 }
@@ -230,6 +237,7 @@ type configuration struct {
 	image     string   // exact version
 	arguments []string // of the container, with its program first, or none for the ones of the image
 	variables []variable
+	files     []string // where the machine has each one of the document
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -269,6 +277,9 @@ func (c configuration) unit() ([]byte, error) {
 		return nil, err
 	}
 	u.setOptions(c.document)
+	for i, file := range c.document.Files {
+		u.setText("PodmanArgs", bindFile(c.files[i], file.Path))
+	}
 	stopTime, err := c.document.StopTime()
 	if err != nil {
 		return nil, err

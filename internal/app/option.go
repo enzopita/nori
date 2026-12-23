@@ -87,6 +87,7 @@ var (
 	errPath        = errors.New(`it needs to start with /, without . or .. in it and without / at the end, and it cannot have spaces, quotes, or any of : \ % $`)
 	errKernelPath  = errors.New("nothing can be in /proc, in /sys or in the place of /dev, which belong to Linux")
 	errSamePath    = errors.New("the app has something else in the same place")
+	errInFile      = errors.New("the app has a file where something else needs a folder, and a file is not a folder")
 	errMemory      = errors.New("an app needs at least 6 MiB of memory to start, and it can have at most 1 PiB. The document has the limit in bytes")
 	errBytes       = errors.New("it can have at most 1 PiB. The document has the size in bytes")
 	errCPUs        = fmt.Errorf("it goes from %g to %d CPUs, with at most three decimals. 0.5 is half of the time of one", minCPUs, maxCPUs)
@@ -131,7 +132,7 @@ func (d Document) checkOptions() error {
 	if err := d.checkExtraHosts(); err != nil {
 		return err
 	}
-	return d.checkFolders()
+	return d.checkPlaces()
 }
 
 func isUser(text string) bool {
@@ -212,16 +213,16 @@ func (d Document) checkExtraHosts() error {
 	return nil
 }
 
-// checkFolders returns an InvalidError if two things of the app are in the same place,
+// checkPlaces returns an InvalidError if two things of the app are in the same place,
 // or if one is where nothing can be.
-func (d Document) checkFolders() error {
+func (d Document) checkPlaces() error {
 	if len(d.Tmpfs) > maxInList {
 		return InvalidError{"tmpfs", errLongList}
 	}
-	taken := map[string]bool{}
+	taken := places{}
 	for i, folder := range d.Tmpfs {
 		option := fmt.Sprintf("tmpfs[%d]", i)
-		if err := checkPlace(folder.Folder, taken); err != nil {
+		if err := taken.add(folder.Folder, false); err != nil {
 			return InvalidError{option + ".folder", err}
 		}
 		if folder.Size < 0 || folder.Size > maxBytes {
@@ -231,21 +232,30 @@ func (d Document) checkFolders() error {
 			return InvalidError{option + ".mode", errMode}
 		}
 	}
-	return nil
+	return d.checkFiles(taken)
 }
 
-// checkPlace returns why nothing can be at a path of an app, if so, and otherwise takes
-// it.
-func checkPlace(place string, taken map[string]bool) error {
-	switch {
-	case !isPath(place):
+// places are the paths where an app has something, and whether each one is a file.
+type places map[string]bool
+
+// add adds a path, or returns why nothing can be there. A folder can be in another one,
+// and a file in any folder.
+func (p places) add(place string, isFile bool) error {
+	if !isPath(place) {
 		return errPath
-	case place == "/dev", isIn(place, "/proc"), isIn(place, "/sys"):
-		return errKernelPath
-	case taken[place]:
-		return errSamePath
 	}
-	taken[place] = true
+	if place == "/dev" || isIn(place, "/proc") || isIn(place, "/sys") {
+		return errKernelPath
+	}
+	for other, otherIsFile := range p {
+		switch {
+		case other == place:
+			return errSamePath
+		case isFile && isIn(other, place), otherIsFile && isIn(place, other):
+			return errInFile
+		}
+	}
+	p[place] = isFile
 	return nil
 }
 

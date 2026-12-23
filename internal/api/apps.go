@@ -101,6 +101,15 @@ type NewApp struct {
 	Document app.Document `json:"document" doc:"What the app is"`
 }
 
+const (
+	// maxNewApp is how many bytes the request that creates an app can have: a whole
+	// document, and room for what is beside it.
+	maxNewApp = app.MaxDocument + 16<<10
+	// documentTimeout is how long a document can take to arrive. The server ends the
+	// connection 30 seconds after the request began, and has to answer before that.
+	documentTimeout = 20 * time.Second
+)
+
 func (r routes) registerApps() {
 	type listResponse struct{ Body Apps }
 	register(r.api, huma.Operation{
@@ -157,7 +166,8 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that creates an app",
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
-		MaxBodyBytes:  app.MaxDocument,
+		MaxBodyBytes:  maxNewApp,
+		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
 	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
