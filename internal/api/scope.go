@@ -21,7 +21,7 @@ const (
 
 // Schema lists what an access token can cover.
 func (ScopeKind) Schema(huma.Registry) *huma.Schema {
-	return &huma.Schema{Type: huma.TypeString, Enum: []any{string(ScopeInstallation), string(ScopeProjects)}}
+	return enumOf(ScopeInstallation, ScopeProjects)
 }
 
 // Scope is what an access token covers.

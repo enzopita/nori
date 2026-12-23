@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
 )
 
@@ -68,16 +69,19 @@ type RevisionDifferences struct {
 	Differences []Difference `json:"differences" doc:"Fields that are not the same, by name. There is none if both have the same document, volumes and version of the image"`
 }
 
-func differenceOf(d app.Difference) Difference {
-	return Difference{Field: d.Field, Before: differentValue(d.Before), After: differentValue(d.After)}
-}
-
-// differentValue is a value of a difference in the form that it has in the revision.
-func differentValue(value any) any {
-	if volume, ok := value.(store.PlacedVolume); ok {
-		return appVolumeOf(volume)
-	}
-	return value
+func differencesOf(found project.Differences) []Difference {
+	return append(
+		each(found.Fields, func(d app.Difference) Difference { return Difference{d.Field, d.Before, d.After} }),
+		each(found.Volumes, func(d project.VolumeDifference) Difference {
+			volumes := Difference{Field: "volumes." + d.Folder}
+			if d.Before != nil {
+				volumes.Before = appVolumeOf(*d.Before)
+			}
+			if d.After != nil {
+				volumes.After = appVolumeOf(*d.After)
+			}
+			return volumes
+		})...)
 }
 
 func (r routes) registerRevisions() {
@@ -138,7 +142,7 @@ func (r routes) registerRevisions() {
 		}
 		return &compareResponse{Body: RevisionDifferences{
 			From: request.From, To: request.Revision,
-			Differences: each(found, differenceOf),
+			Differences: differencesOf(found),
 		}}, nil
 	})
 }

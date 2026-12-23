@@ -120,7 +120,9 @@ func TestToolReadsTheResultThatTheCommandFailsWith(t *testing.T) {
 			}
 			test.ends(i, id)
 
-			read := parseJSON(t, readAll(t, tool.call(http.MethodGet, "/api/v1/operations/"+id, "Bearer "+i.server.token())))
+			document := tool.openAPIDocument("Bearer " + i.server.token())
+			document.readWith(tool, "/api/v1/audit-log", "/api/v1/audit-log") // which has the result too
+			read := parseJSON(t, document.readWith(tool, "/api/v1/operations/{operation}", "/api/v1/operations/"+id))
 			if read["result"] != result {
 				t.Errorf("the tool reads the result %q, want %q", read["result"], result)
 			}

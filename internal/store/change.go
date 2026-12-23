@@ -16,10 +16,10 @@ type change struct {
 	by      int64  // ID of the access token
 	project string // ID of the project that it is about, or empty if it is about none
 	entry   *AuditEntry
-	relaxed app.Relaxed // which protections it takes away from its apps
+	relaxed app.RelaxedByAction // which protections it takes away from its apps
 }
 
-func (c *change) relax(relaxed app.Relaxed) {
+func (c *change) relax(relaxed app.RelaxedByAction) {
 	c.relaxed, c.entry.Relaxed = relaxed, WrittenRelaxed(relaxed)
 }
 
@@ -38,7 +38,7 @@ type ProjectChange struct {
 
 // Relaxed is which protections the change takes away from its apps. Whoever may not do
 // that has to undo the change.
-func (c *ProjectChange) Relaxed() app.Relaxed { return c.relaxed }
+func (c *ProjectChange) Relaxed() app.Relaxed { return c.relaxed.Relaxed }
 
 // ChangeInstallation makes a change on behalf of the access token with the id by,
 // and adds entry to the audit log. It returns ErrRevoked if by was revoked.

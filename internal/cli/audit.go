@@ -3,7 +3,10 @@ package cli
 import (
 	"cmp"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -33,7 +36,7 @@ only some projects.
 
 An action that starts an operation has two lines with the same operation: one when
 it was accepted, and one with its result. If it gives an app more than others have,
-TARGET says which protections it relaxes.`,
+TARGET says which protections it relaxes, and in which app if it is an import.`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			log, err := c.AuditLog(command.Context(), limit)
@@ -54,7 +57,7 @@ TARGET says which protections it relaxes.`,
 					target += " (covers " + scopeText(*e.GrantedScope) + ")"
 				}
 				if e.Relaxed != nil {
-					target += " (relaxes " + app.Relaxed(*e.Relaxed).String() + ")"
+					target += " (relaxes " + relaxedText(*e.Relaxed) + ")"
 				}
 				if e.Operation != "" {
 					target += " (operation " + e.Operation + ")"
@@ -71,14 +74,26 @@ TARGET says which protections it relaxes.`,
 	return command
 }
 
+// relaxedText names the options with what they take away, and the apps of an import.
+func relaxedText(r api.RelaxedByAction) string {
+	if len(r.Apps) == 0 {
+		return app.Relaxed(r.Relaxed).String()
+	}
+	var apps []string
+	for _, name := range slices.Sorted(maps.Keys(r.Apps)) {
+		apps = append(apps, app.Relaxed(r.Apps[name]).String()+" in "+name)
+	}
+	return strings.Join(apps, ", ")
+}
+
 // resultOf says how an action ended, and how often if it repeated. The server
 // counts for an hour at most.
 func resultOf(e api.AuditEntry) string {
 	switch e.Repeats {
 	case 0:
-		return e.Result
+		return string(e.Result)
 	case 1:
-		return e.Result + " 1 more time within an hour"
+		return string(e.Result) + " 1 more time within an hour"
 	default:
 		return fmt.Sprintf("%s %d more times within an hour", e.Result, e.Repeats)
 	}

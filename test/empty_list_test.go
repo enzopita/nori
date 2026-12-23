@@ -3,7 +3,9 @@ package test
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -55,5 +57,14 @@ func TestListWithoutAnythingIsEmptyInJSON(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOpenAPIDocumentSaysThatNoListIsNull(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	document := readAll(t, newTool(t, s).call(http.MethodGet, "/api/openapi.json", "Bearer "+s.token()))
+	if nullable := strings.Count(document, `["array","null"]`); nullable != 0 {
+		t.Errorf("the document says that %d lists can be null", nullable)
 	}
 }

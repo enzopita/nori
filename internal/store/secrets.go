@@ -59,14 +59,7 @@ func (c *ProjectChange) Secret(ctx context.Context, name string) (Secret, error)
 }
 
 func findSecret(ctx context.Context, db querier, condition string, args ...any) (Secret, error) {
-	found, err := secrets(ctx, db, condition, args...)
-	if err != nil {
-		return Secret{}, err
-	}
-	if len(found) == 0 {
-		return Secret{}, ErrNotFound
-	}
-	return found[0], nil
+	return first(secrets(ctx, db, condition, args...))
 }
 
 func secrets(ctx context.Context, db querier, condition string, args ...any) ([]Secret, error) {
@@ -159,7 +152,7 @@ func (c *ProjectChange) SizesOfSecrets(ctx context.Context, operation string) (m
 		if err := rows.Scan(&name, &sealed); err != nil {
 			return nil, err
 		}
-		sizes[name] = sealed - c.sealer.aead.Overhead()
+		sizes[name] = c.sealer.plainSize(sealed)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

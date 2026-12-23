@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -51,6 +52,22 @@ func (r Relaxed) String() string {
 		options = append(options, "gain_new_privileges")
 	}
 	return strings.Join(options, " and ")
+}
+
+// RelaxedByAction is which protections an action takes away. The database of the server keeps
+// it as the tags say.
+type RelaxedByAction struct {
+	Relaxed // from all its apps together
+	// Apps says it for each app of an import, by its name. Any other action is about one
+	// app, which its entry in the audit log names already.
+	Apps map[string]Relaxed `json:"apps,omitempty"`
+}
+
+// WithApp returns what the action takes away with one more app of an import.
+func (r RelaxedByAction) WithApp(name string, relaxed Relaxed) RelaxedByAction {
+	apps := map[string]Relaxed{name: relaxed}
+	maps.Copy(apps, r.Apps)
+	return RelaxedByAction{Relaxed: r.With(relaxed), Apps: apps}
 }
 
 // Relaxed returns which protections the document takes away. An app that adds only
