@@ -52,6 +52,32 @@ func TestAppReceivesSecretsInItsVariables(t *testing.T) {
 	}
 }
 
+// echo and most editors add a line break that nobody wants in a password. A private key
+// does not work without its last one.
+func TestOnlyASecretOfOneLineLosesItsLineBreak(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	want := map[string]string{}
+	var arguments []string
+	for name, test := range map[string]struct{ given, stored string }{
+		"ECHO":       {"walrus-7\n", "walrus-7"},
+		"WINDOWS":    {"walrus-7\r\n", "walrus-7"},
+		"PRINTF":     {"walrus-7", "walrus-7"},
+		"TWO":        {"walrus-7\n\n", "walrus-7\n\n"},
+		"KEY":        {"BEGIN\nwalrus-7\nEND\n", "BEGIN\nwalrus-7\nEND\n"},
+		"UNFINISHED": {"BEGIN\nwalrus-7\nEND", "BEGIN\nwalrus-7\nEND"},
+		"SPACES":     {"  walrus-7 \t\n", "  walrus-7 \t"},
+	} {
+		admin.createSecret("blog/"+name, test.given)
+		arguments = append(arguments, "-e", name+"="+asSecret(name))
+		want[name] = test.stored
+	}
+	created := admin.createdApp("blog/web", arguments...)
+	if got := web.variablesInSecrets(created.ID); !maps.Equal(got, want) {
+		t.Errorf("the app receives %q, want %q", got, want)
+	}
+}
+
 func TestSecretListSaysWhichAppsUseEachOne(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
