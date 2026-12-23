@@ -16,13 +16,21 @@ import (
 // from changing anything. Doing it again after it failed removes what is left.
 func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	project := order.App.Project
-	kept, err := a.volumesOfProject(ctx, project)
+	made, err := journal.Made()
+	if err != nil {
+		return false, err
+	}
+	kept, lost, err := a.volumesOfProject(ctx, project)
 	if err != nil {
 		return false, err
 	}
 	if len(kept) > 0 && !order.DeleteVolumes {
 		return false, fmt.Errorf("the machine has volumes that the server did not know, and nobody confirmed that their data goes too, so nothing was removed there. "+
 			"Removing the project with --delete-volumes deletes them: %s", strings.Join(kept, ", "))
+	}
+	isDoomed := func(name string) bool { return slices.Contains(made.Doomed, name) }
+	if unknown := slices.DeleteFunc(slices.Clone(lost), isDoomed); len(unknown) > 0 {
+		return false, lostVolumesError{unknown} // some of them can be of the project
 	}
 	if err := a.refuseOthersInNetwork(ctx, project); err != nil {
 		return false, err
@@ -42,12 +50,20 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 			return false, err
 		}
 	}
-	if len(kept) > 0 {
+	if len(kept)+len(lost) > 0 {
 		if err := journal.Begin(app.Deleting); err != nil {
 			return false, err
 		}
+		if err := doom(journal, kept...); err != nil {
+			return false, err
+		}
 		for _, volume := range kept {
-			if _, err := run(ctx, "volume", "rm", volume); err != nil {
+			if err := deleteData(ctx, volume); err != nil {
+				return false, err
+			}
+		}
+		for _, volume := range lost { // which this operation doomed before something interrupted it
+			if err := finishDeleting(ctx, order, volume); err != nil {
 				return false, err
 			}
 		}
@@ -61,9 +77,10 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 }
 
 // Existing returns the IDs of the apps and of the volumes that Nori created on this
-// machine, also for a server that it does not have anymore.
+// machine, also for a server that it does not have anymore, and also if Podman does not know
+// a volume anymore.
 func Existing(ctx context.Context) ([]string, error) {
-	kept, err := volumes(ctx)
+	kept, lost, err := volumesAndLost(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +95,9 @@ func Existing(ctx context.Context) ([]string, error) {
 	found := []string{}
 	for _, volume := range kept {
 		found = append(found, volumeIDOf(volume))
+	}
+	for _, name := range lost {
+		found = append(found, strings.TrimPrefix(name, volumeName("")))
 	}
 	for _, unit := range written {
 		found = append(found, appIDOf(unit))
@@ -109,19 +129,21 @@ func appIDOf(unit thing) string {
 	return id
 }
 
-// volumesOfProject returns the names of the volumes that Nori manages for a project.
-func (a *Apps) volumesOfProject(ctx context.Context, project app.Project) ([]string, error) {
-	kept, err := volumes(ctx)
+// volumesOfProject returns the names of the volumes that Nori manages for a project, and the
+// ones that can be of any project, as volumesAndLost says it.
+func (a *Apps) volumesOfProject(ctx context.Context, project app.Project) (names, lost []string, err error) {
+	kept, lost, err := volumesAndLost(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var names []string
 	for _, volume := range kept {
 		if id := volumeIDOf(volume); id != "" && !slices.Contains(a.Unmanaged, id) && volume.labels[projectLabel] == project.ID {
 			names = append(names, volume.name)
 		}
 	}
-	return names, nil
+	return names, slices.DeleteFunc(lost, func(name string) bool {
+		return slices.Contains(a.Unmanaged, strings.TrimPrefix(name, volumeName("")))
+	}), nil
 }
 
 // appsOfProject returns the IDs of the apps that an order to remove a project is about:

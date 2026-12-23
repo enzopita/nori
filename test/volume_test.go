@@ -58,8 +58,24 @@ func (c *computer) volumeNamed(name string) volume {
 // volumePrefix is how the name of a volume of Nori begins on a machine.
 const volumePrefix = "nori-volume-"
 
-// keptVolumes returns the names of the volumes that the stand-in for Podman has.
+// keptVolumes returns the names of the volumes of which the machine has something, whether
+// the stand-in for Podman lists them or not.
 func (c *computer) keptVolumes() []string {
+	c.t.Helper()
+	names := c.listedVolumes()
+	folders, err := filepath.Glob(filepath.Join(c.home, "volumes", "*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, folder := range folders {
+		names = append(names, filepath.Base(folder))
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// listedVolumes returns the names of the volumes that the stand-in for Podman lists.
+func (c *computer) listedVolumes() []string {
 	c.t.Helper()
 	files, err := filepath.Glob(filepath.Join(c.home, "volume-*"))
 	if err != nil {

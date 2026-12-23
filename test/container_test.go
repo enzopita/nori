@@ -516,7 +516,7 @@ func TestAgentAsksPodmanOnlyToRead(t *testing.T) {
 	web.join(admin, "web")
 	admin.containers()
 
-	want := []string{"--version", "ps --all --format json", "volume ls --format json"}
+	want := []string{"--version", "info --format {{.Store.VolumePath}}", "ps --all --format json", "volume ls --format json"}
 	asked := web.askedOfPodman() // each one more than once
 	slices.Sort(asked)
 	if got := slices.Compact(asked); !slices.Equal(got, want) {

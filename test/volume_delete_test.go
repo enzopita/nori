@@ -3,8 +3,6 @@ package test
 import (
 	"context"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -215,9 +213,7 @@ func TestVolumeThatTheMachineCannotDeleteStays(t *testing.T) {
 func TestVolumeThatTheMachineDoesNotHaveIsDeleted(t *testing.T) {
 	t.Parallel()
 	_, admin, web, _ := startServerWithUnusedVolume(t)
-	if err := os.Remove(filepath.Join(web.home, "volume-"+volumePrefix+admin.volumeNamed("blog/data").ID)); err != nil {
-		t.Fatal(err)
-	}
+	web.losesVolume(admin.volumeNamed("blog/data").ID)
 	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
 		t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
 	}
@@ -226,10 +222,9 @@ func TestVolumeThatTheMachineDoesNotHaveIsDeleted(t *testing.T) {
 func TestVolumeOfSomeoneElseIsNotDeleted(t *testing.T) {
 	t.Parallel()
 	_, admin, web, _ := startServerWithUnusedVolume(t)
-	name := volumePrefix + admin.volumeNamed("blog/data").ID
-	if err := os.WriteFile(filepath.Join(web.home, "volume-"+name), []byte(`{"Name":"`+name+`","Labels":{}}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	id := admin.volumeNamed("blog/data").ID
+	name := volumePrefix + id
+	web.bringsBackVolume(id)
 	r := admin.deleteVolume("blog/data", "--yes")
 	if want := name + ", which Nori did not create"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
 		t.Errorf("volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)

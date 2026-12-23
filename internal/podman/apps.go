@@ -129,6 +129,9 @@ type Made struct {
 	// because someone stopped it.
 	Ended   bool `json:"ended,omitempty"`
 	Stopped bool `json:"stopped,omitempty"`
+	// Doomed are the names of the volumes that the operation began to delete, after it found
+	// out that it can. Podman forgets a volume before it deletes its files.
+	Doomed []string `json:"doomed,omitempty"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -237,7 +240,7 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.DeleteVolume:
-		applied, err := deleteVolume(ctx, order.App.Project, order.Volume, journal)
+		applied, err := deleteVolume(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.RemoveProject:
 		applied, err := a.removeProject(ctx, order, journal)

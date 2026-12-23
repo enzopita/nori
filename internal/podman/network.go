@@ -142,7 +142,8 @@ func workloads(ctx context.Context) ([]thing, error) {
 // reserve makes sure that a new app has its name and its range of user IDs for
 // itself on a machine with these volumes, and that its project has its network. What
 // an interrupted attempt left of the same app is not in the way. If the app gets another
-// unit, whatever the one that it has says is not in the way either.
+// unit, whatever the one that it has says is not in the way either. It fails if nobody can
+// tell of which project a volume is.
 func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 	working, err := workloads(ctx)
 	if err != nil {
@@ -155,9 +156,12 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 	if err != nil {
 		return err
 	}
-	kept, err := volumes(ctx)
+	kept, lost, err := volumesAndLost(ctx)
 	if err != nil {
 		return err
+	}
+	if len(lost) > 0 {
+		return lostVolumesError{lost} // one of them can have the same range
 	}
 	things := slices.Concat(connected, working, kept)
 	// Starting a unit of Quadlet removes the container that has its name.

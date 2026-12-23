@@ -285,3 +285,21 @@ func TestVolumeThatTheServerNeverHeardOfGoesWithItsProject(t *testing.T) {
 		t.Error("the project was not removed")
 	}
 }
+
+func TestRemovalDeletesTheDataOfAVolumeThatPodmanForgotMeanwhile(t *testing.T) {
+	t.Parallel()
+	r := startsRemoval(t, func(r *removal) { r.db.deletesVolumesWith(forgetsVolume + waitsToGoOn) })
+	r.onlyWaitsForDB()
+	r.db.waitForDeletion(0)
+	kill(r.agentOfDB.cmd)
+	<-r.agentOfDB.exited
+	r.db.deletesVolumesWith("")
+	r.db.startAgent("agent")
+
+	if watched := r.admin.nori("", "operation", "watch", r.operation); watched.exitCode != 0 {
+		t.Errorf("operation watch exited with %d: %s", watched.exitCode, watched.stderr)
+	}
+	if !r.admin.removedAll(r.db, r.web) {
+		t.Error("the project was not removed")
+	}
+}
