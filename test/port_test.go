@@ -45,8 +45,11 @@ func TestNoriChoosesAPortThatItsDocumentDoesNotHave(t *testing.T) {
 	if port.Container != 80 {
 		t.Errorf("the port of the container is %d, want 80", port.Container)
 	}
-	if port.Machine < firstChosenPort || port.Machine > lastChosenPort {
-		t.Errorf("the port of the machine is %d, want one from %d to %d", port.Machine, firstChosenPort, lastChosenPort)
+	if port.Machine < firstChosenPort {
+		t.Errorf("the port of the machine is %d, want at least %d", port.Machine, firstChosenPort)
+	}
+	if port.Machine > lastChosenPort {
+		t.Errorf("the port of the machine is %d, want at most %d", port.Machine, lastChosenPort)
 	}
 	if want := fmt.Sprintf("127.0.0.1:%d", port.Machine); port.Address != want {
 		t.Errorf("the address is %q, want %q", port.Address, want)
@@ -235,8 +238,15 @@ func TestPortOfAnotherAppIsRefused(t *testing.T) {
 			if now := web.traces(); !slices.Equal(now, left) {
 				t.Errorf("the machine has %q, want what it had, %q", now, left)
 			}
-			if entries := admin.auditLog()[start:]; len(entries) != 1 || entries[0].Action != "create-app" || entries[0].Result != "denied" {
-				t.Errorf("the audit log has %+v, want one creation that was denied", entries)
+			entries := admin.auditLog()[start:]
+			if len(entries) != 1 {
+				t.Fatalf("the audit log has %+v, want one", entries)
+			}
+			if entries[0].Action != "create-app" {
+				t.Errorf("the entry has the action %q, want create-app", entries[0].Action)
+			}
+			if entries[0].Result != "denied" {
+				t.Errorf("the entry has %s, want denied", entries[0].Result)
 			}
 		})
 	}

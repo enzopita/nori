@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -34,9 +35,7 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			defer release()
 			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
 			admin.waitForStep(started.ID, step)
-			startOf := func() string {
-				return strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=InvocationID", "--value", appPrefix+started.AppID))
-			}
+			startOf := func() string { return m.property(app{ID: started.AppID}, "InvocationID") }
 			before := startOf()
 
 			m.restartAgent(agent)
@@ -59,23 +58,18 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	}
 }
 
+// holds keeps a test from removing the folder of holdSettings while another one writes there.
+var holds sync.Mutex
+
 // holdsStartOf makes systemd wait before it starts the container of the app with an ID,
 // until the test calls release. systemd knows it from when it next reads its units. Nori
 // refuses to start an app if someone changed only its service, so this changes the ones of
 // all apps, and the others do not wait.
 func (m *podmanMachine) holdsStartOf(id string) (release func()) {
 	m.t.Helper()
-	config, err := os.UserConfigDir()
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	held := filepath.Join(m.t.TempDir(), appPrefix+id)
-	file := filepath.Join(config, "systemd", "user", appPrefix+".service.d", m.name+".conf")
-	m.t.Cleanup(func() {
-		if err := os.Remove(file); err != nil {
-			m.t.Error(err)
-		}
-	})
+	held, file := filepath.Join(m.t.TempDir(), appPrefix+id), m.holdSettings()
+	holds.Lock()
+	defer holds.Unlock()
 	if err := errors.Join(
 		os.WriteFile(held, nil, 0o600),
 		os.MkdirAll(filepath.Dir(file), 0o700),
@@ -167,8 +161,11 @@ func TestPodmanAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 		started := readJSON[appOperation](admin, "app", action, "blog/web", "--no-wait")
 		admin.waitForStep(started.ID, "checking")
 		before := m.container(created)
-		if before == "" || before == first {
-			t.Errorf("app %s started the container %q, want another one than %q", action, before, first)
+		if before == "" {
+			t.Errorf("app %s has no container", action)
+		}
+		if before == first {
+			t.Errorf("app %s has the container %q, want another one than %q", action, before, first)
 		}
 
 		agent = m.restartAgent(agent)
@@ -201,7 +198,7 @@ func TestPodmanOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) 
 	if err := os.MkdirAll(m.units(), 0o700); err != nil { // no app was created here yet
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(m.units(), appPrefix+started.AppID+".container"), []byte(unit), 0o600); err != nil {
+	if err := os.WriteFile(m.quadletOf(app{ID: started.AppID}), []byte(unit), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	registry.withdraw()

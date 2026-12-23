@@ -76,13 +76,20 @@ func TestOperationThatWaitedAndFailedReturnsWhatItReserved(t *testing.T) {
 				started := w.beginsWithPort(action, port)
 				repair := test.breaks(t, w, port)
 
-				if o := w.ends(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, test.reason) {
-					t.Errorf("the operation has %s (%s), want failed and %q", o.Result, o.Reason, test.reason)
+				o := w.ends(started.ID)
+				if o.Result != "failed" {
+					t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+				}
+				if !strings.Contains(o.Reason, test.reason) {
+					t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
 				}
 				repair()
 				w.checkUntouched(action)
-				if volumes, kept := w.admin.volumes(), w.machine().keptVolumes(); len(volumes) != 0 || len(kept) != 0 {
-					t.Errorf("the server has the volumes %+v and the machine has %v, want none", volumes, kept)
+				if volumes := w.admin.volumes(); len(volumes) != 0 {
+					t.Errorf("the server has the volumes %+v, want none", volumes)
+				}
+				if kept := w.machine().keptVolumes(); len(kept) != 0 {
+					t.Errorf("the machine has the volumes %q, want none", kept)
 				}
 				w.admin.checkFree(started.Ports)
 			})

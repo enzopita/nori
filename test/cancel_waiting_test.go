@@ -23,8 +23,12 @@ func (i *interruption) cancelsWaiting(action string, started appOperation) {
 			i.t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 		}
 	}
-	if o := i.admin.operation(started.ID); o.Result != "cancelled" || slices.Contains(o.steps(), "starting") {
-		i.t.Errorf("the operation has %s (%s) with the steps %v, want cancelled while it waited", o.Result, o.Reason, o.steps())
+	o := i.admin.operation(started.ID)
+	if o.Result != "cancelled" {
+		i.t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if want := "starting"; slices.Contains(o.steps(), want) {
+		i.t.Errorf("the steps are %q, want them not to have %q", o.steps(), want)
 	}
 }
 
@@ -56,8 +60,12 @@ func TestJobThatWaitsForAnotherAppIsCancelledBeforeItRuns(t *testing.T) {
 	w.admin.waitForStep(restart.ID, "checking")
 
 	w.cancelsWaiting("run", readJSON[appOperation](w.admin, "app", "run", "blog/migrate", "--no-wait"))
-	if now := w.admin.jobNow(); now.State != "finished" || *now.LastRun != *ran.LastRun {
-		t.Errorf("the job is %s with the last run %+v, want finished with still %+v", now.State, now.LastRun, ran.LastRun)
+	now := w.admin.jobNow()
+	if now.State != "finished" {
+		t.Errorf("the job is %s, want finished", now.State)
+	}
+	if *now.LastRun != *ran.LastRun {
+		t.Errorf("the job has the last run %+v, want %+v", *now.LastRun, *ran.LastRun)
 	}
 	stopped := readJSON[appOperation](w.admin, "app", "run", "blog/migrate", "--no-wait")
 	w.admin.waitForStep(stopped.ID, "waiting")

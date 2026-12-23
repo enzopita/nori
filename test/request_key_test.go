@@ -597,7 +597,10 @@ func TestKeyIsComparedWithWhatWasWanted(t *testing.T) {
 	}
 	status, answer := tool.askAboutKey(bearer, "key-1", "another-project")
 	checkRefused(t, status, answer, http.StatusUnprocessableEntity, "request-key-reused")
-	if strings.Contains(answer, "blog") || strings.Contains(answer, "a-project") {
-		t.Errorf("the refusal says what the key did: %s", answer)
+	if want := "blog"; strings.Contains(answer, want) {
+		t.Errorf("the refusal says %q, want it not to say %q", answer, want)
+	}
+	if want := "a-project"; strings.Contains(answer, want) {
+		t.Errorf("the refusal says %q, want it not to say %q", answer, want)
 	}
 }

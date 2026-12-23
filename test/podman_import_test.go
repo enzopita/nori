@@ -129,8 +129,12 @@ func TestPodmanImportRunsAProject(t *testing.T) {
 	}
 	i.m.checkShowsNoSecret(db)
 	part := i.admin.importNow(i.id).part("db")
-	if _, digest, _ := strings.Cut(part.Image, "@"); !i.registry.published(digest) || part.Image != db.Image {
-		t.Errorf("the import says that the database has the image %q, and the app has %q, want the version of the registry", part.Image, db.Image)
+	_, digest, _ := strings.Cut(part.Image, "@")
+	if !i.registry.published(digest) {
+		t.Errorf("the registry has no version %q, which the import says that the database has", part.Image)
+	}
+	if part.Image != db.Image {
+		t.Errorf("the import has the image %s, want %s", part.Image, db.Image)
 	}
 	if !slices.ContainsFunc(part.Volumes, func(v placedVolume) bool { return v.FromImage && v.Folder == "/image" }) {
 		t.Errorf("the import says that the database has the volumes %+v, want the one that the image declares too", part.Volumes)
@@ -215,8 +219,11 @@ func TestPodmanImportIsCancelled(t *testing.T) {
 	}
 	i.m.checkGone("migrate", job)
 	web := i.app("web")
-	if state := i.m.property(web, "ActiveState"); state != "inactive" || web.State != "stopped" {
-		t.Errorf("the app is %s, and its service is %s, want them stopped", web.State, state)
+	if state := i.m.property(web, "ActiveState"); state != "inactive" {
+		t.Errorf("the service of the app is %s, want inactive", state)
+	}
+	if web.State != "stopped" {
+		t.Errorf("the app is %s, want stopped", web.State)
 	}
 	if state := i.app("db").State; state != "healthy" {
 		t.Errorf("the database is %s, want it to go on", state)
@@ -244,8 +251,11 @@ func TestPodmanImportWithoutAnImageLeavesNothing(t *testing.T) {
 	i.starts()
 	release()
 	o := i.ended()
-	if o.Result != "failed" || !strings.Contains(o.Reason, "absent") {
-		t.Errorf("the import has %s (%s), want it to fail because of the image", o.Result, o.Reason)
+	if o.Result != "failed" {
+		t.Errorf("the import has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "absent"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the import has the reason %q, want it to say %q", o.Reason, want)
 	}
 	if traces := i.m.traces(i.m.projects[0]); traces != "" {
 		t.Errorf("the machine has:\n%s", traces)

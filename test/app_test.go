@@ -210,8 +210,14 @@ func TestAppIsCreatedFromAnImage(t *testing.T) {
 	if want := "nginx:1.29"; created.Document.Image != want {
 		t.Errorf("the document has the image %q, want %q, as it was written", created.Document.Image, want)
 	}
-	if created.Revision == nil || created.Revision.Number != 1 || !created.Revision.Ready {
-		t.Errorf("the revision is %+v, want the first one, ready", created.Revision)
+	if created.Revision == nil {
+		t.Fatal("there is no revision")
+	}
+	if created.Revision.Number != 1 {
+		t.Errorf("the revision is %d, want 1", created.Revision.Number)
+	}
+	if !created.Revision.Ready {
+		t.Error("the revision is not ready")
 	}
 }
 
@@ -321,8 +327,15 @@ func TestAppNameIsUniqueInItsProject(t *testing.T) {
 	if got, want := parseFailure(t, taken.stderr).Code, "app-name-taken"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)
 	}
-	if now := admin.apps(); len(now) != 1 || now[0].ID != first.ID || now[0].Document.Image != first.Document.Image {
-		t.Errorf("the apps are %+v, want only the first one, as it was", now)
+	now := admin.apps()
+	if len(now) != 1 {
+		t.Fatalf("the apps are %+v, want one", now)
+	}
+	if now[0].ID != first.ID {
+		t.Errorf("the app has the ID %s, want %s", now[0].ID, first.ID)
+	}
+	if now[0].Document.Image != first.Document.Image {
+		t.Errorf("the app has the image %s, want %s", now[0].Document.Image, first.Document.Image)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "first", Action: "create-app", Target: "blog/web", Result: "denied"},
@@ -457,14 +470,30 @@ func TestAppThatEndsAtOnceFails(t *testing.T) {
 	if want := "failed"; failed.State != want {
 		t.Errorf("the app is %s, want %s", failed.State, want)
 	}
-	if failed.Revision == nil || failed.Revision.Number != 1 || failed.Revision.Ready || failed.Revision.Operation != refused.Operation {
-		t.Errorf("the revision is %+v, want the first one, not ready, of the operation %s", failed.Revision, refused.Operation)
+	if failed.Revision == nil {
+		t.Fatal("there is no revision")
+	}
+	if failed.Revision.Number != 1 {
+		t.Errorf("the revision is %d, want 1", failed.Revision.Number)
+	}
+	if failed.Revision.Ready {
+		t.Error("the revision is ready")
+	}
+	if failed.Revision.Operation != refused.Operation {
+		t.Errorf("the operation of the revision is %q, want %q", failed.Revision.Operation, refused.Operation)
 	}
 	if shown := admin.nori("", "app", "show", "blog/web").stdout; !strings.Contains(shown, "Revision: 1 (not ready)\n") {
 		t.Errorf("app show printed %q, want it to say that the revision is not ready", shown)
 	}
-	if o := admin.operation(refused.Operation); o.Result != "failed" || o.Reason == "" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have failed, with a reason and when", o)
+	o := admin.operation(refused.Operation)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if o.Reason == "" {
+		t.Error("the operation has no reason")
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 }
 
@@ -764,7 +793,11 @@ func TestAppThatSystemdStartsAfterAnotherOneIsStarting(t *testing.T) {
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
 	web.queuesApp(created.ID)
-	if now := admin.appNow(); now.State != "starting" || len(now.Drift) != 0 {
-		t.Errorf("the app is %s with the drift %+v, want starting without any", now.State, now.Drift)
+	now := admin.appNow()
+	if now.State != "starting" {
+		t.Errorf("the app is %s, want starting", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 }

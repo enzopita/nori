@@ -28,8 +28,14 @@ func TestCreationWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 				t.Fatalf("operation watch exited with %d: %s", r.exitCode, r.stderr)
 			}
 			created := readJSON[app](i.admin, "app", "show", "blog/db").Volumes
-			if len(created) != 2 || created[0].Name != "db-data" || created[1].Name != "files" {
-				t.Fatalf("the app has the volumes %+v, want db-data, for the image, and files", created)
+			if len(created) != 2 {
+				t.Fatalf("the app has the volumes %+v, want two", created)
+			}
+			if created[0].Name != "db-data" {
+				t.Fatalf("the volume has the name %q, want db-data", created[0].Name)
+			}
+			if created[1].Name != "files" {
+				t.Fatalf("the volume has the name %q, want files", created[1].Name)
 			}
 			want := []string{volumePrefix + created[0].ID, volumePrefix + created[1].ID}
 			slices.Sort(want)
@@ -123,8 +129,12 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 				known = append(known, volumePrefix+v.ID)
 			}
 			slices.Sort(known)
-			if kept := i.web.keptVolumes(); len(kept) != 3 || !slices.Equal(kept, known) {
-				t.Errorf("the machine has the volumes %v, and the server %v, want the same three", kept, known)
+			kept := i.web.keptVolumes()
+			if len(kept) != 3 {
+				t.Errorf("the machine has the volumes %q, want three", kept)
+			}
+			if !slices.Equal(kept, known) {
+				t.Errorf("the machine has the volumes %q, want %q", kept, known)
 			}
 		})
 	}
@@ -197,8 +207,11 @@ func TestVolumeStaysWhenItsDeletionIsAbandoned(t *testing.T) {
 		t.Errorf("the operation is %s, want abandoned", o.Result)
 	}
 	watched := i.admin.nori("", "operation", "watch", i.operation)
-	if want := "nori volume delete blog/data"; watched.exitCode != exitNotDone || !strings.Contains(watched.stderr, want) {
-		t.Errorf("operation watch exited with %d and printed %q, want %d and %q", watched.exitCode, watched.stderr, exitNotDone, want)
+	if watched.exitCode != exitNotDone {
+		t.Errorf("operation watch exited with %d, want %d: %s", watched.exitCode, exitNotDone, watched.stderr)
+	}
+	if want := "nori volume delete blog/data"; !strings.Contains(watched.stderr, want) {
+		t.Errorf("operation watch printed %q, want it to say %q", watched.stderr, want)
 	}
 	if left := i.admin.volumeNamed("blog/data"); left.ID == "" {
 		t.Error("the server does not have the volume anymore")
@@ -237,8 +250,14 @@ func TestVolumeOfAnAbandonedChangeIsNotDeletedWhileTheMachineHasIt(t *testing.T)
 	}
 
 	unused := i.admin.volumeNamed("blog/data")
-	if len(unused.Apps) != 0 || unused.LastUse == nil || unused.LastUse.App != "web" {
-		t.Errorf("the volume is %+v, want it without an app, and used by web last", unused)
+	if len(unused.Apps) != 0 {
+		t.Errorf("the volume has the apps %q, want none", unused.Apps)
+	}
+	if unused.LastUse == nil {
+		t.Fatal("the volume has no last use")
+	}
+	if unused.LastUse.App != "web" {
+		t.Errorf("the volume has the app %q, want web", unused.LastUse.App)
 	}
 	r := i.admin.deleteVolume("blog/data", "--yes", "--json")
 	checkFailure(t, r, "failed", "the app blog/web still has the volume on the machine")

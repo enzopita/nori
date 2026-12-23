@@ -156,18 +156,8 @@ func TestAgentFinishesChangesAfterItsMachineRestarted(t *testing.T) {
 		{"checked-works", works + ` --health-cmd "! grep -q $(cat ` + boot + ") " + boot + `" --ready-timeout 10m`, moment{}, "checking", "succeeded"},
 		{"checked-fails", fails + "75s", moment{}, "checking", "undone"},
 	}
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
 	home := machines[0]
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, home, machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	i := installEverywhere(t)
 	home.must(t, "nori project create blog")
 
 	for _, again := range []startsAgain{{"after a restart", (*machine).restart}, {"after a loss of power", (*machine).losePowerExceptOnFedora}} {
@@ -176,7 +166,7 @@ func TestAgentFinishesChangesAfterItsMachineRestarted(t *testing.T) {
 			for _, m := range machines {
 				before[m], operations[m] = make([]listedApp, len(changes)), make([]string, len(changes))
 			}
-			step(t, "create", func(t *testing.T, m *machine) {
+			stepOnEach(t, "create", func(t *testing.T, m *machine) {
 				create := make([]string, len(changes))
 				for n, c := range changes {
 					create[n] = m.create(c.name, webImage)
@@ -186,7 +176,7 @@ func TestAgentFinishesChangesAfterItsMachineRestarted(t *testing.T) {
 					before[m][n] = m.app(t, c.name)
 				}
 			})
-			step(t, "begin", func(t *testing.T, m *machine) {
+			stepOnEach(t, "begin", func(t *testing.T, m *machine) {
 				for n, c := range changes {
 					app := before[m][n]
 					goesBack := c.lastStep == "going-back"
@@ -207,7 +197,7 @@ func TestAgentFinishesChangesAfterItsMachineRestarted(t *testing.T) {
 				}
 			})
 			home.must(t, userSystemctl+"disable --now nori-server")
-			step(t, "start the machine again", func(t *testing.T, m *machine) { again.do(m, t) })
+			stepOnEach(t, "start the machine again", func(t *testing.T, m *machine) { again.do(m, t) })
 
 			t.Run("the apps come back without the server", func(t *testing.T) {
 				onEach(t, func(t *testing.T, m *machine) {

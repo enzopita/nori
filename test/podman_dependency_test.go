@@ -36,9 +36,7 @@ func TestPodmanAppStartsOnceTheOneThatItNeedsIsHealthy(t *testing.T) {
 	_, admin, _ := m.joinWithProjects("blog")
 	registry := m.startRegistry()
 	plain := registry.push("plain", appImage{command: []string{"serve", "hello"}})
-	db := admin.createdApp("blog/db", "--image", registry.push("db", appImage{
-		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
-	}))
+	db := admin.createdApp("blog/db", "--image", registry.push("db", servingWithCheck("hello")))
 	m.run("podman", "exec", appPrefix+db.ID, "/"+appProgram, "break")
 
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", plain, "--depends-on", "db=healthy", "--no-wait")

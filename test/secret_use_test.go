@@ -91,8 +91,11 @@ func TestSecretListSaysWhichAppsUseEachOne(t *testing.T) {
 
 	want := map[string][]string{"NONE": {}, "ONE": {"web"}, "TWO": {"admin", "web"}}
 	for _, s := range admin.secrets("blog") {
-		if !slices.Equal(s.Apps, want[s.Name]) || s.Apps == nil {
-			t.Errorf("%s is used by %q, want %q", s.Name, s.Apps, want[s.Name])
+		if !slices.Equal(s.Apps, want[s.Name]) {
+			t.Errorf("%s has the apps %q, want %q", s.Name, s.Apps, want[s.Name])
+		}
+		if s.Apps == nil {
+			t.Errorf("the apps of %s are null, want a list", s.Name)
 		}
 	}
 	if got := admin.secrets("shop")[0].Apps; len(got) != 0 {

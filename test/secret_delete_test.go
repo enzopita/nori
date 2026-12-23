@@ -3,6 +3,7 @@ package test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -33,13 +34,13 @@ func TestSecretIsDeleted(t *testing.T) {
 	}
 }
 
-func TestDeletingASecretAsksInATerminal(t *testing.T) {
+func TestDeletingASecretAsksInATerminal(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
 	admin.createSecret("blog/PASSWORD", secretValue)
 
-	for _, answer := range []struct {
+	for _, answer := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		typed string
 		code  int
 		left  []string
@@ -48,16 +49,19 @@ func TestDeletingASecretAsksInATerminal(t *testing.T) {
 		{"n\r", 1, []string{"PASSWORD"}},
 		{"y\r", 0, nil},
 	} {
-		term := admin.openTerminal("secret", "delete", "blog/PASSWORD")
-		term.waitFor("This deletes the secret PASSWORD of the project blog, which no app uses. Nori cannot give its value back.")
-		term.waitFor("Delete it? [y/N] ")
-		term.typeKeys(answer.typed)
-		if code := term.exitCode(); code != answer.code {
-			t.Errorf("after %q, secret delete exited with %d, want %d:\n%s", answer.typed, code, answer.code, term.screen.String())
-		}
-		if got := admin.secretNames("blog"); !slices.Equal(got, answer.left) {
-			t.Errorf("after %q, the project has the secrets %q, want %q", answer.typed, got, answer.left)
-		}
+		t.Run(fmt.Sprintf("the answer %q", answer.typed), func(t *testing.T) {
+			admin := admin.in(t)
+			term := admin.openTerminal("secret", "delete", "blog/PASSWORD")
+			term.waitFor("This deletes the secret PASSWORD of the project blog, which no app uses. Nori cannot give its value back.")
+			term.waitFor("Delete it? [y/N] ")
+			term.typeKeys(answer.typed)
+			if code := term.exitCode(); code != answer.code {
+				t.Errorf("secret delete exited with %d, want %d:\n%s", code, answer.code, term.screen.String())
+			}
+			if got := admin.secretNames("blog"); !slices.Equal(got, answer.left) {
+				t.Errorf("the project has the secrets %q, want %q", got, answer.left)
+			}
+		})
 	}
 }
 

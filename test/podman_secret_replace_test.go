@@ -31,9 +31,7 @@ func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
 	first := rand.Text()
 	admin.createSecret("blog/PASSWORD", first)
 	admin.createSecret("blog/OTHER", secretValue)
-	db := admin.createdApp("blog/db", "-e", "A="+asSecret("PASSWORD"), "--image", registry.push("db", appImage{
-		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
-	}))
+	db := admin.createdApp("blog/db", "-e", "A="+asSecret("PASSWORD"), "--image", registry.push("db", servingWithCheck("hello")))
 	web := admin.createdApp("blog/web", "--image", plain, "--depends-on", "db=healthy", "-e", "URL=db://me:"+asSecret("PASSWORD")+"@db",
 		"-e", "B="+asSecret("OTHER"), "--secret-file", "PASSWORD:/run/secrets/password")
 	stopped := admin.createdApp("blog/stopped", "--image", plain, "-e", "A="+asSecret("PASSWORD"))
@@ -218,8 +216,12 @@ func TestPodmanCancelledRunOfAJobLeavesNothingOfTheNewValue(t *testing.T) {
 	if r := admin.cancel(cancelled.ID); r.exitCode != 0 {
 		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if o := admin.operation(cancelled.ID); o.Result != "cancelled" || slices.Contains(o.steps(), "starting") {
-		t.Fatalf("the run has %s (%s) with the steps %v, want cancelled before it started the job", o.Result, o.Reason, o.steps())
+	ended := admin.operation(cancelled.ID)
+	if ended.Result != "cancelled" {
+		t.Fatalf("the run has %s (%s), want cancelled", ended.Result, ended.Reason)
+	}
+	if want := "starting"; slices.Contains(ended.steps(), want) {
+		t.Fatalf("the run has the steps %q, want them not to have %q", ended.steps(), want)
 	}
 	m.checkForgot(second)
 	if now := m.traces(m.projects[0]); now != traces {

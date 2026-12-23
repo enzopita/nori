@@ -30,8 +30,12 @@ func TestVolumeIsDeletedWithItsData(t *testing.T) {
 	if left := admin.volumeNamed("blog/data"); left.ID != "" {
 		t.Errorf("the server still has the volume %+v", left)
 	}
-	if kept := web.keptVolumes(); slices.Contains(kept, volumePrefix+deleted.ID) || len(kept) != 1 {
-		t.Errorf("the machine has the volumes %v, want only the one of blog/web", kept)
+	kept := web.keptVolumes()
+	if slices.Contains(kept, volumePrefix+deleted.ID) {
+		t.Errorf("the machine has the volumes %q, want them not to have %q", kept, volumePrefix+deleted.ID)
+	}
+	if len(kept) != 1 {
+		t.Errorf("the machine has the volumes %q, want one", kept)
 	}
 	entries := admin.auditLog()[start:]
 	if len(entries) == 0 {
@@ -45,8 +49,26 @@ func TestVolumeIsDeletedWithItsData(t *testing.T) {
 	checkLines(t, admin.nori("", "operation", "show", id).stdout,
 		`^ID: +`+id+`$`, `^Action: +delete-volume$`, `^Volume: +blog/data$`, `^Machine: +web$`, `^Result: +succeeded$`, `^Reason: +-$`, `^Steps: +deleting$`, `^Began: `, `^Ended: `, `^Log: +-$`)
 	o := admin.operation(id)
-	if o.Action != "delete-volume" || o.Project != "blog" || o.Volume != "data" || o.VolumeID != deleted.ID || o.Machine != "web" || o.App != "" || o.AppID != "" {
-		t.Errorf("the operation is %+v, want it to be about the volume and about no app", o)
+	if o.Action != "delete-volume" {
+		t.Errorf("the action is %q, want delete-volume", o.Action)
+	}
+	if o.Project != "blog" {
+		t.Errorf("the project is %q, want blog", o.Project)
+	}
+	if o.Volume != "data" {
+		t.Errorf("the volume is %q, want data", o.Volume)
+	}
+	if o.VolumeID != deleted.ID {
+		t.Errorf("the ID of the volume is %q, want %q", o.VolumeID, deleted.ID)
+	}
+	if o.Machine != "web" {
+		t.Errorf("the machine is %q, want web", o.Machine)
+	}
+	if o.App != "" {
+		t.Errorf("the app is %q, want none", o.App)
+	}
+	if o.AppID != "" {
+		t.Errorf("the ID of the app is %s, want none", o.AppID)
 	}
 }
 
@@ -226,8 +248,11 @@ func TestVolumeOfSomeoneElseIsNotDeleted(t *testing.T) {
 	name := volumePrefix + admin.volumeNamed("blog/data").ID
 	web.hasVolumeOfAnother(name)
 	r := admin.deleteVolume("blog/data", "--yes")
-	if want := name + ", which Nori did not create"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
-		t.Errorf("volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	if r.exitCode != exitNotDone {
+		t.Errorf("volume delete exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if want := name + ", which Nori did not create"; !strings.Contains(r.stderr, want) {
+		t.Errorf("volume delete printed %q, want it to say %q", r.stderr, want)
 	}
 	if kept := web.keptVolumes(); !slices.Contains(kept, name) {
 		t.Errorf("the machine has the volumes %v, which do not have %s anymore", kept, name)
@@ -279,8 +304,12 @@ func TestNewVolumeWithTheNameOfADeletedOneIsAnotherOne(t *testing.T) {
 	if kept := web.keptVolumes(); !slices.Contains(kept, volumePrefix+created.ID) {
 		t.Errorf("the machine has the volumes %v, want one of them to be the new one", kept)
 	}
-	if now := admin.volumeNamed("blog/data"); now.LastUse != nil || !slices.Equal(now.Apps, []string{"other"}) {
-		t.Errorf("the volume is %+v, want only the app other to use it", now)
+	now := admin.volumeNamed("blog/data")
+	if now.LastUse != nil {
+		t.Errorf("the volume has the last use %+v, want none", now.LastUse)
+	}
+	if want := []string{"other"}; !slices.Equal(now.Apps, want) {
+		t.Errorf("the volume has the apps %q, want %q", now.Apps, want)
 	}
 }
 

@@ -132,8 +132,11 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 			if shown.Error == "" {
 				t.Errorf("printed no text for a person: %s", r.stderr)
 			}
-			if shown.Code != api.Code || shown.Status != api.Status {
-				t.Errorf("printed the code %q and the status %d, and the API answers %q and %d", shown.Code, shown.Status, api.Code, api.Status)
+			if shown.Code != api.Code {
+				t.Errorf("the code is %q, want %q", shown.Code, api.Code)
+			}
+			if shown.Status != api.Status {
+				t.Errorf("the status is %d, want %d", shown.Status, api.Status)
 			}
 			if got, want := locationsOf(shown), locationsOf(api); !slices.Equal(got, want) {
 				t.Errorf("blames %q, and the API blames %q", got, want)

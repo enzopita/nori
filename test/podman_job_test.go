@@ -84,8 +84,11 @@ func TestPodmanJobRunsOnlyWhenSomeoneAsks(t *testing.T) {
 	}
 	runs("TO=2", "run")
 	runs("TO=3", "change", "--variable", "TO=3", "--run")
-	if len(ran) != 4 || m.starts(job) != 4 {
-		t.Errorf("the job started %d times for the operations %v, want 4 times for 4 of them", m.starts(job), ran)
+	if len(ran) != 4 {
+		t.Errorf("the job ran for the operations %v, want four", ran)
+	}
+	if m.starts(job) != 4 {
+		t.Errorf("the job started %d times, want 4", m.starts(job))
 	}
 
 	for operation, want := range ran {
@@ -138,8 +141,12 @@ func TestPodmanJobHasItsOptionsAndSecretsEachTimeThatItRuns(t *testing.T) {
 		job := admin.jobNow()
 		m.checkEveryOption(job)
 		m.checkEnvironment(job, map[string]string{"KEY": secretValue})
-		if owner, content := m.fileOf(job, "/run/secrets/key"); owner != "1000 0 0400" || content != secretValue {
-			t.Errorf("time %d has the secret %q of %q in a file", time, content, owner)
+		owner, content := m.fileOf(job, "/run/secrets/key")
+		if want := "1000 0 0400"; owner != want {
+			t.Errorf("time %d has the secret file as %q, want %q", time, owner, want)
+		}
+		if content != secretValue {
+			t.Errorf("time %d has %q in the secret file, want %q", time, content, secretValue)
 		}
 		if _, content := m.fileOf(job, "/etc/migrate.conf"); content != "level = info" {
 			t.Errorf("time %d has the config file %q", time, content)

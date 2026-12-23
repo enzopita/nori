@@ -156,8 +156,11 @@ func TestPodmanUndoneChangeLeadsToItsLog(t *testing.T) {
 	const reason = "no such file: config.yml"
 	r := admin.change("change", "blog/web", "--image", registry.push("2", appImage{command: []string{"fail", reason}}), "--ready-timeout", "15s")
 	undone := admin.operation(admin.auditLog("--limit", "1")[0].Operation)
-	if r.exitCode != exitNotDone || undone.Result != "undone" {
-		t.Fatalf("app change exited with %d, and the operation is %+v, want it undone", r.exitCode, undone)
+	if r.exitCode != exitNotDone {
+		t.Fatalf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if undone.Result != "undone" {
+		t.Fatalf("app change has %s (%s), want undone", undone.Result, undone.Reason)
 	}
 	admin.checkSaysOnly(reason, undone.ID)
 	// The revision wrote before the change, and again after it.

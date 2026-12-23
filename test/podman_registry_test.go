@@ -133,8 +133,14 @@ func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) { //n
 func (m *podmanMachine) checkAsItWas(admin *computer, before app, container, when string) {
 	m.t.Helper()
 	now := readJSON[app](admin, "app", "show", before.Project+"/"+before.Name)
-	if now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-		m.t.Errorf("%s, the app is %+v, want %+v", when, now, before)
+	if now.State != "running" {
+		m.t.Errorf("%s, the app is %s, want running", when, now.State)
+	}
+	if now.Image != before.Image {
+		m.t.Errorf("%s, the app has the image %s, want %s", when, now.Image, before.Image)
+	}
+	if *now.Revision != *before.Revision {
+		m.t.Errorf("%s, the app has the revision %+v, want %+v", when, *now.Revision, *before.Revision)
 	}
 	if got := m.container(before); got != container {
 		m.t.Errorf("%s, the app has the container %q, want %q", when, got, container)
@@ -338,12 +344,8 @@ func TestPodmanLoginOfTheUserOfTheMachineIsNotUsed(t *testing.T) {
 	asks := login{password: rand.Text()}
 	registry := m.startPrivateRegistry(asks)
 	image := registry.push("1", appImage{command: []string{"serve", "hello"}})
+	m.logins = []string{registry.host()}
 	m.run("podman", "login", "--username", "octocat", "--password", asks.password, registry.host())
-	t.Cleanup(func() {
-		if _, err := m.try("podman", "logout", registry.host()); err != nil {
-			t.Error(err)
-		}
-	})
 	m.run("podman", "pull", "--quiet", image) // so that only Nori could refuse it
 
 	r := admin.createApp("blog/web", "--image", image)

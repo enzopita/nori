@@ -150,8 +150,12 @@ func TestImageThatAMachineLostIsRepairedByApplying(t *testing.T) {
 
 	checkSame := func(t *testing.T, a *tested) {
 		t.Helper()
-		if now := show(t, a); now.State != a.before.State || now.Image != a.before.Image {
-			t.Errorf("the app %s is %s with %s, want %s with %s", a.name, now.State, now.Image, a.before.State, a.before.Image)
+		now := show(t, a)
+		if now.State != a.before.State {
+			t.Errorf("the app %s is %s, want %s", a.name, now.State, a.before.State)
+		}
+		if now.Image != a.before.Image {
+			t.Errorf("the app %s has the image %s, want %s", a.name, now.Image, a.before.Image)
 		}
 		if got := on.starts(t, a.before); got != a.starts {
 			t.Errorf("systemd started the app %s %d times, want %d", a.name, got, a.starts)
@@ -161,15 +165,22 @@ func TestImageThatAMachineLostIsRepairedByApplying(t *testing.T) {
 		for _, a := range all {
 			r := home.run(t, "nori app "+a.command+" "+nameOf(a))
 			want := "Podman could not read the image of " + nameOf(a) + ". To try downloading the same version again, run nori app apply " + nameOf(a) + "."
-			if r.exitCode != notDone || !strings.Contains(r.stderr, want) {
-				t.Errorf("app %s exited with %d and printed %q, want %d and %q", a.command, r.exitCode, r.stderr, notDone, want)
+			if r.exitCode != notDone {
+				t.Errorf("app %s exited with %d, want %d: %s", a.command, r.exitCode, notDone, r.stderr)
+			}
+			if !strings.Contains(r.stderr, want) {
+				t.Errorf("app %s printed %q, want it to say %q", a.command, r.stderr, want)
 			}
 			checkSame(t, a)
 		}
 	})
 	t.Run("not repaired without the registry", func(t *testing.T) {
-		if r := home.run(t, "nori app apply "+nameOf(web)); r.exitCode != notDone || !strings.Contains(r.stderr, registry.host) {
-			t.Errorf("app apply exited with %d and printed %q, want %d and the registry", r.exitCode, r.stderr, notDone)
+		r := home.run(t, "nori app apply "+nameOf(web))
+		if r.exitCode != notDone {
+			t.Errorf("app apply exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
+		}
+		if !strings.Contains(r.stderr, registry.host) {
+			t.Errorf("app apply printed %q, want it to say %q", r.stderr, registry.host)
 		}
 		checkSame(t, web)
 		if now := on.property(t, "nori-app-"+web.before.ID, "MainPID"); now != process {

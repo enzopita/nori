@@ -51,20 +51,10 @@ func (m *machine) checkNothingWasCreated(t *testing.T, cancelled listedOperation
 
 func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 	home := machines[0]
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, home, machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	i := installEverywhere(t)
 	home.must(t, "nori project create blog")
 
-	step(t, "while it downloads", func(t *testing.T, m *machine) {
+	stepOnEach(t, "while it downloads", func(t *testing.T, m *machine) {
 		m.startStuckRegistry(t)
 		started := m.download(t, m.create("web", stuckImage))
 		if said := m.must(t, "nori operation cancel "+started.ID); !strings.Contains(said, "Cancelled the operation "+started.ID) {
@@ -73,7 +63,7 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 		m.checkNothingWasCreated(t, started)
 	})
 
-	step(t, "while the agent is stopped", func(t *testing.T, m *machine) {
+	stepOnEach(t, "while the agent is stopped", func(t *testing.T, m *machine) {
 		m.startStuckRegistry(t)
 		started := m.download(t, m.create("web", stuckImage))
 		m.must(t, userSystemctl+"stop nori-agent")
@@ -91,7 +81,7 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 		m.checkNothingWasCreated(t, started)
 	})
 
-	step(t, "and the name is free", func(t *testing.T, m *machine) {
+	stepOnEach(t, "and the name is free", func(t *testing.T, m *machine) {
 		m.must(t, m.create("web", webImage))
 		web := m.app(t, "web")
 		if web.State != "running" {
@@ -107,7 +97,7 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 		}
 	})
 
-	step(t, "while it downloads for a change", func(t *testing.T, m *machine) {
+	stepOnEach(t, "while it downloads for a change", func(t *testing.T, m *machine) {
 		m.startStuckRegistry(t)
 		const container = "sudo -iu nori podman ps --quiet --no-trunc --filter label=nori.app"
 		before, running := m.app(t, "web"), m.must(t, container)

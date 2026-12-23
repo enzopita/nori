@@ -63,8 +63,12 @@ func TestAppThatBecomesUnhealthyIsReportedAndGoesOn(t *testing.T) {
 	created := admin.createdApp("blog/web", "--health-cmd", "true")
 
 	web.findsApp(created.ID, "unhealthy")
-	if got := admin.appNow(); got.State != "unhealthy" || got.Failures != 0 {
-		t.Errorf("the app is %s after %d failures, want unhealthy without any", got.State, got.Failures)
+	got := admin.appNow()
+	if got.State != "unhealthy" {
+		t.Errorf("the app is %s, want unhealthy", got.State)
+	}
+	if got.Failures != 0 {
+		t.Errorf("the app failed %d times, want 0", got.Failures)
 	}
 	if list := admin.nori("", "app", "list").stdout; !strings.Contains(list, "  unhealthy  ") {
 		t.Errorf("app list printed\n%s\nwant it to say unhealthy", list)
@@ -92,8 +96,12 @@ func TestHealthCheckThatNeverPassesUndoesAChange(t *testing.T) {
 
 	r := admin.change("change", "blog/web", "--variable", "BROKEN=1", "--json")
 	refused := checkFailure(t, r, "undone", "went back to the revision that it had", "its health check did not pass within 3s")
-	if now := admin.appNow(); now.State != "healthy" || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "healthy" {
+		t.Errorf("the app is %s, want healthy", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 	for where, text := range map[string]string{
 		"the command":           r.stderr,

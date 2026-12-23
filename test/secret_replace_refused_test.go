@@ -118,13 +118,23 @@ func TestReplacementRefusesWhatIsWrongBeforeItAsksForTheValue(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := admin.in(t).nori("", append([]string{"secret", "replace"}, test.args...)...)
-			if r.exitCode != exitFailure || !strings.Contains(r.stderr, test.want) || strings.Contains(r.stderr, "nothing was given") {
-				t.Errorf("exited with %d and printed %q, want %d and %q before it reads the value", r.exitCode, r.stderr, exitFailure, test.want)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+			}
+			if !strings.Contains(r.stderr, test.want) {
+				t.Errorf("printed %q, want it to say %q", r.stderr, test.want)
+			}
+			if want := "nothing was given"; strings.Contains(r.stderr, want) {
+				t.Errorf("printed %q, want it not to say %q", r.stderr, want)
 			}
 		})
 	}
-	if r := admin.replaceSecret("PASSWORD", ""); r.exitCode != exitFailure || !strings.Contains(r.stderr, "nothing was given") {
-		t.Errorf("without a value, exited with %d and printed %q", r.exitCode, r.stderr)
+	answered := admin.replaceSecret("PASSWORD", "")
+	if answered.exitCode != exitFailure {
+		t.Errorf("without a value, exited with %d, want %d: %s", answered.exitCode, exitFailure, answered.stderr)
+	}
+	if want := "nothing was given"; !strings.Contains(answered.stderr, want) {
+		t.Errorf("without a value, printed %q, want it to say %q", answered.stderr, want)
 	}
 	if got := admin.secrets("blog")[0].ChangedAt; got != changed {
 		t.Errorf("the secret changed at %s, want it as it was since %s", got, changed)
@@ -136,12 +146,27 @@ func TestSecretThatNoAppUsesIsReplacedAtOnce(t *testing.T) {
 	_, admin, web := startServerWithMachine(t)
 	admin.createSecret("blog/PASSWORD", secretValue)
 	r := admin.replaceSecret("PASSWORD", newSecretValue)
-	if want := "Replaced the secret PASSWORD of the project blog, which no app uses\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("secret replace exited with %d and printed %q, want 0 and %q", r.exitCode, r.stdout+r.stderr, want)
+	if r.exitCode != 0 {
+		t.Errorf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Replaced the secret PASSWORD of the project blog, which no app uses\n"; r.stdout != want {
+		t.Errorf("secret replace printed %q, want %q", r.stdout, want)
 	}
 	o := admin.operation(admin.lastReplacement())
-	if o.Result != "succeeded" || o.EndedAt == "" || len(o.Apps) != 0 || o.Secret != "PASSWORD" || o.Project != "blog" {
-		t.Errorf("the operation is %+v, want it to have replaced PASSWORD for no app", o)
+	if o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
+	}
+	if len(o.Apps) != 0 {
+		t.Errorf("the apps are %+v, want none", o.Apps)
+	}
+	if want := "PASSWORD"; o.Secret != want {
+		t.Errorf("the secret is %q, want %q", o.Secret, want)
+	}
+	if o.Project != "blog" {
+		t.Errorf("the project is %q, want blog", o.Project)
 	}
 	site := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
 	if got := web.variablesInSecrets(site.ID)["A"]; got != newSecretValue {
@@ -166,8 +191,14 @@ func TestSecretOfAnAppWithDriftIsNotReplaced(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stderr), &refused); err != nil {
 		t.Fatal(err)
 	}
-	if r.exitCode != exitConflict || refused.Code != "drift" || !strings.Contains(refused.Text, "nori app apply blog/api") {
-		t.Errorf("secret replace exited with %d and %+v, want %d and the code drift with what to do about blog/api", r.exitCode, refused, exitConflict)
+	if r.exitCode != exitConflict {
+		t.Errorf("secret replace exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+	if refused.Code != "drift" {
+		t.Errorf("secret replace has the code %q, want drift", refused.Code)
+	}
+	if want := "nori app apply blog/api"; !strings.Contains(refused.Text, want) {
+		t.Errorf("secret replace says %q, want it to say %q", refused.Text, want)
 	}
 	if len(refused.Drift) != 1 || !slices.Equal(refused.Drift[0].Options, []string{"Secret A", "Secret B"}) {
 		t.Errorf("the drift is %+v, want it to name where the secret goes", refused.Drift)
@@ -198,8 +229,11 @@ func TestMachineDoesNotReplaceASecretOverDrift(t *testing.T) {
 
 	i.admin.waitForResult(started.ID, "failed")
 	o := i.admin.operation(started.ID)
-	if want := "for web on web, the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) || o.results()["web"] != "outdated" {
-		t.Errorf("the operation failed because %q with %v, want %q and web to be outdated", o.Reason, o.results(), want)
+	if want := "for web on web, the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
+	}
+	if o.results()["web"] != "outdated" {
+		t.Errorf("the part of web has %q, want outdated", o.results()["web"])
 	}
 	if got := i.web.unitOfApp(created.ID); got != unit {
 		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)
@@ -221,14 +255,24 @@ func TestValueThatAnAppCannotHaveReplacesNothing(t *testing.T) {
 	exposesSecrets(t, created.ID)
 
 	refused := parseFailure(t, admin.replaceSecret("PASSWORD", argumentOf("x", largestCommand+1), "--json").stderr)
-	if refused.Code != "invalid-request" || !strings.Contains(refused.Error, "the app blog/web cannot have it") {
-		t.Errorf("the code is %q and the text %q, want invalid-request, and blog/web to be named", refused.Code, refused.Error)
+	if refused.Code != "invalid-request" {
+		t.Errorf("the code is %q, want invalid-request", refused.Code)
+	}
+	if want := "the app blog/web cannot have it"; !strings.Contains(refused.Error, want) {
+		t.Errorf("the error is %q, want it to say %q", refused.Error, want)
 	}
 	if got, want := locationsOf(refused), []string{"body.value"}; !slices.Equal(got, want) {
 		t.Errorf("blames %q, want %q", got, want)
 	}
-	if got := admin.secrets("blog")[0]; len(got.Apps) != 1 || got.ChangedAt == "" || web.containersOf(created.ID) != 1 {
-		t.Errorf("the secret is %+v and the app had %d containers, want both as they were", got, web.containersOf(created.ID))
+	got := admin.secrets("blog")[0]
+	if len(got.Apps) != 1 {
+		t.Errorf("the secret has the apps %q, want one", got.Apps)
+	}
+	if got.ChangedAt == "" {
+		t.Error("the secret has no time of the change")
+	}
+	if web.containersOf(created.ID) != 1 {
+		t.Errorf("the app had %d containers, want 1", web.containersOf(created.ID))
 	}
 	if r := admin.replaceSecret("PASSWORD", newSecretValue); r.exitCode != 0 {
 		t.Errorf("with another value, secret replace exited with %d: %s", r.exitCode, r.stderr)
@@ -246,8 +290,11 @@ func TestValueThatAJobThatRunsCannotHaveReplacesNothing(t *testing.T) {
 			admin.startsJobWithSecret(web, action)
 
 			refused := parseFailure(t, admin.replaceSecret("PASSWORD", argumentOf("x", largestVariable+1), "--json").stderr)
-			if refused.Code != "invalid-request" || !strings.Contains(refused.Error, "the app blog/migrate cannot have it") {
-				t.Errorf("the code is %q and the text %q, want invalid-request, and blog/migrate to be named", refused.Code, refused.Error)
+			if refused.Code != "invalid-request" {
+				t.Errorf("the code is %q, want invalid-request", refused.Code)
+			}
+			if want := "the app blog/migrate cannot have it"; !strings.Contains(refused.Error, want) {
+				t.Errorf("the error is %q, want it to say %q", refused.Error, want)
 			}
 		})
 	}

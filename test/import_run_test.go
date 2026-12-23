@@ -210,8 +210,11 @@ func TestImportSaysWhichImagesAndVolumesItGot(t *testing.T) {
 	o := admin.importNow(parseJSON(t, r.stdout)["id"])
 	exact := readJSON[app](admin, "app", "show", "umami/db").Image
 	part := o.part("db")
-	if part.Image != exact || !strings.Contains(exact, "docker.io/library/postgres@sha256:") {
-		t.Errorf("the import says that db has the image %q, and the app has %q", part.Image, exact)
+	if part.Image != exact {
+		t.Errorf("the import has the image %s, want %s", part.Image, exact)
+	}
+	if want := "docker.io/library/postgres@sha256:"; !strings.Contains(exact, want) {
+		t.Errorf("the import has the image %q, want an exact version of %q", exact, want)
 	}
 	want := placedVolume{ID: admin.volumeNamed("umami/db-cache").ID, Name: "db-cache", Folder: "/cache", Created: true, FromImage: true}
 	if !slices.Equal(part.Volumes, []placedVolume{want}) {
