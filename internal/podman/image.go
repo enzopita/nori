@@ -19,8 +19,9 @@ import (
 
 // image is one that the machine has.
 type image struct {
-	id    string // of Podman
-	exact string // the exact version, as app.ExactImage names it
+	id      string   // of Podman
+	exact   string   // the exact version, as app.ExactImage names it
+	folders []string // where it keeps data, in order
 }
 
 // download downloads the image of an order. It fails if an app cannot run it here. If
@@ -50,27 +51,28 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	if err := a.images.add(id, full, !existed); err != nil {
 		return image{}, err
 	}
-	exact, err := exactVersion(ctx, id, full)
+	got, err := usable(ctx, id, full)
 	if err != nil {
 		return image{}, err
 	}
 	if keeps != "" { // which can have another digest
-		return image{id, keeps}, nil
+		got.exact = keeps
+		return got, nil
 	}
-	if exact == full || slices.Contains(had.Names, exact) {
-		return image{id, exact}, nil
+	if got.exact == full || slices.Contains(had.Names, got.exact) {
+		return got, nil
 	}
 	// Podman finds an image by its digest only while the image has a name, and the next
 	// download with the same tag takes that one. The app would then need the registry to
 	// start. With the digest in its name, which no other image can take, it does not. Podman
 	// cannot give that name without the registry, but it downloads no layer again.
-	if err := a.images.add(id, exact, false); err != nil {
+	if err := a.images.add(id, got.exact, false); err != nil {
 		return image{}, err
 	}
-	if _, err := pull(ctx, source{image: exact, project: order.App.Project.Name, credential: credential}); err != nil {
+	if _, err := pull(ctx, source{image: got.exact, project: order.App.Project.Name, credential: credential}); err != nil {
 		return image{}, err
 	}
-	return image{id, exact}, nil
+	return got, nil
 }
 
 // keptImage returns the image of an order to go back, if the app itself keeps it on the
@@ -89,7 +91,8 @@ func keptImage(ctx context.Context, order app.Order) (kept image, found bool, er
 	if on.ID != labels[imageLabel] && on.ID != labels[previousImageLabel] {
 		return image{}, false, nil
 	}
-	return image{on.ID, order.Image}, true, nil
+	folders, err := on.dataFolders()
+	return image{on.ID, order.Image, folders}, err == nil, err
 }
 
 // isSame reports whether an image of the machine is an exact version, which can have
@@ -126,24 +129,44 @@ func inspect(ctx context.Context, name string) (inspected, error) {
 	return found[0], nil
 }
 
-// exactVersion returns the exact version of an image that was downloaded with a name. It
-// fails if an app cannot run it here.
-func exactVersion(ctx context.Context, id, full string) (string, error) {
+// dataFolders returns where the image keeps data, in order. The error, which goes on after
+// the name of the image, does not repeat a folder, because the registry wrote it.
+func (i inspected) dataFolders() ([]string, error) {
+	var folders []string
+	for written := range i.Config.Volumes {
+		folder, err := app.DataFolder(written)
+		if err != nil {
+			return nil, err
+		}
+		folders = append(folders, folder)
+	}
+	slices.Sort(folders)
+	return slices.Compact(folders), nil
+}
+
+// usable returns an image that was downloaded with a name. It fails if an app cannot run
+// it here.
+func usable(ctx context.Context, id, full string) (image, error) {
 	found, err := inspect(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
+		return image{}, fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
 	}
 	// Podman downloads an image that has only one version whatever that one is for.
 	if found.OS != runtime.GOOS || found.Architecture != runtime.GOARCH {
-		return "", noVersion(full)
+		return image{}, noVersion(full)
 	}
-	if len(found.Config.Volumes) > 0 { // their names are not in the reason, because the registry wrote them
-		return "", fmt.Errorf("the image %s keeps data in a volume, and Nori has no volumes yet: the app would lose that data each time that it starts", full)
+	folders, err := found.dataFolders()
+	if err != nil {
+		return image{}, fmt.Errorf("the image %s %w", full, err)
 	}
 	// An image for several architectures has a digest, and each of its versions has
 	// another. This is one of the two, as the version of Podman prefers. Neither ever
 	// means another image, but two digests can mean the same one.
-	return app.ExactImage(full, found.Digest)
+	exact, err := app.ExactImage(full, found.Digest)
+	if err != nil {
+		return image{}, err
+	}
+	return image{id, exact, folders}, nil
 }
 
 // pull downloads an image, and returns its ID.

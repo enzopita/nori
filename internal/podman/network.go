@@ -128,18 +128,18 @@ func workloads(ctx context.Context) ([]thing, error) {
 }
 
 // reserve makes sure that a new app has its name and its range of user IDs for
-// itself, and that its project has its network. What an interrupted attempt left of
-// the same app is not in the way.
+// itself on a machine with these volumes, and that its project has its network. What
+// an interrupted attempt left of the same app is not in the way.
 func reserve(ctx context.Context, a app.App) error {
 	working, err := workloads(ctx)
 	if err != nil {
 		return err
 	}
-	kept, err := volumes(ctx)
+	connected, err := networks(ctx)
 	if err != nil {
 		return err
 	}
-	connected, err := networks(ctx)
+	kept, err := volumes(ctx)
 	if err != nil {
 		return err
 	}

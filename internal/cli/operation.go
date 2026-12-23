@@ -16,7 +16,7 @@ import (
 )
 
 func newOperationCommand() *cobra.Command {
-	return newGroupCommand("operation", "Follow what Nori does to apps", newOperationShowCommand(), newOperationWatchCommand())
+	return newGroupCommand("operation", "Follow what Nori does to apps and volumes", newOperationShowCommand(), newOperationWatchCommand())
 }
 
 func newOperationShowCommand() *cobra.Command {
@@ -36,8 +36,12 @@ func newOperationShowCommand() *cobra.Command {
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
-			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\nApp:     %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
-				o.ID, o.Action, fullName(o.Project, o.App), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
+			kind := "App:   "
+			if o.App == "" {
+				kind = "Volume:"
+			}
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s  %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
+				o.ID, o.Action, kind, subject(o), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
 				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
 		}),
 	}
@@ -99,6 +103,9 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		case api.OperationSucceeded:
 			return answer(command, o, doneText(o))
 		case api.OperationUndone, api.OperationFailed:
+			if ranApp(o) || began(o, api.StepGoingBack) { // otherwise, the machine removed them again
+				report(command, strings.TrimSuffix(createdVolumesText(o), "\n"))
+			}
 			text := fmt.Sprintf("%s: %s", failedText(o), o.Reason)
 			if log := logCommand(o); log != "" {
 				text += ". To see what the app wrote: " + log
@@ -108,8 +115,7 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
 				"To follow it once the machine is back: %s", o.Machine, watchCommand(o))}
 		case api.OperationAbandoned:
-			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. "+
-				"To see what the app is now: nori app show %s", o.Reason, fullName(o.Project, o.App))}
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. %s", o.Reason, afterAbandonedText(o))}
 		default:
 			return fmt.Errorf("%w: the operation %s has a result that only a newer version of it knows", client.ErrUnexpectedAnswer, o.ID)
 		}
@@ -169,6 +175,8 @@ func stepText(o api.Operation, step api.OperationStep) string {
 		return "Waiting until the app is ready"
 	case api.StepGoingBack:
 		return "The app did not become ready. Going back to the revision that it had"
+	case api.StepDeleting:
+		return "Deleting the data"
 	default:
 		return ""
 	}
@@ -177,40 +185,40 @@ func stepText(o api.Operation, step api.OperationStep) string {
 // doneText and failedText say how an operation ended. A new action has words of its
 // own in both.
 func doneText(o api.Operation) string {
-	where := fmt.Sprintf("the app %s on %s", fullName(o.Project, o.App), o.Machine)
+	where := fmt.Sprintf("the app %s on %s", subject(o), o.Machine)
 	switch app.Action(o.Action) {
 	case app.Create:
-		return "Created " + where + ", and it is running\n"
+		return "Created " + where + ", and it is running\n" + createdVolumesText(o)
 	case app.Change:
 		if o.Revision == 0 {
-			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", fullName(o.Project, o.App))
+			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", subject(o))
 		}
 		if !began(o, api.StepStarting) {
-			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision)
+			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision) + createdVolumesText(o)
 		}
-		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision)
+		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o)
 	case app.GoBack:
 		if o.Revision == 0 {
-			return fmt.Sprintf("The app %s is as its revision %d already, so nothing changed\n", fullName(o.Project, o.App), o.BackTo)
+			return fmt.Sprintf("The app %s is as its revision %d already, so nothing changed\n", subject(o), o.BackTo)
 		}
-		went := fmt.Sprintf("The app %s on %s went back to its revision %d, which is now also its revision %d", fullName(o.Project, o.App), o.Machine, o.BackTo, o.Revision)
+		went := fmt.Sprintf("The app %s on %s went back to its revision %d, which is now also its revision %d", subject(o), o.Machine, o.BackTo, o.Revision)
 		if !began(o, api.StepStarting) {
-			return went + ". It is stopped, so nobody tried that revision yet\n"
+			return went + ". It is stopped, so nobody tried that revision yet\n" + createdVolumesText(o)
 		}
-		return went + ", and it is running\n"
+		return went + ", and it is running\n" + createdVolumesText(o)
 	case app.UpdateImage:
 		image := "its image"
 		if o.Document != nil {
 			image = o.Document.Image
 		}
 		if o.Revision == 0 {
-			return fmt.Sprintf("The app %s has the newest version of %s already, so nothing changed\n", fullName(o.Project, o.App), image)
+			return fmt.Sprintf("The app %s has the newest version of %s already, so nothing changed\n", subject(o), image)
 		}
-		has := fmt.Sprintf("The app %s on %s has the newest version of %s now, as its revision %d", fullName(o.Project, o.App), o.Machine, image, o.Revision)
+		has := fmt.Sprintf("The app %s on %s has the newest version of %s now, as its revision %d", subject(o), o.Machine, image, o.Revision)
 		if !began(o, api.StepStarting) {
-			return has + ". It is stopped, so nobody tried that revision yet\n"
+			return has + ". It is stopped, so nobody tried that revision yet\n" + createdVolumesText(o)
 		}
-		return has + ", and it is running\n"
+		return has + ", and it is running\n" + createdVolumesText(o)
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:
@@ -218,10 +226,17 @@ func doneText(o api.Operation) string {
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
 	case app.Remove:
-		return fmt.Sprintf("Removed the app %s from %s\n", fullName(o.Project, o.App), o.Machine)
+		return fmt.Sprintf("Removed the app %s from %s\n", subject(o), o.Machine)
+	case app.DeleteVolume:
+		return fmt.Sprintf("Deleted the volume %s from %s, with its data\n", subject(o), o.Machine)
 	default:
-		return "Did what was asked of " + where + "\n" // only a newer server knows what
+		return fmt.Sprintf("Did what was asked of %s on %s\n", subject(o), o.Machine) // only a newer server knows what
 	}
+}
+
+// subject is the full name of what an operation is about.
+func subject(o api.Operation) string {
+	return app.FullName(string(o.Project), cmp.Or(string(o.App), string(o.Volume)))
 }
 
 // began reports whether an operation began a step.
@@ -229,13 +244,14 @@ func began(o api.Operation, step api.OperationStep) bool {
 	return slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == step })
 }
 
-// ranApp reports whether an operation got as far as running the app.
+// ranApp reports whether an operation got as far as running the app. The app then
+// exists, with the volumes that the operation created.
 func ranApp(o api.Operation) bool {
 	return began(o, api.StepStarting) || began(o, api.StepChecking)
 }
 
 func failedText(o api.Operation) string {
-	name := fullName(o.Project, o.App)
+	name := subject(o)
 	switch action := app.Action(o.Action); {
 	case action == app.Create && ranApp(o):
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
@@ -256,6 +272,8 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not stopped", name)
 	case action == app.Remove:
 		return fmt.Sprintf("the app %s was not removed", name)
+	case action == app.DeleteVolume:
+		return fmt.Sprintf("the volume %s was not deleted", name)
 	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
 	case action == app.Start:
@@ -263,6 +281,15 @@ func failedText(o api.Operation) string {
 	case action == app.Restart:
 		return fmt.Sprintf("the app %s was not restarted", name)
 	default:
-		return fmt.Sprintf("the operation on the app %s failed", name)
+		return fmt.Sprintf("the operation on %s failed", name)
 	}
+}
+
+// afterAbandonedText says what a person can do after an operation that nobody knows the
+// end of.
+func afterAbandonedText(o api.Operation) string {
+	if app.Action(o.Action) == app.DeleteVolume {
+		return "The volume may still have its data. To delete it again: nori volume delete " + subject(o)
+	}
+	return "To see what the app is now: nori app show " + subject(o)
 }

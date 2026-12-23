@@ -21,8 +21,22 @@ import (
 // real ones need: the audit log, permissions, answers. What an app really does is
 // for the tests with the real Podman.
 
-// podmanForApps is the part of the stand-in for Podman that creates and removes apps.
-const podmanForApps = `"secret create --replace --label "*)
+// podmanForApps is the part of the stand-in for Podman that creates and removes apps, with
+// their volumes. A test changes what deleting a volume does with rm-volume.sh.
+const podmanForApps = `"volume ls --format json")
+	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
+	echo "[$list]" ;;
+"volume create --label "*)
+	labels=
+	while [ "$3" = --label ]; do
+		labels="$labels,\"${4%%=*}\":\"${4#*=}\""
+		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
+	done
+	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3" ;;
+"volume rm nori-volume-"*)
+	[ -e "$HOME/rm-volume.sh" ] && . "$HOME/rm-volume.sh"
+	rm "$HOME/volume-$3" ;;
+"secret create --replace --label "*)
 	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
 	shift 9
 	cat >"$HOME/secret-$1" ;;
@@ -33,7 +47,6 @@ const podmanForApps = `"secret create --replace --label "*)
 "secret rm --ignore "*)
 	shift 3
 	for name; do rm -f "$HOME/secret-$name"; done ;;
-"volume ls --format json") echo "[]" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -387,10 +400,10 @@ func (c *computer) keepsFile(name, content string) {
 	}
 }
 
-// hasImagesWithVolume gives a volume to every image that Podman downloads.
-func (c *computer) hasImagesWithVolume(folder string) {
+// deletesVolumesWith runs a script each time that Podman deletes a volume.
+func (c *computer) deletesVolumesWith(script string) {
 	c.t.Helper()
-	if err := os.WriteFile(filepath.Join(c.home, "volumes.json"), []byte(`{"`+folder+`":{}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(c.home, "rm-volume.sh"), []byte(script), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -399,6 +412,23 @@ func (c *computer) hasImagesWithVolume(folder string) {
 func (c *computer) keepsSecretsWith(script string) {
 	c.t.Helper()
 	if err := os.WriteFile(filepath.Join(c.home, "secret.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// keepsDataIn makes every image that Podman downloads declare a volume for these
+// folders.
+func (c *computer) keepsDataIn(folders ...string) {
+	c.t.Helper()
+	declared := map[string]struct{}{}
+	for _, folder := range folders {
+		declared[folder] = struct{}{}
+	}
+	content, err := json.Marshal(declared)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.home, "image-volumes"), content, 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }

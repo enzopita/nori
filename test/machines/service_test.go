@@ -61,7 +61,8 @@ func install(t *testing.T, home *machine, people ...*machine) *installation {
 // serverAddress is where a server on the machine listens in these tests.
 func (m *machine) serverAddress() string { return m.private + ":6674" }
 
-// clean leaves the machine without services, containers, networks and data of Nori.
+// clean leaves the machine without services, containers, networks, volumes and data of
+// Nori.
 func (m *machine) clean() error {
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
@@ -74,6 +75,7 @@ sudo -iu nori find .config/containers/systemd -name 'nori-app-*' -delete
 `+userSystemctl+`reset-failed 'nori-app-*'
 sudo -iu nori podman rm --all --force --time 0
 sudo -iu nori podman network prune --force
+sudo -iu nori podman volume prune --all --force
 sudo rm -rf `+serverData+" "+agentData+` .config/nori nori-ca.pem nori-ca-mldsa.pem
 `+userSystemctl+`list-units --all --plain --no-legend 'nori*'`, nil, nil)
 	if err != nil {

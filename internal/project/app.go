@@ -38,19 +38,25 @@ var (
 	// ErrRevisionChanged means that an app is not as whoever asked for something knew
 	// it. An OtherRevisionError says how it is.
 	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
-	// ErrBusy means that an app has an operation that did not end. A BusyError says
-	// which one.
-	ErrBusy = errors.New("the app has another operation that did not end yet, and nothing changed")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
+	// ErrBusy means that another operation has to end first. A BusyError says which
+	// one.
+	ErrBusy = errors.New("another operation did not end yet")
 )
 
 // BusyError is ErrBusy with the ID of the operation that did not end.
-type BusyError struct{ Operation string }
+type BusyError struct {
+	What      string // the app, or the volume data
+	Operation string
+}
 
-func (BusyError) Error() string { return ErrBusy.Error() }
+func (e BusyError) Error() string {
+	return e.What + " has another operation that did not end yet, and nothing changed"
+}
 
+// Unwrap returns ErrBusy.
 func (BusyError) Unwrap() error { return ErrBusy }
 
 // Seen is the revision of an app that whoever asks for something knows.
@@ -208,8 +214,10 @@ func (s *machineStates) of(a store.App) app.Status {
 // such project that the access token covers, ErrAppNameTaken if the project has
 // another app with the name, access.ErrMachineNotFound if no machine has the one
 // that was chosen, ErrMachineRequired if none was chosen and the server has not
-// exactly one, and ErrMachineOffline if the machine is not connected. It records in
-// the audit log what it accepted or denied.
+// exactly one, ErrMachineOffline if the machine is not connected, ErrVolumeElsewhere
+// if a volume of the document is on another machine, and a BusyError if another
+// operation is creating or deleting one. The operation creates the volumes that the
+// project does not have. The audit log has what was accepted or denied.
 func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project string, wanted NewApp) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
@@ -232,7 +240,7 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 			case errors.Is(err, store.ErrNotFound):
 				return access.ErrMachineNotFound
 			default:
-				return err
+				return volumeRefusal(err)
 			}
 		})
 	if err != nil {
@@ -296,10 +304,13 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 				return Operation{}, OtherRevisionError{from, current}
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
-			if err == nil && document.Is(found.Document) {
+			if err != nil {
+				return Operation{}, err
+			}
+			if document.Is(found.Document) {
 				return change.EndAtOnce(ctx, started)
 			}
-			return started, err
+			return change.PlaceVolumes(ctx, started)
 		})
 }
 
@@ -340,13 +351,13 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 		}
 		started, err = start(ctx, change, found)
 		if busy, ok := errors.AsType[store.BusyError](err); ok {
-			return access.RefusedError{Reason: BusyError{busy.Operation}}
+			return access.RefusedError{Reason: BusyError{What: "the app", Operation: busy.Operation}}
 		}
 		if errors.Is(err, ErrRevisionChanged) {
 			return access.RefusedError{Reason: err}
 		}
 		if err != nil {
-			return err
+			return volumeRefusal(err)
 		}
 		if !started.EndedAt.IsZero() {
 			return nil

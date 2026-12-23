@@ -28,12 +28,14 @@ const askToDownload = "--events-backend none pull "
 //
 // A test changes what a download does with pull.sh, which has the file with the
 // credentials in $4 and the image in $5. The registry has every version of an image, and
-// image.json is the one that its tags have now.
+// image.json is the one that its tags have now. An image that is downloaded keeps data in
+// the folders of image-volumes.
 const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	shift 2
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	version=$(cat "$HOME/image.json" 2>/dev/null ||
-		echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$(cat "$HOME/volumes.json" 2>/dev/null || echo null)"'}}]')
+		echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":null}}]')
+	version="${version%null*}$(cat "$HOME/image-volumes" 2>/dev/null || echo null)${version##*null}"
 	digest=${version#*'"Digest":"'}
 	digest=${digest%%'"'*}
 	case "$5" in *@*)
