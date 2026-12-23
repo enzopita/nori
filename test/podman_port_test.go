@@ -113,3 +113,30 @@ func TestPodmanPortOfAContainerIsRefusedWhileItRuns(t *testing.T) {
 		t.Errorf("once the container is stopped, app create exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
+
+func TestPodmanPortStaysWithTheAppUntilItIsRemoved(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "hello"}}), "--port", "8080")
+	port := created.Ports[0]
+
+	admin.changed("stop", "blog/web")
+	if got, err := get(t.Context(), port.Address); err == nil {
+		t.Errorf("the app that is stopped answers %q at %s", got, port.Address)
+	}
+	for _, action := range []string{"start", "restart"} {
+		admin.changed(action, "blog/web")
+		if got, err := get(t.Context(), port.Address); err != nil || got != "hello" {
+			t.Errorf("after app %s, %s answers %q (%v), want hello", action, port.Address, got, err)
+		}
+	}
+
+	admin.changed("remove", "blog/web")
+	// At once, because Podman has to have closed the port by now.
+	admin.createdApp("blog/next", "--image", registry.push("2", appImage{command: []string{"serve", "next"}}), "--port", fmt.Sprintf("%d:8080", port.Machine))
+	if got, err := get(t.Context(), port.Address); err != nil || got != "next" {
+		t.Errorf("the next app with the port answers %q at %s (%v), want next", got, port.Address, err)
+	}
+}
