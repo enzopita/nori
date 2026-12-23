@@ -3,6 +3,7 @@ package compose_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/enzopita/nori/internal/compose"
@@ -88,6 +89,20 @@ services:
 	}
 	if want := (finding{"a-web", "depends_on", "restart of db", ""}); !want.isIn(plan.Differences) {
 		t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+	}
+}
+
+func TestServiceThatNeedsMoreOthersThanAnAppCanStopsTheImport(t *testing.T) {
+	t.Parallel()
+	var needed, services strings.Builder
+	for i := range 101 {
+		fmt.Fprintf(&needed, "s%d, ", i)
+		fmt.Fprintf(&services, "  s%d: {image: nginx}\n", i)
+	}
+	file := fmt.Sprintf("services:\n  web: {image: nginx, depends_on: [%s]}\n%s", strings.TrimSuffix(needed.String(), ", "), services.String())
+	plan := convert(t, source(file, nil), compose.Choices{})
+	if want := (finding{"web", "depends_on", "at most 100 others", ""}); !want.isIn(plan.Stops) {
+		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
 	}
 }
 

@@ -388,11 +388,8 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	lines = nil
 	for i, p := range app.Ports {
 		at := "ports." + strconv.Itoa(i)
-		line := fmt.Sprintf("127.0.0.1:%s to %s of the app", number(at+".machine", strconv.Itoa(p.Machine)), number(at+".app", strconv.Itoa(p.App)))
-		if p.Protocol != "tcp" {
-			line += ", " + p.Protocol
-		}
-		lines = append(lines, line)
+		lines = append(lines, fmt.Sprintf("127.0.0.1:%s to %s of the app",
+			number(at+".machine", strconv.Itoa(p.Machine)), number(at+".container", strconv.Itoa(p.Container))))
 	}
 	show("Ports", lines...)
 	if h := app.HealthCheck; h != nil {
