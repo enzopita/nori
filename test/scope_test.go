@@ -18,7 +18,7 @@ type scope struct {
 }
 
 type scopeProject struct {
-	ID   int    `json:"id"`
+	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
@@ -214,7 +214,7 @@ func TestProjectShowsWhatItHas(t *testing.T) {
 	if shown := readJSON[project](admin, "project", "show", "blog"); !reflect.DeepEqual(shown, blog) {
 		t.Errorf("project show answered %+v, want %+v", shown, blog)
 	}
-	if got, want := admin.nori("", "project", "show", "blog").stdout, "Name:     blog\nID:       1\nApps:     -\nMachines: -\n"; got != want {
+	if got, want := admin.nori("", "project", "show", "blog").stdout, "Name:     blog\nID:       "+blog.ID+"\nApps:     -\nMachines: -\n"; got != want {
 		t.Errorf("project show printed %q, want %q", got, want)
 	}
 }

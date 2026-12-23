@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -45,7 +44,7 @@ func newProjectListCommand() *cobra.Command {
 			rows := [][]string{{"NAME", "ID", "APPS", "MACHINES"}}
 			for _, project := range list.Projects {
 				apps, machines := contentsOf(project)
-				rows = append(rows, []string{string(project.Name), strconv.FormatInt(project.ID, 10), apps, machines})
+				rows = append(rows, []string{string(project.Name), project.ID, apps, machines})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -64,7 +63,7 @@ func newProjectShowCommand() *cobra.Command {
 				return err
 			}
 			apps, machines := contentsOf(project)
-			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %d\nApps:     %s\nMachines: %s\n", project.Name, project.ID, apps, machines))
+			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %s\nApps:     %s\nMachines: %s\n", project.Name, project.ID, apps, machines))
 		}),
 	}
 }

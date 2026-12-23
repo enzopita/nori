@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 
 // project is what the list of projects says about one.
 type project struct {
-	ID       int      `json:"id"`
+	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	IDRange  int      `json:"id_range"`
 	Apps     []string `json:"apps"`
@@ -51,14 +52,14 @@ func (c *computer) projects() []project {
 func TestProjectsAreListedByName(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
-	admin.createProject("shop")
-	admin.createProject("blog")
+	shop := admin.createProject("shop")
+	blog := admin.createProject("blog")
 
 	r := admin.nori("", "project", "list")
 	want := "" +
-		"NAME  ID  APPS  MACHINES\n" +
-		"blog  2   -     -\n" +
-		"shop  1   -     -\n"
+		"NAME  ID            APPS  MACHINES\n" +
+		"blog  " + blog.ID + "  -     -\n" +
+		"shop  " + shop.ID + "  -     -\n"
 	if r.stdout != want {
 		t.Errorf("project list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
 	}
@@ -142,8 +143,8 @@ func TestProjectCreateAnswersInJSON(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	r := admin.nori("", "project", "create", "blog", "--json")
-	if want := `{"id":1,"name":"blog","id_range":0,"apps":[],"machines":[]}` + "\n"; r.stdout != want {
-		t.Errorf("project create printed %q, want %q: %s", r.stdout, want, r.stderr)
+	if want := regexp.MustCompile(`^{"id":"[a-z2-7]{12}","name":"blog","id_range":0,"apps":\[\],"machines":\[\]}\n$`); !want.MatchString(r.stdout) {
+		t.Errorf("project create printed %q, want it to match %s: %s", r.stdout, want, r.stderr)
 	}
 }
 
@@ -297,13 +298,13 @@ func startServerWithProjects(t *testing.T, statement string) *computer {
 
 func TestNewProjectHasNothingOfTheOneThatHadItsName(t *testing.T) {
 	t.Parallel()
-	admin := startServerWithProjects(t, `INSERT INTO projects (name, id_range, removed_at) VALUES ('blog', 0, 100)`)
+	admin := startServerWithProjects(t, `INSERT INTO projects (id, name, id_range, removed_at) VALUES ('old', 'blog', 0, 100)`)
 	if projects := admin.projects(); len(projects) != 0 {
 		t.Errorf("a project that was removed is listed: %+v", projects)
 	}
 
 	created := admin.createProject("blog")
-	if created.ID == 1 {
+	if created.ID == "old" {
 		t.Error("the new project has the ID of the one that was removed")
 	}
 	if created.IDRange == 0 {
@@ -314,9 +315,9 @@ func TestNewProjectHasNothingOfTheOneThatHadItsName(t *testing.T) {
 func TestNewProjectGetsTheRangeThatIsFreeForLongestOnceAllHadOne(t *testing.T) {
 	t.Parallel()
 	admin := startServerWithProjects(t, `WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < 255)
-		INSERT INTO projects (name, id_range, removed_at)
-			SELECT 'project-' || n, n, CASE n WHEN 7 THEN 200 WHEN 9 THEN 100 END FROM numbers
-			UNION ALL SELECT 'older', 7, 50`)
+		INSERT INTO projects (id, name, id_range, removed_at)
+			SELECT n, 'project-' || n, n, CASE n WHEN 7 THEN 200 WHEN 9 THEN 100 END FROM numbers
+			UNION ALL SELECT 'older', 'older', 7, 50`)
 
 	for i, want := range []int{9, 7} {
 		if got := admin.createProject("new-" + strconv.Itoa(i)).IDRange; got != want {

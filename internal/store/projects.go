@@ -8,7 +8,7 @@ import (
 
 // Project is what the store keeps of a project.
 type Project struct {
-	ID   int64 // set by the store, and never the one of another project
+	ID   string // set by the store, and never the one of another project
 	Name string
 	// IDRange is the number of its range of user IDs, set by the store. No other
 	// project has it at the same time.
@@ -29,7 +29,7 @@ const freeIDRange = `WITH RECURSIVE ranges (number) AS (SELECT 0 UNION ALL SELEC
 // CreateProject creates a project. It returns ErrNoIDRange if there is no range for
 // it, and ErrNameTaken if another project has the same name.
 func (c *InstallationChange) CreateProject(ctx context.Context, name string) (Project, error) {
-	project := Project{Name: name}
+	project := Project{ID: newID(), Name: name}
 	err := c.tx.QueryRowContext(ctx, freeIDRange).Scan(&project.IDRange)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, ErrNoIDRange
@@ -37,8 +37,8 @@ func (c *InstallationChange) CreateProject(ctx context.Context, name string) (Pr
 	if err != nil {
 		return Project{}, err
 	}
-	err = c.tx.QueryRowContext(ctx, `INSERT INTO projects (name, id_range) VALUES (?, ?)
-		ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`, project.Name, project.IDRange).Scan(&project.ID)
+	err = c.tx.QueryRowContext(ctx, `INSERT INTO projects (id, name, id_range) VALUES (?, ?, ?)
+		ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`, project.ID, project.Name, project.IDRange).Scan(&project.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, ErrNameTaken
 	}

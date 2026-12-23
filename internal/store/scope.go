@@ -18,12 +18,12 @@ type Scope struct {
 // ScopeProject is a project that an access token covers. The ID says which one,
 // because another one can get the name once this one is removed.
 type ScopeProject struct {
-	ID   int64  `json:"id"`
+	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
 // Covers reports whether the project with an ID is covered.
-func (s Scope) Covers(project int64) bool {
+func (s Scope) Covers(project string) bool {
 	return s.Installation || slices.ContainsFunc(s.Projects, func(p ScopeProject) bool { return p.ID == project })
 }
 
