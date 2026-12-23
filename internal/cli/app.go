@@ -133,12 +133,19 @@ func (f *documentFlags) change(document *app.Document, words []string) error {
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
 	var removed []string
+	var removals removalFlags
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app> [-- <command>...]",
 		Short: "Change an app, and go back if it does not become ready",
 		Long: `Change the options of an app that you name, all at once, and wait until the app is
 ready. The others stay as they are.
+
+An empty value takes an option out, as in --memory "", and --init=false turns one off.
+An option that you can repeat, such as --file or --tmpfs, changes only what has the same
+name in the app, and --remove-file, --remove-tmpfs and so on take one out. What follows
+-- is the new command of the app. The app has its config files as they were when you
+gave them, until you give them again.
 
 The machine downloads the image before it stops anything. If that fails, the app goes
 on as it was. If the app does not become ready, Nori goes back to the revision that it
@@ -167,6 +174,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				}
 				delete(change.Document.Variables, variable)
 			}
+			if err := removals.apply(&change.Document); err != nil {
+				return err
+			}
 			if err := options.change(&change.Document, args[1:]); err != nil {
 				return err
 			}
@@ -179,6 +189,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
+	removals.addTo(command)
 	following.addTo(command)
 	return command
 }

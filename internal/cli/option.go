@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -23,8 +24,7 @@ import (
 type optionFlags struct {
 	entrypoint, tmpfs, ulimits, extraHosts, files []string
 	user, workingDirectory                        string
-	memory, cpus, shmSize                         string
-	processes                                     int64
+	memory, cpus, processes, shmSize              string
 	init, readOnly                                bool
 	stopSignal, stopTimeout                       string
 }
@@ -36,7 +36,7 @@ func (o *optionFlags) addTo(command *cobra.Command) {
 	flags.StringVarP(&o.workingDirectory, "working-directory", "w", "", "folder where the app starts")
 	flags.StringVarP(&o.memory, "memory", "m", "", "most memory that the app can use, such as 512m or 2g")
 	flags.StringVar(&o.cpus, "cpus", "", "most CPUs that the app can use, such as 1.5")
-	flags.Int64Var(&o.processes, "processes", 0, "most processes and threads that the app can have (2048 without this)")
+	flags.StringVar(&o.processes, "processes", "", "most processes and threads that the app can have (2048 without this)")
 	flags.StringVar(&o.shmSize, "shm-size", "", "size of /dev/shm, such as 256m (64m without this)")
 	flags.StringArrayVar(&o.tmpfs, "tmpfs", nil, "folder that is in memory, such as /tmp or /tmp:size=64m,mode=1777 (repeat it for each one)")
 	flags.StringArrayVar(&o.files, "file", nil, "config file of this computer that the app can read, as ./nginx.conf:/etc/nginx/nginx.conf (repeat it for each one)")
@@ -62,28 +62,24 @@ func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words 
 			}
 			return nil
 		}},
-		{"user", func() error { return readInto(&document.User, "user", o.user, readFilled) }},
+		{"user", func() error { return readInto(&document.User, "user", o.user, asWritten) }},
 		{"working-directory", func() error {
-			return readInto(&document.WorkingDirectory, "working_directory", o.workingDirectory, readFilled)
+			return readInto(&document.WorkingDirectory, "working_directory", o.workingDirectory, asWritten)
 		}},
 		{"memory", func() error { return readInto(&document.Memory, "memory", o.memory, app.ParseSize) }},
 		{"cpus", func() error { return readInto(&document.CPUs, "cpus", o.cpus, readCPUs) }},
-		{"processes", func() error {
-			document.Processes = o.processes
-			if o.processes == 0 { // in the document, it would be no limit
-				return app.InvalidError{Option: "processes", Reason: errors.New("an app needs at least 1 process")}
-			}
-			return nil
-		}},
+		{"processes", func() error { return readInto(&document.Processes, "processes", o.processes, readProcesses) }},
 		{"shm-size", func() error { return readInto(&document.ShmSize, "shm_size", o.shmSize, app.ParseSize) }},
-		{"tmpfs", func() error { return readAllInto(&document.Tmpfs, "tmpfs", o.tmpfs, readTmpfs) }},
-		{"file", func() error { return readAllInto(&document.Files, "files", o.files, readFile) }},
-		{"ulimit", func() error { return readAllInto(&document.Ulimits, "ulimits", o.ulimits, readUlimit) }},
+		{"tmpfs", func() error { return readAllInto(&document.Tmpfs, "tmpfs", o.tmpfs, readTmpfs, folderOf) }},
+		{"file", func() error { return readAllInto(&document.Files, "files", o.files, readFile, pathOf) }},
+		{"ulimit", func() error { return readAllInto(&document.Ulimits, "ulimits", o.ulimits, readUlimit, limitOf) }},
 		{"init", func() error { document.Init = o.init; return nil }},
 		{"read-only", func() error { document.ReadOnly = o.readOnly; return nil }},
-		{"extra-host", func() error { return readAllInto(&document.ExtraHosts, "extra_hosts", o.extraHosts, readExtraHost) }},
-		{"stop-signal", func() error { return readInto(&document.StopSignal, "stop_signal", o.stopSignal, readFilled) }},
-		{"stop-timeout", func() error { return readInto(&document.StopTimeout, "stop_timeout", o.stopTimeout, readFilled) }},
+		{"extra-host", func() error {
+			return readAllInto(&document.ExtraHosts, "extra_hosts", o.extraHosts, readExtraHost, hostOf)
+		}},
+		{"stop-signal", func() error { return readInto(&document.StopSignal, "stop_signal", o.stopSignal, asWritten) }},
+		{"stop-timeout", func() error { return readInto(&document.StopTimeout, "stop_timeout", o.stopTimeout, asWritten) }},
 	} {
 		if !flags.Changed(flag.name) {
 			continue
@@ -98,9 +94,72 @@ func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words 
 	return nil
 }
 
-// readInto reads the value of a flag into an option of a document. It returns an
-// app.InvalidError if the value cannot be one.
-func readInto[T any](into *T, option, text string, read func(string) (T, error)) error {
+// removalFlags are the flags for what a change takes out of the options of an app that
+// optionFlags cannot: an empty value is a value there, or there can be more than one.
+type removalFlags struct {
+	entrypoint, command               bool
+	tmpfs, files, ulimits, extraHosts []string
+}
+
+func (r *removalFlags) addTo(command *cobra.Command) {
+	flags := command.Flags()
+	flags.BoolVar(&r.entrypoint, "remove-entrypoint", false, "run the entrypoint of the image again")
+	flags.BoolVar(&r.command, "remove-command", false, "run the command of the image again")
+	flags.StringArrayVar(&r.tmpfs, "remove-tmpfs", nil, "folder that is not in memory anymore (repeat it for each one)")
+	flags.StringArrayVar(&r.files, "remove-file", nil, "place in the app of a config file that it does not have anymore, such as /etc/nginx/nginx.conf (repeat it for each one)")
+	flags.StringArrayVar(&r.ulimits, "remove-ulimit", nil, "name of a limit that is the one of the machine again, such as nofile (repeat it for each one)")
+	flags.StringArrayVar(&r.extraHosts, "remove-extra-host", nil, "name of a host that the app does not reach by it anymore (repeat it for each one)")
+}
+
+// apply takes options out of a document. It fails if one of them is not there, because
+// the person can have written another name than they meant.
+func (r *removalFlags) apply(document *app.Document) error {
+	for _, whole := range []struct {
+		name    string
+		removed bool
+		option  *[]string
+	}{
+		{"entrypoint", r.entrypoint, &document.Entrypoint},
+		{"command", r.command, &document.Command},
+	} {
+		if whole.removed && *whole.option == nil {
+			return usageError{fmt.Errorf("the app has no %s of its own", whole.name)}
+		}
+		if whole.removed {
+			*whole.option = nil
+		}
+	}
+	return cmp.Or(
+		removeFrom(&document.Tmpfs, r.tmpfs, "tmpfs", folderOf),
+		removeFrom(&document.Files, r.files, "config file", pathOf),
+		removeFrom(&document.Ulimits, r.ulimits, "ulimit", limitOf),
+		removeFrom(&document.ExtraHosts, r.extraHosts, "extra host", hostOf),
+	)
+}
+
+// removeFrom takes out of an option all that has one of these names.
+func removeFrom[T any](option *[]T, names []string, what string, nameOf func(T) string) error {
+	for _, name := range names {
+		kept := slices.DeleteFunc(slices.Clone(*option), func(value T) bool { return nameOf(value) == name })
+		if len(kept) == len(*option) {
+			return usageError{fmt.Errorf("the app has no %s %q", what, name)}
+		}
+		*option = kept
+	}
+	return nil
+}
+
+// readInto reads the value of a flag into an option of a document. An empty one takes
+// out what the option has. It returns an app.InvalidError if the value cannot be one.
+func readInto[T comparable](into *T, option, text string, read func(string) (T, error)) error {
+	var none T
+	if text == "" && *into != none {
+		*into = none
+		return nil
+	}
+	if text == "" { // a person can mean something else, such as a variable of the shell without a value
+		return app.InvalidError{Option: option, Reason: errors.New("it is empty, and the app has none to take out")}
+	}
 	value, err := read(text)
 	if err != nil {
 		return app.InvalidError{Option: option, Reason: err}
@@ -109,25 +168,50 @@ func readInto[T any](into *T, option, text string, read func(string) (T, error))
 	return nil
 }
 
-// readAllInto is readInto for a flag that can be repeated.
-func readAllInto[T any](into *[]T, option string, texts []string, read func(string) (T, error)) error {
-	values := make([]T, len(texts))
+// readAllInto reads the values of a flag that can be repeated into an option of a
+// document. They take the place of the ones that the option has with the same name, and
+// the others stay. Two of the option can have one name, as the addresses of a host do.
+func readAllInto[T any](into *[]T, option string, texts []string, read func(string) (T, error), nameOf func(T) string) error {
+	given := make(map[string][]T)
+	values := *into
 	for i, text := range texts {
-		if err := readInto(&values[i], fmt.Sprintf("%s[%d]", option, i), text, read); err != nil {
-			return err
+		value, err := read(text)
+		if err != nil {
+			return app.InvalidError{Option: fmt.Sprintf("%s[%d]", option, i), Reason: err}
 		}
+		given[nameOf(value)] = append(given[nameOf(value)], value)
+		values = append(values, value)
 	}
-	*into = values
+	// Each one stays in its place in the list, because another order is another document.
+	var all []T
+	for _, value := range values {
+		name := nameOf(value)
+		if replacing, isGiven := given[name]; isGiven {
+			all = append(all, replacing...)
+			given[name] = nil // they are there once
+			continue
+		}
+		all = append(all, value)
+	}
+	*into = all
 	return nil
 }
 
-// readFilled reads a text that the document has as it is. An empty one would be as if
-// nobody gave it.
-func readFilled(text string) (string, error) {
-	if text == "" {
-		return "", errors.New("it is empty")
+// These are the names of what an option has more than one of.
+func folderOf(t app.Tmpfs) string   { return t.Folder }
+func pathOf(f app.File) string      { return f.Path }
+func limitOf(u app.Ulimit) string   { return u.Name }
+func hostOf(h app.ExtraHost) string { return h.Name }
+
+// asWritten reads a text that the document has as it is.
+func asWritten(text string) (string, error) { return text, nil }
+
+func readProcesses(text string) (int64, error) {
+	processes, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || processes == 0 { // in the document, 0 would be as if nobody gave it
+		return 0, errors.New("it is not a number of processes, such as 100. An app needs at least 1")
 	}
-	return text, nil
+	return processes, nil
 }
 
 func readCPUs(text string) (float64, error) {
@@ -239,7 +323,7 @@ func nameAndCommand(command *cobra.Command, args []string) error {
 		names = dash
 	}
 	if names > 1 {
-		return errors.New("only the name of the app goes there. The command of the app goes after --, as in: nori app create blog/web --image nginx -- nginx -g 'daemon off;'")
+		return errors.New("only the name of the app goes there. The command of the app goes after --, at the end, as in -- nginx -g 'daemon off;'")
 	}
 	return cobra.ExactArgs(1)(command, args[:names])
 }
