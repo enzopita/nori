@@ -12,15 +12,20 @@ import (
 // other image has the version of digestOfImage.
 func (c *computer) downloadsVersionOf(versions map[string]string) {
 	c.t.Helper()
+	c.pullsWith(givesVersions(versions))
+}
+
+// givesVersions is the script of downloadsVersionOf.
+func givesVersions(versions map[string]string) string {
 	var cases strings.Builder
 	for pattern, digest := range versions {
 		fmt.Fprintf(&cases, "%s) digest=%s ;;\n", pattern, digest)
 	}
-	c.pullsWith(fmt.Sprintf(`case "$5" in
+	return fmt.Sprintf(`case "$5" in
 %s*) digest=%s ;;
 esac
 echo '[{"Digest":"'$digest'","Os":"linux","Architecture":"%s","Config":%s}]' >"$HOME/image.json"
-`, cases.String(), digestOfImage, runtime.GOARCH, configOfImage))
+`, cases.String(), digestOfImage, runtime.GOARCH, configOfImage)
 }
 
 // Nothing says that the machine needs an image before an app of the import has it, and
