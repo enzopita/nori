@@ -31,12 +31,22 @@ func TestAppGoesBackIfPodmanDoesNotSayWhetherItHasAHealthCheck(t *testing.T) {
 
 			r := i.admin.change("change", "blog/web", "--variable", "A=new", "--json")
 			operation := i.admin.operation(parseFailure(t, r.stderr).Operation)
-			if operation.Result != "undone" || operation.Reason != endsUncompared {
-				t.Errorf("the operation has %s (%s), want undone (%s)", operation.Result, operation.Reason, endsUncompared)
+			if operation.Result != "undone" {
+				t.Errorf("the operation has %s (%s), want undone", operation.Result, operation.Reason)
+			}
+			if operation.Reason != endsUncompared {
+				t.Errorf("the reason is %q, want %q", operation.Reason, endsUncompared)
 			}
 			i.agent.waitForMessage(test.logged)
-			if now := i.admin.appNow(); now.State != "running" || *now.Revision != *before.Revision || len(now.Drift) != 0 {
-				t.Errorf("the app is %+v, want it running as before", now)
+			now := i.admin.appNow()
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the app has the drift %+v, want none", now.Drift)
 			}
 		})
 	}
@@ -66,8 +76,12 @@ func TestDriftOfAUnitIsShownWhilePodmanDoesNotCheckContainers(t *testing.T) {
 	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
 	web.breaksPodmanFor(`container\ inspect\ *`, hangs)
 
-	if now := admin.appNow(); now.State != "running" || !slices.Equal(kindsOf(now.Drift), []string{"unit-changed"}) {
-		t.Errorf("the app is %s with the drift %v, want it running with only another unit", now.State, now.Drift)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if want := []string{"unit-changed"}; !slices.Equal(kindsOf(now.Drift), want) {
+		t.Errorf("the app has the drift %v, want %v", now.Drift, want)
 	}
 }
 
@@ -98,8 +112,12 @@ func TestContainerThatPodmanCannotCheckIsNotReplaced(t *testing.T) {
 			web.updatesContainer(created.ID)
 			repair := web.breaksPodmanFor(`container\ inspect\ *`, failsWith(saysOther, 125))
 
-			if r := does(admin); r.exitCode != exitNotDone || !strings.Contains(r.stderr, endsUncompared) {
-				t.Errorf("nori exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, endsUncompared)
+			r := does(admin)
+			if r.exitCode != exitNotDone {
+				t.Errorf("nori exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+			}
+			if !strings.Contains(r.stderr, endsUncompared) {
+				t.Errorf("nori printed %q, want it to say %q", r.stderr, endsUncompared)
 			}
 			if got := web.containersOf(created.ID); got != 1 {
 				t.Errorf("the app had %d containers, want only the one that someone changed", got)
@@ -120,8 +138,12 @@ func TestAppIsAppliedAgainAlthoughPodmanCannotCheckItsContainer(t *testing.T) {
 	web.breaksPodmanFor(`container\ inspect\ *`, "[ ! -e \"$HOME/memory-of-"+appPrefix+created.ID+"\" ] || {\n"+failsWith(saysOther, 125)+"\n}")
 
 	admin.changed("apply", "blog/web")
-	if now := admin.appNow(); now.State != "running" || len(now.Drift) != 0 {
-		t.Errorf("the app is %s with the drift %v, want it running without any", now.State, now.Drift)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 }
 
