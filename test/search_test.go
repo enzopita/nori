@@ -75,8 +75,8 @@ func searchFor(t *testing.T, value string) {
 	}
 }
 
-// exposesSecrets says that an app has a secret in its health check, so that its unit has
-// it too, and the service that systemd makes from it.
+// exposesSecrets says that an app has a secret in its entrypoint, its command or its
+// health check, so that its unit has it too, and the service that systemd makes from it.
 func exposesSecrets(t *testing.T, appID string) {
 	t.Helper()
 	searchedMutex.Lock()

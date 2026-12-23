@@ -47,19 +47,23 @@ func TestSizeOfAHealthCheckCountsItsSecrets(t *testing.T) {
 	}
 }
 
-func TestExposedSecretsAreTheOnesOfTheHealthCheck(t *testing.T) {
+func TestExposedSecretsAreTheOnesInArguments(t *testing.T) {
 	t.Parallel()
 	document := documentWith("${VARIABLE}")
 	document.SecretFiles = []app.SecretFile{{Secret: "FILE", Path: "/run/a"}}
 	if got := document.ExposedSecrets(); len(got) != 0 {
-		t.Errorf("without a health check, every user of the machine sees %q, want none", got)
+		t.Errorf("without arguments, every user of the machine sees %q, want none", got)
+	}
+	document.Entrypoint, document.Command = []string{"/run", "${ENTRYPOINT}"}, []string{"$${VARIABLE}", "${COMMAND} ${B}"}
+	if got, want := document.ExposedSecrets(), []string{"B", "COMMAND", "ENTRYPOINT"}; !slices.Equal(got, want) {
+		t.Errorf("without a health check, every user of the machine sees %q, want %q", got, want)
 	}
 	document.HealthCheck = &app.HealthCheck{Test: []string{"CMD", "/ask", "${B} $${VARIABLE}", "${A}${B}"}}
-	if got, want := document.ExposedSecrets(), []string{"A", "B"}; !slices.Equal(got, want) {
+	if got, want := document.ExposedSecrets(), []string{"A", "B", "COMMAND", "ENTRYPOINT"}; !slices.Equal(got, want) {
 		t.Errorf("every user of the machine sees %q, want %q", got, want)
 	}
 	all, err := document.Secrets()
-	if want := []string{"A", "B", "FILE", "VARIABLE"}; err != nil || !slices.Equal(all, want) {
+	if want := []string{"A", "B", "COMMAND", "ENTRYPOINT", "FILE", "VARIABLE"}; err != nil || !slices.Equal(all, want) {
 		t.Errorf("the document uses %q (%v), want %q", all, err, want)
 	}
 }

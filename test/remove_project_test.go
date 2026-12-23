@@ -46,7 +46,8 @@ func TestRemovedProjectLeavesNothing(t *testing.T) {
 	t.Parallel()
 	admin, db, web := startServerWithTwoMachines(t)
 	admin.createSecret("blog/PASSWORD", secretValue)
-	admin.createdApp("blog/web", "--machine", "web", "--variable", "PASSWORD=${PASSWORD}")
+	admin.createdApp("blog/web", "--machine", "web", "--variable", "PASSWORD=${PASSWORD}",
+		"--file", admin.personFile("web.conf", "listen 80;\n", 0o600)+":/etc/web.conf")
 	admin.createdApp("blog/api", "--machine", "web")
 	admin.changed("stop", "blog/api")
 	admin.createdApp("blog/db", "--machine", "db")

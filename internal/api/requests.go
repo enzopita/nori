@@ -56,7 +56,7 @@ func registerChange[I, D, B any](
 		if !ok {
 			return nil, fmt.Errorf("%s changed a %T, and answers with a %T", operation.OperationID, result, changed)
 		}
-		return json.Marshal(answer(changed))
+		return keptAnswer(answer(changed))
 	}
 	register(r.api, takesKey(r.api, operation), append(named, requestKeyReused), func(ctx context.Context, request *I) (*response, error) {
 		by, err := asking(ctx, operation.OperationID, request, keep)
@@ -65,17 +65,42 @@ func registerChange[I, D, B any](
 		}
 		changed, err := do(ctx, by, request)
 		if repeated, ok := errors.AsType[access.RepeatedError](err); ok {
-			var first response
-			if err := json.Unmarshal(repeated.Answer, &first.Body); err != nil {
-				return nil, fmt.Errorf("read what the server answered to a request: %w", err)
+			first, err := firstAnswer[B](repeated.Used)
+			if err != nil {
+				return nil, err
 			}
-			return &first, nil
+			return &response{Body: first}, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		return &response{Body: answer(changed)}, nil
 	})
+}
+
+// keptAnswer returns what the server keeps of an answer, along with the key of the
+// request. The document of an operation is not in it: it can have many megabytes, and
+// the operation keeps it already.
+func keptAnswer(answer any) ([]byte, error) {
+	if operation, ok := answer.(Operation); ok {
+		operation.Document = nil
+		answer = operation
+	}
+	return json.Marshal(answer)
+}
+
+// firstAnswer returns the whole answer that a request got, from what the server keeps
+// of it.
+func firstAnswer[B any](used access.UsedKey) (B, error) {
+	var answer B
+	err := json.Unmarshal(used.Answer, &answer)
+	if operation, ok := any(&answer).(*Operation); ok && used.Document != nil {
+		err = errors.Join(err, json.Unmarshal(used.Document, &operation.Document))
+	}
+	if err != nil {
+		return answer, fmt.Errorf("read what the server answered to a request: %w", err)
+	}
+	return answer, nil
 }
 
 // registerChangeWithoutAnswer is registerChange for an operation that has nothing to
@@ -205,6 +230,15 @@ func (r routes) registerRequestKeys() {
 		used, err := r.control.RequestKey(ctx, identityFrom(ctx), string(request.Key), intent)
 		if err != nil {
 			return nil, err
+		}
+		if used.Document != nil { // only the answer about an operation misses a part
+			first, err := firstAnswer[Operation](used)
+			if err != nil {
+				return nil, err
+			}
+			if used.Answer, err = json.Marshal(first); err != nil {
+				return nil, err
+			}
 		}
 		return &response{Body: UsedRequestKey{
 			RequestKey: request.Key, Action: used.Action, Target: used.Target, Operation: used.Operation, Answer: used.Answer,
