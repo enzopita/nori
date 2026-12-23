@@ -28,8 +28,12 @@ func TestAgentAsksTheServerBeforeItGoesOn(t *testing.T) {
 			left := test.leaves(i)
 			traces, containers, downloads := i.web.traces(), i.web.containersOf(left.AppID), i.web.downloads()
 
-			i.web.startAgentOffline().waitForMessage("not connected to the server")
+			agent := i.web.startAgentOffline()
+			agent.waitForMessage("not connected to the server")
 			time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
+			if agent.said("going on with an operation") {
+				t.Errorf("without the server, the agent printed %q, want it to wait", agent.stderr.String())
+			}
 			if got := i.web.containersOf(left.AppID); got != containers {
 				t.Errorf("without the server, the app had %d containers, want still %d", got, containers)
 			}
