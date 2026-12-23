@@ -178,6 +178,33 @@ func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 	}
 }
 
+// Whoever lost an answer can lose the machine too, and still learns what the request did.
+func TestRequestAboutAnAppIsRepeatedWhileItsMachineIsAway(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range changes {
+		if !strings.Contains(name, "/apps") {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			web := newMachine(t, "5.4.2")
+			agent := web.join(admin, "web")
+			admin.createProject("blog")
+			request, bearer := prepare(t, admin, web), "Bearer "+s.token()
+			first := newTool(t, s).changeWithKey(request, bearer)
+			admin.waitForEndOf(first)
+			kill(agent.cmd)
+			<-agent.exited
+			admin.waitForMachine("web", false)
+
+			if again := newTool(t, s).changeWithKey(request, bearer); again != first {
+				t.Errorf("without the machine, the server answered\n%s\nwant\n%s", again, first)
+			}
+		})
+	}
+}
+
 // waitForEndOf waits until the operation in an answer ends, if it has one. Otherwise, what
 // its machine still does would outlive the test.
 func (c *computer) waitForEndOf(answer string) {
