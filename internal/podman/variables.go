@@ -77,7 +77,7 @@ func createSecrets(ctx context.Context, of app.App, variables []variable) error 
 		}
 		// An agent that stopped in the middle of this operation can have left one. The
 		// value is not an argument, because every user of the machine can read those.
-		_, err := runWith(ctx, strings.NewReader(v.value), "secret", "create", "--replace",
+		_, err := runWith(ctx, given{input: strings.NewReader(v.value)}, "secret", "create", "--replace",
 			"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
 			"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), v.secret, "-")
 		if err != nil {
