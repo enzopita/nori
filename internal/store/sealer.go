@@ -76,7 +76,7 @@ func openKey(path, database string) ([]byte, error) {
 }
 
 func damagedKeyError(path string, key []byte) error {
-	return fmt.Errorf("%s is damaged: it has %d bytes instead of %d", path, len(key), keySize)
+	return fmt.Errorf("%s is damaged: its size is %d instead of %d bytes", path, len(key), keySize)
 }
 
 // createKey returns a new key, which it writes in the file at path, or the one

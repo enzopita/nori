@@ -286,5 +286,5 @@ func brief(err error) string {
 	if len(message) <= 2*most {
 		return message
 	}
-	return fmt.Sprintf("%s [%d more characters] %s", message[:most], len(message)-2*most, message[len(message)-most:])
+	return fmt.Sprintf("%s [characters left out: %d] %s", message[:most], len(message)-2*most, message[len(message)-most:])
 }

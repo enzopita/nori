@@ -9,6 +9,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/enzopita/nori/internal/app"
@@ -317,7 +318,9 @@ func useVolume(ctx context.Context, tx *sql.Tx, operation string, volume PlacedV
 // UsedVolumeError means that apps use a volume, which cannot be deleted then.
 type UsedVolumeError struct{ Apps []string } // names
 
-func (e UsedVolumeError) Error() string { return fmt.Sprintf("the apps %v use the volume", e.Apps) }
+func (e UsedVolumeError) Error() string {
+	return fmt.Sprintf("the volume is used by %s", strings.Join(e.Apps, " and "))
+}
 
 // DeleteVolume starts the operation that deletes a volume, which this transaction
 // read. It returns a UsedVolumeError if an app uses the volume, and a BusyVolumeError

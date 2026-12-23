@@ -379,6 +379,11 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 			check: "user-ids", reason: "nori has 65536 user IDs and 65536 group IDs, and Nori needs 16777216 of each",
 			fix: "sudo usermod --add-subuids 231072-17008287 --add-subgids 231072-17008287 nori" + migrate,
 		},
+		"the user has a range of only one ID": {
+			change: func(s *system) { s.files["/etc/subuid"], s.files["/etc/subgid"] = "nori:100000:1\n", "nori:100000:1\n" },
+			check:  "user-ids", reason: "nori has 1 user ID and 1 group ID, and Nori needs",
+			fix: "sudo usermod --add-subuids 100001-16877216 --add-subgids 100001-16877216 nori" + migrate,
+		},
 		"the user has no range of IDs": {
 			change: func(s *system) { s.files["/etc/subuid"], s.files["/etc/subgid"] = "", "" },
 			check:  "user-ids", reason: "nori has 0 user IDs",
