@@ -16,13 +16,13 @@ import (
 // Until its container is replaced, a failure leaves the app as it was. If the app does
 // not become ready after that, it gets its unit from before again, once. The journal
 // has that unit, so that the machine can go on or go back after an interruption.
-func change(ctx context.Context, order app.Order, journal Journal) (app.Outcome, error) {
+func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if made.Image == "" {
-		if err := prepareChange(ctx, order, journal); err != nil {
+		if err := prepareChange(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -62,11 +62,11 @@ func change(ctx context.Context, order app.Order, journal Journal) (app.Outcome,
 // prepareChange does all that comes before the container of an app is replaced. It
 // changes nothing that the app has, and can run again after an interruption. If it
 // fails, what is left are the image and the secrets of the operation.
-func prepareChange(ctx context.Context, order app.Order, journal Journal) error {
+func prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := obtain(ctx, order, journal)
+	prepared, err := obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err
 	}

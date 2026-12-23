@@ -69,13 +69,14 @@ var ErrInterrupted = errors.New("nori or the machine is stopping")
 
 // CarryOut does what an order says, which was checked. It fails only if something
 // interrupted it. Doing the same order again then goes on from what the journal says,
-// or from the beginning if that changes nothing.
-func (a *Apps) CarryOut(ctx context.Context, order app.Order, journal Journal) (app.Outcome, error) {
+// or from the beginning if that changes nothing. It uses the credential in confidential
+// only for the download, and leaves nothing of it.
+func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	switch order.Action {
 	case app.Create:
-		return a.create(ctx, order, journal)
+		return a.create(ctx, order, confidential, journal)
 	case app.Change:
-		return change(ctx, order, journal)
+		return change(ctx, order, confidential, journal)
 	case app.Start:
 		applied, err := start(ctx, order.App.ID, journal)
 		return outcomeOf(ctx, applied, err)
@@ -123,14 +124,14 @@ func interrupted(ctx context.Context) bool {
 // Until the app exists, a failure leaves nothing of it. The app exists from just
 // before its container starts for the first time: if it does not become ready then, it
 // stays stopped, also when the machine starts again.
-func (a *Apps) create(ctx context.Context, order app.Order, journal Journal) (app.Outcome, error) {
+func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	image := made.Image
 	if image == "" {
-		if image, err = a.prepare(ctx, order, journal); err != nil {
+		if image, err = a.prepare(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -157,8 +158,8 @@ func (a *Apps) create(ctx context.Context, order app.Order, journal Journal) (ap
 // prepare does all that comes before the container, and returns the exact version of
 // the image. It can run again after an interruption. If it fails, what is left goes
 // with clear, except for the image and the settings that all apps share.
-func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (image string, err error) {
-	made, err := obtain(ctx, order, journal)
+func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image string, err error) {
+	made, err := obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return "", err
 	}
@@ -180,7 +181,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 // obtain downloads the image of an order, and gives Podman what the unit of the app
 // needs besides it. It changes nothing that runs, and can run again after an
 // interruption. If it fails, what is left are the image and secrets of the operation.
-func obtain(ctx context.Context, order app.Order, journal Journal) (configuration, error) {
+func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
 		return configuration{}, err
@@ -188,7 +189,7 @@ func obtain(ctx context.Context, order app.Order, journal Journal) (configuratio
 	if err := journal.Begin(app.Downloading); err != nil {
 		return configuration{}, err
 	}
-	image, err := download(ctx, cmp.Or(order.Image, order.Document.Image))
+	image, err := download(ctx, order, confidential.Registry)
 	if err != nil {
 		return configuration{}, err
 	}

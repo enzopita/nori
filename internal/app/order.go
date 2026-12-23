@@ -21,6 +21,10 @@ const (
 	Remove  Action = "remove"
 )
 
+// Downloads reports whether the action downloads the image of the app. Only then does
+// the machine need the credential of the registry.
+func (a Action) Downloads() bool { return a == Create || a == Change }
+
 // Project is what a machine needs to know of the project of an app.
 type Project struct {
 	ID      string `json:"id"`
