@@ -66,6 +66,7 @@ type record struct {
 	Made      podman.Made  `json:"made"`
 	Outcome   *app.Outcome `json:"outcome,omitempty"`
 	Closed    bool         `json:"closed"` // as link.Apps says
+	damaged   error        // why the rest is empty, or nil
 }
 
 // forget deletes what only an operation that goes on needs. What the person wrote is there.
@@ -111,8 +112,8 @@ const (
 )
 
 // openOperations returns the operations that the agent with the data in a directory
-// kept. None of them goes on before resume or Allow. It fails if a record is damaged. The
-// unmanaged are the ones of podman.Apps.
+// kept. None of them goes on before resume or Allow. The unmanaged are the ones of
+// podman.Apps.
 func openOperations(data string, unmanaged []string, work *background.Group) (*operations, error) {
 	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data, unmanaged), work: work, working: map[string]*attempt{}}
 	if _, err := o.Kept(); err != nil {
@@ -123,7 +124,9 @@ func openOperations(data string, unmanaged []string, work *background.Group) (*o
 
 func (o *operations) folder(id string) string { return filepath.Join(o.directory, id) }
 
-// all returns every record, by the ID of its operation.
+// all returns every record, by the ID of its operation. A damaged one says only that. So the
+// server refuses the agent if the operation still counts, until an administrator accepts it,
+// and otherwise closes the operation, which replaces the record.
 func (o *operations) all() (map[string]*record, error) {
 	folders, err := os.ReadDir(o.directory)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -132,10 +135,12 @@ func (o *operations) all() (map[string]*record, error) {
 	records := map[string]*record{}
 	for _, folder := range folders {
 		kept, err := o.find(folder.Name())
-		if errors.Is(err, app.ErrUnknownOperation) {
+		switch {
+		case errors.Is(err, errDamaged):
+			kept = record{Order: app.Order{Operation: folder.Name()}, damaged: err}
+		case errors.Is(err, app.ErrUnknownOperation):
 			continue // the agent stopped before it wrote the record
-		}
-		if err != nil {
+		case err != nil:
 			return nil, err
 		}
 		records[folder.Name()] = &kept
@@ -150,6 +155,9 @@ func (o *operations) Kept() (app.Kept, error) {
 	}
 	kept := app.Kept{}
 	for id, r := range records {
+		if r.damaged != nil {
+			slog.Error("an operation cannot go on. If the server refuses this agent because of that, an administrator can let it in with nori machine accept", "operation", id, "error", r.damaged)
+		}
 		if !r.Closed {
 			kept[id] = app.KeptOperation{Allowed: r.Allowed && !r.isOld(), Steps: r.Steps}
 		}
@@ -157,12 +165,18 @@ func (o *operations) Kept() (app.Kept, error) {
 	return kept, nil
 }
 
-// find returns the record of an operation, or app.ErrUnknownOperation.
+// errDamaged means that nobody can read what an operation wrote down. For the server, that is
+// an operation without a record.
+var errDamaged = fmt.Errorf("%w that it can read", app.ErrUnknownOperation)
+
+// find returns the record of an operation, or app.ErrUnknownOperation, which can be
+// errDamaged.
 func (o *operations) find(id string) (record, error) {
 	if !app.IsID(id) { // it would be part of a path
 		return record{}, app.ErrUnknownOperation
 	}
-	content, err := os.ReadFile(filepath.Join(o.folder(id), recordName))
+	path := filepath.Join(o.folder(id), recordName)
+	content, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return record{}, app.ErrUnknownOperation
 	}
@@ -171,10 +185,20 @@ func (o *operations) find(id string) (record, error) {
 	}
 	var kept record
 	if err := json.Unmarshal(content, &kept); err != nil {
-		return record{}, fmt.Errorf("the record of an operation is damaged: %w. Delete %s. "+
-			"If the server then does not accept this machine, an administrator can let it in with nori machine accept", err, o.folder(id))
+		return record{}, fmt.Errorf("%w: %s is damaged: %w", errDamaged, path, err)
 	}
 	return kept, nil
+}
+
+// findOwn is find for an operation that this process carries out. If the server closed it
+// after its record was damaged, the new record has no order, and says nothing of what the
+// operation did. It must not go on with that.
+func (o *operations) findOwn(id string) (record, error) {
+	kept, err := o.find(id)
+	if err == nil && kept.Order.Action == "" {
+		return record{}, errDamaged
+	}
+	return kept, err
 }
 
 // write replaces the record of an operation, and tells whoever waits for something
@@ -230,6 +254,8 @@ func (o *operations) Accept(order app.Order) error {
 	defer o.mu.Unlock()
 	kept, err := o.find(order.Operation)
 	switch {
+	case errors.Is(err, errDamaged):
+		return err // it can have begun
 	case errors.Is(err, app.ErrUnknownOperation):
 		return o.write(record{Order: order})
 	case err != nil:
@@ -647,12 +673,17 @@ func (o *operations) unfinished() ([]podman.Made, error) {
 // insistWait is how long an operation waits after something kept it from going on.
 const insistWait = 5 * time.Second
 
-// insist calls do until it works, and reports whether it did before the agent stopped.
+// insist calls do until it works, and reports whether it did before the agent stopped. It
+// gives up on an operation without a record, which nothing brings back.
 func insist(ctx context.Context, id string, do func() error) bool {
 	for {
 		err := do()
 		if err == nil {
 			return true
+		}
+		if errors.Is(err, app.ErrUnknownOperation) {
+			slog.Error("an operation cannot go on", "operation", id, "error", err)
+			return false
 		}
 		slog.Warn("an operation was interrupted", "operation", id, "error", err)
 		select {
@@ -701,7 +732,7 @@ func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confid
 func (o *operations) heed(id string, cancel context.CancelFunc) (cancelled bool, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	kept, err := o.find(id)
+	kept, err := o.findOwn(id)
 	if err != nil {
 		return false, err
 	}
@@ -718,7 +749,7 @@ var errCancelled = errors.New("the operation was cancelled")
 func (o *operations) goOn(id string, change func(*record)) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	kept, err := o.find(id)
+	kept, err := o.findOwn(id)
 	if err != nil {
 		return err
 	}
@@ -732,7 +763,7 @@ func (o *operations) goOn(id string, change func(*record)) error {
 func (o *operations) update(id string, do func(*record)) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	kept, err := o.find(id)
+	kept, err := o.findOwn(id)
 	if err != nil {
 		return err
 	}
@@ -885,7 +916,7 @@ type notes struct {
 func (n notes) read() (record, error) {
 	n.operations.mu.Lock()
 	defer n.operations.mu.Unlock()
-	return n.operations.find(n.operation)
+	return n.operations.findOwn(n.operation)
 }
 
 func (n notes) Begin(step app.Step) error {

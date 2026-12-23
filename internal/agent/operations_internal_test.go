@@ -346,7 +346,7 @@ func TestAgentWritesNoRecordOutsideItsFolder(t *testing.T) {
 	}
 }
 
-func TestDamagedRecordOfAnOperationSaysWhatToDo(t *testing.T) {
+func TestOperationWhoseRecordIsDamagedNeverBegins(t *testing.T) {
 	t.Parallel()
 	o, data := openNew(t)
 	if err := o.Accept(validOrder); err != nil {
@@ -355,13 +355,18 @@ func TestDamagedRecordOfAnOperationSaysWhatToDo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(o.folder(validOrder.Operation), recordName), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := openOperations(data, nil, background.NewGroup(t.Context()))
-	if err == nil {
-		t.Fatal("the agent starts with a damaged record")
+	o = reopen(t, data)
+	if err := o.Accept(validOrder); !errors.Is(err, errDamaged) {
+		t.Errorf("the answer to a late copy of the order is %v, want %v", err, errDamaged)
 	}
-	for _, want := range []string{"Delete " + o.folder(validOrder.Operation), "nori machine accept"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the agent says %q, want it to say %q", err, want)
-		}
+	if err := o.Allow(validOrder.Operation, app.Confidential{}); !errors.Is(err, app.ErrUnknownOperation) {
+		t.Errorf("the answer to its permission is %v, want %v", err, app.ErrUnknownOperation)
+	}
+	kept, err := o.Kept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, found := kept[validOrder.Operation]; !found || own.Allowed {
+		t.Errorf("the agent shows the server %+v, want the operation without its permission", kept)
 	}
 }

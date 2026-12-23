@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"strings"
 	"testing"
 )
@@ -41,22 +42,33 @@ func (m *machine) failedAttempts(t *testing.T) int {
 func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 	// variables are the ones of a change. The text of the second one needs a secret of Podman.
 	variables := func(value string) string { return " -e A=" + value + " -e $'SECRET=" + value + `\xef\xbf\xbf'` }
+	// These use a secret of the project, which is replaced after the backup. That gives the
+	// app another secret of Podman, and no other revision.
+	ofProject := func(value string) string { return " -e A=" + value + " -e 'SECRET=${PASSWORD}'" }
 	apps := []struct {
-		name    string
-		held    moment // while the agent was backed up
-		changes bool   // whether it changes again after that
+		name      string
+		held      moment // while the agent was backed up
+		changes   bool   // whether it changes again after that
+		variables func(value string) string
 	}{
-		{"stopping-newer", beforeItStops, true},
-		{"starting-newer", beforeItStarts, true},
-		{"stopping", beforeItStops, false},
-		{"starting", beforeItStarts, false},
+		{"stopping-newer", beforeItStops, true, variables},
+		{"starting-newer", beforeItStarts, true, variables},
+		{"stopping", beforeItStops, false, variables},
+		{"starting", beforeItStarts, false, variables},
+		{"starting-replaced", beforeItStarts, false, ofProject},
 	}
 	type onMachine struct {
 		backup     string
-		listed     [4]listedApp
-		operations [4]string // which the backup has in the middle
+		listed     [5]listedApp
+		operations [5]string // which the backup has in the middle
 		releases   []func(*testing.T)
-		has        [4]appOnMachine
+		has        [5]appOnMachine
+	}
+	giveSecret := func(t *testing.T, command string) {
+		t.Helper()
+		if r := machines[0].runWith(t, command, strings.NewReader(rand.Text()), nil); r.exitCode != 0 {
+			t.Fatalf("%s exited with %d: %s", command, r.exitCode, r.stderr)
+		}
 	}
 	home := machines[0]
 	stepOnEach(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
@@ -67,18 +79,19 @@ func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 		on[m] = &onMachine{}
 	}
 	home.must(t, "nori project create blog")
+	giveSecret(t, "nori secret create blog/PASSWORD")
 
 	stepOnEach(t, "begin the changes", func(t *testing.T, m *machine) {
 		o := on[m]
 		var create []string
 		for _, a := range apps {
-			create = append(create, m.create(a.name, webImage)+variables("1"))
+			create = append(create, m.create(a.name, webImage)+a.variables("1"))
 		}
 		m.together(t, create...)
 		for n, a := range apps {
 			o.listed[n] = m.app(t, a.name)
 			o.releases = append(o.releases, m.hold(t, o.listed[n], a.held))
-			o.operations[n] = m.beginChange(t, a.name, variables("2"))
+			o.operations[n] = m.beginChange(t, a.name, a.variables("2"))
 		}
 		for n, a := range apps {
 			m.waitForMoment(t, o.listed[n], a.held)
@@ -96,14 +109,17 @@ func TestRestoredAgentKeepsTheConfigurationOfTheApps(t *testing.T) {
 		for n, a := range apps {
 			m.must(t, "nori operation watch "+o.operations[n])
 			if a.changes {
-				change = append(change, m.change(a.name, variables("3")))
+				change = append(change, m.change(a.name, a.variables("3")))
 			}
 		}
 		m.together(t, change...)
-		for n := range apps {
-			o.has[n] = m.hasOf(t, o.listed[n])
-		}
 	})
+	giveSecret(t, "nori secret replace blog/PASSWORD --yes")
+	for _, m := range machines {
+		for n := range apps {
+			on[m].has[n] = m.hasOf(t, on[m].listed[n])
+		}
+	}
 	// check checks that the apps are as they were. Only a restart of the machine starts them
 	// again.
 	check := func(t *testing.T, m *machine, startedAgain bool) {
