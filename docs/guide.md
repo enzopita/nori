@@ -216,6 +216,31 @@ The server keeps the password encrypted, and no command shows it. A machine rece
 
 If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer.
 
+### Compose files
+
+See the project that a Compose file would create. Nori shows the plan and creates nothing, because it cannot import it yet. A plan needs `admin` over the whole installation, and the machine to be online:
+
+```sh
+nori import ~/umami/docker-compose.yml --project umami
+```
+
+Without a path, it takes the Compose file of the folder where you are. The plan has the apps and jobs, their ports, volumes, files and secrets, every choice that Nori made, what is different from Docker, and all that stops the import, at once. Two things are known only after a download: the exact version of each image, and the volumes that it declares.
+
+To change the plan, run the command again with the option that it names. `nori import --help` lists them:
+
+```sh
+nori import --without traefik --folder conf=files --not-secret KEYBOARD
+```
+
+- **What it sends:** the Compose file, the `.env` beside it, and the files that the Compose file mounts or names in `env_file`. `nori` takes them only from the folder of the Compose file, also after following links, with at most 4 MiB in 1000 files. The server opens no file and no address that a Compose file names. So `include`, and an `extends` of another file, stop the import.
+- **Values:** they come only from the `.env`, and never from your shell or from the server. In a terminal, `nori import` asks for the ones that are missing, and can create a password where one looks like a secret. Elsewhere, it names them all and exits with 1.
+- **Secrets:** a variable becomes one if its name has `PASSWORD`, `PASSWD`, `SECRET`, `TOKEN`, `KEY` or `CREDENTIAL`. Change that with `--secret` and `--not-secret`. The plan never shows the value of a secret, or of anything that comes from the `.env`, also with `--json`: it shows the name, as in `${DB_PASSWORD}`. It points out each secret inside a command or a health check: every user of the machine who can list its processes can read it there, as with Docker.
+- **Files and folders:** a file becomes a configuration file, and a folder that is empty or not there becomes a volume. A folder with something in it stops the import until `--folder` says whether it becomes files or a volume. Every volume starts without the data that you have in Docker.
+- **Ports:** they open only on `127.0.0.1` of the machine. The plan keeps the port of the file if it is free, and shows the new one if it is not.
+- **Jobs:** a service that another one waits for until it ends well, or that has `restart: "no"`, becomes a job, which runs once. Change that with `--job` and `--not-job`.
+
+If something stops the import, the command exits with 1 after it shows the plan. With `--json`, the code is `import-stopped`, or `missing-values`.
+
 ### Access tokens and the audit log
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:

@@ -1,0 +1,308 @@
+package compose_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/enzopita/nori/internal/compose"
+)
+
+// serviceWith returns a Compose file with the service web, whose only volume is this
+// one, and what is at a path beside it.
+func serviceWith(volume, path string, found compose.Found) compose.Source {
+	return compose.Source{
+		File:  fmt.Sprintf("services: {web: {image: nginx, volumes: [%q]}}", volume),
+		Found: map[string]compose.Found{path: found},
+	}
+}
+
+func TestVolumesOfTheFile(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  web: {image: nginx, volumes: ["data:/var/www:ro", {type: volume, source: Up.loads, target: /up}, /cache]}
+  worker: {image: worker, volumes: ["data:/data"]}
+volumes: {data: , Up.loads: {}, unused: {}}
+`
+	plan := planOf(t, source(file, nil), compose.Choices{})
+	if got, want := fmt.Sprint(plan.Volumes), "[{data  [web worker]} {up-loads  [web]} {web-cache  [web]}]"; got != want {
+		t.Errorf("the volumes are %s, want %s", got, want)
+	}
+	if got, want := fmt.Sprint(appOf(t, plan, "web").Document.Volumes), "[{data /var/www true} {up-loads /up false} {web-cache /cache false}]"; got != want {
+		t.Errorf("web has %s, want %s", got, want)
+	}
+	for _, text := range []string{"starts without the data", "an image can declare"} {
+		if want := (finding{"", "volumes", text, ""}); !want.isIn(plan.Warnings) {
+			t.Errorf("the warnings are %+v, want %q", plan.Warnings, text)
+		}
+	}
+}
+
+func TestVolumesOutsideTheFileAreNew(t *testing.T) {
+	t.Parallel()
+	const file = "{services: {web: {image: nginx, volumes: ['data:/data']}}, volumes: {data: {external: true}}}"
+	plan := planOf(t, source(file, nil), compose.Choices{})
+	if want := (finding{"", "volumes.data.external", "without its data", ""}); !want.isIn(plan.Differences) {
+		t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+	}
+}
+
+func TestFileBesideTheComposeFile(t *testing.T) {
+	t.Parallel()
+	plan := planOf(t, serviceWith("./nginx.conf:/etc/nginx/nginx.conf:ro", "nginx.conf",
+		compose.Found{Kind: compose.FoundFile, Content: "server {}", Executable: true}), compose.Choices{})
+	files := appOf(t, plan, "web").Document.Files
+	if len(files) != 1 {
+		t.Fatalf("the app has %d configuration files, want 1", len(files))
+	}
+	if got := files[0].Path.Value(); got != "/etc/nginx/nginx.conf" {
+		t.Errorf("the file is at %s", got)
+	}
+	if got := files[0].Content; got != "server {}" {
+		t.Errorf("the file has %q", got)
+	}
+	if !files[0].Executable {
+		t.Errorf("a program cannot run the file, and it could")
+	}
+	if len(plan.Volumes) != 0 {
+		t.Errorf("the plan has the volumes %+v, want none", plan.Volumes)
+	}
+	if len(plan.Differences) != 0 {
+		t.Errorf("the differences are %+v, want none", plan.Differences)
+	}
+}
+
+func TestFileThatTheAppCouldChangeIsADifference(t *testing.T) {
+	t.Parallel()
+	plan := planOf(t, serviceWith("./a.conf:/a.conf", "a.conf", compose.Found{Kind: compose.FoundFile}), compose.Choices{})
+	if want := (finding{"web", "volumes", "can only read ./a.conf", ""}); !want.isIn(plan.Differences) {
+		t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+	}
+}
+
+// volumesOf returns the names of the volumes of a plan.
+func volumesOf(plan compose.Plan) []string {
+	var names []string
+	for _, volume := range plan.Volumes {
+		names = append(names, volume.Name)
+	}
+	return names
+}
+
+func TestFolderWithoutAnythingBecomesAVolume(t *testing.T) {
+	t.Parallel()
+	for kind, text := range map[compose.FoundKind]string{
+		compose.FoundNothing: "typing mistake", compose.FoundEmptyFolder: "empty folder",
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, serviceWith("./data/db:/data", "data/db", compose.Found{Kind: kind}), compose.Choices{})
+			if got, want := volumesOf(plan), []string{"data-db"}; !slices.Equal(got, want) {
+				t.Errorf("the volumes are %q, want %q", got, want)
+			}
+			if want := (finding{"web", "volumes", text, ""}); !want.isIn(plan.Choices) {
+				t.Errorf("the choices are %+v, want %+v", plan.Choices, want)
+			}
+		})
+	}
+}
+
+func TestFolderWithSomethingInIt(t *testing.T) {
+	t.Parallel()
+	folder := func() compose.Source {
+		made := serviceWith("./conf:/etc/app", "conf", compose.Found{Kind: compose.FoundFolder})
+		made.Found["conf/a.conf"] = compose.Found{Kind: compose.FoundFile, Content: "a"}
+		made.Found["conf/more/b.conf"] = compose.Found{Kind: compose.FoundFile, Content: "b"}
+		made.Found["confusing"] = compose.Found{Kind: compose.FoundFile, Content: "c"}
+		return made
+	}
+	as := func(use compose.FolderUse) compose.Choices {
+		return compose.Choices{Folders: map[string]compose.FolderUse{"./conf/": use}}
+	}
+	t.Run("stops the import", func(t *testing.T) {
+		t.Parallel()
+		plan := convert(t, folder(), compose.Choices{})
+		for _, option := range []string{"--folder conf=files", "--folder conf=volume"} {
+			if want := (finding{"web", "volumes", "./conf is a folder", option}); !want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		}
+	})
+	t.Run("becomes files", func(t *testing.T) {
+		t.Parallel()
+		var paths []string
+		for _, file := range appOf(t, planOf(t, folder(), as(compose.FolderAsFiles)), "web").Document.Files {
+			paths = append(paths, file.Path.Value())
+		}
+		if want := []string{"/etc/app/a.conf", "/etc/app/more/b.conf"}; !slices.Equal(paths, want) {
+			t.Errorf("the app has the files %q, want %q", paths, want)
+		}
+	})
+	t.Run("becomes a volume", func(t *testing.T) {
+		t.Parallel()
+		plan := planOf(t, folder(), as(compose.FolderAsVolume))
+		if got, want := volumesOf(plan), []string{"conf"}; !slices.Equal(got, want) {
+			t.Errorf("the volumes are %q, want %q", got, want)
+		}
+		if want := (finding{"web", "volumes", "without what the folder has", "--folder conf=files"}); !want.isIn(plan.Choices) {
+			t.Errorf("the choices are %+v, want %+v", plan.Choices, want)
+		}
+	})
+}
+
+func TestWhatCannotBeUsedBesideTheFileStopsTheImport(t *testing.T) {
+	t.Parallel()
+	for kind, text := range map[compose.FoundKind]string{
+		compose.FoundOutside: "a link there leads outside", compose.FoundNotText: "not text", compose.FoundTooLarge: "at most 4 MiB, in 1000 files",
+		compose.FoundUnreadable: "cannot be read", compose.FoundSpecial: "neither a file nor a folder",
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, serviceWith("./a:/a", "a", compose.Found{Kind: kind}), compose.Choices{})
+			if want := (finding{"web", "volumes", text, ""}); !want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		})
+	}
+}
+
+func TestLimitsOfConfigurationFiles(t *testing.T) {
+	t.Parallel()
+	const kib = 1 << 10
+	for name, test := range map[string]struct {
+		files, size int
+		want        string // empty if the import goes on
+	}{
+		"the largest file":  {1, 256 * kib, ""},
+		"a file too large":  {1, 256*kib + 1, "more than 256 KiB"},
+		"as much as it can": {4, 256 * kib, ""},
+		"too much together": {5, 256 * kib, "more than 1 MiB together"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var volumes []string
+			files := map[string]string{}
+			for i := range test.files {
+				volumes = append(volumes, fmt.Sprintf("'./%d:/%d:ro'", i, i))
+				files[fmt.Sprint(i)] = strings.Repeat("a", test.size)
+			}
+			plan := convert(t, source("services: {web: {image: nginx, volumes: ["+strings.Join(volumes, ", ")+"]}}", files), compose.Choices{})
+			if test.want == "" && len(plan.Stops) != 0 {
+				t.Errorf("this stops the import: %+v", plan.Stops)
+			}
+			if want := (finding{"web", "", test.want, ""}); test.want != "" && !want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		})
+	}
+}
+
+func TestTwoThingsAtOnePathOfTheContainer(t *testing.T) {
+	t.Parallel()
+	t.Run("stop the import", func(t *testing.T) {
+		t.Parallel()
+		const file = "{services: {web: {image: nginx, volumes: ['data:/data'], tmpfs: /data/}}, volumes: {data: }}"
+		plan := convert(t, source(file, nil), compose.Choices{})
+		if want := (finding{"web", "volumes", "something of tmpfs", ""}); !want.isIn(plan.Stops) {
+			t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+		}
+	})
+	t.Run("are the last one in the same list, as in Compose", func(t *testing.T) {
+		t.Parallel()
+		const file = "{services: {web: {image: nginx, volumes: ['one:/data', 'two:/data']}}, volumes: {one: , two: }}"
+		plan := planOf(t, source(file, nil), compose.Choices{})
+		if got := fmt.Sprint(appOf(t, plan, "web").Document.Volumes); got != "[{two /data false}]" {
+			t.Errorf("the app has %s, want only two", got)
+		}
+	})
+}
+
+func TestConfigsOfComposeAreConfigurationFiles(t *testing.T) {
+	t.Parallel()
+	const file = `
+services: {web: {image: nginx, configs: [inline, {source: file, target: /etc/app.conf, mode: 0755}]}}
+configs:
+  inline: {content: "host=${HOST} $${KEPT}"}
+  file: {file: ./app.conf}
+`
+	src := source(file, map[string]string{"app.conf": "a=${NOT_REPLACED}"})
+	src.Found[".env"] = envFile("HOST=blog")
+	files := appOf(t, planOf(t, src, compose.Choices{}), "web").Document.Files
+	// The path, the content, where it comes from, and whether a program can run it.
+	if got, want := fmt.Sprintf("%+v", files), `[{Path:/inline Content:host=blog ${KEPT} From: Executable:false} {Path:/etc/app.conf Content:a=${NOT_REPLACED} From:./app.conf Executable:true}]`; got != want {
+		t.Errorf("the app has the files %s, want %s", got, want)
+	}
+}
+
+func TestASecretInAConfigurationFileStopsTheImport(t *testing.T) {
+	t.Parallel()
+	const file = "{services: {web: {image: nginx, configs: [a]}}, configs: {a: {content: 'key=${API_KEY}'}}}"
+	plan := convert(t, compose.Source{File: file, Found: env("API_KEY=x")}, compose.Choices{})
+	if want := (finding{"web", "configs.a", "API_KEY", "--not-secret API_KEY"}); !want.isIn(plan.Stops) {
+		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+	}
+}
+
+func TestSecretsOfComposeAreFiles(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  db:
+    image: postgres
+    environment: {POSTGRES_PASSWORD_FILE: /run/secrets/db_password}
+    secrets: [db_password, {source: other, target: /etc/key, uid: "70", mode: 0400}]
+secrets:
+  db_password: {file: ./password.txt}
+  other: {environment: OTHER}
+`
+	src := source(file, map[string]string{"password.txt": "hunter2hunter2"})
+	src.Found[".env"] = envFile("OTHER=value")
+	plan := planOf(t, src, compose.Choices{NotSecrets: []string{"POSTGRES_PASSWORD_FILE"}})
+	files := appOf(t, plan, "db").Document.SecretFiles
+	if got, want := fmt.Sprint(files), "[{db_password /run/secrets/db_password   {292 []}} {other /etc/key 70  {256 []}}]"; got != want {
+		t.Errorf("the app has %s, want %s", got, want)
+	}
+	if len(plan.Secrets) != 2 {
+		t.Fatalf("the project has %d secrets, want 2", len(plan.Secrets))
+	}
+	for i, want := range []struct {
+		name, value string
+		from        compose.Origin
+	}{{"db_password", "hunter2hunter2", compose.FromFile}, {"other", "value", compose.FromEnvFile}} {
+		got := plan.Secrets[i]
+		if got.Name != want.name {
+			t.Errorf("secret %d is %q, want %q", i, got.Name, want.name)
+		}
+		if got.Value.Value() != want.value {
+			t.Errorf("%s has the value %q, want %q", want.name, got.Value.Value(), want.value)
+		}
+		if got.From != want.from {
+			t.Errorf("%s is from %s, want %s", want.name, got.From, want.from)
+		}
+	}
+}
+
+// What Paths returns is all that a command collects, so nothing outside can be in it.
+func TestPaths(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  web:
+    image: nginx
+    env_file: [.env, ./app.env, /etc/passwd, "https://example.com/a.env"]
+    label_file: labels.txt
+    volumes: ["./conf/../nginx.conf:/a", "${DATA}/db:/b", "../out:/c", "/etc:/d", "~/e:/e", "named:/f", "/anonymous"]
+    configs: [a]
+    secrets: [b]
+  old: {image: nginx, volumes: ["./old:/old"]}
+configs: {a: {file: ./a.txt}, unused: {file: ./unused.txt}}
+secrets: {b: {file: b.txt}}
+volumes: {named: }
+`
+	got := compose.Paths(compose.Source{File: file, Found: env("DATA=./data")}, compose.Choices{Without: []string{"old"}})
+	if want := []string{".env", "a.txt", "app.env", "b.txt", "data/db", "nginx.conf"}; !slices.Equal(got, want) {
+		t.Errorf("the paths are %q, want %q", got, want)
+	}
+}

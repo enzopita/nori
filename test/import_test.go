@@ -1,0 +1,1095 @@
+package test
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// umami is a Compose file as the templates of real apps are: an app and its database,
+// a password from the .env inside an address, and a file beside it.
+const umami = `
+services:
+  umami:
+    image: ghcr.io/umami-software/umami:postgresql-v2.19.0
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://umami:${DB_PASSWORD}@db:5432/umami
+      TRACKER: ${TRACKER}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: always
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./conf/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U umami"]
+      interval: 5s
+      retries: 5
+volumes:
+  data:
+`
+
+// besideUmami has values that no plan can show.
+var besideUmami = map[string]string{
+	".env":          "DB_PASSWORD=correct-horse\nTRACKER=quiet-otter\n",
+	"conf/init.sql": "SELECT 'battery-staple';\n",
+}
+
+// importPlan is what "nori import --json" prints, or the part of it that the tests use.
+type importPlan struct {
+	Project    string `json:"project"`
+	Machine    string `json:"machine"`
+	Importable bool   `json:"importable"`
+	Apps       []struct {
+		Name  string `json:"name"`
+		Job   bool   `json:"job"`
+		Image string `json:"image"`
+		Files []struct {
+			Path string `json:"path"`
+			From string `json:"from"`
+		} `json:"files"`
+		Ports []struct {
+			Machine  int    `json:"machine"`
+			App      int    `json:"app"`
+			Protocol string `json:"protocol"`
+		} `json:"ports"`
+		Variables []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"variables"`
+	} `json:"apps"`
+	Volumes []struct {
+		Name string   `json:"name"`
+		Apps []string `json:"apps"`
+	} `json:"volumes"`
+	Secrets []struct {
+		Name string   `json:"name"`
+		From string   `json:"from"`
+		Apps []string `json:"apps"`
+	} `json:"secrets"`
+	Missing []struct {
+		Name     string   `json:"name"`
+		Secret   bool     `json:"secret"`
+		Services []string `json:"services"`
+	} `json:"missing"`
+	Stops       []importFinding `json:"stops"`
+	Differences []importFinding `json:"differences"`
+	Warnings    []importFinding `json:"warnings"`
+	Choices     []importFinding `json:"choices"`
+}
+
+type importFinding struct {
+	Service string   `json:"service"`
+	Option  string   `json:"option"`
+	Text    string   `json:"text"`
+	Fixes   []string `json:"fixes"`
+}
+
+// appNames returns the names of the apps and jobs of a plan, in its order.
+func (p importPlan) appNames() []string {
+	var names []string
+	for i := range p.Apps {
+		names = append(names, p.Apps[i].Name)
+	}
+	return names
+}
+
+func (p importPlan) secretNames() []string {
+	var names []string
+	for _, secret := range p.Secrets {
+		names = append(names, secret.Name)
+	}
+	return names
+}
+
+func (p importPlan) missingNames() []string {
+	var names []string
+	for _, missing := range p.Missing {
+		names = append(names, missing.Name)
+	}
+	return names
+}
+
+// placesOf returns which option of which service each finding is about.
+func placesOf(findings []importFinding) []string {
+	var places []string
+	for _, finding := range findings {
+		places = append(places, strings.TrimSpace(finding.Service+" "+finding.Option))
+	}
+	return places
+}
+
+// writeCompose writes a Compose file in a folder umami, with what is beside it, and
+// returns its path.
+func (c *computer) writeCompose(text string, beside map[string]string) string {
+	c.t.Helper()
+	folder := filepath.Join(c.home, "umami")
+	for name, content := range beside {
+		c.write(filepath.Join(folder, name), content, 0o600)
+	}
+	path := filepath.Join(folder, "compose.yaml")
+	c.write(path, text, 0o600)
+	return path
+}
+
+// planOf returns the plan that nori prints in JSON, whether the import could be done
+// or not.
+func (c *computer) planOf(args ...string) importPlan {
+	c.t.Helper()
+	r := c.nori("", append([]string{"import", "--json"}, args...)...)
+	var plan importPlan
+	if err := json.Unmarshal([]byte(r.stdout), &plan); err != nil {
+		c.t.Fatalf("import %v exited with %d and printed %q: %v\n%s", args, r.exitCode, r.stdout, err, r.stderr)
+	}
+	return plan
+}
+
+func TestImportShowsAPlanToAPerson(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+
+	r := admin.nori("", "import", admin.writeCompose(umami, besideUmami))
+	if r.exitCode != 0 {
+		t.Errorf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	want := `Project: umami
+Machine: web
+
+App db
+  Image:         postgres:16-alpine
+  Variables:     POSTGRES_PASSWORD=${DB_PASSWORD}
+  Volumes:       data in /var/lib/postgresql/data
+  Files:         /docker-entrypoint-initdb.d/init.sql, from ./conf/init.sql
+  Health check:  CMD-SHELL "pg_isready -U umami", every 5s, 5 times
+
+App umami
+  Image:         ghcr.io/umami-software/umami:postgresql-v2.19.0
+  Variables:     DATABASE_URL=postgresql://umami:${DB_PASSWORD}@db:5432/umami
+                 TRACKER=${TRACKER}
+  Ports:         127.0.0.1:3000 to 3000 of the app
+  Waits for:     db, until it is healthy
+
+Volumes
+  data, of db
+
+Secrets
+  DB_PASSWORD, of db, umami, from the .env or a file of env_file
+
+Nori decided
+  secrets: DB_PASSWORD is a secret, because its name looks like the one of a secret
+      --not-secret DB_PASSWORD
+
+Different from Docker
+  umami ports: it opens only on 127.0.0.1, and not to the network. An SSH tunnel reaches it
+  umami restart: Nori decides when an app starts again: always, unless someone stops it
+
+Before you import
+  volumes: every volume starts without the data that you have in Docker. It can start with files of the image, as there
+  volumes: an image can declare more folders with data. Nori finds out when it downloads the image, and creates a volume for each of them
+
+Nothing was created.
+`
+	if r.stdout != want {
+		t.Errorf("import printed:\n%s\nwant:\n%s", r.stdout, want)
+	}
+}
+
+func TestImportShowsAPlanToATool(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(umami, besideUmami)
+
+	plan := readJSON[importPlan](admin, "import", path)
+	if want := "umami"; plan.Project != want {
+		t.Errorf("the project is %q, want %q", plan.Project, want)
+	}
+	if want := "web"; plan.Machine != want {
+		t.Errorf("the machine is %q, want %q", plan.Machine, want)
+	}
+	if !plan.Importable {
+		t.Errorf("the plan cannot be imported: %+v", plan.Stops)
+	}
+	if got, want := plan.appNames(), []string{"db", "umami"}; !slices.Equal(got, want) {
+		t.Errorf("the apps are %q, want %q", got, want)
+	}
+	if got, want := plan.secretNames(), []string{"DB_PASSWORD"}; !slices.Equal(got, want) {
+		t.Errorf("the secrets are %q, want %q", got, want)
+	}
+	if len(plan.Volumes) != 1 {
+		t.Errorf("the volumes are %+v, want only data", plan.Volumes)
+	}
+	if got, want := placesOf(plan.Choices), []string{"secrets"}; !slices.Equal(got, want) {
+		t.Errorf("the choices are about %q, want %q", got, want)
+	}
+}
+
+func TestPlanCreatesNothing(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	start := len(admin.auditLog())
+
+	admin.planOf(admin.writeCompose(umami, besideUmami))
+	projects := readJSON[struct {
+		Projects []struct {
+			Name string `json:"name"`
+		} `json:"projects"`
+	}](admin, "project", "list").Projects
+	if len(projects) != 1 {
+		t.Errorf("the server has the projects %+v, want only blog", projects)
+	}
+	if apps := admin.apps(); len(apps) != 0 {
+		t.Errorf("the server has the apps %+v, want none", apps)
+	}
+	if traces := web.traces(); len(traces) != 0 {
+		t.Errorf("the machine has %v, want nothing", traces)
+	}
+	checkEntries(t, admin.auditLog()[start:], nil)
+}
+
+// stopped is a Compose file with several things that Nori does not import, and one
+// that is only different.
+const stopped = `
+name: umami
+services:
+  web:
+    image: nginx:1.29
+    privileged: true
+    ports: ["8080:80"]
+    shiny: new
+  agent:
+    image: portainer/agent:2.21.0
+    network_mode: host
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+`
+
+func TestEverythingThatStopsAnImportIsListedAtOnce(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(stopped, nil)
+
+	t.Run("to a person", func(t *testing.T) {
+		t.Parallel()
+		r := admin.in(t).nori("", "import", path)
+		if r.exitCode != exitFailure {
+			t.Errorf("import exited with %d, want %d", r.exitCode, exitFailure)
+		}
+		_, stops, _ := strings.Cut(r.stdout, "This stops the import\n")
+		for _, want := range []string{"  web privileged: ", "  web shiny: ", "  agent network_mode: ", "  agent volumes: "} {
+			if !strings.Contains(stops, want) {
+				t.Errorf("import printed:\n%s\nwant it to say %q", r.stdout, want)
+			}
+		}
+		if want := "the Compose file cannot be imported as it is"; !strings.Contains(r.stderr, want) {
+			t.Errorf("import printed the error %q, want it to say %q", r.stderr, want)
+		}
+	})
+	t.Run("to a tool", func(t *testing.T) {
+		t.Parallel()
+		r := admin.in(t).nori("", "import", path, "--json")
+		if r.exitCode != exitFailure {
+			t.Errorf("import exited with %d, want %d", r.exitCode, exitFailure)
+		}
+		if got, want := parseFailure(t, r.stderr).Code, "import-stopped"; got != want {
+			t.Errorf("the code is %q, want %q", got, want)
+		}
+		plan := admin.in(t).planOf(path)
+		places := placesOf(plan.Stops)
+		slices.Sort(places)
+		if want := []string{"agent network_mode", "agent volumes", "web privileged", "web shiny"}; !slices.Equal(places, want) {
+			t.Errorf("the stops are about %q, want %q", places, want)
+		}
+		if plan.Importable {
+			t.Error("the plan says that it can be imported")
+		}
+		if got, want := placesOf(plan.Differences), []string{"web ports"}; !slices.Equal(got, want) {
+			t.Errorf("the differences are about %q, want %q", got, want)
+		}
+	})
+}
+
+func TestImportStopsAtTheNameOfAProjectThatExists(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose("name: blog\nservices: {web: {image: nginx}}", nil)
+
+	stops := admin.planOf(path).Stops
+	if len(stops) != 1 {
+		t.Fatalf("the stops are %+v, want one", stops)
+	}
+	if want := "another project already has the name blog"; stops[0].Text != want {
+		t.Errorf("the plan says %q, want %q", stops[0].Text, want)
+	}
+	if want := []string{"--project <name>"}; !slices.Equal(stops[0].Fixes, want) {
+		t.Errorf("the plan names the options %q, want %q", stops[0].Fixes, want)
+	}
+	if other := admin.planOf(path, "--project", "shop"); !other.Importable {
+		t.Errorf("with another name, the stops are %+v, want none", other.Stops)
+	}
+}
+
+func TestOptionsOfImportCorrectThePlan(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  web:
+    image: nginx:1.29
+    environment: {MONKEY: banana, REGION: north}
+    volumes: ["./conf:/etc/nginx/conf.d"]
+  migrate:
+    image: migrate/migrate
+    restart: "no"
+  proxy:
+    image: traefik:3
+    privileged: true
+`, map[string]string{"conf/site.conf": "server {}\n"})
+	if plan := admin.planOf(path); plan.Importable {
+		t.Fatal("without options, the plan can be imported")
+	}
+	// Without these, a plan stops at the proxy and at the folder.
+	usual := []string{path, "--without", "proxy", "--folder", "conf=files"}
+
+	for name, test := range map[string]struct {
+		args []string
+		want func(t *testing.T, plan importPlan)
+	}{
+		"--without and --folder": {usual, func(t *testing.T, plan importPlan) {
+			t.Helper()
+			if !plan.Importable {
+				t.Errorf("the stops are %+v, want none", plan.Stops)
+			}
+			if got, want := plan.appNames(), []string{"migrate", "web"}; !slices.Equal(got, want) {
+				t.Errorf("the apps are %q, want %q", got, want)
+			}
+			if files := plan.Apps[1].Files; len(files) != 1 {
+				t.Errorf("web has the files %+v, want the one of the folder", files)
+			}
+		}},
+		"--folder as a volume": {[]string{path, "--without", "proxy", "--folder", "conf=volume"}, func(t *testing.T, plan importPlan) {
+			t.Helper()
+			if len(plan.Volumes) != 1 {
+				t.Errorf("the volumes are %+v, want one", plan.Volumes)
+			}
+			if files := plan.Apps[1].Files; len(files) != 0 {
+				t.Errorf("web has the files %+v, want none", files)
+			}
+		}},
+		"--not-job": {append(slices.Clone(usual), "--not-job", "migrate"), func(t *testing.T, plan importPlan) {
+			t.Helper()
+			if plan.Apps[0].Job {
+				t.Error("migrate is a job")
+			}
+		}},
+		"--job": {append(slices.Clone(usual), "--job", "web"), func(t *testing.T, plan importPlan) {
+			t.Helper()
+			if !plan.Apps[1].Job {
+				t.Error("web is not a job")
+			}
+		}},
+		"--secret and --not-secret": {append(slices.Clone(usual), "--secret", "REGION", "--not-secret", "MONKEY"), func(t *testing.T, plan importPlan) {
+			t.Helper()
+			if got, want := plan.secretNames(), []string{"REGION"}; !slices.Equal(got, want) {
+				t.Errorf("the secrets are %q, want %q", got, want)
+			}
+		}},
+		"--project": {append(slices.Clone(usual), "--project", "shop"), func(t *testing.T, plan importPlan) {
+			t.Helper()
+			if want := "shop"; plan.Project != want {
+				t.Errorf("the project is %q, want %q", plan.Project, want)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test.want(t, admin.in(t).planOf(test.args...))
+		})
+	}
+}
+
+func TestPlanKeepsThePortsThatAreFree(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	// The user nori cannot open 22, and only one app can have 8080.
+	path := admin.writeCompose(`
+services:
+  first: {image: nginx, ports: ["8080:80"]}
+  second: {image: nginx, ports: ["8080:80"]}
+  third: {image: gitea/gitea, ports: ["22:22"]}
+`, nil)
+
+	plan := admin.planOf(path)
+	if !plan.Importable {
+		t.Fatalf("the stops are %+v, want none", plan.Stops)
+	}
+	got := map[string]int{}
+	for i := range plan.Apps {
+		if len(plan.Apps[i].Ports) != 1 {
+			t.Fatalf("%s has the ports %+v, want one", plan.Apps[i].Name, plan.Apps[i].Ports)
+		}
+		got[plan.Apps[i].Name] = plan.Apps[i].Ports[0].Machine
+	}
+	if want := 8080; got["first"] != want {
+		t.Errorf("first has the port %d, want %d", got["first"], want)
+	}
+	if got["second"] == got["first"] {
+		t.Errorf("two apps have the port %d", got["first"])
+	}
+	if got["third"] < 80 {
+		t.Errorf("third has the port %d, which nori cannot open", got["third"])
+	}
+	places := placesOf(plan.Choices)
+	slices.Sort(places)
+	if want := []string{"second ports", "third ports"}; !slices.Equal(places, want) {
+		t.Errorf("the choices are about %q, want %q", places, want)
+	}
+}
+
+func TestImportRefusesAnOptionThatSaysNothing(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	path := admin.writeCompose(umami, besideUmami)
+	for name, test := range map[string]struct {
+		args []string
+		code string
+	}{
+		"a folder without what it becomes":    {[]string{"--folder", "conf"}, "invalid-command"},
+		"a folder that becomes something new": {[]string{"--folder", "conf=link"}, "invalid-command"},
+		"a folder without a path":             {[]string{"--folder", "=files"}, "invalid-command"},
+		"an empty name of a project":          {[]string{"--project", ""}, "invalid-request"},
+		"a name that no project can have":     {[]string{"--project", "My Shop"}, "invalid-request"},
+		"an empty name of a machine":          {[]string{"--machine", ""}, "invalid-request"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori("", append([]string{"import", path, "--json"}, test.args...)...)
+			if r.exitCode == 0 {
+				t.Errorf("import printed %s", r.stdout)
+			}
+			if got := parseFailure(t, r.stderr).Code; got != test.code {
+				t.Errorf("the code is %q, want %q", got, test.code)
+			}
+		})
+	}
+}
+
+func TestImportFindsTheComposeFileOfItsFolder(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const web = "services: {web: {image: nginx}}"
+	importIn := func(t *testing.T, files map[string]string) result {
+		t.Helper()
+		folder := filepath.Join(t.TempDir(), "shop")
+		if err := os.Mkdir(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range files {
+			admin.in(t).write(filepath.Join(folder, name), text, 0o600)
+		}
+		command := admin.command(t.Context(), "import", "--json")
+		command.Dir = folder
+		return runToEnd(t.Context(), t, command)
+	}
+
+	for name, files := range map[string]map[string]string{
+		"compose.yaml":                {"compose.yaml": web},
+		"compose.yml":                 {"compose.yml": web},
+		"docker-compose.yml":          {"docker-compose.yml": web},
+		"docker-compose.yaml":         {"docker-compose.yaml": web},
+		"compose.yaml before another": {"compose.yaml": web, "docker-compose.yml": "services: {other: {image: nginx}}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := importIn(t, files)
+			var plan importPlan
+			if err := json.Unmarshal([]byte(r.stdout), &plan); err != nil {
+				t.Fatalf("import printed %q: %v\n%s", r.stdout, err, r.stderr)
+			}
+			if got, want := plan.appNames(), []string{"web"}; !slices.Equal(got, want) {
+				t.Errorf("the apps are %q, want %q", got, want)
+			}
+			if want := "shop"; plan.Project != want {
+				t.Errorf("the project is %q, want the name of the folder, %q", plan.Project, want)
+			}
+		})
+	}
+	t.Run("and says that Docker would read another one too", func(t *testing.T) {
+		t.Parallel()
+		r := importIn(t, map[string]string{"compose.yaml": web, "compose.override.yaml": web})
+		if want := "compose.override.yaml"; !strings.Contains(r.stdout, want) {
+			t.Errorf("import printed %s, want it to say %q", r.stdout, want)
+		}
+	})
+	t.Run("or says that there is none", func(t *testing.T) {
+		t.Parallel()
+		r := importIn(t, nil)
+		if want := "this folder has no Compose file"; !strings.Contains(r.stderr, want) {
+			t.Errorf("import printed %q, want it to say %q", r.stderr, want)
+		}
+	})
+}
+
+// incomplete is a Compose file with two variables that have no value. One looks like a
+// secret.
+const incomplete = `
+services:
+  web:
+    image: nginx
+    environment:
+      SITE: ${SITE_NAME}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+  worker:
+    image: busybox
+    environment: [SITE_NAME]
+`
+
+func TestImportNamesEveryValueThatIsMissing(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(incomplete, nil)
+
+	r := admin.nori("", "import", path, "--json")
+	if r.exitCode != exitFailure {
+		t.Errorf("import exited with %d, want %d", r.exitCode, exitFailure)
+	}
+	refused := parseFailure(t, r.stderr)
+	if want := "missing-values"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if want := "ADMIN_PASSWORD, SITE_NAME"; !strings.Contains(refused.Error, want) {
+		t.Errorf("the error is %q, want it to name %s", refused.Error, want)
+	}
+	plan := admin.planOf(path)
+	if got, want := plan.missingNames(), []string{"ADMIN_PASSWORD", "SITE_NAME"}; !slices.Equal(got, want) {
+		t.Errorf("the plan misses %q, want %q", got, want)
+	}
+	if plan.Importable {
+		t.Error("the plan says that it can be imported")
+	}
+}
+
+func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(incomplete, nil)
+	// askedForSite answers the first question, and waits for the second one.
+	askedForSite := func(t *testing.T, password string) *terminal {
+		t.Helper()
+		term := admin.in(t).openTerminal("import", path)
+		term.waitFor("ADMIN_PASSWORD (web), hidden, or Enter for a new password: ")
+		if term.showsWhatIsTyped() {
+			t.Error("the terminal shows what is typed while it asks for a secret")
+		}
+		term.typeKeys(password + "\r")
+		term.waitFor("SITE_NAME (web, worker): ")
+		if !term.showsWhatIsTyped() {
+			t.Error("the terminal hides what is typed while it asks for what is not a secret")
+		}
+		return term
+	}
+
+	t.Run("and makes the plan with them", func(t *testing.T) {
+		t.Parallel()
+		term := askedForSite(t, "correct-horse")
+		term.typeKeys("My site\r")
+		if code := term.exitCode(); code != 0 {
+			t.Errorf("import exited with %d", code)
+		}
+		screen := term.screen.String()
+		if strings.Contains(screen, "correct-horse") {
+			t.Errorf("the terminal shows the secret:\n%s", screen)
+		}
+		if want := "ADMIN_PASSWORD, of web, which you typed"; !strings.Contains(screen, want) {
+			t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)
+		}
+	})
+	t.Run("and creates a password for whoever wants one", func(t *testing.T) {
+		t.Parallel()
+		term := askedForSite(t, "")
+		term.typeKeys("My site\r")
+		if code := term.exitCode(); code != 0 {
+			t.Errorf("import exited with %d", code)
+		}
+		if screen, want := term.screen.String(), "ADMIN_PASSWORD, of web, a new password"; !strings.Contains(screen, want) {
+			t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)
+		}
+	})
+	for name, key := range map[string]string{"Ctrl+C": "\x03", "Ctrl+D": "\x04"} {
+		t.Run("until "+name, func(t *testing.T) {
+			t.Parallel()
+			term := admin.in(t).openTerminal("import", path)
+			term.waitFor("ADMIN_PASSWORD")
+			term.typeKeys(key)
+			if code := term.exitCode(); code != exitFailure {
+				t.Errorf("import exited with %d, want %d", code, exitFailure)
+			}
+			term.checkGivenBack()
+		})
+	}
+	t.Run("and refuses one that the terminal cut", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path)
+		term.waitFor("ADMIN_PASSWORD")
+		term.typeKeys(strings.Repeat("a", 5000) + "\r")
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
+		}
+		if screen, want := term.screen.String(), "too long to type"; !strings.Contains(screen, want) {
+			t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)
+		}
+	})
+	t.Run("but not before the person solves what stops the import", func(t *testing.T) {
+		t.Parallel()
+		other := filepath.Join(t.TempDir(), "compose.yaml")
+		admin.in(t).write(other, incomplete+"    privileged: true\n", 0o600)
+		term := admin.in(t).openTerminal("import", other)
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
+		}
+		if screen := term.screen.String(); strings.Contains(screen, "hidden, or Enter") {
+			t.Errorf("import asked for a value:\n%s", screen)
+		}
+	})
+	t.Run("but not whoever wants JSON", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path, "--json")
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
+		}
+	})
+}
+
+// sentFile is a file that nori sends with a Compose file.
+type sentFile struct {
+	Path       string `json:"path"`
+	Kind       string `json:"kind"`
+	Content    string `json:"content"`
+	Executable bool   `json:"executable"`
+}
+
+// importTrap is a server that keeps what nori sends it to import.
+func (c *computer) importTrap() (sent func() []sentFile) {
+	c.t.Helper()
+	requests := make(chan []byte, 1)
+	c.signInToStandIn(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			c.t.Error(err)
+		}
+		requests <- body
+		http.Error(w, "{}", http.StatusTeapot)
+	})
+	return func() []sentFile {
+		c.t.Helper()
+		var source struct {
+			Beside []sentFile `json:"beside"`
+		}
+		select {
+		case body := <-requests:
+			if err := json.Unmarshal(body, &source); err != nil {
+				c.t.Fatalf("nori sent %q: %v", body, err)
+			}
+		default:
+			c.t.Fatal("nori sent nothing")
+		}
+		return source.Beside
+	}
+}
+
+func TestImportSendsOnlyFilesOfTheFolderOfTheComposeFile(t *testing.T) {
+	t.Parallel()
+	link := func(target, name string) func(*testing.T, string) {
+		return func(t *testing.T, folder string) {
+			t.Helper()
+			if err := os.Symlink(target, filepath.Join(folder, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, test := range map[string]struct {
+		prepare func(t *testing.T, folder string) // the folder has file.conf, and private.key is beside it
+		source  string                            // of a mount
+		options []string
+		want    []sentFile // besides the .env
+	}{
+		"a file": {nil, "./file.conf", nil, []sentFile{{"file.conf", "file", "public", false}}},
+		"a program": {func(t *testing.T, folder string) {
+			t.Helper()
+			if err := os.Chmod(filepath.Join(folder, "file.conf"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "./file.conf", nil, []sentFile{{"file.conf", "file", "public", true}}},
+		"a link to a file inside":            {link("file.conf", "link"), "./link", nil, []sentFile{{"link", "file", "public", false}}},
+		"a link to a file outside":           {link("../private.key", "link"), "./link", nil, []sentFile{{"link", "outside", "", false}}},
+		"a link to a folder outside":         {link("..", "link"), "./link", nil, []sentFile{{"link", "outside", "", false}}},
+		"a file through a link outside":      {link("..", "link"), "./link/private.key", nil, []sentFile{{"link/private.key", "outside", "", false}}},
+		"a link to nothing outside":          {link("../nothing", "link"), "./link", nil, []sentFile{{"link", "outside", "", false}}},
+		"a path outside":                     {nil, "../private.key", nil, nil},
+		"a path that comes back":             {nil, "./conf/../file.conf", nil, []sentFile{{"file.conf", "file", "public", false}}},
+		"an absolute path":                   {nil, "/etc/passwd", nil, nil},
+		"a path of the home of the person":   {nil, "~/private.key", nil, nil},
+		"a file that is not there":           {nil, "./other.conf", nil, []sentFile{{"other.conf", "nothing", "", false}}},
+		"a file that is not text":            {writes("binary", "\x00\xff"), "./binary", nil, []sentFile{{"binary", "not-text", "", false}}},
+		"a pipe, which would never end":      {pipe("pipe"), "./pipe", nil, []sentFile{{"pipe", "special", "", false}}},
+		"a folder, without what it has":      {writes("conf/a.conf", "a"), "./conf", nil, []sentFile{{"conf", "folder", "", false}}},
+		"a folder that becomes a volume":     {writes("conf/a.conf", "a"), "./conf", []string{"--folder", "conf=volume"}, []sentFile{{"conf", "folder", "", false}}},
+		"the files of a folder, when wanted": {writes("conf/sub/a.conf", "a"), "./conf", []string{"--folder", "conf=files"}, []sentFile{{"conf", "folder", "", false}, {"conf/sub/a.conf", "file", "a", false}}},
+		"a name that is not text":            {writes("conf/\xff.conf", "a"), "./conf", []string{"--folder", "conf=files"}, []sentFile{{"conf", "folder", "", false}, {"conf/\ufffd.conf", "not-text", "", false}}},
+		"no link that leaves a folder": {func(t *testing.T, folder string) {
+			t.Helper()
+			writes("conf/a.conf", "a")(t, folder)
+			link("../../private.key", "conf/b.conf")(t, folder)
+		}, "./conf", []string{"--folder", "conf=files"}, []sentFile{{"conf", "folder", "", false}, {"conf/a.conf", "file", "a", false}, {"conf/b.conf", "outside", "", false}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newComputer(t)
+			sent := c.importTrap()
+			path := c.writeCompose("services: {web: {image: nginx, volumes: ['"+test.source+":/mnt']}}", map[string]string{"file.conf": "public"})
+			c.write(filepath.Join(c.home, "private.key"), "private", 0o600)
+			if test.prepare != nil {
+				test.prepare(t, filepath.Dir(path))
+			}
+
+			c.nori("", append([]string{"import", path}, test.options...)...)
+			want := append([]sentFile{{".env", "nothing", "", false}}, test.want...)
+			if got := sent(); !slices.Equal(got, want) {
+				t.Errorf("nori sent %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// writes returns what writes a file in a folder.
+func writes(name, content string) func(*testing.T, string) {
+	return func(t *testing.T, folder string) {
+		t.Helper()
+		newComputer(t).write(filepath.Join(folder, name), content, 0o600)
+	}
+}
+
+// pipe returns what creates a pipe in a folder. Whoever opens it waits forever.
+func pipe(name string) func(*testing.T, string) {
+	return func(t *testing.T, folder string) {
+		t.Helper()
+		if err := syscall.Mkfifo(filepath.Join(folder, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestImportSendsAtMost4MiB(t *testing.T) {
+	t.Parallel()
+	const text = "services: {web: {image: nginx, volumes: ['./large:/large']}}"
+	for name, test := range map[string]struct {
+		size int
+		want string
+	}{
+		"all that fits":         {4<<20 - len(text), "file"},
+		"but not one byte more": {4<<20 - len(text) + 1, "too-large"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newComputer(t)
+			sent := c.importTrap()
+			c.nori("", "import", c.writeCompose(text, map[string]string{"large": strings.Repeat("a", test.size)}))
+			files := sent()
+			if len(files) != 2 {
+				t.Fatalf("nori sent %d files, want the .env and the large one", len(files))
+			}
+			if got := files[1].Kind; got != test.want {
+				t.Errorf("nori sent the file as %q, want %q", got, test.want)
+			}
+		})
+	}
+	t.Run("and the server takes that much", func(t *testing.T) {
+		t.Parallel()
+		_, admin, _ := startServerWithMachine(t)
+		// Text grows the most in JSON when each byte is the end of a line.
+		path := admin.writeCompose(text, map[string]string{"large": strings.Repeat("\n", 4<<20-len(text))})
+		plan := admin.planOf(path)
+		if len(plan.Stops) == 0 {
+			t.Fatal("nothing stops the import")
+		}
+		if want := "/large has more than 256 KiB"; !strings.HasPrefix(plan.Stops[0].Text, want) {
+			t.Errorf("the plan says %q, want %q", plan.Stops[0].Text, want)
+		}
+	})
+}
+
+func TestImportSendsAtMost1000Files(t *testing.T) {
+	t.Parallel()
+	c := newComputer(t)
+	sent := c.importTrap()
+	path := c.writeCompose("services: {web: {image: nginx, volumes: ['./conf:/conf']}}", nil)
+	for i := range 1100 {
+		c.write(filepath.Join(filepath.Dir(path), "conf", fmt.Sprintf("%04d", i)), "a", 0o600)
+	}
+
+	c.nori("", "import", path, "--folder", "conf=files")
+	files := sent()
+	if len(files) > 1001 {
+		t.Errorf("nori sent %d files, want at most 1000 and the one that is too many", len(files))
+	}
+	if got, want := files[len(files)-1].Kind, "too-large"; got != want {
+		t.Errorf("nori sent the last file as %q, want %q", got, want)
+	}
+}
+
+// planRequest asks the API for a plan, as a tool that is not nori does.
+func planRequest(t *testing.T, s *server, source map[string]any) *http.Response {
+	t.Helper()
+	body, err := json.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newTool(t, s).send(http.MethodPost, "/api/v1/import-plans", "Bearer "+s.token(), strings.NewReader(string(body)))
+}
+
+func TestServerRefusesMoreThan4MiBToImport(t *testing.T) {
+	t.Parallel()
+	s, _, _ := startServerWithMachine(t)
+	half := strings.Repeat("a", 2<<20)
+
+	response := planRequest(t, s, map[string]any{"file": "services: {}", "beside": []sentFile{
+		{Path: "a", Kind: "file", Content: half}, {Path: "b", Kind: "file", Content: half},
+	}})
+	if got, want := response.StatusCode, http.StatusUnprocessableEntity; got != want {
+		t.Errorf("the status is %d, want %d", got, want)
+	}
+	if got, want := locationsOf(parseFailure(t, readAll(t, response))), []string{"body.beside"}; !slices.Equal(got, want) {
+		t.Errorf("blames %q, want %q", got, want)
+	}
+}
+
+func TestServerOpensNothingThatAComposeFileNames(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	planted := filepath.Join(admin.home, "planted")
+	admin.write(planted, "PLANTED=correct-horse\n", 0o600)
+	// The server would wait forever if it opened this.
+	trap := filepath.Join(admin.home, "trap")
+	pipe("trap")(t, admin.home)
+
+	for name, option := range map[string]string{
+		"env_file":            "env_file: %",
+		"env_file, optional":  "env_file: [{path: %, required: false}]",
+		"label_file":          "label_file: %",
+		"extends":             "extends: {file: %, service: web}",
+		"a mount":             "volumes: ['%:/mnt']",
+		"a mount of a folder": "volumes: [{type: bind, source: %, target: /mnt}]",
+		"a configuration":     "configs: [mine]}}\nconfigs: {mine: {file: %}}\nx-rest: {a: {b: 1",
+		"a secret":            "secrets: [mine]}}\nsecrets: {mine: {file: %}}\nx-rest: {a: {b: 1",
+		"include":             "scale: 1}}\ninclude: [%]\nx-rest: {a: {b: 1",
+		"an address":          "scale: 1}}\ninclude: ['http://127.0.0.1:1/compose.yaml', %]\nx-rest: {a: {b: 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, path := range []string{planted, trap} {
+				file := "services: {web: {image: nginx, " + strings.ReplaceAll(option, "%", path) + "}}"
+				response := planRequest(t, s, map[string]any{"file": file})
+				answer := readAll(t, response)
+				if got, want := response.StatusCode, http.StatusOK; got != want {
+					t.Fatalf("the status is %d, want %d: %s", got, want, answer)
+				}
+				for _, line := range []string{"PLANTED", "correct-horse"} {
+					if strings.Contains(answer, line) {
+						t.Errorf("the plan has %q from the file of the server: %s", line, answer)
+					}
+				}
+				var plan importPlan
+				if err := json.Unmarshal([]byte(answer), &plan); err != nil {
+					t.Fatal(err)
+				}
+				if len(plan.Stops) == 0 {
+					t.Errorf("nothing stops the import: %s", answer)
+				}
+			}
+		})
+	}
+}
+
+func TestPlanUsesNoVariableOfAnyEnvironment(t *testing.T) {
+	t.Parallel()
+	computer := newComputer(t)
+	command := computer.command(t.Context(), "server", "--listen", "127.0.0.1:0")
+	command.Env = append(command.Env, "SITE_NAME=planted-in-the-server", "COMPOSE_PROJECT_NAME=planted", "COMPOSE_PROFILES=planted")
+	p := start(t, command)
+	s := &server{process: p, address: p.waitFor(readyPattern)[1]}
+	computer.signIn(s)
+	newMachine(t, "5.4.2").join(computer, "web")
+	path := computer.writeCompose(incomplete, nil)
+
+	inShell := computer.command(t.Context(), "import", path, "--json")
+	inShell.Env = append(inShell.Env, "SITE_NAME=planted-in-the-shell", "ADMIN_PASSWORD=planted", "COMPOSE_PROJECT_NAME=planted")
+	r := runToEnd(t.Context(), t, inShell)
+	if strings.Contains(r.stdout, "planted") {
+		t.Errorf("the plan has a variable of an environment: %s", r.stdout)
+	}
+	var plan importPlan
+	if err := json.Unmarshal([]byte(r.stdout), &plan); err != nil {
+		t.Fatalf("import printed %q: %v\n%s", r.stdout, err, r.stderr)
+	}
+	if got, want := plan.missingNames(), []string{"ADMIN_PASSWORD", "SITE_NAME"}; !slices.Equal(got, want) {
+		t.Errorf("the plan misses %q, want %q", got, want)
+	}
+}
+
+func TestNothingShowsAValueOfTheEnv(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	// The values reach every kind of option, and some of them stop the import.
+	path := admin.writeCompose(`
+services:
+  web:
+    image: "busybox:${TRACKER}"
+    command: ["serve", "--name", "${TRACKER}", "--port", "${PORT}"]
+    user: ${TRACKER}
+    working_dir: /${TRACKER}
+    ports: ["${PORT}:${PORT}"]
+    mem_limit: ${PORT}m
+    extra_hosts: ["host:${ADDRESS}"]
+    network_mode: ${TRACKER}
+    pid: ${TRACKER}
+    restart: ${TRACKER}
+    stop_grace_period: ${TRACKER}
+    volumes: ["${TRACKER}:/data", "/${TRACKER}:/mnt", "./${TRACKER}:/conf"]
+    labels: {name: "${TRACKER}"}
+    environment: {PASSWORD: "${DB_PASSWORD}", ADDRESS: "${ADDRESS}"}
+    healthcheck: {test: "ping ${DB_PASSWORD} ${TRACKER}"}
+`, map[string]string{".env": "DB_PASSWORD=correct-horse\nTRACKER=quiet-otter\nPORT=4242\nADDRESS=77.77.77.77\n"})
+
+	shown := map[string]string{}
+	for name, args := range map[string][]string{
+		"the plan":                          {"import", path},
+		"the plan in JSON":                  {"import", path, "--json"},
+		"the plan with a password in clear": {"import", path, "--not-secret", "PASSWORD", "--not-secret", "DB_PASSWORD"},
+		"the audit log":                     {"audit", "list", "--json"},
+	} {
+		r := admin.nori("", args...)
+		if r.stdout == "" {
+			t.Errorf("%s is empty: %s", name, r.stderr)
+		}
+		shown[name] = r.stdout + r.stderr
+	}
+	shown["the log of the server"] = s.stdout.String() + s.stderr.String()
+	for where, text := range shown {
+		for _, value := range []string{"correct-horse", "quiet-otter", "4242", "77.77.77.77"} {
+			if strings.Contains(text, value) {
+				t.Errorf("%s has %q:\n%s", where, value, text)
+			}
+		}
+	}
+}
+
+func TestPlanCannotControlATerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  "web\e[2J":
+    image: "nginx\e]0;title\a"
+    environment: {"A\e[1A": "\e[31mred"}
+    "shiny\e[2K": yes
+`, nil)
+
+	r := admin.nori("", "import", path)
+	if shown := r.stdout + r.stderr; strings.ContainsAny(shown, "\x1b\x07") {
+		t.Errorf("import printed %q", shown)
+	}
+	if want := `"shiny\x1b[2K"`; !strings.Contains(r.stdout, want) {
+		t.Errorf("import printed %s, want it to show %s", r.stdout, want)
+	}
+}
+
+func TestPlanNeedsAdminOverTheInstallation(t *testing.T) {
+	t.Parallel()
+	for name, createToken := range map[string]func(admin *computer) string{
+		"and not read":    func(admin *computer) string { return admin.createToken("assistant", "read") },
+		"and not operate": func(admin *computer) string { return admin.createToken("assistant", "operate") },
+		"over the installation, and not only over a project": func(admin *computer) string {
+			return admin.createProjectToken("assistant", "admin", "blog")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, _ := startServerWithMachine(t)
+			assistant := signedInWith(t, createToken(admin), s)
+			path := assistant.writeCompose(umami, besideUmami)
+			start := len(admin.auditLog())
+
+			r := assistant.nori("", "import", path, "--project", "shop", "--json")
+			if r.exitCode != exitDenied {
+				t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+			}
+			if r.stdout != "" {
+				t.Errorf("import printed %s", r.stdout)
+			}
+			checkEntries(t, admin.auditLog()[start:], []entry{
+				{User: "admin", AccessTokenName: "assistant", Action: "plan-import", Target: "shop", Result: "denied"},
+			})
+		})
+	}
+}
+
+func TestImportNeedsAMachineThatTheServerCanTell(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	path := admin.writeCompose(umami, besideUmami)
+	codeOf := func(args ...string) string {
+		return parseFailure(t, admin.nori("", append([]string{"import", path, "--json"}, args...)...).stderr).Code
+	}
+
+	if got, want := codeOf(), "machine-required"; got != want {
+		t.Errorf("without a machine, the code is %q, want %q", got, want)
+	}
+	newMachine(t, "5.4.2").join(admin, "web")
+	db := newMachine(t, "5.4.2").join(admin, "db")
+	if got, want := codeOf(), "machine-required"; got != want {
+		t.Errorf("with two machines, the code is %q, want %q", got, want)
+	}
+	if got, want := codeOf("--machine", "nothing"), "machine-not-found"; got != want {
+		t.Errorf("with an unknown machine, the code is %q, want %q", got, want)
+	}
+	if got, want := admin.planOf(path, "--machine", "db").Machine, "db"; got != want {
+		t.Errorf("the machine is %q, want %q", got, want)
+	}
+	db.stop()
+	admin.waitForMachine("db", false)
+	if r := admin.nori("", "import", path, "--machine", "db"); r.exitCode != exitOffline {
+		t.Errorf("with an offline machine, import exited with %d, want %d: %s", r.exitCode, exitOffline, r.stderr)
+	}
+}
+
+func TestImportStopsAtAnEnvThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(umami, besideUmami)
+	if err := os.Chmod(filepath.Join(filepath.Dir(path), ".env"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	stops := admin.planOf(path).Stops
+	if len(stops) != 1 {
+		t.Fatalf("the stops are %+v, want one", stops)
+	}
+	if want := ".env"; !strings.Contains(stops[0].Text, want) {
+		t.Errorf("the plan says %q, want it to name the %s", stops[0].Text, want)
+	}
+}
