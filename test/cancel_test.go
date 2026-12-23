@@ -1,9 +1,11 @@
 package test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -376,6 +378,44 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 
 // Once a change gives an app its new unit, a cancellation could not say that the app is
 // as it was. A stopped app has no container to replace, and so no step that says it.
+func TestOperationThatMakesARevisionIsCancelled(t *testing.T) {
+	t.Parallel()
+	for action, args := range map[string][]string{"go-back": {"1"}, "update-image": nil} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			had := openPort(freePort(t), 80)
+			admin.createdApp("blog/web", "--port", fmt.Sprintf("%d:80", had.Machine), "--variable", "A=x\uffff")
+			web.updatesTo(admin, version2)
+			web.updatesTo(admin, version3) // so that the machine does not have the image of the first revision
+			admin.changed("change", "blog/web", "--remove-port", "80")
+			web.downloadsVersion(version4, runtime.GOARCH)
+			web.waitForImages(version3) // the current and the previous revision have the same one
+			before := admin.appNow()
+			traces, unit := web.traces(), web.unitOfApp(before.ID)
+			web.holdsDownloads()
+			started := readJSON[appOperation](admin, append([]string{"app", action, "blog/web", "--no-wait"}, args...)...)
+			admin.waitForStep(started.ID, "downloading")
+
+			r := admin.cancel(started.ID)
+			if r.exitCode != 0 {
+				t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not changed, and is as it was\n"; r.stdout != want {
+				t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
+			}
+			if now := admin.appNow(); now.State != before.State || now.Image != before.Image || *now.Revision != *before.Revision {
+				t.Errorf("the app is %+v, want %+v", now, before)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) || web.unitOfApp(before.ID) != unit {
+				t.Errorf("the machine has %v and the unit\n%s\nwant %v and\n%s", got, web.unitOfApp(before.ID), traces, unit)
+			}
+			web.goesOn()
+			admin.checkFree([]appPort{had})
+		})
+	}
+}
+
 func TestChangeIsTooLateToCancelOnceItChangesTheApp(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -512,7 +552,9 @@ func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
 
 func TestCancelNeedsWhatStartingTheActionNeeds(t *testing.T) {
 	t.Parallel()
-	for action, wantExitCode := range map[string]int{"change": exitDenied, "stop": exitConflict, "restart": exitConflict, "remove": exitDenied} {
+	for action, wantExitCode := range map[string]int{
+		"change": exitDenied, "go-back": exitDenied, "update-image": exitDenied, "stop": exitConflict, "restart": exitConflict, "remove": exitDenied,
+	} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			s, admin, _ := startServerWithMachine(t)
