@@ -92,7 +92,7 @@ func (o *operation) prepareRun(ctx context.Context) error {
 	if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
 		return err
 	}
-	if err := checkOnce(ctx, o.order.App, o.notes, checkImage); err != nil {
+	if err := o.checkOnce(ctx, checkImage); err != nil {
 		return err
 	}
 	if err := o.notes.Commit(); err != nil {
@@ -127,7 +127,7 @@ func (o *operation) prepareRunAnew(ctx context.Context) error {
 	if _, err := replaceUnitOfJob(ctx, o.order, before, content, clearAgain); err != nil {
 		return err
 	}
-	return staysFromNowOn(o.notes)
+	return o.staysFromNowOn()
 }
 
 // unitBefore returns the unit that an app had before its operation wrote one, also if an
@@ -221,7 +221,7 @@ func (o *operation) configureJob(ctx context.Context, made Made) (isAsBefore boo
 	if isAsBefore, err := replaceUnitOfJob(ctx, o.order, made.Unit, []byte(made.Next), clearChange); err != nil {
 		return isAsBefore, err
 	}
-	return false, staysFromNowOn(o.notes)
+	return false, o.staysFromNowOn()
 }
 
 // startJob starts the container of a job, unless the operation did that before. If something

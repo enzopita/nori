@@ -278,7 +278,7 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 	if o.order.Document.Job {
 		err = o.runJob(ctx)
 	} else {
-		err = startUnit(ctx, o.order.App.ID, o.order.Document.ReadyTimeout, o.notes)
+		err = o.startUnit(ctx, o.order.Document.ReadyTimeout)
 		if err == nil {
 			_, err = startWithMachine(ctx, o.order.App.ID, true)
 		}
@@ -307,7 +307,7 @@ func createdOnly(made Made, why string) app.Outcome {
 // interruption. If it fails, what is left goes with clear, except for the settings that
 // all apps share. DeleteUnusedImages deletes the image.
 func (o *operation) prepare(ctx context.Context) error {
-	prepared, err := o.apps.obtain(ctx, o.order, o.confidential, o.notes)
+	prepared, err := o.obtain(ctx)
 	if err != nil {
 		return err
 	}
@@ -338,63 +338,63 @@ var errNoNewerImage = errors.New("the app has the newest version of its image")
 // Podman what the unit of the app needs besides the image. It changes nothing that runs,
 // and can run again after an interruption. If it fails, what is left are the image, and
 // the config files, secrets and volumes of the operation.
-func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (configuration, error) {
-	variables, err := deliver(order, confidential.Secrets)
+func (o *operation) obtain(ctx context.Context) (configuration, error) {
+	variables, err := deliver(o.order, o.confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
-	secretFiles, err := deliverFiles(order, confidential.Secrets)
+	secretFiles, err := deliverFiles(o.order, o.confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
 	var check []app.Hidden
-	if order.Document.HealthCheck != nil {
-		if check, err = order.Document.HealthCheck.Command(confidential.Secrets); err != nil {
+	if o.order.Document.HealthCheck != nil {
+		if check, err = o.order.Document.HealthCheck.Command(o.confidential.Secrets); err != nil {
 			return configuration{}, err
 		}
 	}
-	if err := checkLimits(ctx, *order.Document); err != nil {
+	if err := checkLimits(ctx, *o.order.Document); err != nil {
 		return configuration{}, err
 	}
-	got, err := a.imageFor(ctx, order, confidential, notes)
+	got, err := o.imageFor(ctx)
 	if err != nil {
 		return configuration{}, err
 	}
-	if order.Action == app.UpdateImage && isSame(ctx, got, order.Image) {
+	if o.order.Action == app.UpdateImage && isSame(ctx, got, o.order.Image) {
 		return configuration{}, errNoNewerImage
 	}
-	arguments, err := order.Document.Arguments(got.program, confidential.Secrets)
+	arguments, err := o.order.Document.Arguments(got.program, o.confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
-	files, err := writeFiles(order)
+	files, err := writeFiles(o.order)
 	if err != nil {
 		return configuration{}, err
 	}
 	// The app would lose what it keeps in a folder of the image each time that it
 	// starts, so each one of them has a volume, unless a person put something else there.
 	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
-		return order.Document.Fills(folder) || slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+		return o.order.Document.Fills(folder) || slices.ContainsFunc(o.order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
 	})
 	if err := app.CheckDataFolders(dataFolders); err != nil {
-		return configuration{}, fmt.Errorf("the image %s %w", order.Document.Image, err)
+		return configuration{}, fmt.Errorf("the image %s %w", o.order.Document.Image, err)
 	}
-	mounts := slices.Clone(order.Volumes)
+	mounts := slices.Clone(o.order.Volumes)
 	for _, folder := range dataFolders {
-		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(order), folder), Folder: folder, New: true})
+		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(o.order), folder), Folder: folder, New: true})
 	}
 	// So the unit is the same once the server knows the volumes of the image too.
 	slices.SortFunc(mounts, func(a, b app.Mount) int { return strings.Compare(a.Folder, b.Folder) })
 	c := configuration{
-		app: order.App, operation: madeRevision(order), document: *order.Document, image: got,
+		app: o.order.App, operation: madeRevision(o.order), document: *o.order.Document, image: got,
 		arguments: arguments, check: check, variables: variables, files: files, secretFiles: secretFiles,
-		mounts: mounts, dataFolders: dataFolders, dependencies: order.Dependencies,
+		mounts: mounts, dataFolders: dataFolders, dependencies: o.order.Dependencies,
 	}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
-	if err := waitForDependencies(ctx, order, notes); err != nil {
-		if order.Import == "" || interrupted(ctx) {
+	if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
+		if o.order.Import == "" || interrupted(ctx) {
 			return configuration{}, err
 		}
 		c.unmet = reasonOf(ctx, err)
@@ -403,7 +403,7 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 	if err := c.createSecrets(ctx); err != nil {
 		return configuration{}, err
 	}
-	if err := createVolumes(ctx, order, c.mounts); err != nil {
+	if err := createVolumes(ctx, o.order, c.mounts); err != nil {
 		return configuration{}, err
 	}
 	return c, nil
@@ -411,37 +411,37 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 
 // imageFor gets the image that an order gives to the app, from the registry unless the
 // app keeps it on the machine. From then on, the notes say that the operation needs it.
-func (a *Apps) imageFor(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (image, error) {
-	a.images.getting.RLock()
-	defer a.images.getting.RUnlock()
-	got, err := a.keptOrDownloaded(ctx, order, confidential, notes)
+func (o *operation) imageFor(ctx context.Context) (image, error) {
+	o.apps.images.getting.RLock()
+	defer o.apps.images.getting.RUnlock()
+	got, err := o.keptOrDownloaded(ctx)
 	if err != nil {
 		return image{}, err
 	}
-	if err := notes.Keep(func(m *Made) { m.ImageID = got.id }); err != nil {
+	if err := o.notes.Keep(func(m *Made) { m.ImageID = got.id }); err != nil {
 		return image{}, err
 	}
 	return got, nil
 }
 
-func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (image, error) {
-	if order.Action == app.GoBack || order.GivesAgain() || order.Import != "" {
-		kept, found, err := keptImage(ctx, order)
+func (o *operation) keptOrDownloaded(ctx context.Context) (image, error) {
+	if o.order.Action == app.GoBack || o.order.GivesAgain() || o.order.Import != "" {
+		kept, found, err := keptImage(ctx, o.order)
 		if err != nil || found {
 			return kept, err
 		}
 	}
-	if err := notes.Begin(app.Downloading); err != nil {
+	if err := o.notes.Begin(app.Downloading); err != nil {
 		return image{}, err
 	}
-	credential := confidential.Registry
-	if confidential.RegistryLater {
+	credential := o.confidential.Registry
+	if o.confidential.RegistryLater {
 		var err error
-		if credential, err = notes.Credential(ctx); err != nil {
+		if credential, err = o.notes.Credential(ctx); err != nil {
 			return image{}, err
 		}
 	}
-	return a.download(ctx, order, credential)
+	return o.apps.download(ctx, o.order, credential)
 }
 
 // letGoImage says that the app of an import has its image now, or will never exist, so
@@ -509,7 +509,7 @@ func (o *operation) start(ctx context.Context) (applied bool, err error) {
 		}
 	}
 	if now.phase != running {
-		if err := checkOnce(ctx, o.order.App, o.notes, checkImage); err != nil {
+		if err := o.checkOnce(ctx, checkImage); err != nil {
 			return false, err
 		}
 	}
@@ -524,14 +524,14 @@ func (o *operation) start(ctx context.Context) (applied bool, err error) {
 		return false, err
 	}
 	if now.phase == running {
-		return true, checkUntilReady(ctx, appID, o.order.ReadyTimeout, o.notes)
+		return true, o.checkUntilReady(ctx, o.order.ReadyTimeout)
 	}
 	if now.phase == waiting && made.Tried.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
 	}
-	return true, startUnit(ctx, appID, o.order.ReadyTimeout, o.notes)
+	return true, o.startUnit(ctx, o.order.ReadyTimeout)
 }
 
 // stop makes an app stay stopped until someone starts it, also when the machine
@@ -566,7 +566,7 @@ func (o *operation) restart(ctx context.Context) (applied bool, err error) {
 		if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
 			return false, err
 		}
-		if err := checkOnce(ctx, o.order.App, o.notes, checkListingAndImage); err != nil {
+		if err := o.checkOnce(ctx, checkListingAndImage); err != nil {
 			return false, err
 		}
 		if err := o.notes.Begin(app.Stopping); err != nil {
@@ -584,15 +584,15 @@ func (o *operation) restart(ctx context.Context) (applied bool, err error) {
 
 // checkOnce checks an app before its operation changes anything, unless the operation did
 // that before an interruption. What it began since would only stay half done.
-func checkOnce(ctx context.Context, of app.App, notes Notes, check func(context.Context, app.App) error) error {
-	made, err := notes.Made()
+func (o *operation) checkOnce(ctx context.Context, check func(context.Context, app.App) error) error {
+	made, err := o.notes.Made()
 	if err != nil || made.CanStart {
 		return err
 	}
-	if err := check(ctx, of); err != nil {
+	if err := check(ctx, o.order.App); err != nil {
 		return err
 	}
-	return notes.Keep(func(m *Made) { m.CanStart = true })
+	return o.notes.Keep(func(m *Made) { m.CanStart = true })
 }
 
 func checkListingAndImage(ctx context.Context, of app.App) error {
@@ -705,18 +705,18 @@ func stopUnit(ctx context.Context, appID string) error {
 
 // startUnit starts the container of an app that does not run, and returns why the
 // app did not become ready in its time, if it did not. systemd goes on trying then.
-func startUnit(ctx context.Context, appID, timeout string, notes Notes) error {
+func (o *operation) startUnit(ctx context.Context, timeout string) error {
 	boot, err := bootID()
 	if err != nil {
 		return err
 	}
-	if err := notes.Start(boot); err != nil {
+	if err := o.notes.Start(boot); err != nil {
 		return err
 	}
-	if _, err := startOnce(ctx, appID, notes, tried); err != nil {
+	if _, err := o.startOnce(ctx, tried); err != nil {
 		return err
 	}
-	return checkUntilReady(ctx, appID, timeout, notes)
+	return o.checkUntilReady(ctx, timeout)
 }
 
 // tried is Made.Tried, for keptTime.
@@ -725,13 +725,13 @@ func tried(m *Made) *time.Time { return &m.Tried }
 // startOnce starts the container of an app, and returns when the first attempt ended,
 // which it keeps. An operation that did it before it was interrupted does it again only
 // if systemd does not run the app anymore, as after the machine started again.
-func startOnce(ctx context.Context, appID string, notes Notes, of func(*Made) *time.Time) (time.Time, error) {
-	made, err := notes.Made()
+func (o *operation) startOnce(ctx context.Context, of func(*Made) *time.Time) (time.Time, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return time.Time{}, err
 	}
 	if kept := *of(&made); !kept.IsZero() {
-		now, err := look(ctx, appID)
+		now, err := look(ctx, o.order.App.ID)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -739,41 +739,41 @@ func startOnce(ctx context.Context, appID string, notes Notes, of func(*Made) *t
 			return kept, nil
 		}
 	}
-	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
+	if _, err := systemd.Control(ctx, "start", service(o.order.App.ID)); err != nil {
 		// Only the first attempt failed, so whether systemd makes another one decides.
-		slog.Warn("an app did not start at once", "app", appID, "error", err)
+		slog.Warn("an app did not start at once", "app", o.order.App.ID, "error", err)
 	}
-	return keptTime(notes, of)
+	return o.keptTime(of)
 }
 
 // checkUntilReady waits until an app is ready, unless it became so before the operation was
 // interrupted, and writes that down.
-func checkUntilReady(ctx context.Context, appID, timeout string, notes Notes) error {
-	if err := notes.Begin(app.Checking); err != nil {
+func (o *operation) checkUntilReady(ctx context.Context, timeout string) error {
+	if err := o.notes.Begin(app.Checking); err != nil {
 		return err
 	}
-	made, err := notes.Made()
+	made, err := o.notes.Made()
 	if err != nil || made.Stays {
 		return err
 	}
-	since, err := keptTime(notes, tried)
+	since, err := o.keptTime(tried)
 	if err != nil {
 		return err
 	}
-	if err := waitUntilReady(ctx, appID, timeout, since); err != nil {
+	if err := waitUntilReady(ctx, o.order.App.ID, timeout, since); err != nil {
 		return err
 	}
-	return staysFromNowOn(notes)
+	return o.staysFromNowOn()
 }
 
 // staysFromNowOn writes Made.Stays down.
-func staysFromNowOn(notes Notes) error {
-	return notes.Keep(func(m *Made) { m.Stays = true })
+func (o *operation) staysFromNowOn() error {
+	return o.notes.Keep(func(m *Made) { m.Stays = true })
 }
 
 // keptTime returns a time of an operation, which is now if the operation has none yet.
-func keptTime(notes Notes, of func(*Made) *time.Time) (time.Time, error) {
-	made, err := notes.Made()
+func (o *operation) keptTime(of func(*Made) *time.Time) (time.Time, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -781,7 +781,7 @@ func keptTime(notes Notes, of func(*Made) *time.Time) (time.Time, error) {
 		return kept, nil
 	}
 	now := time.Now()
-	if err := notes.Keep(func(m *Made) { *of(m) = now }); err != nil {
+	if err := o.notes.Keep(func(m *Made) { *of(m) = now }); err != nil {
 		return time.Time{}, err
 	}
 	return now, nil

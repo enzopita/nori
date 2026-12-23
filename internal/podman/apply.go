@@ -40,7 +40,7 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 		}
 	}
 	if !o.order.Stopped {
-		err = startUnit(ctx, o.order.App.ID, o.order.Document.ReadyTimeout, o.notes)
+		err = o.startUnit(ctx, o.order.Document.ReadyTimeout)
 	}
 	outcome, err := outcomeOf(ctx, true, err)
 	if err != nil {
@@ -59,7 +59,7 @@ func (o *operation) prepareAgain(ctx context.Context) error {
 	if err := refuseContainerOfOthers(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := o.apps.obtain(ctx, o.order, o.confidential, o.notes)
+	prepared, err := o.obtain(ctx)
 	if err != nil {
 		return err
 	}

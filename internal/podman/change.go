@@ -109,7 +109,7 @@ func (o *operation) prepareChange(ctx context.Context) error {
 	if err := refuseContainerOfOthers(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := o.apps.obtain(ctx, o.order, o.confidential, o.notes)
+	prepared, err := o.obtain(ctx)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (o *operation) applyChange(ctx context.Context, made Made) error {
 		if err := writeUnit(ctx, o.order.App.ID, []byte(made.Next)); err != nil {
 			return err
 		}
-		return staysFromNowOn(o.notes)
+		return o.staysFromNowOn()
 	}
 	if !made.Replaced {
 		if err := o.notes.Begin(app.Stopping); err != nil {
@@ -178,7 +178,7 @@ func (o *operation) applyChange(ctx context.Context, made Made) error {
 			return err
 		}
 	}
-	return startUnit(ctx, o.order.App.ID, o.order.Document.ReadyTimeout, o.notes)
+	return o.startUnit(ctx, o.order.Document.ReadyTimeout)
 }
 
 // goBack gives an app its unit from before a change again, and waits until it is
@@ -209,7 +209,7 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 	if o.order.Stopped {
 		return nil
 	}
-	since, err := startOnce(ctx, o.order.App.ID, o.notes, func(m *Made) *time.Time { return &m.TriedAgain })
+	since, err := o.startOnce(ctx, func(m *Made) *time.Time { return &m.TriedAgain })
 	if err != nil {
 		return err
 	}
