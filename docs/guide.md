@@ -610,7 +610,7 @@ nori import --without traefik --folder conf=files --not-secret KEYBOARD --port w
 - **Ports:** they open only on `127.0.0.1` of the machine. The plan keeps the port of the file if it is free, and is 80 or more. If not, it shows the new one, and why. Choose a machine port for a service, as in `--port web=8080:80`. Repeat the option for each port. The container port must already appear in the service's ports. A port that you choose has to be free, or the import stops. An app opens each of its ports once, and only over TCP, so a port of UDP stops the import.
 - **Images:** the plan shows when Nori uses its own download policy or the machine's matching platform. A service that requires a local image, a build, another platform or a custom host name stops the import. You can leave it out with `--without`. If `platform` is empty after Compose fills in the variables, Nori uses the machine's platform.
 - **Protections:** the plan warns about each `cap_add` and `no-new-privileges:false` that gives an app more than the others have. A service with `privileged: true` or `network_mode: host` stops the import.
-- **Jobs:** a service that another one waits for until it ends well, or that has `restart: "no"`, becomes a job, which runs once. Change that with `--job` and `--not-job`.
+- **Jobs:** a job runs once. A service becomes a job if another service waits for it with `service_completed_successfully` or if `deploy.restart_policy.condition` is `none`. When there is no `deploy.restart_policy`, `restart: "no"` also makes it a job. The plan shows the choice. Change it with `--job` or `--not-job`.
 
 If something stops the import, the command exits with 1 after it shows the plan. With `--json`, the code is `import-stopped`, or `missing-values`.
 
