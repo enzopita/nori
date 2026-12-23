@@ -52,12 +52,22 @@ func TestChangeGivesAndTakesVolumes(t *testing.T) {
 	if got, want := placed(now.Volumes), []string{"/again a", "/b c", "/kept kept"}; !slices.Equal(got, want) {
 		t.Errorf("the app has the volumes %q, want %q", got, want)
 	}
-	if now.Volumes[0].ID != before.Volumes[0].ID || now.Volumes[2].ID != before.Volumes[2].ID {
-		t.Errorf("the app has %+v, want the same volumes a and kept as in %+v", now.Volumes, before.Volumes)
+	if now.Volumes[0].ID != before.Volumes[0].ID {
+		t.Errorf("the volume has the ID %s, want %s", now.Volumes[0].ID, before.Volumes[0].ID)
+	}
+	if now.Volumes[2].ID != before.Volumes[2].ID {
+		t.Errorf("the volume has the ID %s, want %s", now.Volumes[2].ID, before.Volumes[2].ID)
 	}
 	web.checkMounts(now)
-	if unused := admin.volumeNamed("blog/b"); len(unused.Apps) != 0 || unused.LastUse == nil || unused.LastUse.App != "web" {
-		t.Errorf("the volume that the app lost is %+v, want it without an app, and used by web last", unused)
+	unused := admin.volumeNamed("blog/b")
+	if len(unused.Apps) != 0 {
+		t.Errorf("the volume that the app lost has the apps %q, want none", unused.Apps)
+	}
+	if unused.LastUse == nil {
+		t.Fatal("the volume that the app lost has no last use")
+	}
+	if unused.LastUse.App != "web" {
+		t.Errorf("the volume that the app lost has the app %q, want web", unused.LastUse.App)
 	}
 	if kept := web.keptVolumes(); len(kept) != 4 {
 		t.Errorf("the machine has the volumes %v, want a, b, c and kept", kept)
@@ -69,8 +79,11 @@ func TestVolumeThatAnAppDoesNotHaveIsNotTaken(t *testing.T) {
 	_, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/web", "--volume", "data:/data")
 	r := admin.change("change", "blog/web", "--remove-volume", "/other", "--json")
-	if want := `the app has no volume of its document in "/other"`; !strings.Contains(r.stderr, `"invalid-command"`) || !strings.Contains(parseFailure(t, r.stderr).Error, want) {
-		t.Errorf("printed %q, want invalid-command, saying %q", r.stderr, want)
+	if want := `"invalid-command"`; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	if want := `the app has no volume of its document in "/other"`; !strings.Contains(parseFailure(t, r.stderr).Error, want) {
+		t.Errorf("the error is %q, want it to say %q", parseFailure(t, r.stderr).Error, want)
 	}
 	if now := admin.appNow(); now.Revision.Number != 1 {
 		t.Errorf("the app has the revision %d, want the first one", now.Revision.Number)
@@ -109,8 +122,13 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 		if got := placed(now.Volumes); !slices.Equal(got, step.want) {
 			t.Errorf("after %s, the app has the volumes %q, want %q", step.name, got, step.want)
 		}
-		if now.Volumes[0].Name == "web-data" && (now.Volumes[0].ID != first[0].ID || !now.Volumes[0].FromImage) {
-			t.Errorf("after %s, the app has %+v, want the volume from before, %+v", step.name, now.Volumes[0], first[0])
+		if now.Volumes[0].Name == "web-data" {
+			if now.Volumes[0].ID != first[0].ID {
+				t.Errorf("after %s, the app has %+v, want the volume from before, %+v", step.name, now.Volumes[0], first[0])
+			}
+			if !now.Volumes[0].FromImage {
+				t.Errorf("after %s, the volume %+v is not from the image", step.name, now.Volumes[0])
+			}
 		}
 		web.checkMounts(now)
 	}
@@ -189,14 +207,23 @@ func TestChangeThatDoesNotWorkKeepsItsNewVolumes(t *testing.T) {
 				}
 			}
 			now := admin.appNow()
-			if got, want := placed(now.Volumes), []string{"/data web-data", "/files files"}; !slices.Equal(got, want) || !slices.Equal(now.Volumes, before.Volumes) {
-				t.Errorf("the app has the volumes %q, want the ones from before, %q", got, want)
+			if got, want := placed(now.Volumes), []string{"/data web-data", "/files files"}; !slices.Equal(got, want) {
+				t.Errorf("the app has %q, want %q", got, want)
+			}
+			if !slices.Equal(now.Volumes, before.Volumes) {
+				t.Errorf("the app has the volumes %+v, want %+v", now.Volumes, before.Volumes)
 			}
 			web.checkMounts(now)
 			for _, name := range []string{"more", "web-config", "shared"} { // db had the last one before
 				unused := admin.volumeNamed("blog/" + name)
-				if len(unused.Apps) != 0 || unused.LastUse == nil || unused.LastUse.App != "web" {
-					t.Errorf("the volume %s is %+v, want it without an app, and used by web last", name, unused)
+				if len(unused.Apps) != 0 {
+					t.Errorf("the volume %s has the apps %q, want none", name, unused.Apps)
+				}
+				if unused.LastUse == nil {
+					t.Fatalf("the volume %s has no last use", name)
+				}
+				if unused.LastUse.App != "web" {
+					t.Errorf("the volume %s has the app %q, want web", name, unused.LastUse.App)
 				}
 				if !slices.Contains(web.keptVolumes(), volumePrefix+unused.ID) {
 					t.Errorf("the machine has the volumes %v, and not %s", web.keptVolumes(), name)
@@ -277,8 +304,15 @@ func TestChangeWaitsForNoVolumeThatIsBeingDeleted(t *testing.T) {
 
 	// The app would get the volume again, because its image keeps data in the folder.
 	r := admin.change("change", "blog/web", "--remove-volume", "/data", "--json")
-	if refused := parseFailure(t, r.stderr); r.exitCode != exitConflict || refused.Code != "operation-running" || refused.Operation != deleting.ID {
-		t.Errorf("app change exited with %d and printed %q, want %d and operation-running with %s", r.exitCode, r.stderr, exitConflict, deleting.ID)
+	refused := parseFailure(t, r.stderr)
+	if r.exitCode != exitConflict {
+		t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+	if refused.Code != "operation-running" {
+		t.Errorf("app change printed the code %q, want operation-running", refused.Code)
+	}
+	if refused.Operation != deleting.ID {
+		t.Errorf("app change printed the operation %q, want %q", refused.Operation, deleting.ID)
 	}
 	web.goesOn()
 	if r := admin.nori("", "operation", "watch", deleting.ID); r.exitCode != 0 {

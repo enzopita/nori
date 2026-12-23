@@ -65,8 +65,12 @@ func TestGoingBackToAPortThatIsNotFreeIsRefused(t *testing.T) {
 			if want := fmt.Sprintf(test.says, had.Machine); !strings.Contains(refused.Error, want) {
 				t.Errorf("printed %q, want it to say %q", refused.Error, want)
 			}
-			if now := admin.appNow(); *now.Revision != *before.Revision || !slices.Equal(now.Ports, before.Ports) {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if !slices.Equal(now.Ports, before.Ports) {
+				t.Errorf("the app has the ports %+v, want %+v", now.Ports, before.Ports)
 			}
 			if now := web.unitOfApp(before.ID); now != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", now, unit)
