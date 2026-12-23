@@ -151,11 +151,20 @@ func (c *Client) AuditLog(ctx context.Context, limit int) (api.AuditLog, error) 
 		parts = append(parts, part.Entries)
 		limit -= len(part.Entries)
 		if limit <= 0 || part.Older == 0 {
-			slices.Reverse(parts)
-			return api.AuditLog{Entries: slices.Concat(parts...), Older: part.Older}, nil
+			return api.AuditLog{Entries: inOrder(parts), Older: part.Older}, nil
 		}
 		query.Set("before", strconv.FormatInt(part.Older, 10))
 	}
+}
+
+// inOrder joins the parts of a list that came with the newest one first. It is not nil if
+// they have nothing, so that it is [] in JSON, and not null.
+func inOrder[T any](parts [][]T) []T {
+	all := []T{}
+	for _, part := range slices.Backward(parts) {
+		all = append(all, part...)
+	}
+	return all
 }
 
 // Machines lists the machines.
@@ -257,8 +266,7 @@ func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery)
 		parts = append(parts, part.Lines)
 		left -= len(part.Lines)
 		if left <= 0 || part.Older == "" {
-			slices.Reverse(parts)
-			return api.Logs{Lines: slices.Concat(parts...), Older: part.Older, Newest: newest}, nil
+			return api.Logs{Lines: inOrder(parts), Older: part.Older, Newest: newest}, nil
 		}
 		parameters.Set("before", string(part.Older))
 	}
