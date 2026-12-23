@@ -39,7 +39,7 @@ const (
 	becauseOfCopy    = "it has the value of another secret in it"
 	becauseOfAddress = "it has an address with a password"
 	becauseOfFile    = "the Compose file has it as one"
-	becauseOfDollar  = "it has a $ right before another one, and an app of Nori can have that only in a secret"
+	becauseOfDollar  = "it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file"
 )
 
 func (c *converter) isSecret(name string) bool { return c.whySecret(name) != "" }

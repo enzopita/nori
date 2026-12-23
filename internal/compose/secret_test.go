@@ -452,11 +452,11 @@ func TestTheChoiceOfASecretNamesNoOptionThatDoesNothing(t *testing.T) {
 		},
 		"that no app can have as text": {
 			file: "services: {web: {image: nginx, environment: {A: '$$${PASSWORD}'}}}", env: "PASSWORD=x",
-			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret",
+			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file",
 		},
 		"that no app can have as text once a copy is not in it": {
 			file: "services: {web: {image: nginx, environment: {A: '$$hunter2hunter2', PASSWORD: hunter2hunter2}}}",
-			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret",
+			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

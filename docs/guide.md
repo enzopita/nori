@@ -194,7 +194,7 @@ nori import ~/umami/docker-compose.yml --project umami
 
 Without a path, it takes the Compose file of the folder where you are. The plan has the apps and jobs, their ports, volumes, files and secrets, every choice that Nori made, what is different from Docker, and all that stops the import, at once. Two things are known only after a download: the exact version of each image, and the volumes that it declares.
 
-To change the plan, run the command again with the option that it names. `nori import --help` lists them:
+To change the plan, run the command again with the option that it names. If no option does it, as for a port, the plan says what to change in the Compose file or in the `.env`. `nori import --help` lists the options:
 
 ```sh
 nori import --without traefik --folder conf=files --not-secret KEYBOARD
