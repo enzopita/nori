@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -16,13 +17,23 @@ import (
 type Operation struct {
 	ID     string
 	Action app.Action
-	// App is as it is now. An operation that deletes a volume is about no app, and has
-	// here only the project and the machine of the volume.
+	// App is as it is now. An operation that is about no app has here only its project
+	// and its machine, and one that covers several machines only its project.
 	App      App
 	Document *app.Document  // the one that the operation gives to the app, if it does
 	Volumes  []PlacedVolume // the ones that the operation gives to the app
 	Deletes  VolumeName     // the volume that the operation deletes, if it does
-	Revision int64          // number of the one that the operation made, or 0 if it made none
+	// Removes are the IDs of the apps that the machine still has of the project that the
+	// operation removes.
+	Removes []string
+	// DeletesVolumes says that a person confirmed that the volumes of the project go too.
+	DeletesVolumes bool
+	// PartOf is the ID of the operation that this is a part of, or empty. Parts are the
+	// ones of an operation that covers several machines, one for each thing that ends
+	// separately.
+	PartOf   string
+	Parts    []Operation
+	Revision int64 // number of the one that the operation made, or 0 if it made none
 	Steps    []BegunStep
 	Result   app.Result
 	Reason   string // why it did not succeed, if it ended like that
@@ -42,18 +53,38 @@ const (
 	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
 		operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
-		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
+		coalesce(deleted.id, ''), coalesce(deleted.name, ''),
+		(SELECT json_group_array(removed.id ORDER BY removed.id) FROM apps AS removed
+			WHERE removed.project_id = operations.project_id AND removed.machine_id = operations.machine_id AND removed.removed_at IS NULL),
+		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, '')`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
 		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
-		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id)
-		JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id)
+		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id, operations.project_id)
+		LEFT JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id, operations.machine_id)
 		` + currentRevision
 )
 
+// operations returns the ones of a condition, the oldest first, each one with its parts.
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
+	found, err := operationsWithoutParts(ctx, db, condition, args...)
+	if err != nil {
+		return nil, err
+	}
+	for i := range found {
+		if found[i].App.Machine != (Machine{}) { // only one machine carries it out
+			continue
+		}
+		if found[i].Parts, err = operationsWithoutParts(ctx, db, `operations.part_of = ?`, found[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
+}
+
+func operationsWithoutParts(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
-		` ORDER BY operations.created_at, operations.id`, args...)
+		` ORDER BY operations.created_at, machines.name, apps.name, operations.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -61,16 +92,16 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps, volumes string
+		var document, steps, volumes, removes string
 		var createdAt int64
 		var endedAt sql.NullInt64
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Deletes.ID, &o.Deletes.Name)
+			&o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf)
 		if err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
-			json.Unmarshal([]byte(volumes), &o.Volumes)); err != nil {
+			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -149,21 +180,21 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		if err != nil {
 			return Operation{}, err
 		}
-		return Operation{}, BusyError{busy.ID}
+		return Operation{}, BusyError{cmp.Or(busy.PartOf, busy.ID)}
 	}
 	return c.accept(ctx, id)
 }
 
 // accept returns the operation that the change started. The entry of the change in the
 // audit log then names it, and says that it was accepted.
-func (c *ProjectChange) accept(ctx context.Context, operation string) (Operation, error) {
+func (c *change) accept(ctx context.Context, operation string) (Operation, error) {
 	c.entry.Operation, c.entry.Result = operation, accepted
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
 }
 
 // EndAtOnce ends an operation that this change started, because there is nothing to do.
 // The audit log has only the entry of the change, with the result.
-func (c *ProjectChange) EndAtOnce(ctx context.Context, operation Operation) (Operation, error) {
+func (c *change) EndAtOnce(ctx context.Context, operation Operation) (Operation, error) {
 	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, ended_at = unixepoch() WHERE id = ?`, app.Succeeded, operation.ID); err != nil {
 		return Operation{}, err
 	}
@@ -177,6 +208,18 @@ type OperationChange struct {
 	tx        *sql.Tx
 	sealer    sealer
 	Operation Operation
+	// RemovedApps are the IDs of the apps that the change removed.
+	RemovedApps []string
+}
+
+// Whole returns the change to the operation that this one is a part of, in the same
+// transaction, as this change left it.
+func (c *OperationChange) Whole(ctx context.Context) (*OperationChange, error) {
+	whole, err := findOperation(ctx, c.tx, `operations.id = ? AND operations.ended_at IS NULL`, c.Operation.PartOf)
+	if err != nil {
+		return nil, err
+	}
+	return &OperationChange{tx: c.tx, sealer: c.sealer, Operation: whole}, nil
 }
 
 // ChangeOperation changes the operation with an ID. It returns ErrNotFound if there
@@ -193,7 +236,7 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 	if err != nil {
 		return err
 	}
-	return do(&OperationChange{tx, sealer, operation})
+	return do(&OperationChange{tx: tx, sealer: sealer, Operation: operation})
 }
 
 // Allow records that the machine can change something from now on.
@@ -247,16 +290,25 @@ func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
 
 // RemoveApp removes the app, whose name another one can then have.
 func (c *OperationChange) RemoveApp(ctx context.Context) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, c.Operation.App.ID)
+	return c.removeApp(ctx, c.Operation.App.ID)
+}
+
+func (c *OperationChange) removeApp(ctx context.Context, id string) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, id)
+	c.RemovedApps = append(c.RemovedApps, id)
 	return err
 }
 
 // End records how the operation ended, and why if it did not succeed. The entry that it adds
-// to the audit log is of whoever started the operation.
+// to the audit log is of whoever started the operation. A part adds none, because the
+// audit log has the whole operation.
 func (c *OperationChange) End(ctx context.Context, result app.Result, reason string) error {
 	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, reason = ?, ended_at = unixepoch() WHERE id = ?`,
 		result, reason, c.Operation.ID); err != nil {
 		return err
+	}
+	if c.Operation.PartOf != "" {
+		return nil
 	}
 	var entry AuditEntry
 	if err := c.tx.QueryRowContext(ctx, `SELECT user_name, access_token_name, access_token_id, access_token_scope, action, target

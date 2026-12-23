@@ -183,19 +183,26 @@ func removeUnusedNetwork(ctx context.Context, project app.Project) error {
 	if slices.ContainsFunc(written, ofProject) {
 		return nil
 	}
+	err = removeNetwork(ctx, project)
+	const inUse = 2 // how podman network rm exits then
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == inUse {
+		slog.Warn("the network of a project without apps stays, because a container of someone else uses it", "network", networkName(project.ID))
+		return nil
+	}
+	return err
+}
+
+// removeNetwork removes the network of a project, if the machine has it. It fails if a
+// container uses it.
+func removeNetwork(ctx context.Context, project app.Project) error {
 	connected, err := networks(ctx)
 	if err != nil {
 		return err
 	}
 	name := networkName(project.ID)
-	if !slices.ContainsFunc(connected, func(n thing) bool { return n.name == name && ofProject(n) }) {
+	if !slices.ContainsFunc(connected, func(n thing) bool { return n.name == name && n.labels[projectLabel] == project.ID }) {
 		return nil
 	}
 	_, err = run(ctx, "network", "rm", name)
-	const inUse = 2 // how podman network rm exits then
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == inUse {
-		slog.Warn("the network of a project without apps stays, because a container of someone else uses it", "network", name)
-		return nil
-	}
 	return err
 }

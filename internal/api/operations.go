@@ -12,12 +12,12 @@ import (
 	"github.com/enzopita/nori/internal/store"
 )
 
-// OperationAction is what an operation does to an app or to a volume.
+// OperationAction is what an operation does to an app, to a volume or to a project.
 type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume)
+	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume, app.RemoveProject)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -59,7 +59,7 @@ func (OperationStep) Schema(huma.Registry) *huma.Schema {
 // BegunStep is a step that an operation began. It ends when the next one begins, or
 // with the operation.
 type BegunStep struct {
-	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready. With deleting, it deletes the data of a volume"`
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready. With deleting, it deletes the data of volumes"`
 	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
 }
 
@@ -67,29 +67,45 @@ type BegunStep struct {
 type Operation struct {
 	ID        string            `json:"id" doc:"Text that no other operation ever has"`
 	Action    OperationAction   `json:"action" doc:"What the operation does"`
-	Project   ProjectName       `json:"project" doc:"Name of the project of the app or of the volume"`
-	App       AppName           `json:"app,omitempty" doc:"Name of the app. It is missing if the operation is about a volume"`
+	Project   ProjectName       `json:"project" doc:"Name of the project that the operation is about, or of its app or its volume"`
+	App       AppName           `json:"app,omitempty" doc:"Name of the app. It is missing if the operation is not about one"`
 	AppID     string            `json:"app_id,omitempty" doc:"ID of the app. Another app can have the name later"`
-	Volume    VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is about an app"`
+	Volume    VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is not about one"`
 	VolumeID  string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
-	Machine   MachineName       `json:"machine" doc:"Name of the machine where the operation happens"`
+	Machine   MachineName       `json:"machine,omitempty" doc:"Name of the machine where the operation happens. It is missing if the operation covers several, and then each one has a part"`
 	Document  *app.Document     `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
 	Volumes   []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
 	Revision  int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
 	Result    OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason    string            `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
-	Steps     []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
+	Steps     []BegunStep       `json:"steps" doc:"Steps that the operation began, in order. If it has parts, they have the steps"`
+	Parts     []OperationPart   `json:"parts" doc:"What each machine does in an operation that covers several, by machine. Each part ends separately. The result of the operation is unknown while the one of a part is, then running while a part runs, and then abandoned if a part was. Otherwise it succeeded only if every part did"`
 	CreatedAt time.Time         `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt   *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
+}
+
+// OperationPart is what one machine does in an operation that covers several.
+type OperationPart struct {
+	ID      string          `json:"id" doc:"Text that no other operation or part ever has"`
+	Machine MachineName     `json:"machine" doc:"Name of the machine"`
+	Result  OperationResult `json:"result" doc:"How the part ended, or running or unknown while it did not"`
+	Reason  string          `json:"reason,omitempty" doc:"Why the part did not succeed, for a person"`
+	Steps   []BegunStep     `json:"steps" doc:"Steps that the machine began, in order"`
+}
+
+func operationPartOf(o project.Operation) OperationPart {
+	return OperationPart{ID: o.ID, Machine: MachineName(o.App.Machine.Name), Result: OperationResult(o.Result), Reason: o.Reason, Steps: each(o.Steps, begunStepOf)}
+}
+
+func begunStepOf(s store.BegunStep) BegunStep {
+	return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 }
 
 func operationOf(o project.Operation) Operation {
 	described := Operation{
 		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
 		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason,
-		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
-			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
-		}),
+		Steps: each(o.Steps, begunStepOf), Parts: each(o.Parts, operationPartOf),
 		CreatedAt: o.CreatedAt,
 	}
 	if !o.EndedAt.IsZero() {

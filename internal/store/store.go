@@ -25,7 +25,7 @@ const databaseName = "nori.db"
 
 // firstVersion is the version of the data that the first migration makes. Nori
 // does not read the ones before it, which no release had.
-const firstVersion = 20
+const firstVersion = 40
 
 // migrations bring a database from any version since the first one to the current
 // one. A released migration never changes: add a new one instead.
@@ -120,14 +120,21 @@ var migrations = []string{
 		removed_at INTEGER
 	) STRICT;
 	CREATE UNIQUE INDEX volume_names ON volumes (project_id, name) WHERE removed_at IS NULL;
-	-- An operation is about an app, or about the volume that it deletes. It is allowed
-	-- once its machine wrote it down, and only from then on can the machine change
-	-- anything. The document is null if the operation gives none to the app. The steps
-	-- are a list. Both are in JSON.
+	-- An operation is about an app, about the volume that it deletes, or about a project.
+	-- It is allowed once its machine wrote it down, and only from then on can the machine
+	-- change anything. The document is null if the operation gives none to the app. The
+	-- steps are a list. Both are in JSON.
+	--
+	-- An operation that covers several machines is about a project, has no machine, and is
+	-- never allowed. Each of its parts is an operation too, which one machine carries out.
 	CREATE TABLE operations (
 		id         TEXT PRIMARY KEY,
+		part_of    TEXT REFERENCES operations (id),
 		app_id     TEXT REFERENCES apps (id),
 		volume_id  TEXT REFERENCES volumes (id),
+		project_id TEXT REFERENCES projects (id),
+		machine_id INTEGER REFERENCES machines (id), -- only of a part that is about a project
+		deletes_volumes INTEGER, -- only of one that removes a project: whether a person confirmed that
 		action     TEXT NOT NULL,
 		document   TEXT NOT NULL,
 		steps      TEXT NOT NULL,
@@ -136,9 +143,12 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		allowed_at INTEGER,
 		ended_at   INTEGER,
-		CHECK ((app_id IS NULL) <> (volume_id IS NULL))
+		CHECK ((app_id IS NOT NULL) + (volume_id IS NOT NULL) + (project_id IS NOT NULL) = 1),
+		CHECK (machine_id IS NULL OR project_id IS NOT NULL AND part_of IS NOT NULL)
 	) STRICT;
 	CREATE INDEX operations_of_apps ON operations (app_id);
+	CREATE INDEX operations_of_projects ON operations (project_id) WHERE project_id IS NOT NULL;
+	CREATE INDEX parts_of_operations ON operations (part_of) WHERE part_of IS NOT NULL;
 	CREATE INDEX unfinished_operations ON operations (id) WHERE ended_at IS NULL;
 	CREATE INDEX deletions_of_volumes ON operations (volume_id) WHERE volume_id IS NOT NULL;
 	-- An operation reserves these volumes while it runs, each one in a folder of its

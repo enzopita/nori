@@ -16,7 +16,7 @@ import (
 )
 
 func newOperationCommand() *cobra.Command {
-	return newGroupCommand("operation", "Follow what Nori does to apps and volumes", newOperationShowCommand(), newOperationWatchCommand())
+	return newGroupCommand("operation", "Follow what Nori does to apps, volumes and projects", newOperationShowCommand(), newOperationWatchCommand())
 }
 
 func newOperationShowCommand() *cobra.Command {
@@ -29,19 +29,20 @@ func newOperationShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			steps, ended := make([]string, 0, len(o.Steps)), "-"
-			for _, step := range o.Steps {
-				steps = append(steps, string(step.Step))
-			}
+			ended := "-"
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
 			kind := "App:   "
-			if o.App == "" {
+			switch {
+			case o.Volume != "":
 				kind = "Volume:"
+			case o.App == "":
+				kind = "Project:"
 			}
+			machines, steps := partsText(o)
 			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s  %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
-				o.ID, o.Action, kind, subject(o), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
+				o.ID, o.Action, kind, subject(o), machines, o.Result, cmp.Or(o.Reason, "-"), steps,
 				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
 		}),
 	}
@@ -92,12 +93,16 @@ const watchInterval = 500 * time.Millisecond
 // watch shows the progress of an operation until it ends, and answers the command
 // with the result.
 func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
-	ctx, shown := command.Context(), 0
+	ctx, shown := command.Context(), map[string]int{} // how many steps of the operation and of each part, by ID
 	for {
-		for _, step := range o.Steps[min(shown, len(o.Steps)):] {
+		for _, step := range newSteps(shown, o.ID, o.Steps) {
 			report(command, stepText(o, step.Step))
 		}
-		shown = max(shown, len(o.Steps))
+		for _, part := range o.Parts {
+			for _, step := range newSteps(shown, part.ID, part.Steps) {
+				report(command, partStepText(part, step.Step))
+			}
+		}
 		switch o.Result {
 		case api.OperationRunning:
 		case api.OperationSucceeded:
@@ -112,8 +117,8 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 			}
 			return operationError{api.Code(o.Result), o.ID, text}
 		case api.OperationUnknown:
-			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
-				"To follow it once the machine is back: %s", o.Machine, watchCommand(o))}
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s, so nobody knows how the operation goes, and it may go on there. "+
+				"To follow it once the machine is back: %s", silenceText(o), watchCommand(o))}
 		case api.OperationAbandoned:
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. %s", o.Reason, afterAbandonedText(o))}
 		default:
@@ -133,6 +138,13 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		}
 		o = next
 	}
+}
+
+// newSteps returns the steps that were not shown yet, and remembers that they were.
+func newSteps(shown map[string]int, id string, steps []api.BegunStep) []api.BegunStep {
+	steps = steps[min(shown[id], len(steps)):]
+	shown[id] += len(steps)
+	return steps
 }
 
 // operationError says that an operation did not work, or that its result is not
@@ -207,6 +219,11 @@ func doneText(o api.Operation) string {
 		return fmt.Sprintf("Removed the app %s from %s\n", subject(o), o.Machine)
 	case app.DeleteVolume:
 		return fmt.Sprintf("Deleted the volume %s from %s, with its data\n", subject(o), o.Machine)
+	case app.RemoveProject:
+		if len(o.Parts) == 0 {
+			return fmt.Sprintf("Removed the project %s\n", subject(o))
+		}
+		return fmt.Sprintf("Removed the project %s, with all that it had on %s\n", subject(o), machinesText(o))
 	default:
 		return fmt.Sprintf("Did what was asked of %s on %s\n", subject(o), o.Machine) // only a newer server knows what
 	}
@@ -214,6 +231,9 @@ func doneText(o api.Operation) string {
 
 // subject is the full name of what an operation is about.
 func subject(o api.Operation) string {
+	if o.App == "" && o.Volume == "" {
+		return string(o.Project)
+	}
 	return app.FullName(string(o.Project), cmp.Or(string(o.App), string(o.Volume)))
 }
 
@@ -252,6 +272,10 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not removed", name)
 	case action == app.DeleteVolume:
 		return fmt.Sprintf("the volume %s was not deleted", name)
+	case action == app.RemoveProject && !slices.ContainsFunc(o.Parts, func(p api.OperationPart) bool { return len(p.Steps) > 0 }):
+		return fmt.Sprintf("the project %s was not removed, and is as it was", name)
+	case action == app.RemoveProject:
+		return fmt.Sprintf("the project %s was removed only in part, and removing it again goes on with the rest", name)
 	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
 	case action == app.Start:
@@ -266,8 +290,12 @@ func failedText(o api.Operation) string {
 // afterAbandonedText says what a person can do after an operation that nobody knows the
 // end of.
 func afterAbandonedText(o api.Operation) string {
-	if app.Action(o.Action) == app.DeleteVolume {
+	switch app.Action(o.Action) {
+	case app.DeleteVolume:
 		return "The volume may still have its data. To delete it again: nori volume delete " + subject(o)
+	case app.RemoveProject:
+		return "Something of the project may be left. To go on with the rest: nori project remove " + subject(o)
+	default:
+		return "To see what the app is now: nori app show " + subject(o)
 	}
-	return "To see what the app is now: nori app show " + subject(o)
 }

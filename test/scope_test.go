@@ -414,6 +414,8 @@ var operationUsers = map[string]struct{ who, body string }{
 	"get /api/v1/containers":                             {forAnyone, ""}, // only the ones of its projects
 	"get /api/v1/projects":                               {forAnyone, ""}, // only its projects
 	"get /api/v1/projects/{project}":                     {forProject, ""},
+	"get /api/v1/projects/{project}/contents":            {forProject, ""},
+	"delete /api/v1/projects/{project}":                  {forProject, "?seen=" + strings.Repeat("0", 64)},
 	"get /api/v1/apps":                                   {forAnyone, ""}, // only the ones of its projects
 	"get /api/v1/projects/{project}/apps":                {forProject, ""},
 	"post /api/v1/projects/{project}/apps":               {forProject, `{"name":"mine","document":{"image":"nginx"}}`},

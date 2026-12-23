@@ -12,7 +12,7 @@ import (
 )
 
 func newProjectCommand() *cobra.Command {
-	return newGroupCommand("project", "Manage projects", newProjectCreateCommand(), newProjectListCommand(), newProjectShowCommand())
+	return newGroupCommand("project", "Manage projects", newProjectCreateCommand(), newProjectListCommand(), newProjectShowCommand(), newProjectRemoveCommand())
 }
 
 func newProjectCreateCommand() *cobra.Command {

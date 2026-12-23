@@ -206,6 +206,24 @@ func (c *Client) Project(ctx context.Context, name string) (api.Project, error) 
 	return fetch[api.Project](ctx, c, http.MethodGet, api.ProjectsPath+"/"+url.PathEscape(name), nil)
 }
 
+// ProjectContents returns what removing the project with a name deletes.
+func (c *Client) ProjectContents(ctx context.Context, name string) (api.ProjectContents, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+		return api.ProjectContents{}, err
+	}
+	return fetch[api.ProjectContents](ctx, c, http.MethodGet, api.ProjectsPath+"/"+url.PathEscape(name)+"/contents", nil)
+}
+
+// RemoveProject starts the operation that removes a project with all that it has. It
+// fails with the code revision-changed if the project does not have what was seen.
+func (c *Client) RemoveProject(ctx context.Context, name string, seen api.SeenContents, deleteVolumes bool) (api.Operation, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+		return api.Operation{}, err
+	}
+	query := url.Values{"seen": {string(seen)}, "delete_volumes": {strconv.FormatBool(deleteVolumes)}}
+	return fetch[api.Operation](ctx, c, http.MethodDelete, api.ProjectsPath+"/"+url.PathEscape(name)+"?"+query.Encode(), nil)
+}
+
 // Projects lists the projects that the access token covers.
 func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
 	return fetch[api.Projects](ctx, c, http.MethodGet, api.ProjectsPath, nil)

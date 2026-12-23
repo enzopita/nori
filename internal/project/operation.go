@@ -67,12 +67,7 @@ func (m *Manager) Operation(ctx context.Context, by access.Identity, id string) 
 	if err != nil {
 		return Operation{}, err
 	}
-	if found.Allowed && found.EndedAt.IsZero() {
-		if _, err := m.agents.Of(found.App.Machine.Fingerprint); err != nil {
-			found.Result = app.Unknown
-		}
-	}
-	return found, nil
+	return m.now(found), nil
 }
 
 // Resume ends the operations that no machine was let begin before the server stopped.
@@ -83,7 +78,7 @@ func (m *Manager) Resume(ctx context.Context) error {
 		return err
 	}
 	for i := range unfinished {
-		if unfinished[i].Allowed {
+		if unfinished[i].Allowed || len(unfinished[i].Parts) > 0 {
 			continue
 		}
 		err := m.control.ChangeOperation(ctx, unfinished[i].ID, func(change *store.OperationChange) error {
@@ -195,12 +190,12 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 func orderOf(operation Operation) app.Order {
 	order := app.Order{
 		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document,
-		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID,
+		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID, Apps: operation.Removes, DeleteVolumes: operation.DeletesVolumes,
 	}
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
-	case app.Create, app.Stop, app.Remove, app.DeleteVolume: // no revision from before has to become ready
+	case app.Create, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject: // no revision from before has to become ready
 	}
 	if operation.Action == app.Change {
 		order.Stopped = !operation.App.ShouldRun
@@ -384,15 +379,18 @@ func (m *Manager) record(ctx context.Context, operation Operation, change func(*
 }
 
 // end ends an operation, and changes what the server keeps of the app to what the
-// operation left.
+// operation left. With the last part, the operation that it belongs to ends too.
 func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	if err := settle(ctx, change, outcome); err != nil {
 		return err
 	}
-	return change.End(ctx, outcome.Result, outcome.Reason)
+	if err := change.End(ctx, outcome.Result, outcome.Reason); err != nil || change.Operation.PartOf == "" {
+		return err
+	}
+	return endWhole(ctx, change)
 }
 
-// settle changes what the server keeps of the app or of the volume to what an operation
+// settle changes what the server keeps of the app, of the volume or of the project to what an operation
 // left. Each action decides here what its outcomes mean. Nobody knows what an abandoned
 // operation left, so its outcome says that it was applied, without an image. The server
 // then keeps what a person wanted, but it never forgets an app or a volume that a machine
@@ -439,6 +437,14 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil // it can be deleted again, also if the machine does not have it
 		}
 		return change.RemoveDeletedVolume(ctx)
+	case app.RemoveProject:
+		if outcome.Result != app.Succeeded {
+			return nil // removing it again goes on with what is left
+		}
+		if change.Operation.PartOf != "" {
+			return change.RemoveFromMachine(ctx)
+		}
+		return change.RemoveProject(ctx)
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}

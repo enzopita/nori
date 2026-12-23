@@ -91,6 +91,8 @@ var (
 	refusalChanged       = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
 	projectNameTaken     = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
 	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
+	projectChanged       = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrProjectChanged}
+	volumesNotConfirmed  = failure{status: http.StatusConflict, code: "volumes-not-confirmed", cause: project.ErrVolumesNotConfirmed}
 	appNotFound          = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
 	appNameTaken         = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
 

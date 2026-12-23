@@ -62,6 +62,14 @@ func (s systemd) run(args []string) error {
 		return errors.New("Failed to connect to user scope bus via local transport: No such file or directory")
 	}
 	unit := args[len(args)-1]
+	if args[1] == "stop" && len(args) > 3 { // several apps
+		for _, app := range args[2:] {
+			if err := s.runForApp("stop", strings.TrimSuffix(app, ".service")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if strings.HasPrefix(unit, appPrefix) {
 		return s.runForApp(strings.Join(args[1:len(args)-1], " "), strings.TrimSuffix(unit, ".service"))
 	}
