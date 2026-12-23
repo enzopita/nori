@@ -99,7 +99,7 @@ An app is one image that runs as one container on one machine. Creating one need
 nori app create blog/web --image nginx:1.29
 ```
 
-If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet.
+If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused.
 
 Give the app variables with `--variable`, or `-e`, once for each one:
 
@@ -151,7 +151,7 @@ nori app remove blog/web
 
 An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready in time, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it. The image stays on the machine, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
+Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. The image stays on the machine too, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
@@ -174,6 +174,43 @@ The logs stay in the journal of the machine, also after it restarts, for as long
 Everyone whose access token covers the project can read them, also with `read`. An app can write a secret to its own log, such as a password in an error, so look at what your app writes before you give someone access.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its network or the service `nori-shared-network`, which keeps the apps connected, by hand. If you change the app itself, [Nori shows it](#what-someone-changed-outside-nori). Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Volumes
+
+An app loses what it writes in its container each time that it starts. What has to stay goes in a volume, which you name with the folder of the app:
+
+```sh
+nori app create blog/db --image redis:8.2 --volume data:/data
+```
+
+Nori creates the volume when an app first names it, empty or with the files that the image has in that folder, and the answer says so. Repeat `--volume` for more folders. The name follows the rule of Docker, with up to 64 characters. It is never a folder of the machine.
+
+A volume belongs to the project, and is on one machine. Other apps of the project on that machine can use it at the same time, with the same option. An app on another machine is refused, and an app of another project cannot read it, even if its volume has the same name.
+
+Many images, such as those of databases, declare the folders where they keep data. If you mention no volume for one of them, Nori creates it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
+
+A change gives an app more volumes, or another one in the same folder, and takes one out by its folder:
+
+```sh
+nori app change blog/db --volume data2:/data --volume files:/files
+nori app change blog/db --remove-volume /files
+```
+
+What you do not name stays as it is. The volume that Nori created because of the image stays too, also with a new version or with another image, unless you put yours in its folder. If the app does not become ready and goes back, it has the volumes from before again, with whatever the new version wrote in them. The new volumes stay as well, without an app, because the new version may have written there, and the command names them. A volume that an app does not use anymore keeps its data, and `--volume` gives it to an app again.
+
+The list shows where each volume is, which apps use it, and which one used it last if none does now:
+
+```sh
+nori volume list
+```
+
+A volume stays until someone deletes it, also when its app is removed. Deleting it needs `admin` over the project. That deletes all the data, and nothing brings it back, so it shows the volume and asks first. In a script, add `--yes`:
+
+```sh
+nori volume delete blog/data
+```
+
+It is refused while an app uses the volume, even if the app is stopped or still being created. A new volume with the same name is another one, and starts without the old data.
 
 ### Health checks
 
@@ -212,7 +249,7 @@ nori app show blog/web
 nori app apply blog/web
 ```
 
-That gives the app its current revision with a new container, and loses what was changed by hand, but no data. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
+That gives the app its current revision with a new container, and loses what was changed by hand. Its volumes stay the same ones, with their data. If the machine does not have one of them anymore, nothing changes, and the error names it. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
 
 ### Private images
 

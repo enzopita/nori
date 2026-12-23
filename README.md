@@ -13,7 +13,7 @@ Nori creates apps from images, and changes, starts, stops, and removes them, but
 
 ## What works today
 
-Create an app from an image with one command, on the machine that you choose. Nori downloads the image, starts the app, and tells you whether it keeps running. You see the state of your apps on every machine. They come back on their own when they fail or when a machine restarts, even if Nori is stopped. One that you stopped stays stopped until you start it. Apps of the same project reach each other by name, and those of another project cannot reach them.
+Create an app from an image with one command, on the machine that you choose. Nori downloads the image, starts the app, and tells you whether it keeps running. You see the state of your apps on every machine. They come back on their own when they fail or when a machine restarts, even if Nori is stopped. One that you stopped stays stopped until you start it. Their data stays in volumes, and a database gets one even if you did not mention it. Apps of the same project reach each other by name, and those of another project cannot reach them.
 
 Change an app without fear. Nori downloads the new image before it stops anything, and if the new version does not become ready, it goes back to the previous one by itself. An app can have a health check that says whether it really works. When two people change the same app, neither overwrites the other. If someone changes an app by hand on its machine, Nori shows what is different, and undoes it only when you ask. You also read what your apps write without connecting to their machines.
 

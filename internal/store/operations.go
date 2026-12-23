@@ -14,11 +14,15 @@ import (
 
 // Operation is what the store keeps of an operation.
 type Operation struct {
-	ID       string
-	Action   app.Action
-	App      App           // as it is now
-	Document *app.Document // the one that the operation gives to the app, if it does
-	Revision int64         // number of the one that the operation made, or 0 if it made none
+	ID     string
+	Action app.Action
+	// App is as it is now. An operation that deletes a volume is about no app, and has
+	// here only the project and the machine of the volume.
+	App      App
+	Document *app.Document  // the one that the operation gives to the app, if it does
+	Volumes  []PlacedVolume // the ones that the operation gives to the app
+	Deletes  VolumeName     // the volume that the operation deletes, if it does
+	Revision int64          // number of the one that the operation made, or 0 if it made none
 	Steps    []BegunStep
 	Result   app.Result
 	Reason   string // why it did not succeed, if it ended like that
@@ -34,11 +38,18 @@ type BegunStep struct {
 	At   int64    `json:"at"` // seconds since 1970, when the server learned it
 }
 
-const operationColumns = appColumns + `, operations.id, operations.action, operations.document,
-	coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0), operations.steps, operations.result,
-	operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at`
-
-const operationTables = appTables + ` JOIN operations ON operations.app_id = apps.id`
+const (
+	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
+		operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
+		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
+		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
+	operationTables = `operations
+		LEFT JOIN apps ON apps.id = operations.app_id
+		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
+		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id)
+		JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id)
+		` + currentRevision
+)
 
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
@@ -50,14 +61,16 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps string
+		var document, steps, volumes string
 		var createdAt int64
 		var endedAt sql.NullInt64
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &o.Revision, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt, &volumes, &o.Revision,
+			&o.Deletes.ID, &o.Deletes.Name)
 		if err != nil {
 			return nil, err
 		}
-		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps)); err != nil {
+		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
+			json.Unmarshal([]byte(volumes), &o.Volumes)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -117,9 +130,8 @@ func (e BusyError) Error() string {
 }
 
 // StartOperation starts an operation on the app of the project with an ID. A
-// document is only for an operation that gives one to the app. The entry of the
-// change in the audit log then names the operation, and says that it was accepted.
-// It returns a BusyError if the app has an operation that did not end.
+// document is only for an operation that gives one to the app, which then needs
+// PlaceVolumes too. It returns a BusyError if the app has an operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
@@ -139,8 +151,14 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		}
 		return Operation{}, BusyError{busy.ID}
 	}
-	c.entry.Operation, c.entry.Result = id, accepted
-	return findOperation(ctx, c.tx, `operations.id = ?`, id)
+	return c.accept(ctx, id)
+}
+
+// accept returns the operation that the change started. The entry of the change in the
+// audit log then names it, and says that it was accepted.
+func (c *ProjectChange) accept(ctx context.Context, operation string) (Operation, error) {
+	c.entry.Operation, c.entry.Result = operation, accepted
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
 }
 
 // EndAtOnce ends an operation that this change started, because there is nothing to do.

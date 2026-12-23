@@ -7,7 +7,7 @@ import (
 	"unicode"
 )
 
-// Action is what an operation does to an app.
+// Action is what an operation does to an app or to a volume.
 type Action string
 
 // The actions. A new one is a constant here, a case in each switch over the
@@ -19,8 +19,9 @@ const (
 	Stop    Action = "stop"
 	Restart Action = "restart"
 	// Apply makes an app as Nori recorded it again, with everything that it receives.
-	Apply  Action = "apply"
-	Remove Action = "remove"
+	Apply        Action = "apply"
+	Remove       Action = "remove"
+	DeleteVolume Action = "delete-volume"
 )
 
 // Downloads reports whether the action can download the image of the app. Only then
@@ -51,8 +52,10 @@ func FullName(project, name string) string { return project + "/" + name }
 type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
-	App       App       `json:"app"`
+	App       App       `json:"app"`                // for DeleteVolume, only its project
 	Document  *Document `json:"document,omitempty"` // only for Create, Change and Apply
+	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
+	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 	// Image is the exact version that the app has. It is only for Change, if the document
 	// names the same image as before, so that the app keeps the version, and for Apply, if
 	// the server knows it.
@@ -78,6 +81,12 @@ func (a Action) NeedsNoDrift() bool {
 	return a == Change || a == Start || a == Stop || a == Restart
 }
 
+// KeepsApp reports whether there is an app, with its unit, once the action was applied.
+func (a Action) KeepsApp() bool { return a != Remove && a != DeleteVolume }
+
+// idLength is how many characters an ID has.
+const idLength = 12
+
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
 
 // IsID reports whether a text can be the ID of something that the server created.
@@ -94,6 +103,7 @@ const (
 	Starting    Step = "starting"
 	Checking    Step = "checking"
 	GoingBack   Step = "going-back"
+	Deleting    Step = "deleting"
 )
 
 // Result is how an operation ended, or that it did not.
@@ -120,12 +130,20 @@ type Outcome struct {
 	Result Result `json:"result"`           // Succeeded, Undone or Failed
 	Reason string `json:"reason,omitempty"` // for a person, if it did not succeed
 	// Applied says that the app is as the order says from now on, also if it does not
-	// work like that. Otherwise, what a person wanted of it before still holds.
+	// work like that, or that the volume is gone. Otherwise, what a person wanted before
+	// still holds.
 	Applied bool   `json:"applied"`
 	Image   string `json:"image,omitempty"` // exact version that the app has, if Create, Change or Apply was applied
 	// Unit is how the operation left the unit of the app, also if it went back. It is nil
 	// if the operation did not get to it, or if nobody knows.
 	Unit *Unit `json:"unit,omitempty"`
+	// KeepsVolumes says that the volumes that the operation created are on the machine
+	// although it was not applied, because the app had them for a while. They can have
+	// data. If it was applied, they are always there.
+	KeepsVolumes bool `json:"keeps_volumes,omitempty"`
+	// DataFolders are the ones where the image keeps data, and where the order had no
+	// volume. The agent created the DataVolume of each one, if the volumes are there.
+	DataFolders []string `json:"data_folders,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.
@@ -163,7 +181,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Stopping, Starting, Checking, GoingBack:
+		case Downloading, Stopping, Starting, Checking, GoingBack, Deleting:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -198,7 +216,7 @@ func (p Progress) Check() error {
 	if !IsExact(p.Outcome.Image) {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
-	return nil
+	return checkDataFolders(p.Outcome.DataFolders)
 }
 
 // isPrintable reports whether a text can go to a terminal as it is, in one line.

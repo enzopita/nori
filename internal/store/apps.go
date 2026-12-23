@@ -21,7 +21,8 @@ type App struct {
 	// Document is the one of the current revision. While the app is being created, it
 	// is the one that the app will have.
 	Document app.Document
-	Revision *Revision // the current one, or nil while the app is being created
+	Volumes  []PlacedVolume // the ones that it has with that document
+	Revision *Revision      // the current one, or nil while the app is being created
 	// Unit is how the last operation that got to it left the unit of the app.
 	Unit app.Unit
 	// Changing is the action of the operation that did not end, or empty if there is
@@ -42,35 +43,38 @@ type Revision struct {
 	CreatedAt time.Time
 }
 
-// appColumns are what scanApp reads, of appTables.
+// appColumns are what scanApp reads, of appTables. There is no app if they are of an
+// operation that deletes a volume.
 const (
-	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
-		machines.architecture, apps.should_run,
-		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
+	appColumns = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
+		machines.architecture, coalesce(apps.should_run, FALSE),
+		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1), 'null'),
+		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.operation_id, revisions.created_at,
-		coalesce(apps.unit, ''), coalesce(apps.starts, apps.should_run),
+		coalesce(apps.unit, ''), coalesce(apps.starts, apps.should_run, FALSE),
 		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
-		(SELECT id FROM operations WHERE app_id = apps.id ORDER BY rowid DESC LIMIT 1)`
+		coalesce((SELECT id FROM operations WHERE app_id = apps.id ORDER BY rowid DESC LIMIT 1), '')`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
-		LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
+		` + currentRevision
+	currentRevision = `LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
 )
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
-	var document string
+	var document, volumes string
 	var number, triedAt, createdAt sql.NullInt64
 	var image, operation sql.NullString
 	var ready sql.NullBool
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
-		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &triedAt, &ready, &operation, &createdAt,
+		&a.Machine.Architecture, &a.ShouldRun, &document, &volumes, &number, &image, &triedAt, &ready, &operation, &createdAt,
 		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
-	if err := json.Unmarshal([]byte(document), &a.Document); err != nil {
+	if err := errors.Join(json.Unmarshal([]byte(document), &a.Document), json.Unmarshal([]byte(volumes), &a.Volumes)); err != nil {
 		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
 	}
 	if number.Valid {
@@ -161,8 +165,8 @@ func apps(ctx context.Context, db querier, condition string, args ...any) ([]App
 // CreateApp reserves a name of the project for a new app on the machine whose
 // certificate has a fingerprint, and starts the operation that creates it. The
 // entry in the audit log has the ID of the operation. It returns ErrNameTaken if
-// another app of the project has the name, and ErrNotFound if the machine was
-// removed.
+// another app of the project has the name, ErrNotFound if the machine was removed, and
+// a VolumeElsewhereError if a volume of the document is on another machine.
 func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha256.Size]byte, document app.Document) (Operation, error) {
 	id := newID()
 	var machineID int64
@@ -181,5 +185,9 @@ func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha
 	if !added {
 		return Operation{}, ErrNameTaken
 	}
-	return c.StartOperation(ctx, id, app.Create, &document)
+	started, err := c.StartOperation(ctx, id, app.Create, &document)
+	if err != nil {
+		return Operation{}, err
+	}
+	return c.PlaceVolumes(ctx, started)
 }

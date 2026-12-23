@@ -123,9 +123,9 @@ func workloads(ctx context.Context) ([]thing, error) {
 }
 
 // reserve makes sure that a new app has its name and its range of user IDs for
-// itself, and that its project has its network. What an interrupted attempt left of
-// the same app is not in the way. If the app gets another unit, whatever the one that it
-// has says is not in the way either.
+// itself on a machine with these volumes, and that its project has its network. What
+// an interrupted attempt left of the same app is not in the way. If the app gets another
+// unit, whatever the one that it has says is not in the way either.
 func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 	working, err := workloads(ctx)
 	if err != nil {
@@ -134,11 +134,11 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 	if replacesUnit {
 		working = slices.DeleteFunc(working, func(t thing) bool { return t.kind == "unit" && t.name == containerName(a.ID)+".container" })
 	}
-	kept, err := volumes(ctx)
+	connected, err := networks(ctx)
 	if err != nil {
 		return err
 	}
-	connected, err := networks(ctx)
+	kept, err := volumes(ctx)
 	if err != nil {
 		return err
 	}

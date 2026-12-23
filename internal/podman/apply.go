@@ -9,7 +9,8 @@ import (
 
 // apply makes an app as its order says, whatever someone did to it outside Nori, and
 // waits until it is ready if someone wants it to run. The app gets everything again: its
-// unit, a new container and what it receives, which is as the order has it now.
+// unit, a new container and what it receives, which is as the order has it now. Only its
+// volumes are the same ones. If the machine does not have one of them, nothing changes.
 //
 // Until the unit is replaced, a failure leaves the app as it was. After that, the app is
 // as Nori recorded it, and there is nothing to go back to: if it does not become ready,
@@ -42,13 +43,16 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	outcome.Image = made.Image
+	outcome.Image, outcome.DataFolders = made.Image, made.DataFolders
 	cleanBefore(ctx, order)
 	return outcome, nil
 }
 
 // prepareAgain does all that comes before apply changes something that the app has. It
-// can run again after an interruption.
+// can run again after an interruption. If the server does not know the folders where the
+// image keeps data, because it never heard how the creation ended, this gives each one the
+// volume that the creation gave it. Such a volume can have data, so it stays also if this
+// fails.
 func prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
@@ -57,7 +61,7 @@ func prepareAgain(ctx context.Context, order app.Order, confidential app.Confide
 	if err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) { m.Image = prepared.image })
+	return journal.Keep(func(m *Made) { m.Image, m.DataFolders = prepared.image, prepared.dataFolders })
 }
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has.
@@ -66,7 +70,7 @@ func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journ
 	if err != nil {
 		return err
 	}
-	content, err := configurationOf(order, made.Image, variables).unit()
+	content, err := configurationOf(order, made.Image, made.DataFolders, variables).unit()
 	if err != nil {
 		return err
 	}
