@@ -57,6 +57,7 @@ const podmanForApps = `"volume ls --format json")
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
 "container inspect nori-app-"*)
+	[ -e "$HOME/container-is-gone" ] && { echo "Error: no such container \"$3\"" >&2; exit 125; }
 	unit="$HOME/.config/containers/systemd/$3.container" check=null
 	image="$HOME/images/$(sed -n 's/^Label=nori.image=//p' "$unit")/version"
 	if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
