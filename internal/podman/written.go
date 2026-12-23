@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,7 +46,9 @@ func unitOf(content string) app.Unit {
 }
 
 // readWritten returns what the machine keeps of the unit that Nori last gave to an app.
-// It is empty if Nori gave it none.
+// It is empty if Nori gave it none, or if nobody can read it anymore. It only names what
+// someone changes in the app, so without it Nori can still say everything else of the app,
+// and change it.
 func readWritten(appID string) (written, error) {
 	folder, err := filesOf(appID)
 	if err != nil {
@@ -56,12 +58,13 @@ func readWritten(appID string) (written, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return written{}, nil
 	}
-	if err != nil {
-		return written{}, err
-	}
 	var kept written
-	if err := json.Unmarshal(content, &kept); err != nil {
-		return written{}, fmt.Errorf("what Nori keeps of the unit of the app %s is damaged: %w", appID, err)
+	if err == nil {
+		err = json.Unmarshal(content, &kept)
+	}
+	if err != nil {
+		slog.Warn("cannot read what the machine keeps of the unit of an app, so what someone changes in it has no name", "app", appID, "error", err)
+		return written{}, nil
 	}
 	return kept, nil
 }

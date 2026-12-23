@@ -3,6 +3,7 @@ package podman
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -53,15 +54,15 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, 
 		return nil, err
 	}
 	content, err := os.ReadFile(path)
-	exists := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
+	exists := !errors.Is(err, os.ErrNotExist)
 	unit := unitOf(string(content))
 	var found []app.Drift
 	switch {
 	case !exists:
 		found = append(found, app.Drift{Kind: app.UnitMissing, File: path})
+	case err != nil: // Nori gave the app one that it can read
+		slog.Warn("cannot read the unit of an app, so someone changed it", "app", appID, "error", err)
+		found = append(found, app.Drift{Kind: app.UnitChanged, File: path})
 	case unit.Digest != recorded.Digest:
 		kept, err := readWritten(appID)
 		if err != nil {
