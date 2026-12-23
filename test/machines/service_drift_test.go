@@ -123,23 +123,25 @@ func TestDriftStaysAfterTheMachineRestarts(t *testing.T) {
 	other.checkDrift(t, "before the machine restarts", "started", "started")
 
 	for name, restart := range map[string]func(*machine, *testing.T){"restarts": (*machine).restart, "loses power": (*machine).losePower} {
-		restart(other, t)
-		i.waitForMachine(t, other, true)
-		// The server asks while the machine still starts its apps, so this looks more than once.
-		for seen := ""; seen != "running"; seen = other.app(t, "same").State {
-			other.checkDrift(t, "while the machine that "+name+" starts its apps", "same")
-		}
-		other.checkDrift(t, "after the machine "+name, "same")
-		other.checkDrift(t, "after the machine "+name, "stopped")
-		if state := other.app(t, "stopped").State; state != "stopped" {
-			t.Errorf("after the machine %s, the app that someone stopped is %s", name, state)
-		}
-		if kinds := other.drift(t, "changed"); !slices.Contains(kinds, "unit-changed") {
-			t.Errorf("after the machine %s, the app has the drift %v, want its unit still changed", name, kinds)
-		}
-		if got := strings.TrimSpace(other.must(t, "sudo grep -c LEVEL=debug /home/nori/.config/containers/systemd/nori-app-"+id+".container")); got != "1" {
-			t.Errorf("after the machine %s, the unit does not have what someone wrote", name)
-		}
+		t.Run("the machine "+name, func(t *testing.T) {
+			restart(other, t)
+			i.waitForMachine(t, other, true)
+			// The server asks while the machine still starts its apps, so this looks more than once.
+			for seen := ""; seen != "running"; seen = other.app(t, "same").State {
+				other.checkDrift(t, "while the machine starts its apps", "same")
+			}
+			other.checkDrift(t, "after the machine started", "same")
+			other.checkDrift(t, "after the machine started", "stopped")
+			if state := other.app(t, "stopped").State; state != "stopped" {
+				t.Errorf("the app that someone stopped is %s", state)
+			}
+			if kinds := other.drift(t, "changed"); !slices.Contains(kinds, "unit-changed") {
+				t.Errorf("the app has the drift %v, want its unit still changed", kinds)
+			}
+			if got := strings.TrimSpace(other.must(t, "sudo grep -c LEVEL=debug /home/nori/.config/containers/systemd/nori-app-"+id+".container")); got != "1" {
+				t.Error("the unit does not have what someone wrote")
+			}
+		})
 	}
 	// It does not start with the machine, so the restart ended what someone started.
 	other.checkDrift(t, "after the restarts", "started")

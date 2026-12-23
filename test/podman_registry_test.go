@@ -88,7 +88,7 @@ func TestPodmanAppIsCreatedFromAPrivateImage(t *testing.T) {
 	}
 }
 
-func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) {
+func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -100,19 +100,31 @@ func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) {
 
 	admin.changeCredential("remove", "blog", registry.host(), "")
 	registry.server.Close()
-	for what, starts := range map[string]func(){
-		"systemd restarted it":           func() { m.run("systemctl", "--user", "restart", appPrefix+created.ID) },
-		"nori restarted it":              func() { admin.changed("restart", "blog/web") },
-		"nori stopped it and started it": func() { admin.changed("stop", "blog/web"); admin.changed("start", "blog/web") },
+	for what, starts := range map[string]func(m *podmanMachine, admin *computer){ //nolint:paralleltest // the cases share a server
+		"systemd restarts it": func(m *podmanMachine, _ *computer) {
+			m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+		},
+		"nori restarts it": func(_ *podmanMachine, admin *computer) { admin.changed("restart", "blog/web") },
+		"nori stops it and starts it": func(_ *podmanMachine, admin *computer) {
+			admin.changed("stop", "blog/web")
+			admin.changed("start", "blog/web")
+		},
 	} {
-		before := m.container(created)
-		starts()
-		if now := m.container(created); now == "" || now == before {
-			t.Errorf("after %s, the app has the container %q, want another one than %q", what, now, before)
-		}
-		if state := m.inspect(created, "{{.State.Status}}"); state != "running" {
-			t.Errorf("after %s, the container of the app is %s, want running", what, state)
-		}
+		t.Run(what, func(t *testing.T) {
+			m, admin := m.in(t), admin.in(t)
+			before := m.container(created)
+			starts(m, admin)
+			now := m.container(created)
+			if now == "" {
+				t.Error("the app has no container")
+			}
+			if now == before {
+				t.Errorf("the app has the container %q, want another one", now)
+			}
+			if state := m.inspect(created, "{{.State.Status}}"); state != "running" {
+				t.Errorf("the container of the app is %s, want running", state)
+			}
+		})
 	}
 }
 
@@ -230,13 +242,16 @@ func TestPodmanPrivateImageOnTheMachineIsRefusedToAnotherProject(t *testing.T) {
 			}
 
 			for way, image := range map[string]string{"by its tag": image, "by its digest": created.Image} {
-				r := admin.createApp("shop/web", "--image", image)
-				if r.exitCode != exitNotDone {
-					t.Errorf("%s, app create exited with %d, want %d", way, r.exitCode, exitNotDone)
-				}
-				if want := "the project shop has no credential for " + registry.host(); !strings.Contains(r.stderr, want) {
-					t.Errorf("%s, printed %q, want it to say %q", way, r.stderr, want)
-				}
+				t.Run(way, func(t *testing.T) {
+					admin := admin.in(t)
+					r := admin.createApp("shop/web", "--image", image)
+					if r.exitCode != exitNotDone {
+						t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+					}
+					if want := "the project shop has no credential for " + registry.host(); !strings.Contains(r.stderr, want) {
+						t.Errorf("printed %q, want it to say %q", r.stderr, want)
+					}
+				})
 			}
 			if left := m.traces(m.projects[1]); left != "" {
 				t.Errorf("the machine has this of the other project:\n%s", left)

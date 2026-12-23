@@ -57,9 +57,11 @@ func (m *podmanMachine) checkEveryOption(of app) {
 		"extra_hosts of IPv6":      {"/etc/hosts", `(?m)^fd00::1\s+six$`},
 		"extra_hosts, the machine": {"/etc/hosts", `(?m)^[0-9a-f.:]+\s+machine$`},
 	} {
-		if got := files[test.file]; !regexp.MustCompile(test.want).MatchString(got) {
-			m.t.Errorf("%s: %s of the app has %q, want it to match %s", name, test.file, got, test.want)
-		}
+		m.t.Run(name, func(t *testing.T) {
+			if got := files[test.file]; !regexp.MustCompile(test.want).MatchString(got) {
+				t.Errorf("%s of the app has %q, want it to match %s", test.file, got, test.want)
+			}
+		})
 	}
 }
 
