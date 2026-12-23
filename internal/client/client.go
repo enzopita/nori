@@ -211,6 +211,48 @@ func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
 	return fetch[api.Projects](ctx, c, http.MethodGet, api.ProjectsPath, nil)
 }
 
+// Apps lists the apps of every project that the access token covers.
+func (c *Client) Apps(ctx context.Context) (api.Apps, error) {
+	return fetch[api.Apps](ctx, c, http.MethodGet, api.AppsPath, nil)
+}
+
+// App returns the app with a name of a project.
+func (c *Client) App(ctx context.Context, project, name string) (api.App, error) {
+	path, err := appsOf(project)
+	if err != nil {
+		return api.App{}, err
+	}
+	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
+		return api.App{}, err
+	}
+	return fetch[api.App](ctx, c, http.MethodGet, path+"/"+url.PathEscape(name), nil)
+}
+
+// CreateApp starts the operation that creates an app in a project.
+func (c *Client) CreateApp(ctx context.Context, project string, app api.NewApp) (api.Operation, error) {
+	path, err := appsOf(project)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPost, path, app)
+}
+
+// appsOf returns the path of the apps of a project.
+func appsOf(project string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(project) + "/apps", nil
+}
+
+// Operation returns the operation with an ID, as it is now.
+func (c *Client) Operation(ctx context.Context, id string) (api.Operation, error) {
+	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodGet, api.OperationsPath+"/"+url.PathEscape(id), nil)
+}
+
 // Containers lists the containers of the machine with a name, or of every machine
 // if the name is empty.
 func (c *Client) Containers(ctx context.Context, machine string) (api.Containers, error) {

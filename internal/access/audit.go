@@ -19,15 +19,19 @@ const (
 	actionAcceptMachine  = "accept-machine"
 	actionRemoveMachine  = "remove-machine"
 
-	// ActionCreateProject and ActionReadProject are for the module that decides
-	// about projects.
+	// These are for the module that decides about projects and what they have.
 	ActionCreateProject = "create-project"
 	ActionReadProject   = "read-project"
+	ActionCreateApp     = "create-app"
+	ActionReadApp       = "read-app"
+	ActionReadOperation = "read-operation"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )
 
-// Results of an action, as the audit log names them.
+// Results of an action, as the audit log names them. An action that starts an
+// operation has two other entries, which the store adds: one that says that it was
+// accepted, and one with the result of the operation.
 const (
 	resultSuccess = "success"
 	resultDenied  = "denied"

@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 )
 
 // ContainerDescription is what a machine says of one of its containers.
@@ -20,25 +21,45 @@ type ContainerDescription struct {
 	Image     string    `json:"image" doc:"Image of the container. Empty if it has none, as when it was created from a directory"`
 	State     string    `json:"state" doc:"State of the container, as Podman names it, such as running or exited"`
 	CreatedAt time.Time `json:"created_at" doc:"When the container was created, by the clock of the machine"`
+	AppID     string    `json:"app_id,omitempty" doc:"ID of the app that the container belongs to. It is missing if the container is unmanaged"`
 }
 
 // Check returns why the description is not safe to show, if it is not.
 func (d ContainerDescription) Check() error {
 	// Go reads times that it cannot write, such as one with a time zone of 24 hours.
 	_, err := d.CreatedAt.MarshalText()
-	return errors.Join(containerNameRule.check(d.Name), containerImageRule.check(d.Image), containerStateRule.check(d.State), err)
+	return errors.Join(containerNameRule.check(d.Name), containerImageRule.check(d.Image), containerStateRule.check(d.State), err, checkAppID(d.AppID))
+}
+
+func checkAppID(id string) error {
+	if id != "" && !app.IsID(id) {
+		return errors.New("a container has an app with an ID that Nori does not create")
+	}
+	return nil
 }
 
 // Container describes a container of a machine.
 type Container struct {
 	Machine MachineName `json:"machine" doc:"Name of the machine where the container is"`
 	ContainerDescription
-	Kind string `json:"kind" enum:"unmanaged" doc:"Always unmanaged: Nori did not create the container, and never changes it"`
+	Kind    ContainerKind `json:"kind" doc:"With app, the container belongs to an app. With unmanaged, Nori did not create it, and never changes it"`
+	Project ProjectName   `json:"project,omitempty" doc:"Name of the project of that app"`
+	App     AppName       `json:"app,omitempty" doc:"Name of that app"`
 }
 
-// unmanaged is the kind of a container that Nori did not create. There is no
-// other yet, because Nori creates none.
-const unmanaged = "unmanaged"
+// ContainerKind says what a container is for Nori.
+type ContainerKind string
+
+// The kinds.
+const (
+	ContainerOfApp     ContainerKind = "app"
+	ContainerUnmanaged ContainerKind = "unmanaged"
+)
+
+// Schema lists the kinds.
+func (ContainerKind) Schema(huma.Registry) *huma.Schema {
+	return enumOf(ContainerOfApp, ContainerUnmanaged)
+}
 
 // Containers lists containers.
 type Containers struct {
@@ -76,14 +97,18 @@ func (r routes) registerContainers() {
 				return nil, access.ErrMachineNotFound
 			}
 		}
-		return &listResponse{Body: r.listContainers(ctx, identityFrom(ctx).Scope, machines)}, nil
+		list, err := r.listContainers(ctx, identityFrom(ctx), machines)
+		if err != nil {
+			return nil, err
+		}
+		return &listResponse{Body: list}, nil
 	})
 }
 
 // listContainers asks all machines at the same time, so that the list takes as
-// long as the slowest one, and not as long as all of them. It leaves out the
-// containers that the scope does not cover.
-func (r routes) listContainers(ctx context.Context, scope access.Scope, machines []access.Machine) Containers {
+// long as the slowest one, and not as long as all of them. An access token for some
+// projects sees only the containers of their apps.
+func (r routes) listContainers(ctx context.Context, by access.Identity, machines []access.Machine) (Containers, error) {
 	type answer struct {
 		containers []ContainerDescription
 		answered   bool
@@ -94,6 +119,12 @@ func (r routes) listContainers(ctx context.Context, scope access.Scope, machines
 		asking.Go(func() { answers[i].containers, answers[i].answered = r.agents.Containers(ctx, machines[i]) })
 	}
 	asking.Wait()
+	// Read after the machines answered, so that no container of theirs belongs to an
+	// app that is newer than this.
+	places, err := r.projects.Places(ctx, by)
+	if err != nil {
+		return Containers{}, err
+	}
 
 	// Neither is nil, so that an empty list is [] in JSON, not null.
 	list := Containers{Containers: []Container{}, MissingMachines: []MachineName{}}
@@ -106,12 +137,19 @@ func (r routes) listContainers(ctx context.Context, scope access.Scope, machines
 		containers := answers[i].containers
 		slices.SortFunc(containers, func(a, b ContainerDescription) int { return strings.Compare(a.Name, b.Name) })
 		for _, container := range containers {
-			// Nori created none of them, so they belong to no project.
-			if !scope.Installation {
+			listed := Container{Machine: name, ContainerDescription: container, Kind: ContainerUnmanaged}
+			// A machine can say anything of its containers, so the app has to be there.
+			place, known := places[container.AppID]
+			switch {
+			case known && place.Machine == machines[i].Name:
+				listed.Kind, listed.Project, listed.App = ContainerOfApp, ProjectName(place.Project), AppName(place.App)
+			case !by.Scope.Installation:
 				continue
+			default:
+				listed.AppID = ""
 			}
-			list.Containers = append(list.Containers, Container{Machine: name, ContainerDescription: container, Kind: unmanaged})
+			list.Containers = append(list.Containers, listed)
 		}
 	}
-	return list
+	return list, nil
 }

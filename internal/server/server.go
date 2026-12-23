@@ -8,11 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"sync"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/background"
 	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
@@ -80,14 +80,19 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	}
 	agents := newConnectedAgents()
 	control := access.New(s, authority, agents)
-	counting, stopCounting := context.WithCancel(context.WithoutCancel(ctx))
-	var counter sync.WaitGroup
-	counter.Go(func() { control.CountRefusals(counting) })
-	// The last count comes after the server stopped answering, and before the data
-	// is closed.
-	defer func() { stopCounting(); counter.Wait() }()
-	handler, err := api.NewHandler(control, project.New(control), agents, authority, address.String())
+	// The last count of refusals, and what else runs here, come after the server
+	// stopped answering, and before the data is closed.
+	work := background.NewGroup(ctx)
+	defer work.Stop()
+	if err := work.Go(control.CountRefusals); err != nil {
+		return err
+	}
+	projects := project.New(control, agents, work)
+	handler, err := api.NewHandler(control, projects, agents, authority, address.String())
 	if err != nil {
+		return err
+	}
+	if err := projects.Resume(ctx); err != nil {
 		return err
 	}
 

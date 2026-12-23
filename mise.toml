@@ -34,8 +34,13 @@ run = [
 
 [tasks."test:podman"]
 description = "Use the real Podman and systemd of this computer. Needs Linux, and what nori doctor asks for"
-env = { NORI_TEST_PODMAN = "1" }
-run = "go test -count=1 -v -run '^TestPodman' ./test"
+# The tests put their own program in images that have nothing else, so it is static.
+# They mostly wait, so more of them run at the same time than there are processors.
+env = { NORI_TEST_PODMAN = "1", NORI_TEST_RELEASE = "1", CGO_ENABLED = "0" }
+run = [
+  'mise run "build:$(go env GOARCH)"', # an app is ready after 10 seconds only in the binary that is released
+  "go test -count=1 -v -parallel 8 -run '^TestPodman' ./test",
+]
 
 [tasks."test:podman:machine"]
 description = "Run test:podman on a new virtual machine, and delete it. Needs Multipass"

@@ -3,16 +3,38 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
 // Project is what the store keeps of a project.
 type Project struct {
-	ID   int64 // set by the store, and never the one of another project
+	ID   string // set by the store, and never the one of another project
 	Name string
 	// IDRange is the number of its range of user IDs, set by the store. No other
 	// project has it at the same time.
 	IDRange int
+	// Apps and Machines are the names of its apps, and of the machines where it has
+	// some, in order.
+	Apps, Machines []string
+}
+
+const projectColumns = `projects.id, projects.name, projects.id_range,
+	(SELECT json_group_array(apps.name ORDER BY apps.name) FROM apps
+		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL),
+	(SELECT json_group_array(DISTINCT machines.name ORDER BY machines.name) FROM apps JOIN machines ON machines.id = apps.machine_id
+		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL)`
+
+func scanProject(scan func(...any) error) (Project, error) {
+	var project Project
+	var apps, machines string
+	if err := scan(&project.ID, &project.Name, &project.IDRange, &apps, &machines); err != nil {
+		return Project{}, err
+	}
+	if err := errors.Join(json.Unmarshal([]byte(apps), &project.Apps), json.Unmarshal([]byte(machines), &project.Machines)); err != nil {
+		return Project{}, err
+	}
+	return project, nil
 }
 
 // ErrNoIDRange means that every range of user IDs belongs to a project.
@@ -29,7 +51,7 @@ const freeIDRange = `WITH RECURSIVE ranges (number) AS (SELECT 0 UNION ALL SELEC
 // CreateProject creates a project. It returns ErrNoIDRange if there is no range for
 // it, and ErrNameTaken if another project has the same name.
 func (c *InstallationChange) CreateProject(ctx context.Context, name string) (Project, error) {
-	project := Project{Name: name}
+	project := Project{ID: newID(), Name: name}
 	err := c.tx.QueryRowContext(ctx, freeIDRange).Scan(&project.IDRange)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, ErrNoIDRange
@@ -37,8 +59,8 @@ func (c *InstallationChange) CreateProject(ctx context.Context, name string) (Pr
 	if err != nil {
 		return Project{}, err
 	}
-	err = c.tx.QueryRowContext(ctx, `INSERT INTO projects (name, id_range) VALUES (?, ?)
-		ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`, project.Name, project.IDRange).Scan(&project.ID)
+	err = c.tx.QueryRowContext(ctx, `INSERT INTO projects (id, name, id_range) VALUES (?, ?, ?)
+		ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`, project.ID, project.Name, project.IDRange).Scan(&project.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, ErrNameTaken
 	}

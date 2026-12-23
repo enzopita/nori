@@ -35,6 +35,9 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == systemctlName {
 		os.Exit(standInForSystemctl(os.Args[1:]))
 	}
+	if filepath.Base(os.Args[0]) == appProgram {
+		os.Exit(runAsApp(os.Args[1:]))
+	}
 	os.Exit(run(m))
 }
 
@@ -105,9 +108,15 @@ func createStandIns(dir string) (string, error) {
 // made for this computer, which is the one that is released.
 func testsRelease() bool { return os.Getenv("NORI_TEST_RELEASE") != "" }
 
+// shortReadyTime is how long an app has to run to be ready in the nori that the
+// tests build. In the released one, which the tests with the real Podman drive, it
+// is 10 seconds.
+const shortReadyTime = 200 * time.Millisecond
+
 // buildNori builds the binary that the tests drive otherwise.
 func buildNori() error {
-	flags, cgo := []string{"build"}, "CGO_ENABLED=0"
+	shorter := fmt.Sprintf("-X github.com/enzopita/nori/internal/podman.readyTime=%s", shortReadyTime)
+	flags, cgo := []string{"build", "-ldflags", shorter}, "CGO_ENABLED=0"
 	if os.Getenv("NORI_TEST_RACE") != "" {
 		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
 	}

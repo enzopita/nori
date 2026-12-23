@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/enzopita/nori/internal/agent"
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/podman"
 )
 
 // The oldest Podman that Nori works with.
@@ -25,7 +25,7 @@ const (
 func (m machine) checkPodman(ctx context.Context) *api.Problem {
 	problem := problemOf("podman")
 	install := m.system.installPodman
-	version, err := agent.PodmanVersion(ctx)
+	version, err := podman.Version(ctx)
 	if errors.Is(err, exec.ErrNotFound) {
 		return problem("Podman, which runs the containers, is not installed", install)
 	}

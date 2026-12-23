@@ -1,0 +1,328 @@
+package test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// takenRanges is how many ranges of user IDs the tests took, from the last one down.
+// Each server gives them out from the first one, and the tests share a machine, so
+// their projects would have the same range.
+var takenRanges atomic.Int32
+
+// joinWithProjects starts a server with projects that have ranges of their own on
+// the machine, which joins it as web.
+func (m *podmanMachine) joinWithProjects(names ...string) (s *server, admin *computer, agent *process) {
+	m.t.Helper()
+	first := 256 - int(takenRanges.Add(int32(len(names))))
+	s, admin = startServerWithProjects(m.t, fmt.Sprintf(`WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers LIMIT %d)
+		INSERT INTO projects (id, name, id_range, removed_at) SELECT 'past-' || n, 'past-' || n, n, 100 FROM numbers`, first))
+	for i, name := range names {
+		created := admin.createProject(name)
+		if created.IDRange != first+i {
+			m.t.Fatalf("the project %s has the range %d, want %d", name, created.IDRange, first+i)
+		}
+		m.projects = append(m.projects, created.ID)
+	}
+	return s, admin, m.join(admin)
+}
+
+// inspect returns what Podman says of the container of an app, in a format.
+func (m *podmanMachine) inspect(created app, format string) string {
+	m.t.Helper()
+	return strings.TrimSpace(m.run("podman", "container", "inspect", "--format", format, appPrefix+created.ID))
+}
+
+// unitOf returns the unit of an app.
+func (m *podmanMachine) unitOf(id string) string {
+	m.t.Helper()
+	content, err := os.ReadFile(filepath.Join(m.units(), appPrefix+id+".container"))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return string(content)
+}
+
+// fetch returns what an app receives from an address.
+func (m *podmanMachine) fetch(from app, address string) (string, error) {
+	return m.try("podman", "exec", appPrefix+from.ID, "/"+appProgram, "fetch", address)
+}
+
+func TestPodmanAppIsReadyAfterItRanForTenSeconds(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	image := registry.push("1", appImage{command: []string{"serve", "hello"}, inIndex: true})
+
+	start := time.Now()
+	if r := admin.createApp("blog/web", "--image", image); r.exitCode != 0 {
+		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if took := time.Since(start); took < 10*time.Second {
+		t.Errorf("the app was ready after %s", took)
+	}
+	created := readJSON[app](admin, "app", "show", "blog/web")
+	if want := "running"; created.State != want {
+		t.Errorf("the app is %s, want %s", created.State, want)
+	}
+	digest, found := strings.CutPrefix(created.Image, "docker.io/"+m.name+"/app@")
+	if !found || !registry.published(digest) {
+		t.Errorf("the app has the image %s, want a version that the registry has", created.Image)
+	}
+	if got := m.inspect(created, "{{.ImageName}}"); got != created.Image {
+		t.Errorf("the container runs %s, want %s", got, created.Image)
+	}
+	if !strings.Contains(m.unitOf(created.ID), "[Install]\n") {
+		t.Error("the app does not start with the machine")
+	}
+	listed := admin.containerNamed(appPrefix + created.ID)
+	if want := "app"; listed.Kind != want || listed.Project != "blog" || listed.App != "web" || listed.AppID != created.ID {
+		t.Errorf("the list of containers has %+v, want it to be the app blog/web", listed)
+	}
+}
+
+// idOnMachine returns which ID of the machine an ID of Podman is, according to a map
+// of the kernel. The system can give a user several ranges.
+func idOnMachine(t *testing.T, ids string, id int) int {
+	t.Helper()
+	for line := range strings.Lines(ids) {
+		var inside, outside, amount int
+		if _, err := fmt.Sscan(line, &inside, &outside, &amount); err != nil {
+			t.Fatal(err)
+		}
+		if id >= inside && id < inside+amount {
+			return outside + id - inside
+		}
+	}
+	t.Fatalf("Podman does not have the ID %d:\n%s", id, ids)
+	return 0
+}
+
+func TestPodmanAppIsKeptApartFromTheMachine(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	created := admin.createdApp("blog/web", "--image", image)
+
+	process := "/proc/" + m.inspect(created, "{{.State.Pid}}")
+	first := 1 + admin.projects()[0].IDRange*65536 // the ID 0 of Podman is the user itself
+	for _, kind := range []string{"uid_map", "gid_map"} {
+		content, err := os.ReadFile(filepath.Join(process, kind))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("0 %d 65536", idOnMachine(t, m.run("podman", "unshare", "cat", "/proc/self/"+kind), first))
+		if got := strings.Join(strings.Fields(string(content)), " "); got != want {
+			t.Errorf("the %s of the app is %q, want %q", kind, got, want)
+		}
+	}
+	if status := m.run("cat", process+"/status"); !strings.Contains(status, "NoNewPrivs:\t1\n") {
+		t.Errorf("the app can gain privileges:\n%s", status)
+	}
+}
+
+func TestPodmanAppThatEndsBeforeItIsReadyFails(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ code, after string }{
+		"at once":         {"3", "0s"},
+		"after 7 seconds": {"0", "7s"}, // systemd forgets a service that ended well
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			image := m.startRegistry().push("1", appImage{command: []string{"end", test.code, test.after}})
+
+			r := admin.createApp("blog/web", "--image", image)
+			if r.exitCode != exitNotDone {
+				t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			if want := "ended by itself with the exit code " + test.code; !strings.Contains(r.stderr, want) {
+				t.Errorf("app create printed %q, want it to say %q", r.stderr, want)
+			}
+			failed := readJSON[app](admin, "app", "show", "blog/web")
+			if want := "failed"; failed.State != want {
+				t.Errorf("the app is %s, want %s", failed.State, want)
+			}
+			if failed.Revision == nil || failed.Revision.Number != 1 || failed.Revision.Ready {
+				t.Errorf("the revision is %+v, want the first one, not ready", failed.Revision)
+			}
+			state := strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=ActiveState", "--value", appPrefix+failed.ID))
+			if state != "failed" && state != "inactive" {
+				t.Errorf("the service of the app is %s", state)
+			}
+			if strings.Contains(m.unitOf(failed.ID), "[Install]") {
+				t.Error("the app that failed starts with the machine")
+			}
+		})
+	}
+}
+
+func TestPodmanImageThatAnAppCannotUseIsRefused(t *testing.T) {
+	t.Parallel()
+	other := map[string]string{"amd64": "arm64", "arm64": "amd64"}[runtime.GOARCH]
+	for name, test := range map[string]struct {
+		image  *appImage // nil if the registry does not have it
+		reason string
+	}{
+		"because it does not exist":                    {nil, "does not exist"},
+		"because it is for another architecture":       {&appImage{architecture: other}, "has no version for " + runtime.GOARCH},
+		"because no version is for this architecture":  {&appImage{architecture: other, inIndex: true}, "has no version for " + runtime.GOARCH},
+		"because it keeps data, and nori has no place": {&appImage{volume: "/data"}, "keeps data in /data"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			registry, image := m.startRegistry(), m.name+"/app:1"
+			if test.image != nil {
+				image = registry.push("1", *test.image)
+			}
+
+			r := admin.createApp("blog/web", "--image", image)
+			if r.exitCode != exitNotDone {
+				t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			if !strings.Contains(r.stderr, test.reason) {
+				t.Errorf("app create printed %q, want it to say %q", r.stderr, test.reason)
+			}
+			if apps := admin.apps(); len(apps) != 0 {
+				t.Errorf("the server has the apps %+v, want none", apps)
+			}
+			if found := m.traces(m.projects[0]); found != "" {
+				t.Errorf("the machine has this, want nothing:\n%s", found)
+			}
+		})
+	}
+}
+
+func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog", "shop")
+	registry := m.startRegistry()
+	names := []string{"blog/web", "blog/db", "shop/db", "shop/site"}
+	started := map[string]appOperation{}
+	for _, name := range names { // at the same time, as several people would
+		project, tag, _ := strings.Cut(name, "/")
+		image := registry.push(project+"-"+tag, appImage{command: []string{"serve", name}})
+		started[name] = readJSON[appOperation](admin, "app", "create", name, "--image", image, "--no-wait")
+	}
+	apps := map[string]app{}
+	for _, name := range names {
+		waitAtMost(t, creationPatience, "the app "+name+" is created", func() bool { return admin.operation(started[name].ID).Result != "running" })
+		if o := admin.operation(started[name].ID); o.Result != "succeeded" {
+			t.Fatalf("the app %s was not created: %s", name, o.Reason)
+		}
+		apps[name] = readJSON[app](admin, "app", "show", name)
+	}
+	address := func(name string) string {
+		return "http://" + m.inspect(apps[name], "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}") + ":8080"
+	}
+
+	for _, test := range []struct{ from, address, answer string }{
+		{"blog/web", "http://db:8080", "blog/db"},
+		{"shop/site", "http://db:8080", "shop/db"},
+		{"blog/web", address("blog/db"), "blog/db"},
+		{"blog/web", "http://site:8080", ""},
+		{"blog/web", address("shop/db"), ""},
+		{"shop/db", address("blog/web"), ""},
+	} {
+		got, err := m.fetch(apps[test.from], test.address)
+		if test.answer == "" {
+			if err == nil {
+				t.Errorf("%s reaches %s of another project, which answers %q", test.from, test.address, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s does not reach %s: %v", test.from, test.address, err)
+			continue
+		}
+		if got != test.answer {
+			t.Errorf("%s receives %q from %s, want %q", test.from, got, test.address, test.answer)
+		}
+	}
+}
+
+func TestPodmanRangeThatAnotherProjectLeftIsRefused(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	number := strconv.Itoa(admin.projects()[0].IDRange)
+	m.run("podman", "network", "create", "--label", "nori.project=removed", "--label", "nori.id-range="+number, m.name)
+
+	r := admin.createApp("blog/web", "--image", image)
+	if r.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	if want := "Remove it from the machine first: the network " + m.name; !strings.Contains(r.stderr, want) {
+		t.Errorf("app create printed %q, want it to say %q", r.stderr, want)
+	}
+	if found := m.traces(m.projects[0]); found != "" {
+		t.Errorf("the machine has this, want nothing:\n%s", found)
+	}
+	m.run("podman", "network", "rm", m.name)
+	if r := admin.createApp("blog/web", "--image", image); r.exitCode != 0 {
+		t.Errorf("once the machine has nothing of the other project, app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+func TestPodmanContainerWithTheNameOfAnAppIsNotReplaced(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	image := registry.push("1", appImage{command: []string{"serve", "hello"}})
+	release := registry.hold()
+	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
+	name := appPrefix + started.AppID
+	t.Cleanup(func() {
+		if _, err := m.try("podman", "rm", "--force", "--ignore", "--time", "0", name); err != nil {
+			t.Error(err)
+		}
+	})
+	id := m.run("podman", "run", "--detach", "--name", name, m.createImage(), "sleep", "infinity")
+
+	release()
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	ended := admin.operation(started.ID)
+	if want := "failed"; ended.Result != want {
+		t.Errorf("the operation has %s, want %s", ended.Result, want)
+	}
+	if want := "the container " + name; !strings.Contains(ended.Reason, want) {
+		t.Errorf("the reason is %q, want it to name %q", ended.Reason, want)
+	}
+	if now := m.run("podman", "ps", "--no-trunc", "--filter", "name="+name, "--format", "{{.ID}}"); now != id {
+		t.Errorf("the container that runs is %q, want the same one, %q", now, id)
+	}
+}
+
+func TestPodmanAppGoesOnRunningWithoutNori(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, agent := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	created := admin.createdApp("blog/web", "--image", image)
+	running := func() string { return m.inspect(created, "{{.State.Status}} {{.State.Pid}} {{.State.StartedAt}}") }
+	before := running()
+
+	agent.stop()
+	s.stop()
+	if after := running(); after != before {
+		t.Errorf("the app was %q, and is %q after nori stopped", before, after)
+	}
+	if got, err := m.fetch(created, "http://web:8080"); err != nil || got != "hello" {
+		t.Errorf("the app answers %q without nori: %v", got, err)
+	}
+}

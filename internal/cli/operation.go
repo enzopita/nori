@@ -1,0 +1,168 @@
+package cli
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/client"
+)
+
+func newOperationCommand() *cobra.Command {
+	return newGroupCommand("operation", "Follow what Nori does to apps", newOperationShowCommand(), newOperationWatchCommand())
+}
+
+func newOperationShowCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show <id>",
+		Short: "Show how an operation goes, or how it ended",
+		Args:  cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			o, err := c.Operation(command.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			steps, ended := make([]string, 0, len(o.Steps)), "-"
+			for _, step := range o.Steps {
+				steps = append(steps, string(step.Step))
+			}
+			if o.EndedAt != nil {
+				ended = o.EndedAt.UTC().Format(time.RFC3339)
+			}
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\nApp:     %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\n",
+				o.ID, o.Action, fullName(o.Project, o.App), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
+				o.CreatedAt.UTC().Format(time.RFC3339), ended))
+		}),
+	}
+}
+
+func newOperationWatchCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "watch <id>",
+		Short: "Follow an operation until it ends",
+		Long: `Follow an operation until it ends. It exits as the command that started the
+operation would. Ctrl+C stops only the watching: the operation goes on.`,
+		Args: cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			o, err := c.Operation(command.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return watch(command, c, o)
+		}),
+	}
+}
+
+// followFlags are what a person can choose about following the operation that a
+// command starts.
+type followFlags struct{ noWait bool }
+
+func (f *followFlags) addTo(command *cobra.Command) {
+	command.Flags().BoolVar(&f.noWait, "no-wait", false, "print the operation and end, without waiting for its result")
+}
+
+// follow answers a command that started an operation. Every command that starts one
+// ends with this.
+func (f *followFlags) follow(command *cobra.Command, c *client.Client, started api.Operation) error {
+	if f.noWait {
+		return answer(command, started, fmt.Sprintf("The operation %s started. To follow it: %s\n", started.ID, watchCommand(started)))
+	}
+	return watch(command, c, started)
+}
+
+func watchCommand(o api.Operation) string { return "nori operation watch " + o.ID }
+
+// watchInterval is how often a command asks how an operation goes.
+const watchInterval = 500 * time.Millisecond
+
+// watch shows the progress of an operation until it ends, and answers the command
+// with the result.
+func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
+	ctx, shown := command.Context(), 0
+	for {
+		for _, step := range o.Steps[min(shown, len(o.Steps)):] {
+			report(command, stepText(o, step.Step))
+		}
+		shown = max(shown, len(o.Steps))
+		switch o.Result {
+		case api.OperationRunning:
+		case api.OperationSucceeded:
+			return answer(command, o, doneText(o))
+		case api.OperationFailed:
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
+		default:
+			return fmt.Errorf("%w: the operation %s has a result that only a newer version of it knows", client.ErrUnexpectedAnswer, o.ID)
+		}
+		select {
+		case <-ctx.Done():
+			return stoppedWatching(o, errors.New("stopped watching"))
+		case <-time.After(watchInterval):
+		}
+		next, err := c.Operation(ctx, o.ID)
+		if ctx.Err() != nil {
+			return stoppedWatching(o, errors.New("stopped watching"))
+		}
+		if err != nil {
+			return stoppedWatching(o, err)
+		}
+		o = next
+	}
+}
+
+// operationError says that an operation did not work, or that its result is not
+// known yet.
+type operationError struct {
+	code api.Code
+	id   string
+	text string
+}
+
+func (e operationError) Error() string { return e.text }
+
+// stoppedWatching says how to go back to an operation that goes on.
+func stoppedWatching(o api.Operation, why error) error {
+	return operationError{api.Code(api.OperationRunning), o.ID, fmt.Sprintf("%s. The operation goes on, and its result is not known yet. To go back to it: %s", why, watchCommand(o))}
+}
+
+// report shows to a person what a command is doing. A tool that asked for JSON
+// expects nothing besides the answer.
+func report(command *cobra.Command, text string) {
+	if text != "" && !answersInJSON(command) {
+		fmt.Fprintln(command.ErrOrStderr(), text) //nolint:errcheck // nothing else can take it
+	}
+}
+
+// stepText says to a person what an operation is doing. It is empty for a step that
+// only a newer server knows.
+func stepText(o api.Operation, step api.OperationStep) string {
+	switch step {
+	case api.StepDownloading:
+		return fmt.Sprintf("Downloading %s on %s", o.Document.Image, o.Machine)
+	case api.StepStarting:
+		return "Starting the container"
+	case api.StepChecking:
+		return "Waiting until the app is ready"
+	default:
+		return ""
+	}
+}
+
+// doneText and failedText say how an operation ended. A new action has words of its
+// own in both.
+func doneText(o api.Operation) string {
+	return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine)
+}
+
+func failedText(o api.Operation) string {
+	name := fullName(o.Project, o.App)
+	if slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting }) {
+		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
+	}
+	return fmt.Sprintf("the app %s was not created", name)
+}

@@ -20,14 +20,15 @@ type AuditEntry struct {
 	Action           string    `json:"action" doc:"What was done, or attempted"`
 	Target           string    `json:"target,omitempty" doc:"What the action was about, if anything"`
 	GrantedScope     *Scope    `json:"granted_scope,omitempty" doc:"What the new access token covers, if the action created one"`
-	Result           string    `json:"result" enum:"success,denied" doc:"Whether it was done, or denied"`
+	Operation        string    `json:"operation,omitempty" doc:"ID of the operation that the action started, if any. It has two entries: one when it was accepted, and one with its result"`
+	Result           string    `json:"result" enum:"success,denied,accepted,succeeded,failed" doc:"Whether it was done, or denied. An operation is accepted first, and then succeeded or failed"`
 	Repeats          int64     `json:"repeats,omitempty" doc:"How many more times it was denied since the entry before that says the same. A caller that the server does not accept, and that keeps trying, leaves one of these entries per hour, and one when the server stops. An entry about a single time does not have it"`
 }
 
 func auditEntryOf(e access.AuditEntry) (AuditEntry, error) {
 	entry := AuditEntry{
 		Time: e.Time, User: e.User, AccessTokenName: e.AccessTokenName, AccessTokenID: e.AccessTokenID,
-		Action: e.Action, Target: e.Target, Result: e.Result, Repeats: e.Repeats,
+		Action: e.Action, Target: e.Target, Operation: e.Operation, Result: e.Result, Repeats: e.Repeats,
 	}
 	acting, err := e.AccessTokenScope.Read()
 	if err != nil {

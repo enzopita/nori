@@ -21,6 +21,7 @@ type entry struct {
 	AccessTokenID   int       `json:"access_token_id"`
 	Action          string    `json:"action"`
 	Target          string    `json:"target"`
+	Operation       string    `json:"operation"`
 	Result          string    `json:"result"`
 	Repeats         int       `json:"repeats"`
 }
@@ -250,8 +251,8 @@ func startServerWithEntries(t *testing.T, entries int) *computer {
 	admin.signIn(s)
 	s.stop()
 	changeData(t, data, `WITH RECURSIVE numbers (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
-		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, access_token_scope, action, target, granted_scope, result, repeats)
-			SELECT unixepoch(), '', '', 0, '', 'authenticate', n, '', 'denied', 0 FROM numbers`, entries)
+		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, access_token_scope, action, target, granted_scope, operation_id, result, repeats)
+			SELECT unixepoch(), '', '', 0, '', 'authenticate', n, '', '', 'denied', 0 FROM numbers`, entries)
 	admin.startServer("--data", data, "--listen", s.address)
 	return admin
 }
@@ -262,9 +263,9 @@ func checkNumbered(t *testing.T, entries []entry, first, last int) {
 	if want := last - first + 1; len(entries) != want {
 		t.Fatalf("got %d entries, want %d", len(entries), want)
 	}
-	for i, e := range entries {
-		if want := strconv.Itoa(first + i); e.Target != want {
-			t.Fatalf("entry %d is %s, want %s", i, e.Target, want)
+	for i := range entries {
+		if want := strconv.Itoa(first + i); entries[i].Target != want {
+			t.Fatalf("entry %d is %s, want %s", i, entries[i].Target, want)
 		}
 	}
 }

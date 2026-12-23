@@ -21,7 +21,10 @@ type AuditEntry struct {
 	// GrantedScope is what a new access token covers. Only an entry that created one
 	// has it.
 	GrantedScope WrittenScope
-	Result       string
+	// Operation is the ID of the operation that the action started, or empty if it
+	// started none. The entry with the result of the operation has the same one.
+	Operation string
+	Result    string
 	// Repeats is how many times the same happened again since the entry before
 	// that says it, or 0 if this entry is about a single time.
 	Repeats int64
@@ -34,10 +37,11 @@ func (s *Store) AddAuditEntry(ctx context.Context, entry AuditEntry) error {
 
 func addAuditEntry(ctx context.Context, tx *sql.Tx, entry AuditEntry) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO audit_log
-			(time, user_name, access_token_name, access_token_id, access_token_scope, action, target, granted_scope, result, repeats)
-		VALUES (unixepoch(), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(time, user_name, access_token_name, access_token_id, access_token_scope, action, target, granted_scope,
+			operation_id, result, repeats)
+		VALUES (unixepoch(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.User, entry.AccessTokenName, entry.AccessTokenID, entry.AccessTokenScope, entry.Action, entry.Target, entry.GrantedScope,
-		entry.Result, entry.Repeats)
+		entry.Operation, entry.Result, entry.Repeats)
 	return err
 }
 
@@ -55,7 +59,7 @@ func (s *Store) AuditLog(ctx context.Context, older int64, limit int) (AuditPage
 	}
 	// One entry more than the limit tells whether there are older ones.
 	rows, err := s.db.QueryContext(ctx, `SELECT id, time, user_name, access_token_name, access_token_id, access_token_scope, action, target, granted_scope,
-			result, repeats
+			operation_id, result, repeats
 		FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT ?`, older, limit+1)
 	if err != nil {
 		return AuditPage{}, err
@@ -71,7 +75,7 @@ func (s *Store) AuditLog(ctx context.Context, older int64, limit int) (AuditPage
 		var e AuditEntry
 		var unix int64
 		if err := rows.Scan(&oldest, &unix, &e.User, &e.AccessTokenName, &e.AccessTokenID, &e.AccessTokenScope,
-			&e.Action, &e.Target, &e.GrantedScope, &e.Result, &e.Repeats); err != nil {
+			&e.Action, &e.Target, &e.GrantedScope, &e.Operation, &e.Result, &e.Repeats); err != nil {
 			return AuditPage{}, err
 		}
 		e.Time = time.Unix(unix, 0).UTC()

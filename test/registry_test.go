@@ -1,0 +1,266 @@
+package test
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// appProgram is the only program in the images of the tests, which is this one
+// under another name.
+const appProgram = "app-of-tests"
+
+// runAsApp is what an app of the tests does in its container.
+func runAsApp(args []string) int {
+	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer cancel()
+	switch args[0] {
+	case "serve": // answers with its first argument, and runs until something stops it
+		go http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { //nolint:errcheck // then nobody can reach it
+			io.WriteString(w, args[1]) //nolint:errcheck // the other side hung up
+		}))
+		<-stop.Done()
+		return 0
+	case "end": // ends with an exit code after a while
+		code, codeErr := strconv.Atoi(args[1])
+		after, afterErr := time.ParseDuration(args[2])
+		if err := errors.Join(codeErr, afterErr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		select {
+		case <-stop.Done():
+		case <-time.After(after):
+		}
+		return code
+	case "fetch": // prints what an address answers
+		ctx, cancel := context.WithTimeout(stop, 3*time.Second)
+		defer cancel()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, args[1], http.NoBody)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer response.Body.Close()
+		if _, err := io.Copy(os.Stdout, response.Body); err != nil {
+			return 1
+		}
+		return 0
+	default:
+		fmt.Fprintln(os.Stderr, "the app of the tests does not know", args)
+		return 1
+	}
+}
+
+// appLayer is the layer that every image of the tests has.
+var appLayer = sync.OnceValues(func() ([]byte, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		return nil, err
+	}
+	var layer bytes.Buffer
+	w := tar.NewWriter(&layer)
+	if err := w.WriteHeader(&tar.Header{Name: appProgram, Mode: 0o755, Size: int64(len(program))}); err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(program); err != nil {
+		return nil, err
+	}
+	return layer.Bytes(), w.Close()
+})
+
+// registry is a registry of images, which answers for docker.io to a machine that
+// asks it for the images whose names begin with the one of the machine.
+type registry struct {
+	m *podmanMachine
+
+	mu        sync.Mutex
+	manifests map[string][]byte // by tag, and by digest
+	types     map[string]string // of each manifest
+	blobs     map[string][]byte // by digest
+	held      chan struct{}     // while it is open, nobody receives a blob
+}
+
+// appImage is what the config of an image says.
+type appImage struct {
+	architecture string // the one of this computer, if it is empty
+	command      []string
+	entrypoint   string // appProgram, if it is empty
+	volume       string
+	inIndex      bool // whether an index lists the image, with its architecture
+}
+
+const (
+	manifestType = "application/vnd.oci.image.manifest.v1+json"
+	indexType    = "application/vnd.oci.image.index.v1+json"
+)
+
+// startRegistry starts a registry for the images of one test.
+func (m *podmanMachine) startRegistry() *registry {
+	m.t.Helper()
+	r := &registry{m: m, manifests: map[string][]byte{}, types: map[string]string{}, blobs: map[string][]byte{}}
+	server := httptest.NewServer(r)
+	m.t.Cleanup(server.Close)
+	settings := fmt.Sprintf("[[registry]]\nprefix = \"docker.io/%s\"\nlocation = \"%s/%[1]s\"\ninsecure = true\n",
+		m.name, strings.TrimPrefix(server.URL, "http://"))
+	if err := os.MkdirAll(filepath.Dir(m.registrySettings()), 0o700); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(m.registrySettings(), []byte(settings), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+	return r
+}
+
+// registrySettings is the file that sends Podman to the registry of the test.
+func (m *podmanMachine) registrySettings() string {
+	m.t.Helper()
+	config, err := os.UserConfigDir()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return filepath.Join(config, "containers", "registries.conf.d", m.name+".conf")
+}
+
+// hold makes the registry give no blob until the test calls release.
+func (r *registry) hold() (release func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held := make(chan struct{})
+	r.held = held
+	return sync.OnceFunc(func() { close(held) })
+}
+
+// published reports whether the registry has a version of an image with a digest.
+func (r *registry) published(digest string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.HasPrefix(digest, "sha256:") && r.manifests[digest] != nil
+}
+
+// push adds an image with a tag, and returns the name that a person writes.
+func (r *registry) push(tag string, image appImage) string {
+	r.m.t.Helper()
+	layer, err := appLayer()
+	if err != nil {
+		r.m.t.Fatal(err)
+	}
+	if image.architecture == "" {
+		image.architecture = runtime.GOARCH
+	}
+	if image.entrypoint == "" {
+		image.entrypoint = appProgram
+	}
+	config := map[string]any{
+		// The label gives each test an image of its own, which it can remove.
+		"Entrypoint": []string{"/" + image.entrypoint}, "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
+	}
+	if image.volume != "" {
+		config["Volumes"] = map[string]any{image.volume: map[string]any{}}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	keep := func(kind string, content []byte) map[string]any {
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(content))
+		r.blobs[digest] = content
+		return map[string]any{"mediaType": kind, "digest": digest, "size": len(content)}
+	}
+	encode := func(value any) []byte {
+		content, err := json.Marshal(value)
+		if err != nil {
+			r.m.t.Fatal(err)
+		}
+		return content
+	}
+	layerEntry := keep("application/vnd.oci.image.layer.v1.tar", layer)
+	configEntry := keep("application/vnd.oci.image.config.v1+json", encode(map[string]any{
+		"architecture": image.architecture, "os": "linux", "config": config,
+		"rootfs": map[string]any{"type": "layers", "diff_ids": []any{layerEntry["digest"]}},
+	}))
+	publish := func(kind string, content []byte, names ...string) string {
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(content))
+		for _, name := range append(names, digest) {
+			r.manifests[name], r.types[name] = content, kind
+		}
+		return digest
+	}
+	manifest := encode(map[string]any{"schemaVersion": 2, "mediaType": manifestType, "config": configEntry, "layers": []any{layerEntry}})
+	name := r.m.name + "/app:" + tag
+	if !image.inIndex {
+		publish(manifestType, manifest, tag)
+		return name
+	}
+	digest := publish(manifestType, manifest)
+	publish(indexType, encode(map[string]any{"schemaVersion": 2, "mediaType": indexType, "manifests": []any{map[string]any{
+		"mediaType": manifestType, "digest": digest, "size": len(manifest),
+		"platform": map[string]string{"architecture": image.architecture, "os": "linux"},
+	}}}), tag)
+	return name
+}
+
+func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/v2/"), "/")
+	kind, name := "", parts[len(parts)-1]
+	if len(parts) > 2 {
+		kind = parts[len(parts)-2]
+	}
+	r.mu.Lock()
+	content := r.blobs[name]
+	if kind == "manifests" {
+		content = r.manifests[name]
+		w.Header().Set("Content-Type", r.types[name])
+	}
+	held := r.held
+	r.mu.Unlock()
+	switch {
+	case request.URL.Path == "/v2/":
+		return // it needs no credential
+	case content == nil:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}`) //nolint:errcheck // Podman hung up
+		return
+	case kind == "blobs" && held != nil:
+		select {
+		case <-held:
+		case <-request.Context().Done():
+			return
+		}
+	}
+	w.Header().Set("Docker-Content-Digest", fmt.Sprintf("sha256:%x", sha256.Sum256(content)))
+	http.ServeContent(w, request, "", time.Time{}, bytes.NewReader(content))
+}
+
+// images lists the ones that the machine has from the registry of the test.
+func (m *podmanMachine) images() []string {
+	m.t.Helper()
+	listed := strings.Fields(m.run("podman", "images", "--no-trunc", "--filter", "label=test="+m.name, "--format", "{{.Id}}"))
+	slices.Sort(listed)
+	return slices.Compact(listed)
+}

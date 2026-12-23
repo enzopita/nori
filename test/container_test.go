@@ -76,6 +76,9 @@ type container struct {
 	State     string `json:"state"`
 	CreatedAt string `json:"created_at"`
 	Kind      string `json:"kind"`
+	Project   string `json:"project"`
+	App       string `json:"app"`
+	AppID     string `json:"app_id"`
 }
 
 // containerList is what "nori container list" answers to a tool.
@@ -128,18 +131,18 @@ func TestContainerListReadsWhatEachPodmanAnswers(t *testing.T) {
 	)
 	for version, want := range map[string][]container{
 		"5.4.2": {
-			{"web", "db", alpine, "exited", "2026-12-22T00:34:08Z", "unmanaged"},
-			{"web", "e2fca5031295-infra", "localhost/podman-pause:5.4.2-1766335321", "running", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "from-directory", "", "running", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "never-started", digest, "created", "2026-12-22T00:34:08Z", "unmanaged"},
-			{"web", "web", alpine, "running", "2026-12-22T00:34:08Z", "unmanaged"},
+			{Machine: "web", Name: "db", Image: alpine, State: "exited", CreatedAt: "2026-12-22T00:34:08Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "e2fca5031295-infra", Image: "localhost/podman-pause:5.4.2-1766335321", State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "from-directory", Image: "", State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "never-started", Image: digest, State: "created", CreatedAt: "2026-12-22T00:34:08Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "web", Image: alpine, State: "running", CreatedAt: "2026-12-22T00:34:08Z", Kind: "unmanaged"},
 		},
 		"5.7.0": {
-			{"web", "c2edc847eded-infra", "", "running", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "db", alpine, "exited", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "from-directory", "", "running", "2026-12-22T00:34:10Z", "unmanaged"},
-			{"web", "never-started", digest, "created", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "web", alpine, "running", "2026-12-22T00:34:09Z", "unmanaged"},
+			{Machine: "web", Name: "c2edc847eded-infra", Image: "", State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "db", Image: alpine, State: "exited", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "from-directory", Image: "", State: "running", CreatedAt: "2026-12-22T00:34:10Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "never-started", Image: digest, State: "created", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "web", Image: alpine, State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
 		},
 	} {
 		t.Run(version, func(t *testing.T) {

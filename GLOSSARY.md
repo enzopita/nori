@@ -52,6 +52,10 @@ _Avoid_: Task, one-off, cron
 The whole configuration of an **App** at one moment, which has a number and never changes. Each change that stays makes a new one, even if the **App** does not work with it. One that Nori undid makes none.
 _Avoid_: Version (that is the one of an image), release, deployment
 
+**Operation**:
+One action of Nori on an **App**, such as creating it. It has an ID, goes on when nobody watches it, and ends with a result.
+_Avoid_: Task, deployment
+
 **Config File**:
 A text file that belongs to an **App**, which can read it but not change it.
 _Avoid_: Bind mount, config map

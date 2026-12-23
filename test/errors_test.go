@@ -17,7 +17,9 @@ type failure struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
-	Errors []struct {
+	// Operation is the ID of the one that the error is about, only from nori.
+	Operation string `json:"operation"`
+	Errors    []struct {
 		Location string `json:"location"`
 		Message  string `json:"message"`
 	} `json:"errors"`
@@ -75,8 +77,17 @@ func TestEveryErrorOfTheAPIHasItsCode(t *testing.T) {
 			"POST", "/api/v1/join", "Bearer " + admin.addMachine().JoinToken, sameName.String(), 409, "machine-name-taken",
 		},
 		"the name of another project": {"POST", "/api/v1/projects", bearer, `{"name":"blog"}`, 409, "project-name-taken"},
-		"no body":                     {"POST", "/api/v1/access-tokens", bearer, "", 400, "malformed-request"},
-		"a body that ends early":      {"POST", "/api/v1/access-tokens", bearer, `{"name":"x"`, 400, "malformed-request"},
+		"an unknown project":          {"GET", "/api/v1/projects/nothing/apps", bearer, "", 404, "project-not-found"},
+		"an unknown app":              {"GET", "/api/v1/projects/blog/apps/nothing", bearer, "", 404, "app-not-found"},
+		"an unknown operation":        {"GET", "/api/v1/operations/nothing", bearer, "", 404, "operation-not-found"},
+		"an app on a machine that is offline": {
+			"POST", "/api/v1/projects/blog/apps", bearer, `{"name":"web","document":{"image":"nginx"}}`, 503, "machine-offline",
+		},
+		"an app on an unknown machine": {
+			"POST", "/api/v1/projects/blog/apps", bearer, `{"name":"web","machine":"nothing","document":{"image":"nginx"}}`, 404, "machine-not-found",
+		},
+		"no body":                {"POST", "/api/v1/access-tokens", bearer, "", 400, "malformed-request"},
+		"a body that ends early": {"POST", "/api/v1/access-tokens", bearer, `{"name":"x"`, 400, "malformed-request"},
 		"a body that is too large": {
 			"POST", "/api/v1/access-tokens", bearer, strings.Repeat(" ", 2<<20), 413, "request-too-large",
 		},

@@ -52,16 +52,18 @@ var namePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 const nameDescription = "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit"
 
+// The name of a project and the one of an app follow the same rule.
+var projectPattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$")
+
+const projectDescription = "made of lowercase letters, digits, hyphens and underscores, and to start with a letter or a digit"
+
 var (
 	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription, shortMaxLength}
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
-	projectNameRule     = textRule{
-		"the name of a project",
-		regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$"),
-		"made of lowercase letters, digits, hyphens and underscores, and to start with a letter or a digit",
-		projectMaxLength,
-	}
-	podmanVersionRule = textRule{
+	projectNameRule     = textRule{"the name of a project", projectPattern, projectDescription, projectMaxLength}
+	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
+	operationIDRule     = textRule{"the ID of an operation", regexp.MustCompile("^[a-z0-9]+$"), "made of lowercase letters and digits", shortMaxLength}
+	podmanVersionRule   = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
 		"made of letters, digits, dots, hyphens, + and ~, and to start with a digit",

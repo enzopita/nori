@@ -9,9 +9,11 @@
 
 O Nori está sendo feito para você rodar e cuidar dos seus apps em um lugar só, tenha uma ou várias máquinas Linux. Quando cada app fica em uma máquina diferente, você acaba entrando em cada uma só para descobrir o que está rodando. As plataformas que resolvem isso podem exigir acesso root em todas as máquinas, consumir boa parte da memória das menores e não deixar claro quem fez cada mudança.
 
-O Nori ainda não cria, faz deploy nem gerencia apps, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os containers, os acessos e as ações.
+O Nori já cria apps a partir de imagens, mas ainda não altera, atualiza nem remove esses apps, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os apps e containers delas, os acessos e as ações.
 
 ## O que já funciona
+
+Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando uma máquina reinicia, mesmo com o Nori parado. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
 
 Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
 
@@ -19,13 +21,13 @@ Veja todas as máquinas, quais estão online e quando as outras foram vistas pel
 
 Para adicionar uma máquina, basta um comando. Ela não abre nenhuma porta e se reconecta sozinha quando a rede cai e volta. Se algo não estiver pronto, o Nori explica o problema, por que ele importa e qual comando resolve.
 
-A preparação da máquina usa root uma vez. O script mostra cada mudança e pede sua autorização antes de aplicar. Depois, o Nori roda como um usuário comum, então uma falha nele não entrega a máquina inteira. Os containers que ele mostra continuam do jeito que estão e seguem no ar mesmo se o Nori parar ou receber uma atualização.
+A preparação da máquina usa root uma vez. O script mostra cada mudança e pede sua autorização antes de aplicar. Depois, o Nori roda como um usuário comum, então uma falha nele não entrega a máquina inteira. Os containers que ele não criou continuam do jeito que estão, e tanto eles quanto os seus apps seguem no ar mesmo se o Nori parar ou receber uma atualização.
 
 O Nori foi pensado para deixar a memória livre para os apps, e os testes do projeto falham quando ele consome mais do que o planejado. Você escolhe onde cada app roda. O Nori não monta um cluster nem muda apps de máquina por conta própria.
 
 ## O que vem pela frente
 
-O próximo passo é criar e controlar apps, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
+O próximo passo é configurar, atualizar e controlar apps, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
 
 ## Saiba mais
 

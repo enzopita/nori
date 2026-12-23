@@ -29,6 +29,11 @@ const (
 	MachinesPath = "/api/v1/machines"
 	// ProjectsPath is where projects are created and listed.
 	ProjectsPath = "/api/v1/projects"
+	// AppsPath is where the apps of every project are listed. The ones of a project
+	// are created and listed in its own path.
+	AppsPath = "/api/v1/apps"
+	// OperationsPath is where operations are followed.
+	OperationsPath = "/api/v1/operations"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
 	// JoinTokensPath is where join tokens are created.
@@ -66,6 +71,8 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerAuditLog()
 	r.registerMachines()
 	r.registerProjects()
+	r.registerApps()
+	r.registerOperations()
 	r.registerContainers()
 	r.registerCertificateAuthority()
 	document, err := json.Marshal(api.OpenAPI())

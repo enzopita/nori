@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/background"
 	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/link"
+	"github.com/enzopita/nori/internal/podman"
 	"github.com/enzopita/nori/internal/private"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -48,7 +50,14 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	if err != nil {
 		return err
 	}
-	return stayConnected(ctx, m.Server, func() error { return m.connect(ctx, connected) })
+	// An operation goes on while the agent has no connection, and until it stops.
+	work := background.NewGroup(ctx)
+	defer work.Stop()
+	apps, err := openOperations(config.Data, work)
+	if err != nil {
+		return err
+	}
+	return stayConnected(ctx, m.Server, func() error { return m.connect(ctx, apps, connected) })
 }
 
 // CheckOrJoin finds out whether Run can work later: it joins the server if config
@@ -85,7 +94,7 @@ func prepare(ctx context.Context, config Config) (membership, error) {
 	joined := err == nil
 	// Connecting describes the machine again. Doing it here as well tells a person
 	// at once that the machine has no Podman.
-	description, err := describe(ctx)
+	description, err := podman.Describe(ctx)
 	if err != nil {
 		return membership{}, err
 	}
@@ -103,21 +112,24 @@ func prepare(ctx context.Context, config Config) (membership, error) {
 }
 
 // connect connects to the server until ctx is done, the connection ends or
-// connected fails. A machine whose Podman does not work does not connect.
-func (m membership) connect(ctx context.Context, connected func(Machine) error) error {
+// connected fails. A machine whose Podman does not work does not connect. The server
+// can use apps, unless it is nil.
+func (m membership) connect(ctx context.Context, apps link.Apps, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
 		return fmt.Errorf("the key of this machine is damaged, or an older version of Nori made it. "+
 			"Delete %s and join the machine again with the command that nori machine add prints", m.path)
 	}
-	if _, err := describe(ctx); err != nil {
+	if _, err := podman.Describe(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
 	conn, err := m.dial(ctx, certificate)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
-	machine := link.Machine{Describe: describe, Containers: containers, Number: m.number, KeepNumber: m.keepNumber}
+	machine := link.Machine{
+		Describe: podman.Describe, Containers: podman.Containers, Number: m.number, KeepNumber: m.keepNumber, Apps: apps,
+	}
 	err = link.Serve(ctx, conn, machine, func() error { return connected(m.machine()) })
 	switch {
 	case errors.Is(err, ErrRefused):
@@ -137,7 +149,7 @@ func (m membership) connect(ctx context.Context, connected func(Machine) error) 
 // it does.
 func (m membership) tryToConnect(ctx context.Context) error {
 	errAccepted := errors.New("accepted") // ends the connection
-	err := m.connect(ctx, func(Machine) error { return errAccepted })
+	err := m.connect(ctx, nil, func(Machine) error { return errAccepted })
 	if errors.Is(err, errAccepted) {
 		return nil
 	}

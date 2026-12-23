@@ -75,14 +75,18 @@ func codeOf(err error) api.Code {
 // shownError is an error as a tool reads it. One of the API also has the fields
 // that it has there.
 type shownError struct {
-	Text string   `json:"error"` // what a person reads
-	Code api.Code `json:"code"`
+	Text      string   `json:"error"` // what a person reads
+	Code      api.Code `json:"code"`
+	Operation string   `json:"operation,omitempty"` // ID of the one that the error is about
 	*api.Error
 }
 
 func show(err error) shownError {
 	if refused, ok := errors.AsType[*api.Error](err); ok {
 		return shownError{Text: err.Error(), Code: refused.Code, Error: refused}
+	}
+	if e, ok := errors.AsType[operationError](err); ok {
+		return shownError{Text: err.Error(), Code: e.code, Operation: e.id}
 	}
 	return shownError{Text: err.Error(), Code: codeOf(err)}
 }

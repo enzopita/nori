@@ -42,6 +42,14 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 	}
 	s, admin := startServerAndSignIn(t)
 	agent := newMachine(t, "5.4.2").join(admin, "web")
+	admin.createProject("blog")
+	var started []appOperation
+	for i := range 5 {
+		started = append(started, readJSON[appOperation](admin, "app", "create", fmt.Sprintf("blog/app-%d", i), "--image", "nginx:1.29", "--no-wait"))
+	}
+	for i := range started {
+		waitAtMost(t, creationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
+	}
 
 	// Nothing tells that memory will not grow any more, so this waits only to
 	// catch what grows while nobody asks for anything. The highest value counts.
@@ -58,7 +66,7 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		{"server", serverUse, serverBudget},
 		{"agent", agentUse, agentBudget},
 	}
-	summary := "### Memory of an idle server with one connected agent\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
+	summary := "### Memory of an idle server with one connected agent that has 5 apps\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
 	for _, m := range memories {
 		summary += fmt.Sprintf("| %s | %s | %s |\n", m.process, megabytes(m.use), megabytes(m.budget))
 	}

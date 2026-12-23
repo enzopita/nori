@@ -1,0 +1,117 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/project"
+	"github.com/enzopita/nori/internal/store"
+)
+
+// OperationAction is what an operation does to an app.
+type OperationAction string
+
+// Schema lists the actions.
+func (OperationAction) Schema(huma.Registry) *huma.Schema { return enumOf(app.Create) }
+
+// OperationResult is how an operation ended, or that it did not.
+type OperationResult string
+
+// The results.
+const (
+	OperationRunning   OperationResult = OperationResult(app.Running)
+	OperationSucceeded OperationResult = OperationResult(app.Succeeded)
+	OperationFailed    OperationResult = OperationResult(app.Failed)
+)
+
+// Schema lists the results.
+func (OperationResult) Schema(huma.Registry) *huma.Schema {
+	return enumOf(OperationRunning, OperationSucceeded, OperationFailed)
+}
+
+// OperationStep is a part of an operation that takes time.
+type OperationStep string
+
+// The steps.
+const (
+	StepDownloading OperationStep = OperationStep(app.Downloading)
+	StepStarting    OperationStep = OperationStep(app.Starting)
+	StepChecking    OperationStep = OperationStep(app.Checking)
+)
+
+// Schema lists the steps.
+func (OperationStep) Schema(huma.Registry) *huma.Schema {
+	return enumOf(StepDownloading, StepStarting, StepChecking)
+}
+
+// BegunStep is a step that an operation began. It ends when the next one begins, or
+// with the operation.
+type BegunStep struct {
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With starting, it starts the container. With checking, it waits until the app is ready"`
+	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
+}
+
+// Operation describes an operation.
+type Operation struct {
+	ID        string          `json:"id" doc:"Text that no other operation ever has"`
+	Action    OperationAction `json:"action" doc:"What the operation does to the app"`
+	Project   ProjectName     `json:"project" doc:"Name of the project of the app"`
+	App       AppName         `json:"app" doc:"Name of the app"`
+	AppID     string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
+	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
+	Document  app.Document    `json:"document" doc:"What the operation gives to the app"`
+	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not"`
+	Reason    string          `json:"reason,omitempty" doc:"Why the operation failed, for a person"`
+	Steps     []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
+	CreatedAt time.Time       `json:"created_at" doc:"When the operation was accepted"`
+	EndedAt   *time.Time      `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing while the operation runs"`
+}
+
+func operationOf(o project.Operation) Operation {
+	described := Operation{
+		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
+		Machine: MachineName(o.App.Machine.Name), Document: o.Document, Result: OperationResult(o.Result), Reason: o.Reason,
+		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
+			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
+		}),
+		CreatedAt: o.CreatedAt,
+	}
+	if !o.EndedAt.IsZero() {
+		described.EndedAt = &o.EndedAt
+	}
+	return described
+}
+
+type operationResponse struct{ Body Operation }
+
+// OperationID is the ID of an operation.
+type OperationID string
+
+// Check returns why no operation has the ID, if none can. A client checks an ID
+// before putting it in a path, as with the name of an access token.
+func (id OperationID) Check() error { return operationIDRule.check(string(id)) }
+
+// Schema describes the IDs that the API accepts.
+func (OperationID) Schema(huma.Registry) *huma.Schema { return operationIDRule.schema() }
+
+func (r routes) registerOperations() {
+	register(r.api, huma.Operation{
+		OperationID: "get-operation",
+		Method:      http.MethodGet,
+		Path:        OperationsPath + "/{operation}",
+		Summary:     "Show how an operation goes, or how it ended",
+	}, []failure{operationNotFound}, func(ctx context.Context, request *struct {
+		Operation OperationID `path:"operation" doc:"ID of the operation"`
+	},
+	) (*operationResponse, error) {
+		found, err := r.projects.Operation(ctx, identityFrom(ctx), string(request.Operation))
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(found)}, nil
+	})
+}

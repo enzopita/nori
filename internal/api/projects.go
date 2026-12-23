@@ -21,16 +21,19 @@ func (n ProjectName) Check() error { return projectNameRule.check(string(n)) }
 
 // Project describes a project.
 type Project struct {
-	ID       int64         `json:"id" doc:"Number that no other project ever has, not even one that gets the name of this one once it is removed"`
+	ID       string        `json:"id" doc:"Text that no other project ever has, not even one that gets the name of this one once it is removed"`
 	Name     ProjectName   `json:"name" doc:"Name that tells the project apart from the others"`
 	IDRange  int           `json:"id_range" minimum:"0" maximum:"255" doc:"Number of the range of user IDs of the project, the same on every machine. A range has 65,536 IDs, and starts 65,536 times this number after the first ID that the system of the machine gives to the user nori. The group IDs are the same"`
-	Apps     []string      `json:"apps" doc:"Names of the apps of the project. Always empty: Nori creates no apps yet"`
-	Machines []MachineName `json:"machines" doc:"Names of the machines where the project has something. Always empty, as the apps"`
+	Apps     []AppName     `json:"apps" doc:"Names of the apps of the project"`
+	Machines []MachineName `json:"machines" doc:"Names of the machines where the project has apps"`
 }
 
 func projectOf(p project.Project) Project {
-	// Neither list is nil, so that an empty one is [] in JSON, not null.
-	return Project{ID: p.ID, Name: ProjectName(p.Name), IDRange: p.IDRange, Apps: []string{}, Machines: []MachineName{}}
+	return Project{
+		ID: p.ID, Name: ProjectName(p.Name), IDRange: p.IDRange,
+		Apps:     each(p.Apps, func(name string) AppName { return AppName(name) }),
+		Machines: each(p.Machines, func(name string) MachineName { return MachineName(name) }),
+	}
 }
 
 // NewProject is what a caller chooses when creating a project.

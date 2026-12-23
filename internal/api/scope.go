@@ -32,7 +32,7 @@ type Scope struct {
 
 // CoveredProject is a project that an access token covers.
 type CoveredProject struct {
-	ID   int64       `json:"id" doc:"Number of the project. A new project with the same name has another one, and is not covered"`
+	ID   string      `json:"id" doc:"ID of the project. A new project with the same name has another one, and is not covered"`
 	Name ProjectName `json:"name" doc:"Name of the project"`
 }
 

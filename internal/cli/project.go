@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -45,7 +44,7 @@ func newProjectListCommand() *cobra.Command {
 			rows := [][]string{{"NAME", "ID", "APPS", "MACHINES"}}
 			for _, project := range list.Projects {
 				apps, machines := contentsOf(project)
-				rows = append(rows, []string{string(project.Name), strconv.FormatInt(project.ID, 10), apps, machines})
+				rows = append(rows, []string{string(project.Name), project.ID, apps, machines})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -64,16 +63,20 @@ func newProjectShowCommand() *cobra.Command {
 				return err
 			}
 			apps, machines := contentsOf(project)
-			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %d\nApps:     %s\nMachines: %s\n", project.Name, project.ID, apps, machines))
+			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %s\nApps:     %s\nMachines: %s\n", project.Name, project.ID, apps, machines))
 		}),
 	}
 }
 
-// contentsOf names the apps of a project, and the machines where it has something.
+// contentsOf names the apps of a project, and the machines where it has some.
 func contentsOf(project api.Project) (apps, machines string) {
-	names := make([]string, 0, len(project.Machines))
-	for _, machine := range project.Machines {
-		names = append(names, string(machine))
+	return cmp.Or(joinNames(project.Apps), "-"), cmp.Or(joinNames(project.Machines), "-")
+}
+
+func joinNames[T ~string](names []T) string {
+	texts := make([]string, 0, len(names))
+	for _, name := range names {
+		texts = append(texts, string(name))
 	}
-	return cmp.Or(strings.Join(project.Apps, ", "), "-"), cmp.Or(strings.Join(names, ", "), "-")
+	return strings.Join(texts, ", ")
 }
