@@ -1,6 +1,7 @@
 package test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -93,45 +94,72 @@ func TestPodmanJobRunsOnlyWhenSomeoneAsks(t *testing.T) {
 	}
 }
 
+// waitForJob waits until an operation runs its job, however busy the machine is.
+func (c *computer) waitForJob(operation string) {
+	c.t.Helper()
+	waitAtMost(c.t, operationPatience, "the job runs", func() bool {
+		now := c.operation(operation)
+		if now.EndedAt != "" {
+			c.t.Fatalf("the operation of the job ended before anyone saw it run: %s (%s)", now.Result, now.Reason)
+		}
+		return slices.Contains(now.steps(), "running")
+	})
+}
+
+// signalsJob sends a signal to a job whose program serves. TERM makes it exit with 0, as
+// if it had ended by itself.
+func (m *podmanMachine) signalsJob(of app, signal string) {
+	m.t.Helper()
+	m.run("podman", "kill", "--signal", signal, appPrefix+of.ID)
+}
+
 func TestPodmanJobGoesOnWithoutItsAgent(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, agent := m.joinWithProjects("blog")
-	registry := m.startRegistry()
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
 	started := map[string]appOperation{}
-	for name, command := range map[string][]string{
-		"short":  {"end", "0", "15s"},
-		"broken": {"end", "3", "15s"},
-		"long":   {"end", "0", "45s"},
-	} {
-		started[name] = readJSON[appOperation](admin, "app", "create", "blog/"+name, "--job", "--no-wait", "--image", registry.push(name, appImage{command: command}))
+	for _, name := range []string{"well", "broken", "long"} {
+		started[name] = readJSON[appOperation](admin, "app", "create", "blog/"+name, "--job", "--no-wait", "--image", image)
 	}
 	jobs := map[string]app{}
 	for name, o := range started {
-		admin.waitForStep(o.ID, "running")
+		admin.waitForJob(o.ID)
 		jobs[name] = readJSON[app](admin, "app", "show", "blog/"+name)
 	}
 	container := m.container(jobs["long"])
 
 	kill(agent.cmd)
 	<-agent.exited
-	waitAtMost(t, operationPatience, "the short jobs end", func() bool {
-		return m.property(jobs["short"], "SubState") == "exited" && m.property(jobs["broken"], "ActiveState") == "failed"
+	m.signalsJob(jobs["well"], "TERM")
+	m.signalsJob(jobs["broken"], "KILL")
+	waitAtMost(t, operationPatience, "two of the jobs end", func() bool {
+		return m.property(jobs["well"], "SubState") == "exited" && m.property(jobs["broken"], "ActiveState") == "failed"
 	})
 	m.startAgent("agent", "--data", agent.cmd.Args[len(agent.cmd.Args)-1])
-	admin.waitForStep(started["long"].ID, "running")
-	if now := m.container(jobs["long"]); container == "" || now != container {
-		t.Errorf("after the agent came back, the job has the container %q, want still %q", now, container)
-	}
-	for name, want := range map[string]string{"short": "succeeded", "broken": "failed", "long": "succeeded"} {
-		waitAtMost(t, operationPatience, "the job "+name+" ends", func() bool { return admin.operation(started[name].ID).EndedAt != "" })
-		if o := admin.operation(started[name].ID); o.Result != want {
-			t.Errorf("the job %s has %s (%s), want %s", name, o.Result, o.Reason, want)
+	for _, test := range []struct{ name, result, reason string }{
+		{"well", "succeeded", ""},
+		{"broken", "failed", "it ended with the exit code 137"},
+		{"long", "succeeded", ""},
+	} {
+		job, id := jobs[test.name], started[test.name].ID
+		if test.name == "long" {
+			if o := admin.operation(id); o.EndedAt != "" {
+				t.Errorf("the operation of the job that goes on has %s (%s), want running", o.Result, o.Reason)
+			}
+			if now := m.container(job); container == "" || now != container {
+				t.Errorf("after the agent came back, the job has the container %q, want still %q", now, container)
+			}
+			m.signalsJob(job, "TERM")
 		}
-		if starts := m.starts(jobs[name]); starts != 1 {
-			t.Errorf("the job %s started %d times, want 1", name, starts)
+		waitAtMost(t, operationPatience, "the job "+test.name+" ends", func() bool { return admin.operation(id).EndedAt != "" })
+		if o := admin.operation(id); o.Result != test.result || !strings.Contains(o.Reason, test.reason) {
+			t.Errorf("the job %s has %s (%s), want %s (%s)", test.name, o.Result, o.Reason, test.result, test.reason)
 		}
-		m.checkGone(name, jobs[name])
+		if starts := m.starts(job); starts != 1 {
+			t.Errorf("the job %s started %d times, want 1", test.name, starts)
+		}
+		m.checkGone(test.name, job)
 	}
 }
 
@@ -139,15 +167,15 @@ func TestPodmanJobIsNotRunAgainForTheAppThatNeedsIt(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
-	registry := m.startRegistry()
-	migrating := readJSON[appOperation](admin, "app", "create", "blog/migrate", "--job", "--no-wait", "--image", registry.push("migrate", appImage{command: []string{"end", "0", "15s"}}))
-	admin.waitForStep(migrating.ID, "running")
-	creating := readJSON[appOperation](admin, "app", "create", "blog/web", "--depends-on", "migrate=ended-well", "--no-wait",
-		"--image", registry.push("web", appImage{command: []string{"serve", "hello"}}))
-	admin.waitForStep(creating.ID, "waiting")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	migrating := readJSON[appOperation](admin, "app", "create", "blog/migrate", "--job", "--no-wait", "--image", image)
+	admin.waitForJob(migrating.ID)
+	creating := readJSON[appOperation](admin, "app", "create", "blog/web", "--depends-on", "migrate=ended-well", "--no-wait", "--image", image)
+	waitAtMost(t, operationPatience, "the app waits", func() bool { return slices.Contains(admin.operation(creating.ID).steps(), "waiting") })
 	if units := m.unitsOf(m.projects[0]); len(units) != 1 {
 		t.Errorf("the machine has the units %v before the job ended, want only the one of the job", units)
 	}
+	m.signalsJob(admin.jobNow(), "TERM")
 	if r := admin.operate("operation", "watch", creating.ID); r.exitCode != 0 {
 		t.Fatalf("the operation exited with %d: %s", r.exitCode, r.stderr)
 	}
@@ -188,7 +216,7 @@ func TestPodmanJobIsStopped(t *testing.T) {
 			{[]string{"app", "stop", full}, "cancelled"},
 			{[]string{"operation", "cancel"}, "cancelled"},
 		} {
-			admin.waitForStep(started.ID, "running")
+			admin.waitForJob(started.ID)
 			if stop.args[0] == "operation" {
 				stop.args = append(stop.args, started.ID)
 			}
@@ -205,7 +233,7 @@ func TestPodmanJobIsStopped(t *testing.T) {
 			m.checkGone(name, job)
 			started = readJSON[appOperation](admin, "app", "run", full, "--no-wait")
 		}
-		admin.waitForStep(started.ID, "running")
+		admin.waitForJob(started.ID)
 		admin.changed("stop", full)
 	}
 }
