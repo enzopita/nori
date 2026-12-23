@@ -252,3 +252,65 @@ func TestAgentFinishesChangesAfterItsMachineRestarted(t *testing.T) {
 		}
 	}
 }
+
+// Nothing refuses a connection to these servers, so the agents find out only after a
+// while that nobody answers.
+func TestAppsComeBackWhileTheServerDoesNotAnswer(t *testing.T) {
+	home, others := machines[0], machines[1:]
+	gone := others[1] // gets no answer at all, and the others get no more than a connection
+	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
+		t.Helper()
+		if !t.Run(name, func(t *testing.T) { runOn(t, others, do) }) {
+			t.FailNow()
+		}
+	}
+	home.prepare(t)
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
+	i := install(t, home, machines...)
+	for _, m := range others {
+		i.join(t, m)
+	}
+	home.must(t, "nori project create blog")
+
+	before, operations := make([]listedApp, len(others)), make([]string, len(others))
+	of := func(m *machine) int { return slices.Index(others, m) }
+	step(t, "begin a change that does not work", func(t *testing.T, m *machine) {
+		m.must(t, m.create("web", webImage))
+		before[of(m)] = m.app(t, "web")
+		m.hold(t, before[of(m)], beforeItStarts)
+		operations[of(m)] = m.beginChange(t, "web", "--image "+endsAtOnce+" --ready-timeout 30s")
+		m.waitForMoment(t, before[of(m)], beforeItStarts)
+	})
+	server := home.property(t, "nori-server", "MainPID")
+	answers := "pref 1 to " + gone.private + " ipproto tcp sport 6674 blackhole"
+	home.must(t, "sudo kill -STOP "+server+" && sudo ip rule add "+answers)
+	home.cleanUp(t, "sudo kill -CONT "+server+"; sudo ip rule delete "+answers)
+
+	step(t, "the app comes back", func(t *testing.T, m *machine) {
+		// The agent starts only once the machine has its address in the private network.
+		// Without it, there would be no server to wait for.
+		m.must(t, userSystemctl+"disable nori-agent")
+		m.restart(t)
+		waitUntil(t, "the machine is in the private network", func() bool {
+			return m.run(t, "ip -oneline address show to "+m.private).stdout != ""
+		})
+		written := len(m.logOf(t, "nori-agent"))
+		m.must(t, userSystemctl+"enable --now nori-agent")
+		m.checkChangeEnded(t, operations[of(m)], "undone", before[of(m)])
+		log := m.logOf(t, "nori-agent")[written:]
+		t.Logf("the agent wrote:\n%s", log)
+		for _, atOnce := range []string{"connection refused", "unreachable", "no route to host"} {
+			if strings.Contains(log, atOnce) {
+				t.Errorf("the agent found out at once that the server is away: %s", atOnce)
+			}
+		}
+	})
+	home.must(t, "sudo kill -CONT "+server+" && sudo ip rule delete "+answers)
+	step(t, "and the server hears of it", func(t *testing.T, m *machine) {
+		show := func() listedOperation { return answerOf[listedOperation](t, home, "operation show "+operations[of(m)]) }
+		waitUntil(t, "the operation ends", func() bool { return show().EndedAt != "" })
+		if ended := show(); ended.Result != "undone" {
+			t.Errorf("the operation has %s (%s), want undone", ended.Result, ended.Reason)
+		}
+	})
+}
