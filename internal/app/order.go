@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -287,13 +288,13 @@ func (p Progress) Check() error {
 			return errors.New("the machine downloaded an image that is not an exact version")
 		}
 	}
-	if p.Outcome.Image == "" {
-		return nil
-	}
-	if !IsExact(p.Outcome.Image) {
+	if p.Outcome.Image != "" && !IsExact(p.Outcome.Image) {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
-	return checkDataFolders(p.Outcome.DataFolders)
+	if err := CheckDataFolders(p.Outcome.DataFolders); err != nil { // which one that was undone can have too
+		return fmt.Errorf("the image %w", err)
+	}
+	return nil
 }
 
 // isPrintable reports whether a text can go to a terminal as it is, in one line.

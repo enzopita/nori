@@ -424,6 +424,9 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
 		return order.Document.Fills(folder) || slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
 	})
+	if err := app.CheckDataFolders(dataFolders); err != nil {
+		return configuration{}, fmt.Errorf("the image %s %w", order.Document.Image, err)
+	}
 	mounts := slices.Clone(order.Volumes)
 	for _, folder := range dataFolders {
 		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(order), folder), Folder: folder, New: true})
