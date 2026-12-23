@@ -23,7 +23,8 @@ const askToDownload = "--events-backend none pull "
 
 // podmanForImages is the part of the stand-in for Podman that has images. As with the
 // real one, a name is of one image at a time, one without a name stays, and an image
-// that is in a container, or that has two names, is not deleted by its ID.
+// that is in a container, or that has two names, is not deleted by its ID. A digest finds
+// an image only while the image has a name of the same repository.
 //
 // A test changes what a download does with pull.sh, which has the file with the
 // credentials in $4 and the image in $5. The registry has every version of an image, and
@@ -39,6 +40,10 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 		version="${version%%"$digest"*}${5#*@}${version#*"$digest"}"
 		digest=${5#*@} ;;
 	esac
+	if read -r first other 2>/dev/null <"$HOME/other-digest" && [ "$digest" = "$other" ]; then
+		version=$(echo "$version" | sed "s/$other/$first/")
+		digest=$first
+	fi
 	id=$(printf %s "$digest" | sha256sum)
 	id=${id%% *}
 	mkdir -p "$HOME/images/$id"
@@ -56,7 +61,11 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	id=$3
 	case "$3" in *@*)
 		id=$(printf %s "${3#*@}" | sha256sum)
-		id=${id%% *} ;;
+		id=${id%% *}
+		case " $(tr '\n' ' ' 2>/dev/null <"$HOME/images/$id/names")" in
+		*" ${3%@*}"[:@]*) ;;
+		*) id=without-a-name ;;
+		esac ;;
 	esac
 	if [ ! -e "$HOME/images/$id/version" ]; then
 		echo "Error: $3: image not known" >&2
@@ -156,14 +165,22 @@ func (c *computer) downloadsVersion(digest, architecture string) {
 	}
 }
 
-// downloaded returns the images that nori asked Podman to download, in order.
+// downloaded returns the images that nori asked Podman to download, in order. After one
+// with a tag, nori asks for the same one by its digest, only to give it that name, so that
+// one is not here.
 func (c *computer) downloaded() []string {
 	c.t.Helper()
 	var images []string
+	before := ""
 	for _, asked := range c.askedOfPodman() {
-		if image, found := strings.CutPrefix(asked, askToDownload+"--quiet --authfile /proc/self/fd/3 "); found {
+		image, found := strings.CutPrefix(asked, askToDownload+"--quiet --authfile /proc/self/fd/3 ")
+		if !found {
+			continue
+		}
+		if repository, _, exact := strings.Cut(image, "@"); !exact || !strings.HasPrefix(before, repository+":") {
 			images = append(images, image)
 		}
+		before = image
 	}
 	return images
 }
@@ -174,8 +191,8 @@ func (c *computer) downloads() int {
 	return len(c.downloaded())
 }
 
-// hasImageOf reports whether the machine has the image that a unit names. Podman would
-// ask the registry for one that is not there, and no registry answers it in these tests.
+// hasImageOf reports whether Podman finds the image that a unit names. It would ask the
+// registry for one that it does not find, and no registry answers it in these tests.
 func (s systemd) hasImageOf(unit string) bool {
 	content, err := s.loadedUnit(unit)
 	if err != nil {
@@ -186,7 +203,9 @@ func (s systemd) hasImageOf(unit string) bool {
 	if i < 0 {
 		return false
 	}
-	_, digest, _ := strings.Cut(lines[i], "@")
-	_, err = os.Stat(filepath.Join((&computer{home: s.home}).folderOfImage(digest), "version"))
-	return err == nil
+	repository, digest, _ := strings.Cut(strings.TrimPrefix(lines[i], "Image="), "@")
+	names, err := os.ReadFile(filepath.Join((&computer{home: s.home}).folderOfImage(digest), "names"))
+	return err == nil && slices.ContainsFunc(strings.Fields(string(names)), func(name string) bool {
+		return strings.HasPrefix(name, repository+":") || strings.HasPrefix(name, repository+"@")
+	})
 }

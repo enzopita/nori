@@ -46,7 +46,7 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	if err != nil {
 		return image{}, err
 	}
-	_, existed := before[id]
+	had, existed := before[id]
 	if err := a.images.add(id, full, !existed); err != nil {
 		return image{}, err
 	}
@@ -54,8 +54,23 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	if err != nil {
 		return image{}, err
 	}
-	// The version that the order names can have two digests.
-	return image{id, cmp.Or(keeps, exact)}, nil
+	if keeps != "" { // which can have another digest
+		return image{id, keeps}, nil
+	}
+	if exact == full || slices.Contains(had.Names, exact) {
+		return image{id, exact}, nil
+	}
+	// Podman finds an image by its digest only while the image has a name, and the next
+	// download with the same tag takes that one. The app would then need the registry to
+	// start. With the digest in its name, which no other image can take, it does not. Podman
+	// cannot give that name without the registry, but it downloads no layer again.
+	if err := a.images.add(id, exact, false); err != nil {
+		return image{}, err
+	}
+	if _, err := pull(ctx, source{image: exact, project: order.App.Project.Name, credential: credential}); err != nil {
+		return image{}, err
+	}
+	return image{id, exact}, nil
 }
 
 // keptImage returns the image of an order to go back, if the app itself keeps it on the
