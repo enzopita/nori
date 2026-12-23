@@ -47,7 +47,10 @@ func newOperationWatchCommand() *cobra.Command {
 		Use:   "watch <id>",
 		Short: "Follow an operation until it ends",
 		Long: `Follow an operation until it ends. It exits as the command that started the
-operation would. Ctrl+C stops only the watching: the operation goes on.`,
+operation would. Ctrl+C stops only the watching: the operation goes on.
+
+If the machine does not answer, it stops with the exit code 10. The machine
+finishes the operation on its own, and the server has the result once it is back.`,
 		Args: cobra.ExactArgs(1),
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
 			o, err := c.Operation(command.Context(), args[0])
@@ -96,6 +99,12 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 			return answer(command, o, doneText(o))
 		case api.OperationFailed:
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
+		case api.OperationUnknown:
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
+				"To follow it once the machine is back: %s", o.Machine, watchCommand(o))}
+		case api.OperationAbandoned:
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. "+
+				"To see what the app is now: nori app show %s", o.Reason, fullName(o.Project, o.App))}
 		default:
 			return fmt.Errorf("%w: the operation %s has a result that only a newer version of it knows", client.ErrUnexpectedAnswer, o.ID)
 		}

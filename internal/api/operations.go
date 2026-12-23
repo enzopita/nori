@@ -26,11 +26,13 @@ const (
 	OperationRunning   OperationResult = OperationResult(app.Running)
 	OperationSucceeded OperationResult = OperationResult(app.Succeeded)
 	OperationFailed    OperationResult = OperationResult(app.Failed)
+	OperationUnknown   OperationResult = OperationResult(app.Unknown)
+	OperationAbandoned OperationResult = OperationResult(app.Abandoned)
 )
 
 // Schema lists the results.
 func (OperationResult) Schema(huma.Registry) *huma.Schema {
-	return enumOf(OperationRunning, OperationSucceeded, OperationFailed)
+	return enumOf(OperationRunning, OperationSucceeded, OperationFailed, OperationUnknown, OperationAbandoned)
 }
 
 // OperationStep is a part of an operation that takes time.
@@ -64,11 +66,11 @@ type Operation struct {
 	AppID     string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
 	Document  app.Document    `json:"document" doc:"What the operation gives to the app"`
-	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not"`
-	Reason    string          `json:"reason,omitempty" doc:"Why the operation failed, for a person"`
+	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
+	Reason    string          `json:"reason,omitempty" doc:"Why the operation failed or was abandoned, for a person"`
 	Steps     []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
 	CreatedAt time.Time       `json:"created_at" doc:"When the operation was accepted"`
-	EndedAt   *time.Time      `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing while the operation runs"`
+	EndedAt   *time.Time      `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
 
 func operationOf(o project.Operation) Operation {
