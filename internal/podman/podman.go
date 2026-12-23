@@ -1,5 +1,6 @@
-// Package podman is the only one that knows Podman, Quadlet and how systemd runs
-// containers. The rest of the agent speaks of machines and containers.
+// Package podman is the only one that writes Quadlet files and calls Podman to manage
+// apps, and that knows how systemd runs containers. The rest of the agent speaks of apps
+// and of orders.
 package podman
 
 import (
