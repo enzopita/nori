@@ -89,11 +89,14 @@ func TestHealthChecks(t *testing.T) {
 	for name, test := range map[string]struct {
 		check, want string
 	}{
-		"a text":              {"{test: 'curl a'}", `["CMD-SHELL" "curl a"] disabled false`},
-		"a list":              {"{test: [CMD, curl, a]}", `["CMD" "curl" "a"] disabled false`},
-		"none":                {"{test: [NONE]}", `[] disabled true`},
-		"disabled":            {"{disable: true}", `[] disabled true`},
-		"disabled with times": {"{disable: true, interval: 5s}", `[] disabled true`},
+		"a text":  {"{test: 'curl a'}", `["CMD-SHELL" "curl a"] disabled false`},
+		"a list":  {"{test: [CMD, curl, a]}", `["CMD" "curl" "a"] disabled false`},
+		"a shell": {"{test: [CMD-SHELL, curl a]}", `["CMD-SHELL" "curl a"] disabled false`},
+		// As in Docker, the shell runs only the first text, and gives it the other ones.
+		"a shell with arguments": {"{test: [CMD-SHELL, ready, -d, db]}", `["CMD" "/bin/sh" "-c" "ready" "-d" "db"] disabled false`},
+		"none":                   {"{test: [NONE]}", `[] disabled true`},
+		"disabled":               {"{disable: true}", `[] disabled true`},
+		"disabled with times":    {"{disable: true, interval: 5s}", `[] disabled true`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
