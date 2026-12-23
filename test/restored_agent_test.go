@@ -79,21 +79,25 @@ func TestRestoredAgentDoesNotRepeatAChange(t *testing.T) {
 func TestRestoredAgentDoesNotApplyAnAppAgain(t *testing.T) {
 	t.Parallel()
 	for moment, held := range moments {
-		for since, changes := range map[string]bool{"and nothing changed since": false, "and the app changed since": true} {
+		for since, args := range map[string][]string{
+			"and nothing happened since":        nil,
+			"and the app changed since":         {"change", "blog/web", "--variable", "B=1"},
+			"and it was applied once more then": {"apply", "blog/web"},
+		} {
 			t.Run(moment+", "+since, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)
-				created := i.admin.createdApp("blog/web")
+				created := i.admin.createdApp("blog/web", "--variable", "A=\uffff") // which needs a secret
 				release := i.web.makesSystemd(held)
 				first := readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait")
 				waitUntil(t, "systemd waits", func() bool { return i.web.systemd().makesWait(held) })
 				backup := i.web.backUpAgent()
 				release()
 				waitUntil(t, "the app is applied again", func() bool { return i.admin.operation(first.ID).Result == "succeeded" })
-				if changes {
-					i.admin.changed("change", "blog/web", "--variable", "A=1")
+				if args != nil {
+					i.admin.changed(args[0], args[1], args[2:]...)
 				}
-				unit, containers := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID)
+				unit, containers, secrets := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID), i.web.secretsOfPodman()
 
 				i.restoresAgent(backup)
 				i.server.stop()
@@ -104,6 +108,9 @@ func TestRestoredAgentDoesNotApplyAnAppAgain(t *testing.T) {
 				}
 				if got := i.web.unitOfApp(created.ID); got != unit {
 					t.Errorf("the unit of the app is\n%s\nwant the one from before the backup was restored:\n%s", got, unit)
+				}
+				if got := i.web.secretsOfPodman(); len(secrets) != 1 || !slices.Equal(got, secrets) {
+					t.Errorf("the machine has the secrets %v, want the one from before the backup was restored, %v", got, secrets)
 				}
 			})
 		}
