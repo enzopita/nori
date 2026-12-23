@@ -47,6 +47,10 @@ const (
 	// orderTimeout is how long an order has to arrive, which has megabytes if the
 	// document does. Nobody waits for it: the operation runs on its own.
 	orderTimeout = time.Minute
+	// maxUnread is how much of an answer the server keeps in memory until it reads it.
+	// The agent waits with the rest. Many people can follow logs at the same time, and
+	// some of them slowly.
+	maxUnread = 64 << 10
 	// refusalTimeout is how long an agent that is refused can take to hear it.
 	refusalTimeout = 2 * time.Second
 	// silence is how long one side lets the other be silent before it asks for a
@@ -270,9 +274,11 @@ type Agent struct {
 // closes the connection.
 func Open(ctx context.Context, conn net.Conn) (*Agent, error) {
 	watched := watch(conn)
+	settings := signsOfLife()
+	settings.MaxReceiveBufferPerStream = maxUnread
 	transport := &http.Transport{
 		Protocols:   http2Only(),
-		HTTP2:       signsOfLife(),
+		HTTP2:       settings,
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return watched, nil },
 	}
 	client, err := transport.NewClientConn(ctx, "http", "agent:80")
@@ -359,7 +365,12 @@ func (a *Agent) Containers(ctx context.Context) ([]api.ContainerDescription, err
 
 // ask calls an operation of the agent and returns its answer, or only an error.
 func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	return askWithin[T](ctx, a, callTimeout, path)
+}
+
+// askWithin does what ask does, for an answer that can take longer.
+func askWithin[T any](ctx context.Context, a *Agent, limit time.Duration, path string) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	response, err := a.call(ctx, http.MethodGet, path, http.NoBody)
 	if err != nil {
@@ -372,6 +383,13 @@ func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
 		return nothing, failed(response)
 	}
 	return read[T](response.Body)
+}
+
+// answeredError means that the agent did not do what the server asked.
+type answeredError struct{ status int }
+
+func (e answeredError) Error() string {
+	return fmt.Sprintf("the agent answered %d %s", e.status, http.StatusText(e.status))
 }
 
 // tell gives something to the agent, and returns once the agent has it.
@@ -395,7 +413,7 @@ func failed(response *http.Response) error {
 	if response.StatusCode == http.StatusNotFound {
 		return app.ErrUnknownOperation // every other path that the server asks exists
 	}
-	return fmt.Errorf("the agent answered %s", response.Status)
+	return answeredError{response.StatusCode}
 }
 
 // read reads what the other side sent, or returns only an error.

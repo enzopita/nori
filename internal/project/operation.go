@@ -37,9 +37,24 @@ type Agent interface {
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
 	States(ctx context.Context) (app.Statuses, error)
+	// Logs returns lines of the log of an app of the machine. It returns
+	// app.ErrLogsUnreadable if the machine cannot read them.
+	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
+	// FollowLogs begins to follow the log of an app of the machine after a position, or
+	// from now on without one. It fails as Logs does, and so does the stream. Both fail
+	// with ErrMachineOffline once the connection ends. The caller closes the stream.
+	FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition) (LogStream, error)
 	// CheckAgain ends the connection, for a reason that the log says. When the agent
 	// connects again, the server finds out whether it still has everything.
 	CheckAgain(why error)
+}
+
+// LogStream gives the lines of a log as an app writes them.
+type LogStream interface {
+	// Next waits for the next line, and says whether something after it is here already.
+	// It always fails in the end, because an app can always write more.
+	Next() (line app.LogLine, more bool, err error)
+	Close()
 }
 
 // Operation describes the operation with an ID. It returns ErrOperationNotFound if

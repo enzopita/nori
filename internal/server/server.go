@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
@@ -51,9 +52,15 @@ type Started struct {
 	Exposed     []string // files with the data, or with its key, that other users can read
 }
 
+// garbagePercent is how much garbage the server lets pile up, compared with the memory
+// that it uses. Go lets it reach 100 by itself, and then the garbage of many callers
+// exceeds the budget of memory. The server has little to do, so it can look more often.
+const garbagePercent = 30
+
 // Run serves until ctx is done. It calls started once, when it is ready to
 // answer, and gives up if started fails.
 func Run(ctx context.Context, config Config, started func(Started) error) (err error) {
+	debug.SetGCPercent(garbagePercent)
 	listener, err := listen(ctx, config.Listen)
 	if err != nil {
 		return err
@@ -122,17 +129,25 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		}
 	}
 
+	// Stopping waits for the requests to end, and the lasting ones would not. They end
+	// before the agents hang up, or their callers would hear that a machine went offline.
+	connected, disconnect := context.WithCancel(context.WithoutCancel(ctx))
+	defer disconnect()
+	context.AfterFunc(ctx, func() {
+		control.EndLasting()
+		disconnect()
+	})
 	m := machines{control, projects, agents}
 	// Naming a protocol of our own would otherwise turn off HTTP/2.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
-	return serve(ctx, listener, &http.Server{
+	httpServer := &http.Server{
 		Handler:   handler,
 		TLSConfig: tlsConfig,
 		Protocols: protocols,
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
-			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { m.serve(ctx, conn) },
+			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { m.serve(connected, conn) },
 		},
 		ConnState:    func(conn net.Conn, state http.ConnState) { m.ended(ctx, conn, state) },
 		ReadTimeout:  requestTimeout,
@@ -141,7 +156,8 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		// end otherwise.
 		HTTP2:       &http.HTTP2Config{WriteByteTimeout: answerTimeout},
 		IdleTimeout: idleTimeout,
-	})
+	}
+	return serve(ctx, listener, httpServer)
 }
 
 func listen(ctx context.Context, address string) (net.Listener, error) {

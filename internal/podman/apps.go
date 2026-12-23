@@ -151,7 +151,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err != nil {
 		return "", err
 	}
-	content, err := configuration{app: order.App, image: image, variables: variables}.unit()
+	content, err := configuration{app: order.App, operation: order.Operation, image: image, variables: variables}.unit()
 	if err != nil {
 		return "", err
 	}
