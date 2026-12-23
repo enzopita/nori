@@ -1,6 +1,7 @@
 package test
 
 import (
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -113,5 +114,19 @@ func TestLogDoesNotRepeatWhatAMachineSaysWrongly(t *testing.T) {
 				t.Errorf("the log repeats what the machine said:\n%s", log)
 			}
 		})
+	}
+}
+
+func TestLogOfTheServerDoesNotRepeatAWrongLineOfAnApp(t *testing.T) {
+	t.Parallel()
+	const said = "correct horse battery"
+	s, admin := machineThatWritesLog(t, func(server io.Writer) {
+		io.WriteString(server, `{"at":"`+said+`"}`+"\n") //nolint:errcheck // the test finds that it is missing
+	})
+
+	admin.followsLogs("--lines", "0")
+	waitUntil(t, "the log has an error", func() bool { return strings.Contains(s.stderr.String(), "ERROR") })
+	if log := s.stderr.String(); strings.Contains(log, said) {
+		t.Errorf("the log repeats what the machine said:\n%s", log)
 	}
 }

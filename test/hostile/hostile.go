@@ -123,6 +123,7 @@ func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Ser
 		http.NewResponseController(w).Flush() //nolint:errcheck // as above
 		if m.WritesLog != nil {
 			m.WritesLog(w)
+			http.NewResponseController(w).Flush() //nolint:errcheck // as above
 		}
 		<-r.Context().Done()
 	case strings.HasSuffix(r.URL.Path, Logs):
