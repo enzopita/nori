@@ -431,7 +431,17 @@ It shows the apps and the volumes that Nori will not manage anymore, and asks fi
 
 A forgotten machine loses access at once, and its apps and volumes leave their projects. So you can create the apps again on another machine with the same names, delete the secrets that they used, and remove the projects. An operation that the machine did not finish ends as `abandoned`, because nobody will know its result. If it covers other machines too, they go on with their parts. The operations and the audit log keep the ID of everything.
 
-**Nothing is deleted on the machine, and its containers go on running**, with their data, if it is only offline. If it joins again, it is a new machine without apps or volumes, and `nori container list` shows what it still has as unmanaged.
+**Nothing is deleted on the machine, and its containers go on running**, with their data, if it is only offline. If it joins again, it is a new machine without apps or volumes, and `nori container list` shows what it still has as unmanaged. Nori does not touch any of it. A new app of the same project shares the network with the old ones, starts with volumes of its own, and the project cannot be removed until the old ones are gone from the machine. A new project that got the user IDs of an old one cannot have apps there either. In both cases, the error names what is in the way.
+
+To stop an app that a forgotten machine still has, and to keep it from starting again, run this on the machine as the user `nori`, with the name that the list of containers shows:
+
+```sh
+systemctl --user stop nori-app-2cgli3qmgtzx
+rm ~/.config/containers/systemd/nori-app-2cgli3qmgtzx.container
+systemctl --user daemon-reload
+```
+
+Its data stays in a volume, until you delete that too. `podman volume ls` shows the ones of Nori as `nori-volume-…`, and `podman volume rm` deletes one for good. The network of a project is `nori-project-…`, and `podman network rm` removes it.
 
 ### Compose files
 
