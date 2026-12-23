@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -68,7 +69,7 @@ func volumes(ctx context.Context) ([]thing, error) {
 }
 
 // units lists the units of apps. The container of an app that is stopped does not
-// exist, and its unit does.
+// exist, and its unit does. Another operation can remove an app meanwhile.
 func units() ([]thing, error) {
 	directory, err := unitDirectory()
 	if err != nil {
@@ -81,6 +82,9 @@ func units() ([]thing, error) {
 	found := make([]thing, 0, len(files))
 	for _, file := range files {
 		content, err := os.ReadFile(file)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
