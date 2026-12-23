@@ -10,6 +10,13 @@ import (
 // webImage is a small web server from Docker Hub, written as a person writes it.
 const webImage = "nginx:1.29-alpine"
 
+// The variables of an app as a person writes them in Bash, and as the app prints them.
+// A unit cannot have the text of the second one, so it is a secret of Podman.
+const (
+	writtenVariables  = ` -e $'IN_UNIT=50% "$HOME"\n[Service]\\' -e $'IN_SECRET=a\r\n\xef\xbf\xbf'`
+	receivedVariables = "50% \"$HOME\"\n[Service]\\\n" + "a\r\n\uffff\n"
+)
+
 // listedApp is what "nori app show" says about an app.
 type listedApp struct {
 	ID    string `json:"id"`
@@ -44,9 +51,8 @@ func (m *machine) unmanaged(t *testing.T) string {
 func (m *machine) createApps(t *testing.T) appsOf {
 	t.Helper()
 	m.startContainer(t, m.system+"-web")
-	for _, name := range []string{"web", "db"} {
-		m.must(t, m.create(name, webImage))
-	}
+	m.must(t, m.create("web", webImage))
+	m.must(t, m.create("db", webImage)+writtenVariables)
 	const failed = 7 // how nori exits when an operation did not work
 	if r := m.run(t, m.create("ended", "busybox:1.37")); r.exitCode != failed {
 		t.Errorf("creating an app that ends at once exited with %d, want %d: %s", r.exitCode, failed, r.stderr)
@@ -67,6 +73,9 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 		r := m.run(t, "sudo -iu nori podman exec nori-app-"+apps.web.ID+" wget -q -T 2 -O - http://"+m.system+"-db")
 		return strings.Contains(r.stdout, "Welcome to nginx")
 	})
+	if got := m.must(t, "sudo -iu nori podman exec nori-app-"+apps.db.ID+" printenv IN_UNIT IN_SECRET"); got != receivedVariables {
+		t.Errorf("the app received the variables %q, want %q", got, receivedVariables)
+	}
 	if state := m.property(t, "nori-app-"+apps.ended.ID, "ActiveState"); state != "inactive" {
 		t.Errorf("the app that failed is %s, want inactive", state)
 	}
