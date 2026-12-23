@@ -56,6 +56,18 @@ func (m *podmanMachine) repairs(admin *computer, created app) {
 	}
 }
 
+// endsContainer ends the container of an app with a command of Podman. systemd cleans the
+// container at the same moment, and Podman can then report that it cannot do it too, so
+// what counts is that the container is gone.
+func (m *podmanMachine) endsContainer(of app, command ...string) {
+	m.t.Helper()
+	id, _, _ := strings.Cut(m.container(of), " ")
+	if _, err := m.try("podman", append(command, "--time", "0", appPrefix+of.ID)...); err != nil {
+		m.t.Log(err)
+	}
+	waitAtMost(m.t, 30*time.Second, "the container of the app is gone", func() bool { return !strings.HasPrefix(m.container(of), id) })
+}
+
 func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
@@ -69,11 +81,9 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	t.Log("systemd and Podman start other containers of the app by themselves")
 	m.run("systemctl", "--user", "restart", service)
 	m.checkDrift(admin)
-	before := m.container(web)
-	m.run("podman", "stop", "--time", "0", service)
+	m.endsContainer(web, "stop")
 	waitAtMost(t, 30*time.Second, "systemd starts the app again", func() bool {
-		now := m.container(web)
-		return now != "" && now != before && admin.appNow().State == "running"
+		return m.container(web) != "" && admin.appNow().State == "running"
 	})
 	m.checkDrift(admin)
 
@@ -211,7 +221,7 @@ func TestPodmanAppThatWasTakenApartIsRemoved(t *testing.T) {
 	first, second := admin.createdApp("blog/first", "--image", image), admin.createdApp("blog/second", "--image", image)
 
 	// systemd wants to start the first one again, and knows nothing of the second one.
-	m.run("podman", "rm", "--force", "--time", "0", appPrefix+first.ID)
+	m.endsContainer(first, "rm", "--force")
 	m.run("systemctl", "--user", "stop", appPrefix+second.ID)
 	if err := os.Remove(m.quadletOf(second)); err != nil {
 		t.Fatal(err)
