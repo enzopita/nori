@@ -265,6 +265,14 @@ func newGroupCommand(use, short string, commands ...*cobra.Command) *cobra.Comma
 	return group
 }
 
+// amountOf says how many there are of something, as in 1 byte or 2 bytes.
+func amountOf[N int | int64 | uint64](n N, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
 // table aligns rows in columns, for a person to read.
 func table(rows [][]string) string {
 	var out strings.Builder

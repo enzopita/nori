@@ -636,8 +636,10 @@ func healthText(h *api.PlannedHealthCheck, hidden map[string]string) string {
 			parts = append(parts, time.before+value)
 		}
 	}
-	if hidden["health_check.retries"] != "" || h.Retries != 0 {
-		parts = append(parts, cmp.Or(hidden["health_check.retries"], strconv.FormatUint(h.Retries, 10))+" times")
+	if retries := hidden["health_check.retries"]; retries != "" {
+		parts = append(parts, retries+" times")
+	} else if h.Retries != 0 {
+		parts = append(parts, amountOf(h.Retries, "time"))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -662,10 +664,13 @@ func bytesText(value int64) string {
 	if value == 0 {
 		return ""
 	}
-	units := []string{"bytes", "KiB", "MiB", "GiB", "TiB"}
+	units := []string{"", "KiB", "MiB", "GiB", "TiB"}
 	unit := 0
 	for value%1024 == 0 && unit < len(units)-1 {
 		value, unit = value/1024, unit+1
+	}
+	if unit == 0 {
+		return amountOf(value, "byte")
 	}
 	return fmt.Sprintf("%d %s", value, units[unit])
 }
