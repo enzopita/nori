@@ -33,7 +33,7 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 		return change{"POST", "/api/v1/projects", `{"name":"shop"}`}
 	},
 	"post /api/v1/projects/{project}/apps": func(*testing.T, *computer, *computer) change {
-		return change{"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx"}}`}
+		return change{"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx","ports":[{"container":80}]}}`}
 	},
 	"post /api/v1/projects/{project}/apps/{app}/start":   changeOfApp("start"),
 	"post /api/v1/projects/{project}/apps/{app}/stop":    changeOfApp("stop"),
@@ -43,7 +43,7 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	},
 	"put /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
 		created := admin.createdApp("blog/web")
-		return change{"PUT", "/api/v1/projects/blog/apps/web", `{"id":"` + created.ID + `","revision":1,"document":{"image":"nginx:1.30"}}`}
+		return change{"PUT", "/api/v1/projects/blog/apps/web", `{"id":"` + created.ID + `","revision":1,"document":{"image":"nginx:1.30","ports":[{"container":80}]}}`}
 	},
 	"delete /api/v1/projects/{project}/volumes/{volume}": func(_ *testing.T, admin, _ *computer) change {
 		return change{"DELETE", "/api/v1/projects/blog/volumes/data?id=" + admin.leavesVolume(), ""}
