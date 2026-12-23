@@ -344,7 +344,13 @@ func unitDirectory() (string, error) {
 
 // writeUnit replaces the unit of an app as a whole, with the settings and the service
 // that it needs, and makes systemd read them. A container that runs goes on as it is.
+//
+// It refuses a unit without a container, with which the app would be gone the next time
+// that it stops. Whatever led to one, the unit that the app has is better.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
+	if !strings.Contains("\n"+string(content), "\n[Container]\n") {
+		return errors.New("the unit that Nori would write has no container, so the app keeps the one that it has")
+	}
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return err
