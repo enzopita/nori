@@ -1,0 +1,115 @@
+package test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// get returns what an address answers over HTTP to this computer, on one connection.
+func get(ctx context.Context, address string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address, http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	request.Close = true
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	content, err := io.ReadAll(response.Body)
+	return string(content), err
+}
+
+// otherAddresses returns every address of this computer besides 127.0.0.1.
+func otherAddresses(t *testing.T) []string {
+	t.Helper()
+	found, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addresses := []string{"127.0.0.2"}
+	for _, address := range found {
+		ip, ok := address.(*net.IPNet)
+		if ok && ip.IP.String() != "127.0.0.1" && !ip.IP.IsLinkLocalUnicast() { // those need the name of an interface
+			addresses = append(addresses, ip.IP.String())
+		}
+	}
+	return addresses
+}
+
+func TestPodmanPortAnswersOnlyAtTheLoopbackAddress(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	created := admin.createdApp("blog/web", "--image", image, "--port", "8080")
+	address, port := created.Ports[0].Address, strconv.Itoa(created.Ports[0].Machine)
+
+	if got, err := get(t.Context(), address); err != nil || got != "hello" {
+		t.Errorf("%s answers %q (%v), want hello", address, got, err)
+	}
+	for _, other := range otherAddresses(t) {
+		if got, err := get(t.Context(), net.JoinHostPort(other, port)); err == nil {
+			t.Errorf("%s answers %q at the port %s, want nothing", other, got, port)
+		}
+	}
+	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+	waitUntil(t, "the app answers at the same address after a restart", func() bool {
+		got, err := get(t.Context(), address)
+		return err == nil && got == "hello"
+	})
+}
+
+func TestPodmanPortIsOutOfReachOfOtherProjects(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog", "shop")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	web := admin.createdApp("blog/web", "--image", image, "--port", "8080")
+	outsider := admin.createdApp("shop/web", "--image", image)
+
+	hosts := append(otherAddresses(t), "127.0.0.1", "host.containers.internal",
+		m.inspect(outsider, "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}"),
+		m.inspect(web, "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}"))
+	for _, host := range hosts {
+		address := net.JoinHostPort(host, strconv.Itoa(web.Ports[0].Machine))
+		if got, err := m.fetch(outsider, "http://"+address); err == nil {
+			t.Errorf("an app of another project reaches %s, which answers %q", address, got)
+		}
+	}
+}
+
+func TestPodmanPortOfAContainerIsRefusedWhileItRuns(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	port := freePort(t)
+	m.run("podman", "run", "--detach", "--name", m.name, "--publish", fmt.Sprintf("%d:80", port), m.createImage(), "sleep", "infinity")
+	asked := []string{"blog/web", "--image", image, "--port", fmt.Sprintf("%d:8080", port)}
+
+	r := admin.createApp(asked...)
+	if r.exitCode != exitConflict {
+		t.Errorf("app create exited with %d, want %d", r.exitCode, exitConflict)
+	}
+	if want := "the container " + m.name + " has it"; !strings.Contains(r.stderr, want) {
+		t.Errorf("app create printed %q, want it to say %q", r.stderr, want)
+	}
+	if found := m.traces(m.projects[0]); found != "" {
+		t.Errorf("the machine has this, want nothing:\n%s", found)
+	}
+	m.run("podman", "stop", "--time", "0", m.name)
+	if r := admin.createApp(asked...); r.exitCode != 0 {
+		t.Errorf("once the container is stopped, app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
