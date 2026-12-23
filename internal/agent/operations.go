@@ -536,10 +536,11 @@ func (o *operations) Cancel(id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(id)
+	if err != nil {
+		return err
+	}
 	tooLate := kept.Committed || slices.ContainsFunc(kept.Steps, app.Step.Replaces)
 	switch {
-	case err != nil:
-		return err
 	case tooLate && kept.Order.Action == app.Run, // which does nothing else
 		kept.Order.Import != "" && kept.Order.Action == app.Create: // whose app is created anyway
 		return o.startNothingElse(kept)
@@ -763,13 +764,7 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 	ctx, cancel := context.WithTimeout(ctx, progressWait)
 	defer cancel()
 	for {
-		o.mu.Lock()
-		kept, err := o.find(id)
-		var news chan struct{} // it never says anything if this process does not carry it out
-		if working, works := o.working[id]; works {
-			news = working.news
-		}
-		o.mu.Unlock()
+		kept, news, err := o.findWithNews(id)
 		if err != nil {
 			return app.Progress{}, err
 		}
@@ -784,6 +779,21 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 		case <-ctx.Done():
 		}
 	}
+}
+
+// findWithNews returns the record of an operation, and what is closed once there is
+// something newer to tell. That never says anything if this process does not carry the
+// operation out.
+func (o *operations) findWithNews(id string) (kept record, news <-chan struct{}, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if kept, err = o.find(id); err != nil {
+		return record{}, nil, err
+	}
+	if working, works := o.working[id]; works {
+		news = working.news
+	}
+	return kept, news, nil
 }
 
 func (o *operations) Close(id string) error {

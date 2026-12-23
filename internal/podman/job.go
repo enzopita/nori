@@ -258,8 +258,8 @@ func waitForJob(ctx context.Context, appID string, made Made, stop <-chan struct
 			stopped, stop = true, nil
 		default:
 		}
-		now, err := look(ctx, appID)
 		end := jobEnd{}
+		now, err := look(ctx, appID)
 		if err == nil && now.phase == endedWell {
 			if end, err = readJobEnd(ctx, appID); err != nil && stopped {
 				err = nil // to stop it needs nothing from Podman
