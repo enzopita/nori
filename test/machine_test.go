@@ -492,6 +492,7 @@ func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
 		"because it cannot keep its key":   {args: []string{"--data", "/proc/nori"}, message: "/proc/nori"},
 		"because it has no Podman":         {change: func(m *computer) { m.path = m.home }, message: "cannot run Podman"},
 		"because its Podman is not Podman": {change: func(m *computer) { m.installPodman("latest") }, message: "version of Podman"},
+		"because its Podman lists nothing": {change: func(m *computer) { m.podmanAnswersWith("echo broken >&2; exit 125") }, message: "what the machine already has"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -509,6 +510,7 @@ func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
 			}
 
 			m.installPodman("5.4.2")
+			m.podmanAnswersWith("")
 			m.startAgent(append(command, "--name", strings.ReplaceAll(name, " ", "-"))...)
 		})
 	}

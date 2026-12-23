@@ -282,7 +282,7 @@ func join(ctx context.Context, j Join, description api.MachineDescription, path 
 	}
 	unmanaged, err := podman.Existing(ctx)
 	if err != nil {
-		return membership{}, err
+		return membership{}, fmt.Errorf("the machine did not join, because Nori has to know what the machine already has, so that it never removes that: %w", err)
 	}
 	key, request, err := trust.NewAgentKey()
 	if err != nil {
