@@ -492,6 +492,36 @@ func TestNameOfTheProject(t *testing.T) {
 	}
 }
 
+func TestThePlanNamesTheOptionThatNamesTheProject(t *testing.T) {
+	t.Parallel()
+	const service = "services: {web: {image: nginx}}"
+	for name, test := range map[string]struct {
+		file    string
+		choices compose.Choices
+		want    string // or empty if there was nothing to decide
+	}{
+		"of the folder":                       {file: service, want: "the file does not name the project, so it is myblog, as its folder"},
+		"of the file, but not as it is there": {file: "{name: My Site, " + service + "}", want: "no project can have the name that the file gives, so it is mysite"},
+		"of the file":                         {file: "{name: site, " + service + "}"},
+		"that a person chose":                 {file: service, choices: compose.Choices{Project: "shop"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			for _, choice := range aboutKey(planOf(t, compose.Source{File: test.file, Folder: "My Blog"}, test.choices).Choices, "name") {
+				got += fmt.Sprintf("%s: %s", choice.Text, choice.Options)
+			}
+			want := ""
+			if test.want != "" {
+				want = test.want + ": [--project <name>]"
+			}
+			if got != want {
+				t.Errorf("the plan says %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestNameOfTheProjectIsAVariable(t *testing.T) {
 	t.Parallel()
 	const file = "services: {web: {image: nginx, environment: {NAME: '${COMPOSE_PROJECT_NAME}'}}}"
@@ -502,12 +532,15 @@ func TestNameOfTheProjectIsAVariable(t *testing.T) {
 
 func TestNameOfTheProjectFromTheEnvHasToBeChosen(t *testing.T) {
 	t.Parallel()
-	plan := convert(t, compose.Source{File: "{name: '${NAME}', services: {web: {image: nginx}}}", Found: env("NAME=hidden-name")}, compose.Choices{})
+	plan := convert(t, compose.Source{File: "{name: '${NAME}', services: {web: {image: nginx}}}", Folder: "My Blog", Found: env("NAME=hidden-name")}, compose.Choices{})
 	if want := (finding{"", "name", "", "--project <name>"}); !want.isIn(plan.Stops) {
 		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
 	}
 	if shown := fmt.Sprintf("%+v", plan); strings.Contains(shown, "hidden-name") {
 		t.Errorf("the plan shows the name: %s", shown)
+	}
+	if choices := aboutKey(plan.Choices, "name"); len(choices) != 0 {
+		t.Errorf("the plan also says %+v, and the name is still to be chosen", choices)
 	}
 }
 

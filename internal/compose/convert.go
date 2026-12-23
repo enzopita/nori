@@ -280,8 +280,9 @@ func (c *converter) leaveOut() {
 // nameProject chooses the name of the project, as Compose does.
 func (c *converter) nameProject() {
 	text, isText := c.file["name"].(string)
-	name := c.source.Folder
+	name, why := c.source.Folder, "the file does not name the project, so it is %s, as its folder"
 	if isText && text != "" {
+		why = ""
 		found, err := c.variables().expand(text)
 		switch {
 		case c.choices.Project != "":
@@ -292,11 +293,17 @@ func (c *converter) nameProject() {
 			c.stop("", "name", "the name of the project uses a variable. Choose the name", "--project <name>")
 		default:
 			name = found.Value()
+			if name != loader.NormalizeProjectName(name) {
+				why = "no project can have the name that the file gives, so it is %s"
+			}
 		}
 	}
 	c.plan.Project = cmp.Or(c.choices.Project, loader.NormalizeProjectName(name))
-	if c.plan.Project == "" {
+	switch {
+	case c.plan.Project == "":
 		c.stop("", "name", "nothing gives the project a name that Nori accepts. Choose one", "--project <name>")
+	case c.choices.Project == "" && why != "":
+		c.choose("", "name", fmt.Sprintf(why, c.plan.Project), "--project <name>")
 	}
 	if _, isGiven := c.given[projectVariable]; !isGiven {
 		c.own[projectVariable] = c.plan.Project
