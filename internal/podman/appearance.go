@@ -34,7 +34,8 @@ const (
 	ended    phase = iota // and nothing starts it again
 	starting              // the container does not run yet
 	running
-	waiting // it ended by itself, and systemd will start it again
+	waiting   // it ended by itself, and systemd will start it again
+	endedWell // a job did, and systemd remembers that until someone stops its service
 )
 
 // status is what the server is told of an app that did not end for good, with what
@@ -53,7 +54,7 @@ func (a appearance) status(ready time.Duration, found health) app.Status {
 }
 
 // propertiesOfApps are the ones that appearanceOf reads.
-const propertiesOfApps = "--property=Id,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus,FragmentPath,DropInPaths"
+const propertiesOfApps = "--property=Id,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus,Restart,FragmentPath,DropInPaths"
 
 func look(ctx context.Context, appID string) (appearance, error) {
 	output, err := systemd.Control(ctx, "show", propertiesOfApps, service(appID))
@@ -97,6 +98,10 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 	seen := appearance{failures: restarts, exitCode: properties["ExecMainStatus"], changes: changesOf(properties)}
 	switch properties["ActiveState"] {
 	case "active", "reloading", "refreshing":
+		if properties["SubState"] == "exited" {
+			seen.phase = endedWell
+			break
+		}
 		seen.phase = running
 		since, err := strconv.ParseInt(properties["ActiveEnterTimestampMonotonic"], 10, 64)
 		if err != nil {
@@ -114,8 +119,10 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 			seen.failures++ // systemd counts it once the wait ends
 		}
 	case "deactivating":
-		if properties["Job"] != "" {
-			seen.phase = running // until whoever asked systemd to stop it has it stopped
+		if properties["Job"] != "" || properties["Restart"] == "no" {
+			// Until whoever asked systemd to stop it has it stopped, or until systemd knows how
+			// a job ended.
+			seen.phase = running
 			break
 		}
 		seen.phase = waiting

@@ -287,6 +287,18 @@ var migrations = []string{
 	// Both are NULL while nobody knows.
 	`ALTER TABLE apps ADD COLUMN unit TEXT;
 	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
+	// Each time that a job ran, or may do so because of an operation that did not end. The
+	// ID grows with each one, and never comes back. The operation says how it ended. The
+	// revision is the one that the job had already, or NULL if the operation makes it.
+	// Someone stopped the job at stopped_at, or never if it is NULL.
+	`CREATE TABLE job_runs (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		app_id       TEXT NOT NULL REFERENCES apps (id),
+		operation_id TEXT NOT NULL UNIQUE REFERENCES operations (id),
+		revision     INTEGER,
+		stopped_at   INTEGER
+	) STRICT;
+	CREATE INDEX job_runs_of_apps ON job_runs (app_id);`,
 }
 
 // Store is an open database.

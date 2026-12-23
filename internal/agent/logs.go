@@ -38,8 +38,13 @@ func (o *operations) FollowLogs(ctx context.Context, source app.LogSource, after
 // checkSource returns why no log is of a source that the server asked for, if none
 // can be. The agent trusts nothing that the server says.
 func checkSource(source app.LogSource) error {
-	if !app.IsID(source.App) || source.Operation != "" && !app.IsID(source.Operation) {
-		return errors.New("the server asked for a log with an ID that it does not create")
+	if len(source.Operations) > app.MaxLogOperations {
+		return errors.New("the server asked for the log of too many operations at once")
+	}
+	for _, id := range append([]string{source.App}, source.Operations...) {
+		if !app.IsID(id) {
+			return errors.New("the server asked for a log with an ID that it does not create")
+		}
 	}
 	return nil
 }

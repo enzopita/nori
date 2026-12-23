@@ -21,6 +21,8 @@ import (
 // A new option is a field here with its rule in Check, a line in the unit that the
 // podman package writes, and a flag of nori app create.
 type Document struct {
+	// Job never changes for an app.
+	Job   bool   `json:"job,omitempty" doc:"Whether the app is a job, which runs once and ends, such as a migration. It runs when it is created and when someone asks for it, for as long as it takes, and never by itself again. It cannot change, and a job takes none of health_check, ready_timeout and stay_after_failure"`
 	Image string `json:"image" maxLength:"1024" doc:"Image of the app, written as for Docker, such as nginx:1.29 or ghcr.io/owner/site:2. Without a registry it is of Docker Hub, and without a tag it is latest"`
 	// Entrypoint and Command are as a person wrote them, and nil for the ones of the
 	// image. Arguments says what the app receives.
@@ -95,10 +97,35 @@ func (d Document) Check() error {
 	if _, err := ReadyTime(d.ReadyTimeout); err != nil {
 		return InvalidError{"ready_timeout", err}
 	}
+	if err := d.checkJob(); err != nil {
+		return err
+	}
 	if err := d.CheckPorts(); err != nil {
 		return err
 	}
 	return checkDependencies(d.Dependencies)
+}
+
+var (
+	errJobIsNeverReady = errors.New("a job never becomes ready: it runs until it ends, however long that takes")
+	errJobIsNotUndone  = errors.New("a job that does not end well is never undone, so there is nothing to choose")
+)
+
+// checkJob returns an InvalidError if the document is of a job and has an option that
+// means nothing for one.
+func (d Document) checkJob() error {
+	switch {
+	case !d.Job:
+		return nil
+	case d.HealthCheck != nil:
+		return InvalidError{"health_check", errJobIsNeverReady}
+	case d.ReadyTimeout != "":
+		return InvalidError{"ready_timeout", errJobIsNeverReady}
+	case d.StayAfterFailure:
+		return InvalidError{"stay_after_failure", errJobIsNotUndone}
+	default:
+		return nil
+	}
 }
 
 // Is reports whether two documents say the same, however they were written.

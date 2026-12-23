@@ -32,10 +32,11 @@ import (
 // an operation that the server let it begin, nobody knows what happened: the agent
 // is a copy, or it never heard. The server then refuses it. Otherwise it calls Allow
 // again for each operation that still counts, and Close for the others. Before it calls
-// Allow for one that someone cancelled meanwhile, it calls Cancel. An operation that the
-// agent stopped in the middle of goes on only after that. The exception is one that had
-// stopped the container of an app to replace it, as the machine still shows: if the agent
-// cannot connect, that app does not wait for the server.
+// Allow for one that someone cancelled meanwhile, it calls Cancel, and StopJob for one
+// whose job someone stopped. An operation that the agent stopped in the middle of goes on
+// only after that. The exceptions are one that had stopped the container of an app to
+// replace it and one whose job began, as the machine still shows: if the agent cannot
+// connect, neither waits for the server.
 type Apps interface {
 	// Kept returns the operations that the server did not close.
 	Kept() (app.Kept, error)
@@ -53,6 +54,11 @@ type Apps interface {
 	// that was cancelled is never carried out: Allow only makes the machine be as it was
 	// before, and then the operation ends as app.Cancelled.
 	Cancel(operation string) error
+	// StopJob writes down that someone stopped the job that an operation runs, and stops
+	// the job. Whatever else the operation does goes on. It does nothing if the operation
+	// runs no job, or ended. Cancel does the same once an operation that only runs a job
+	// began to run it, and the operation then ends as app.Cancelled.
+	StopJob(operation string) error
 	// Progress returns how far an operation is. If it has nothing after the first
 	// steps that were seen already, it waits a while for something new.
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
@@ -79,6 +85,7 @@ const (
 	operationPath = operationsPath + "/{operation}"
 	allowPath     = operationPath + "/permission"
 	cancelPath    = operationPath + "/cancellation"
+	stopJobPath   = operationPath + "/job-stop"
 	seenParameter = "seen"
 	portParameter = "port"
 )
@@ -116,6 +123,9 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 	})
 	mux.HandleFunc("PUT "+cancelPath, func(w http.ResponseWriter, r *http.Request) {
 		change(w, func() error { return apps.Cancel(r.PathValue("operation")) })
+	})
+	mux.HandleFunc("PUT "+stopJobPath, func(w http.ResponseWriter, r *http.Request) {
+		change(w, func() error { return apps.StopJob(r.PathValue("operation")) })
 	})
 	mux.HandleFunc("DELETE "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		change(w, func() error { return apps.Close(r.PathValue("operation")) })
@@ -212,6 +222,14 @@ func (a *Agent) Cancel(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/cancellation", struct{}{})
+}
+
+// StopJob tells the agent that someone stopped the job that an operation runs. The result
+// says whether the job had ended before that.
+func (a *Agent) StopJob(ctx context.Context, operation string) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/job-stop", struct{}{})
 }
 
 // Progress asks the agent how far an operation is, as Apps says. The answer is safe

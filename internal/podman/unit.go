@@ -287,9 +287,11 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("After", sharedNetworkUnit)
 	// When the machine starts, systemd starts the apps in this order. It does not wait
 	// until one is healthy, starts none because of another, and starts this one whatever
-	// happened to the others.
+	// happened to the others. It never starts a job.
 	for _, d := range c.dependencies {
-		u.set("After", service(d.ID))
+		if d.Until != app.UntilEndedWell {
+			u.set("After", service(d.ID))
+		}
 	}
 
 	u.section("Container")
@@ -357,7 +359,12 @@ func (c configuration) unit() ([]byte, error) {
 	// What the app writes goes to the journal of the machine, with the name of the
 	// container and this mark in each line. Podman may have another default.
 	u.set("LogDriver", "journald")
-	u.set("LogOpt", "tag="+c.operation)
+	u.set(logMark, c.operation)
+	if c.document.Job {
+		// Quadlet asks Podman to remove the container once it ends, and the last word counts.
+		// Nori removes the one of a job after it read there how the job ended.
+		u.set("PodmanArgs", "--rm=false")
+	}
 
 	u.section("Service")
 	if exposes {
@@ -371,6 +378,18 @@ func (c configuration) unit() ([]byte, error) {
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
+	if stopTime != 0 {
+		// systemd would end the container after a time of its own, which can be shorter.
+		// Podman needs a while after the app ended.
+		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
+	}
+	if c.document.Job {
+		// Nothing starts a job again, and it can run for as long as it wants. With the
+		// second line, systemd remembers that the job ended well until Nori knows it.
+		u.set("Restart", "no")
+		u.set("RemainAfterExit", "yes")
+		return u.content()
+	}
 	// An app that ends by itself starts again after 1 second, and then after about
 	// twice as long each time: 2, 4, 8, 15, 30 and 60 seconds, which is the longest.
 	// This needs systemd 254, which nori doctor checks.
@@ -378,18 +397,36 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("RestartSec", "1")
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
-	if stopTime != 0 {
-		// systemd would end the container after a time of its own, which can be shorter.
-		// Podman needs a while after the app ended.
-		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
-	}
 	return u.content()
+}
+
+// logMark is how the line of a unit begins that says which mark the log has.
+const logMark = "LogOpt=tag"
+
+// marked returns the unit of an app with another mark for its log, and all the rest as it
+// is.
+func marked(unit, operation string) ([]byte, error) {
+	lines, found := strings.SplitAfter(unit, "\n"), 0
+	for i, line := range lines {
+		// No text that a person wrote begins a line, because a unit has it between quotes.
+		if strings.HasPrefix(line, logMark+"=") {
+			lines[i], found = logMark+"="+operation+"\n", found+1
+		}
+	}
+	if found != 1 {
+		return nil, errors.New("someone changed how its log is marked in the unit of the app, which Nori does not replace")
+	}
+	return []byte(strings.Join(lines, "")), nil
 }
 
 // writeHealthCheck gives the unit the health check that a person chose, if they did.
 // Podman never does more than say what it found, because nobody asks it to do
 // something if the check fails.
 func (c configuration) writeHealthCheck(u *unit) error {
+	if c.document.Job {
+		u.set("HealthCmd", "none") // the one of the image is for an app that goes on
+		return nil
+	}
 	check := c.document.HealthCheck
 	if check == nil {
 		return nil

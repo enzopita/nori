@@ -20,6 +20,7 @@ const (
 	Start       Action = "start"
 	Stop        Action = "stop"
 	Restart     Action = "restart"
+	Run         Action = "run" // only of a job
 	// Apply makes an app as Nori recorded it again, with everything that it receives.
 	Apply        Action = "apply"
 	Remove       Action = "remove"
@@ -77,9 +78,12 @@ type Order struct {
 	// and keeps only if there is no newer one. For Apply, it is the one that the app has,
 	// if the server knows it. No other action has it.
 	Image string `json:"image,omitempty"`
-	// Stopped says that nobody wants the app to run. It is only for an action that
-	// Changes, and for Apply, which then start nothing.
+	// Stopped says that nobody wants the app to run, or that the job does not run now. It
+	// is only for an action that Changes, and for Apply, which then start nothing.
 	Stopped bool `json:"stopped,omitempty"`
+	// Run is the number of the time that the job runs because of the order, or 0 if no job
+	// does. Among the ones of a job, a later one has a higher number.
+	Run int64 `json:"run,omitempty"`
 	// ReadyTimeout is how long the revision that the app has now has to become ready, as
 	// its document has it. It is only for Start and Restart, and for an action that
 	// Changes, which can end with that revision again.
@@ -99,7 +103,7 @@ type Order struct {
 // NeedsNoDrift reports whether the action is refused for an app that is not as Nori
 // recorded it, because it could lose what someone changed, or run it as if Nori knew it.
 func (a Action) NeedsNoDrift() bool {
-	return a.Changes() || a == Start || a == Stop || a == Restart
+	return a.Changes() || a == Start || a == Stop || a == Restart || a == Run
 }
 
 // KeepsApp reports whether there is an app, with its unit, once the action was applied.
@@ -124,6 +128,7 @@ const (
 	Stopping    Step = "stopping"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
+	RunningJob  Step = "running" // until it ends, however long that takes
 	GoingBack   Step = "going-back"
 	Deleting    Step = "deleting"
 )
@@ -214,7 +219,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Waiting, Stopping, Starting, Checking, GoingBack, Deleting:
+		case Downloading, Waiting, Stopping, Starting, Checking, RunningJob, GoingBack, Deleting:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -231,11 +236,7 @@ func (p Progress) Check() error {
 		if p.Outcome.Applied {
 			return errors.New("the operation was undone, and changed the app")
 		}
-	case Cancelled:
-		if p.Outcome.Applied {
-			return errors.New("the operation was cancelled, and changed the app")
-		}
-	case Failed:
+	case Cancelled, Failed:
 	default:
 		return errors.New("the operation ended with a result that no operation ends with")
 	}
@@ -297,6 +298,7 @@ const (
 	StateUnhealthy  State = "unhealthy"
 	StateRestarting State = "restarting"
 	StateStopped    State = "stopped"
+	StateFinished   State = "finished" // a job that ended well the last time that it ran
 	StateFailed     State = "failed"
 	StateUnknown    State = "unknown"
 )

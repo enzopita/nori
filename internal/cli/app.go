@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -20,11 +21,13 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppRevisionCommand(), newAppGoBackCommand(), newAppUpdateImageCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppApplyCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppRevisionCommand(), newAppGoBackCommand(), newAppUpdateImageCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(),
+		newAppRunCommand(), newAppApplyCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
 	var machine string
+	var job bool
 	var options documentFlags
 	var following followFlags
 	command := &cobra.Command{
@@ -42,8 +45,9 @@ The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
 
 With --depends-on, it first waits for other apps of the project on the same machine,
-each one for as long as that one has to become ready. It never starts them. If one of
-them does not get there, the app is not created.
+each one for as long as that one has to become ready, and a job that runs for as long as
+it takes. It never starts them. If one of them does not get there, the app is not
+created.
 
 A port of the app opens only on 127.0.0.1 of its machine, and the answer has the
 command that opens it on another computer.
@@ -54,6 +58,10 @@ time that the app changes.
 
 If the app does not become ready within 2 minutes, or within its --ready-timeout, it
 stays stopped, and the command exits with 7.
+
+With --job, the app runs once and ends, such as a migration. The command waits until it
+ends, however long that takes, and exits with 7 if it ends with an error. Nori never
+runs it again by itself.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29 --port 80\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
 		Args:    nameAndCommand,
@@ -61,6 +69,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
+	command.Flags().BoolVar(&job, "job", false, "run the app once, until it ends, and never again by itself. This cannot change later")
 	following.addTo(command)
 	return changesWith(command, options.readFiles, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, files []app.File) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
@@ -73,7 +82,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				return api.Operation{}, err
 			}
 		}
-		var document app.Document
+		document := app.Document{Job: job}
 		if err := options.change(&document, args[1:], files); err != nil {
 			return api.Operation{}, err
 		}
@@ -109,7 +118,7 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringArrayVar(&f.volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data (repeat it for each one)")
 	f.run.addTo(command)
 	f.health.addTo(command)
-	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy (repeat it for each one)")
+	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy, or job that has to end well, as migrate=ended-well (repeat it for each one)")
 	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
 	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
 }
@@ -177,6 +186,7 @@ func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
 	var removed, removedFiles, closed, emptied, unneeded []string
 	var removals removalFlags
+	var run bool
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app> [-- <command>...]",
@@ -205,6 +215,9 @@ The app keeps each port that it has on its machine. With --port 8080:80, the por
 of the app moves to the 8080 of the machine. A port that something else has is
 refused before anything changes.
 
+A job does not run because of a change, unless there is --run. The command then waits
+until the job ends, and nothing goes back if the job fails.
+
 If someone else changes the app at the same time, nothing changes, and the command
 exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
@@ -213,6 +226,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
+	command.Flags().BoolVar(&run, "run", false, "also run the job once with the change")
 	command.Flags().StringArrayVar(&closed, "remove-port", nil, "port of the app that does not open on its machine anymore, such as 80 (repeat it for each one)")
 	command.Flags().StringArrayVar(&removedFiles, "remove-secret-file", nil, "path of a file with a secret that the app does not have anymore (repeat it for each one)")
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
@@ -228,7 +242,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err != nil {
 			return api.Operation{}, err
 		}
-		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document}
+		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
 		for _, variable := range removed {
 			if _, exists := change.Document.Variables[variable]; !exists {
 				return api.Operation{}, usageError{fmt.Errorf("the app has no variable %q", variable)}
@@ -271,6 +285,9 @@ running. The machine does not restart an app because it is unhealthy.
 An app that ended by itself is restarting: the machine starts it again after 1 second,
 then after about twice as long each time, up to 1 minute. The number of times that it
 failed is forgotten once it ran for 10 minutes in a row.
+
+A job that does not run is finished if it ended well the last time that it ran, and
+failed if it did not.
 
 An app with drift is not as Nori recorded it, usually because something other than Nori
 changed it on its machine. To see how: nori app show <project>/<app>`,
@@ -317,11 +334,25 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			text += shownDrift(found.Drift, fullName(found.Project, found.Name))
+			text += shownRun(&found) + shownDrift(found.Drift, fullName(found.Project, found.Name))
 			return answer(command, found, text+portLines(found)+shownOptions(found.Document)+shownReadiness(found.Document)+
 				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables)+shownSecretFiles(found.Document.SecretFiles))
 		}),
 	}
+}
+
+// shownRun is how a person reads how a job ended the last time that it ran, and where to
+// see what it wrote.
+func shownRun(a *api.App) string {
+	run := a.LastRun
+	if run == nil {
+		return ""
+	}
+	ended := ""
+	if run.EndedAt != nil {
+		ended = " at " + run.EndedAt.UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("Last run: %s%s\nLog:      %s\n", run.Result, ended, logOfOperation(fullName(a.Project, a.Name), run.Operation))
 }
 
 func newAppUpdateImageCommand() *cobra.Command {
@@ -369,6 +400,9 @@ func newAppStopCommand() *cobra.Command {
 	return newAppActionCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
 Its configuration and its revision stay as they are.
 
+A job stops also while an operation runs it. If that operation did nothing else, it is
+cancelled. Otherwise it ends as if the job had ended with an error.
+
 Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).StopApp))
 }
 
@@ -387,6 +421,15 @@ which nori app show says. Its data stays.
 
 An app that should be stopped stays stopped. Any other one ends as with nori app start.
 Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).ApplyApp))
+}
+
+func newAppRunCommand() *cobra.Command {
+	return newAppActionCommand("run", "Run a job once more, and wait until it ends", `Run a job once more, as it is, and wait until it ends, however long that takes. A job is
+an app that was created with --job.
+
+If the job depends on other apps, it first waits for them, and never starts them. If
+the job ends with an error, the command exits with 7. Nori never runs a job by itself.
+Ctrl+C stops only the watching: the job goes on.`, plainly((*client.Change).RunApp))
 }
 
 func newAppRemoveCommand() *cobra.Command {
@@ -469,7 +512,12 @@ func newAppActionCommand(action, short, long string,
 			return api.Operation{}, err
 		}
 		return start(command, c, with, project, name)
-	}, following.follow)
+	}, func(command *cobra.Command, c *client.Client, args []string, o api.Operation) error {
+		if action == "stop" && app.Action(o.Action) != app.Stop {
+			return following.followStoppedJob(command, c, o)
+		}
+		return following.follow(command, c, args, o)
+	})
 }
 
 // plainly starts an operation that needs to know nothing of the app but its name.

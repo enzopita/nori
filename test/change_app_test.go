@@ -46,12 +46,12 @@ func TestAppChangesInSeveralOptionsWithOneInterruption(t *testing.T) {
 	}
 }
 
-// replace asks the API to give the app blog/web a document, starting from a revision
-// of an app.
+// replace asks the API to give an app of the project blog a document, starting from a
+// revision of it.
 func (tool *tool) replace(from app, document string) *http.Response {
 	tool.t.Helper()
 	tool.http.Timeout = answerLimit // as in createWith
-	return tool.send(http.MethodPut, "/api/v1/projects/blog/apps/web", "Bearer "+tool.server.token(),
+	return tool.send(http.MethodPut, "/api/v1/projects/blog/apps/"+from.Name, "Bearer "+tool.server.token(),
 		strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":%d,"document":%s}`, from.ID, from.Revision.Number, document)))
 }
 
