@@ -124,7 +124,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed []string
+	var removed, emptied []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -159,6 +159,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				}
 				delete(change.Document.Variables, variable)
 			}
+			if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
+				return err
+			}
 			if err := options.change(&change.Document); err != nil {
 				return err
 			}
@@ -171,6 +174,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
+	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
 	following.addTo(command)
 	return command
 }

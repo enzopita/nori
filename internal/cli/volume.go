@@ -121,10 +121,7 @@ func readVolumes(texts []string) ([]app.UsedVolume, error) {
 		if !found {
 			return nil, usageError{errors.New("a volume needs its name and the folder of the app where it goes, as in data:/var/lib/data")}
 		}
-		if path.IsAbs(folder) {
-			folder = path.Clean(folder) // as Docker does with /data/
-		}
-		volumes = append(volumes, app.UsedVolume{Name: name, Folder: folder})
+		volumes = append(volumes, app.UsedVolume{Name: name, Folder: cleanFolder(folder)})
 	}
 	return volumes, nil
 }
@@ -140,6 +137,27 @@ func withVolumes(current, added []app.UsedVolume) []app.UsedVolume {
 		}
 	}
 	return append(current, added...)
+}
+
+// withoutVolumes takes out the volumes that are in some folders of an app. The ones that
+// Nori gave it because of its image are not in its document, so they stay.
+func withoutVolumes(current []app.UsedVolume, folders []string) ([]app.UsedVolume, error) {
+	for _, folder := range folders {
+		i := slices.IndexFunc(current, func(v app.UsedVolume) bool { return v.Folder == cleanFolder(folder) })
+		if i < 0 {
+			return nil, usageError{fmt.Errorf("the app has no volume of its document in %q", folder)}
+		}
+		current = slices.Delete(current, i, i+1)
+	}
+	return current, nil
+}
+
+// cleanFolder writes a folder as Docker does with /data/.
+func cleanFolder(folder string) string {
+	if !path.IsAbs(folder) {
+		return folder // the server says what is wrong with it
+	}
+	return path.Clean(folder)
 }
 
 // createdVolumesText says which volumes an operation created, one in each line. A
