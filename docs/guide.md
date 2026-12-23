@@ -116,7 +116,7 @@ Do not write a password in a variable: `nori app show` prints them to everyone w
 How the app runs is up to you too. The names are the ones of Docker, and `nori app create --help` has them all:
 
 ```sh
-nori app create blog/web --image nginx:1.29 --memory 512m --cpus 1.5 --read-only --tmpfs /cache:size=64m
+nori app create blog/web --image nginx:1.29 --memory 512m --cpus 1.5 --read-only --tmpfs /var/cache/nginx:size=64m
 nori app create blog/job --image alpine:3.22 --user 1000:1000 --stop-timeout 1m30s -- sleep infinity
 ```
 
@@ -175,7 +175,7 @@ The machine downloads the image and prepares everything before it stops the app,
 The options of how the app runs change in the same way, and what follows `--` is its new command. An empty value takes an option out, `--init=false` turns one off, and an option that you can repeat changes only what has the same name in the app:
 
 ```sh
-nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /cache
+nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /var/cache/nginx
 ```
 
 The app has its config files as they were when you gave them, so give a file again after you change it. Going back brings back the ones from before too.
