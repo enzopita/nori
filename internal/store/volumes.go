@@ -242,6 +242,26 @@ func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
+// PlaceVolumesOf gives an operation that this change started exactly the volumes that its
+// app had in an older revision, and returns it with them. The caller knows that none was
+// deleted. It returns a BusyVolumeError if another operation is deleting one.
+func (c *ProjectChange) PlaceVolumesOf(ctx context.Context, operation Operation, old WholeRevision) (Operation, error) {
+	for _, volume := range old.Volumes {
+		var deleter sql.NullString
+		if err := c.tx.QueryRowContext(ctx, `SELECT `+volumeDeleter+` FROM volumes WHERE id = ?`, volume.ID).Scan(&deleter); err != nil {
+			return Operation{}, err
+		}
+		if deleter.Valid {
+			return Operation{}, BusyVolumeError{Volume: volume.Name, Operation: deleter.String}
+		}
+		volume.Created = false
+		if err := useVolume(ctx, c.tx, operation.ID, volume.PlacedVolume); err != nil {
+			return Operation{}, err
+		}
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
 // volumeOfImage is a volume that an app got only because an image keeps data in the
 // folder.
 type volumeOfImage struct {

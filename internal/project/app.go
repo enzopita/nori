@@ -200,7 +200,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
-	case a.Changing == app.Start, a.Changing == app.Restart, a.Changing == app.Change && a.ShouldRun:
+	case a.Changing == app.Start, a.Changing == app.Restart, a.Changing.Changes() && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return app.Status{State: app.StateFailed}
@@ -318,7 +318,7 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // document already, the operation ended when it returns, and did nothing.
 func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (Operation, error) {
 	// As in CreateApp, the caller learns what this found only if they can change the app.
-	ports, unusable := m.portsForChange(ctx, by, project, name, document)
+	ports, unusable := m.portsForChange(ctx, by, project, name, func(store.App) (app.Document, error) { return document, nil })
 	return m.changeApp(ctx, by, app.Change, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
@@ -340,24 +340,19 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 			if started, err = change.PlaceVolumes(ctx, started); err != nil {
 				return Operation{}, err
 			}
-			started, err = change.ReservePorts(ctx, started, ports.free)
-			if refusal := portRefusal(err); refusal != nil {
+			started, refusal, err := ports.reserve(ctx, change, by, started)
+			if refusal != nil {
 				return Operation{}, access.RefusedError{Reason: refusal}
 			}
-			if err != nil {
-				return Operation{}, err
-			}
-			if refusal := ports.check(by, document, started.App.ChosenPorts); refusal != nil {
-				return Operation{}, access.RefusedError{Reason: refusal}
-			}
-			return started, nil
+			return started, err
 		})
 }
 
 // portsForChange returns what the machine of an app says of the ports that a document
-// adds to it, or why it says nothing. It finds nothing for an app that does not exist,
-// or that whoever asks does not see.
-func (m *Manager) portsForChange(ctx context.Context, by access.Identity, project, name string, document app.Document) (machinePorts, error) {
+// adds to it, or why it says nothing. The function returns the document for the app. It
+// finds nothing for an app or a document that does not exist, or that whoever asks does
+// not see.
+func (m *Manager) portsForChange(ctx context.Context, by access.Identity, project, name string, documentFor func(store.App) (app.Document, error)) (machinePorts, error) {
 	view := m.control.View(by)
 	of, err := view.Project(ctx, project)
 	if errors.Is(err, store.ErrProjectNotFound) {
@@ -367,6 +362,13 @@ func (m *Manager) portsForChange(ctx context.Context, by access.Identity, projec
 		return machinePorts{}, err
 	}
 	found, err := view.App(ctx, of.ID, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return machinePorts{}, nil
+	}
+	if err != nil {
+		return machinePorts{}, err
+	}
+	document, err := documentFor(found)
 	if errors.Is(err, store.ErrNotFound) {
 		return machinePorts{}, nil
 	}

@@ -265,6 +265,9 @@ var migrations = []string{
 		PRIMARY KEY (operation_id, secret_id)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
+
+	// Number of the revision of the app that the operation goes back to, if it does.
+	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
 }
 
 // Store is an open database.

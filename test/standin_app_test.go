@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,28 +21,9 @@ import (
 // real ones need: the audit log, permissions, answers. What an app really does is
 // for the tests with the real Podman.
 
-// digestOfImage is of every image that the stand-in for Podman downloads.
-const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
-
-// askToDownload is how nori begins to ask Podman for an image.
-const askToDownload = "--events-backend none pull "
-
-// podmanForApps is the part of the stand-in for Podman that creates and removes apps. A test
-// changes what a download does with pull.sh, which has the file with the credentials
-// in $4 and the image in $5, and what deleting a volume does with rm-volume.sh. It
-// says with image-volumes in which folders the images keep data.
-// Every image has the program of nginx.
-const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
-	shift 2
-	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
-	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
-"image inspect "*)
-	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
-	check=
-	[ -e "$HOME/image-has-check" ] && check=',"Healthcheck":{"Test":["CMD-SHELL","/of-the-image"]}'
-	cat "$HOME/image.json" 2>/dev/null ||
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Entrypoint":["/docker-entrypoint.sh"],"Cmd":["nginx","-g","daemon off;"],"Volumes":'"$folders"'}'"$check"'}]' ;;
-"volume ls --format json")
+// podmanForApps is the part of the stand-in for Podman that creates and removes apps, with
+// their volumes. A test changes what deleting a volume does with rm-volume.sh.
+const podmanForApps = `"volume ls --format json")
 	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
 "volume create --label "*)
@@ -77,10 +57,12 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
 "container inspect nori-app-"*)
+	[ -e "$HOME/container-is-gone" ] && { echo "Error: no such container \"$3\"" >&2; exit 125; }
 	unit="$HOME/.config/containers/systemd/$3.container" check=null
+	image="$HOME/images/$(sed -n 's/^Label=nori.image=//p' "$unit")/version"
 	if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
 		check='{"Test":["CMD","/of-the-app"]}'
-	elif [ -e "$HOME/image-has-check" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
+	elif grep -q '"Healthcheck"' "$image" && ! grep -qx 'HealthCmd=none' "$unit"; then
 		check='{"Test":["CMD-SHELL","/of-the-image"]}'
 	fi
 	echo "[{\"Config\":{\"Healthcheck\":$check}}]" ;;
@@ -250,7 +232,7 @@ func (s systemd) runForApp(command, unit string) error {
 		if err := s.countContainer(unit); err != nil {
 			return err
 		}
-		if s.failsToRun(unit) {
+		if s.failsToRun(unit) || !s.hasImageOf(unit) {
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
 		}
 		return s.keepAppState(unit, runningApp(0))
@@ -426,42 +408,6 @@ func (c *computer) queuesApp(id string) {
 	}
 }
 
-// pullsWith runs a script each time that Podman downloads an image.
-func (c *computer) pullsWith(script string) {
-	c.t.Helper()
-	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-// downloadsVersion makes every image that Podman downloads from now on have a digest
-// and an architecture.
-func (c *computer) downloadsVersion(digest, architecture string) {
-	c.t.Helper()
-	image := fmt.Sprintf(`[{"Digest":%q,"Os":"linux","Architecture":%q,"Config":{"Volumes":null}}]`, digest, architecture)
-	if err := os.WriteFile(filepath.Join(c.home, "image.json"), []byte(image), 0o600); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-// downloaded returns the images that nori asked Podman to download, in order.
-func (c *computer) downloaded() []string {
-	c.t.Helper()
-	var images []string
-	for _, asked := range c.askedOfPodman() {
-		if image, found := strings.CutPrefix(asked, askToDownload+"--quiet --authfile /proc/self/fd/3 "); found {
-			images = append(images, image)
-		}
-	}
-	return images
-}
-
-// downloads returns how many times nori asked Podman to download an image.
-func (c *computer) downloads() int {
-	c.t.Helper()
-	return len(c.downloaded())
-}
-
 // checksAppsWith runs a script for each health check of an app that nori asks for. The
 // check passes if the script ends well.
 func (c *computer) checksAppsWith(script string) {
@@ -476,7 +422,8 @@ func (c *computer) findsApp(id, health string) {
 	c.keepsFile("health-of-"+appPrefix+id, health)
 }
 
-// hasImagesWithACheck gives a health check to every image.
+// hasImagesWithACheck gives a health check to every image that Podman downloads from now
+// on.
 func (c *computer) hasImagesWithACheck() {
 	c.t.Helper()
 	c.keepsFile("image-has-check", "")

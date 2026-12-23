@@ -190,6 +190,34 @@ func (c *Client) App(ctx context.Context, project, name string) (api.App, error)
 	return fetch[api.App](ctx, c, path)
 }
 
+// Revisions lists the revisions of an app, without their documents.
+func (c *Client) Revisions(ctx context.Context, project, name string) (api.Revisions, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Revisions{}, err
+	}
+	return fetch[api.Revisions](ctx, c, path+"/revisions")
+}
+
+// Revision returns all of a revision of an app.
+func (c *Client) Revision(ctx context.Context, project, name string, number int64) (api.WholeRevision, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.WholeRevision{}, err
+	}
+	return fetch[api.WholeRevision](ctx, c, fmt.Sprintf("%s/revisions/%d", path, number))
+}
+
+// CompareRevisions says what the revision to of an app has in another way than the
+// revision from.
+func (c *Client) CompareRevisions(ctx context.Context, project, name string, from, to int64) (api.RevisionDifferences, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.RevisionDifferences{}, err
+	}
+	return fetch[api.RevisionDifferences](ctx, c, fmt.Sprintf("%s/revisions/%d/differences?from=%d", path, to, from))
+}
+
 // Logs returns the newest lines that the app with a name of a project wrote, among
 // those that the query allows. It asks the server for as many parts as it needs.
 func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery) (api.Logs, error) {

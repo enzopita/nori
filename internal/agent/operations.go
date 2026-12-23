@@ -28,7 +28,7 @@ import (
 // the process can stop at any moment, and another agent can have the same folder.
 type operations struct {
 	directory string
-	apps      podman.Apps
+	apps      *podman.Apps
 	work      *background.Group
 
 	mu sync.Mutex
@@ -69,7 +69,7 @@ const (
 // openOperations returns the operations that the agent with the data in a directory
 // kept. None of them goes on before resume or Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]*attempt{}}
+	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data), work: work, working: map[string]*attempt{}}
 	if _, err := o.Kept(); err != nil {
 		return nil, err
 	}
@@ -207,8 +207,11 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
+	if !order.Action.Changes() && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
+	}
+	if (order.Action == app.GoBack || order.Action == app.UpdateImage) && order.Image == "" {
+		return errors.New("the server sent an order to go back or to update an image without the version of one")
 	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
@@ -216,7 +219,7 @@ func check(order app.Order) error {
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
-	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
+	if order.Action != app.Create && !order.Action.Changes() && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
 	if err := checkDependencies(order); err != nil {
@@ -235,7 +238,7 @@ func check(order app.Order) error {
 		return err
 	}
 	switch order.Action {
-	case app.Create, app.Change:
+	case app.Create, app.Change, app.GoBack, app.UpdateImage:
 		if order.Document == nil {
 			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
@@ -296,7 +299,7 @@ func (o *operations) resume(ctx context.Context) {
 		if o.carriesOut(id) {
 			continue
 		}
-		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
+		replaces := kept.Order.Action.Changes() || kept.Order.Action == app.Restart
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}
@@ -447,7 +450,28 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 				}
 			})
 		})
+		if err := o.apps.DeleteUnusedImages(ctx, o.unfinished); err != nil && ctx.Err() == nil {
+			slog.Error("could not delete the images that nothing needs anymore", "error", err)
+		}
 	}
+}
+
+// unfinished returns what each operation that did not end made until now. A closed one
+// did not end while this process carries it out.
+func (o *operations) unfinished() ([]podman.Made, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records, err := o.all()
+	if err != nil {
+		return nil, err
+	}
+	var made []podman.Made
+	for id, r := range records {
+		if _, works := o.working[id]; r.Outcome == nil && (works || !r.Closed) {
+			made = append(made, r.Made)
+		}
+	}
+	return made, nil
 }
 
 // insistWait is how long an operation waits after something kept it from going on.

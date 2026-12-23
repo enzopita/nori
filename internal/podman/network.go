@@ -84,12 +84,9 @@ func units() ([]thing, error) {
 		if err != nil {
 			return nil, err
 		}
-		unit := thing{kind: "unit", name: filepath.Base(file), labels: map[string]string{}}
+		unit := thing{kind: "unit", name: filepath.Base(file), labels: labelsIn(string(content))}
 		for line := range strings.Lines(string(content)) {
 			switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
-			case "Label":
-				name, value, _ := strings.Cut(value, "=")
-				unit.labels[name] = value
 			case "NetworkAlias":
 				unit.app = value
 			case "Volume":
@@ -100,6 +97,18 @@ func units() ([]thing, error) {
 		found = append(found, unit)
 	}
 	return found, nil
+}
+
+// labelsIn returns the labels that a unit gives to its container.
+func labelsIn(unit string) map[string]string {
+	labels := map[string]string{}
+	for line := range strings.Lines(unit) {
+		if label, isLabel := strings.CutPrefix(strings.TrimSpace(line), "Label="); isLabel {
+			name, value, _ := strings.Cut(label, "=")
+			labels[name] = value
+		}
+	}
+	return labels
 }
 
 // list reads what a command of Podman answers in JSON.

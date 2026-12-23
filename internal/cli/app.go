@@ -20,7 +20,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppRevisionCommand(), newAppGoBackCommand(), newAppUpdateImageCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -312,6 +312,27 @@ func newAppShowCommand() *cobra.Command {
 	}
 }
 
+func newAppUpdateImageCommand() *cobra.Command {
+	return newAppActionCommand("update-image", "Give an app the newest version of its image", `Ask the registry which version the name of the image has now, such as nginx:1.29, and
+give it to the app if the app has another one. Everything else stays as it is.
+
+An app keeps the exact version of its image until you use this command, or name
+another image with nori app change. If there is no newer one, nothing changes, and the
+command says so.
+
+If the app does not become ready, it ends as nori app change does. If someone else
+changes the app at the same time, nothing changes, and the command exits with 8.
+Ctrl+C stops only the watching: the operation goes on.`,
+		func(command *cobra.Command, c *client.Client, with *client.Change, project, name string) (api.Operation, error) {
+			found, err := c.App(command.Context(), project, name)
+			if err != nil {
+				return api.Operation{}, err
+			}
+			warn(command, exposedSecretsWarning(found.Document))
+			return with.UpdateImage(command.Context(), project, name, found.Seen())
+		})
+}
+
 func newAppStartCommand() *cobra.Command {
 	return newAppActionCommand("start", "Start an app, and wait until it is ready", `Start an app, and wait until it is ready, which is when its health check passes. An
 app without a health check is ready once it ran for 10 seconds in a row. From then on,
@@ -326,14 +347,14 @@ of them does not get there, the app stays as it was.
 An app has 2 minutes to become ready, unless it has a --ready-timeout of its own. If
 it does not, the command exits with 7, and the machine goes on starting it. To end
 that, stop the app.
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).StartApp)
+Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).StartApp))
 }
 
 func newAppStopCommand() *cobra.Command {
 	return newAppActionCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
 Its configuration and its revision stay as they are.
 
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).StopApp)
+Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).StopApp))
 }
 
 func newAppRestartCommand() *cobra.Command {
@@ -341,7 +362,7 @@ func newAppRestartCommand() *cobra.Command {
 starts. It goes on running while it waits for the apps that it depends on. It ends as
 nori app start does.
 
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).RestartApp)
+Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).RestartApp))
 }
 
 func newAppRemoveCommand() *cobra.Command {
@@ -351,9 +372,10 @@ func newAppRemoveCommand() *cobra.Command {
 		Use:   "remove <project>/<app>",
 		Short: "Remove an app from its machine",
 		Long: `Remove an app from its machine: its container, and what Nori created for it. Its
-volumes stay with their data, and nori volume delete deletes them. The image stays on
-the machine, and the containers that Nori did not create stay as they are. Another app
-can then have the name. An app that others depend on cannot be removed.
+volumes stay with their data, and nori volume delete deletes them. An image that Nori
+downloaded goes too, unless something else on the machine has it. The containers that
+Nori did not create stay as they are. Another app can then have the name. An app that
+others depend on cannot be removed.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
 gets the name, it removes nothing, and asks again.
@@ -406,7 +428,7 @@ func removeApp(command *cobra.Command, c *client.Client, with *client.Change, pr
 // newAppActionCommand returns a command that starts an operation on an app that
 // exists, and that needs nothing but its name.
 func newAppActionCommand(action, short, long string,
-	start func(with *client.Change, ctx context.Context, project, name string) (api.Operation, error),
+	start func(command *cobra.Command, c *client.Client, with *client.Change, project, name string) (api.Operation, error),
 ) *cobra.Command {
 	var following followFlags
 	command := &cobra.Command{
@@ -417,13 +439,21 @@ func newAppActionCommand(action, short, long string,
 		Args:    cobra.ExactArgs(1),
 	}
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
 		}
-		return start(with, command.Context(), project, name)
+		return start(command, c, with, project, name)
 	}, following.follow)
+}
+
+// plainly starts an operation that needs to know nothing of the app but its name.
+func plainly(start func(with *client.Change, ctx context.Context, project, name string) (api.Operation, error),
+) func(*cobra.Command, *client.Client, *client.Change, string, string) (api.Operation, error) {
+	return func(command *cobra.Command, _ *client.Client, with *client.Change, project, name string) (api.Operation, error) {
+		return start(with, command.Context(), project, name)
+	}
 }
 
 // stateText says what happens to an app, and how often it failed. An app that runs
