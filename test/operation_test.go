@@ -196,9 +196,11 @@ func hostileMachine(t *testing.T, progress string, answers map[string]string) *c
 	return admin
 }
 
+// saysCreated is what a machine says of an operation that created an app.
+const saysCreated = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
+
 func TestStateThatAMachineCannotSayIsUnknown(t *testing.T) {
 	t.Parallel()
-	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
 	for name, answer := range map[string]string{
 		"because it is not JSON":        `<html>`,
 		"because no state has the name": `{"aaaaaaaaaaaa":{"state":"\u001b[2J"}}`,
@@ -207,7 +209,7 @@ func TestStateThatAMachineCannotSayIsUnknown(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			admin := hostileMachine(t, created, map[string]string{hostile.Apps: answer})
+			admin := hostileMachine(t, saysCreated, map[string]string{hostile.Apps: answer})
 			if state := admin.createdApp("blog/web").State; state != "unknown" {
 				t.Errorf("the app is %q, want unknown", state)
 			}

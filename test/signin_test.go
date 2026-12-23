@@ -121,7 +121,7 @@ const (
 	exitUntrusted       = 4 // the server is not the expected one
 	exitDenied          = 5 // the permission is not enough
 	exitNotDone         = 7 // the change did not work
-	exitConflict        = 8 // something else has to end or to be seen first
+	exitConflict        = 8 // something else has it, has to end first, or has to be seen first
 	exitOffline         = 9 // the machine is offline, and nothing changed
 	exitNotKnown        = 10
 )

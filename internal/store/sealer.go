@@ -3,7 +3,10 @@ package store
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +23,10 @@ const (
 
 // sealer encrypts the secrets in the database with a key kept in a separate
 // file, so that a leaked copy of the database does not reveal them (ADR 0006).
-type sealer struct{ aead cipher.AEAD }
+type sealer struct {
+	aead   cipher.AEAD
+	digest []byte // key for digests
+}
 
 func openSealer(dir, database string) (sealer, error) {
 	key, err := openKey(filepath.Join(dir, keyName), database)
@@ -35,7 +41,11 @@ func openSealer(dir, database string) (sealer, error) {
 	if err != nil {
 		return sealer{}, err
 	}
-	return sealer{aead}, nil
+	digest, err := hkdf.Key(sha256.New, key, nil, "digests", sha256.Size)
+	if err != nil {
+		return sealer{}, err
+	}
+	return sealer{aead, digest}, nil
 }
 
 // openKey returns the key in the file at path, creating it for a database that
@@ -123,4 +133,12 @@ func (s sealer) open(label string, sealed []byte) ([]byte, error) {
 		return nil, fmt.Errorf("decrypt the %s: %s does not belong to this data", label, keyName)
 	}
 	return secret, nil
+}
+
+// digestOf returns what tells whether two texts are the same. Without the key, it
+// does not let anyone find out a text by trying the likely ones.
+func (s sealer) digestOf(text []byte) []byte {
+	mac := hmac.New(sha256.New, s.digest)
+	mac.Write(text)
+	return mac.Sum(nil)
 }

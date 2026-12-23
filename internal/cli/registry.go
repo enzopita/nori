@@ -31,32 +31,27 @@ reads it from standard input, and never shows it again. Use standard input for o
 that has several lines, such as a key of Google Cloud.`,
 		Example: "  nori registry add blog ghcr.io --user octocat\n  nori registry add blog docker.io --user octocat < token.txt",
 		Args:    cobra.ExactArgs(2),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, registry := args[0], api.RegistryName(args[1])
-			// Nobody has to type a password only to learn that the rest is wrong.
-			if err := cmp.Or(
-				api.InvalidField("path.project", api.ProjectName(project).Check()),
-				api.InvalidField("body.registry", registry.Check()),
-				api.InvalidField("body.user", api.RegistryUser(user).Check()),
-			); err != nil {
-				return err
-			}
-			password, err := readRegistryPassword(command, user, registry)
-			if err != nil {
-				return err
-			}
-			added, err := c.AddRegistryCredential(command.Context(), project, api.NewRegistryCredential{
-				Registry: registry, User: api.RegistryUser(user), Password: password,
-			})
-			if err != nil {
-				return err
-			}
-			return answer(command, added, fmt.Sprintf("Added the credential of %s for %s to the project %s.\n", added.User, added.Registry, project))
-		}),
 	}
 	command.Flags().StringVar(&user, "user", "", "name of the user of the registry")
 	_ = command.MarkFlagRequired("user") //nolint:errcheck // it fails only if there is no such flag
-	return command
+	return changesWith(command, func(command *cobra.Command, args []string) (app.Hidden, error) {
+		registry := api.RegistryName(args[1])
+		// Nobody has to type a password only to learn that the rest is wrong.
+		if err := cmp.Or(
+			api.InvalidField("path.project", api.ProjectName(args[0]).Check()),
+			api.InvalidField("body.registry", registry.Check()),
+			api.InvalidField("body.user", api.RegistryUser(user).Check()),
+		); err != nil {
+			return "", err
+		}
+		return readRegistryPassword(command, user, registry)
+	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, password app.Hidden) (api.RegistryCredential, error) {
+		return with.AddRegistryCredential(command.Context(), args[0], api.NewRegistryCredential{
+			Registry: api.RegistryName(args[1]), User: api.RegistryUser(user), Password: password,
+		})
+	}, func(command *cobra.Command, _ *client.Client, args []string, added api.RegistryCredential) error {
+		return answer(command, added, fmt.Sprintf("Added the credential of %s for %s to the project %s.\n", added.User, added.Registry, args[0]))
+	})
 }
 
 // readRegistryPassword asks for the password of the user of a registry.
@@ -106,39 +101,34 @@ nori asks for the new password or token, or reads it from standard input, as nor
 registry add does. The user stays, unless you give another one.`,
 		Example: "  nori registry replace blog ghcr.io\n  nori registry replace blog ghcr.io --user hubot < token.txt",
 		Args:    cobra.ExactArgs(2),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, registry := args[0], api.RegistryName(args[1])
-			var userErr error
-			if command.Flags().Changed("user") {
-				// An empty name would otherwise keep the user that is there.
-				userErr = api.InvalidField("body.user", api.RegistryUser(user).Check())
-			}
-			if err := cmp.Or(
-				api.InvalidField("path.project", api.ProjectName(project).Check()),
-				api.InvalidField("path.registry", registry.Check()),
-				userErr,
-			); err != nil {
-				return err
-			}
-			password, err := readRegistryPassword(command, user, registry)
-			if err != nil {
-				return err
-			}
-			replaced, err := c.ReplaceRegistryCredential(command.Context(), project, string(registry), api.RegistryCredentialReplacement{
-				User: api.RegistryUser(user), Password: password,
-			})
-			if err != nil {
-				return err
-			}
-			return answer(command, replaced, fmt.Sprintf("Replaced the credential of the project %s for %s. It is now of %s.\n", project, replaced.Registry, replaced.User))
-		}),
 	}
 	command.Flags().StringVar(&user, "user", "", "name of the user of the registry (the one before, if it is missing)")
-	return command
+	return changesWith(command, func(command *cobra.Command, args []string) (app.Hidden, error) {
+		registry := api.RegistryName(args[1])
+		var userErr error
+		if command.Flags().Changed("user") {
+			// An empty name would otherwise keep the user that is there.
+			userErr = api.InvalidField("body.user", api.RegistryUser(user).Check())
+		}
+		if err := cmp.Or(
+			api.InvalidField("path.project", api.ProjectName(args[0]).Check()),
+			api.InvalidField("path.registry", registry.Check()),
+			userErr,
+		); err != nil {
+			return "", err
+		}
+		return readRegistryPassword(command, user, registry)
+	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, password app.Hidden) (api.RegistryCredential, error) {
+		return with.ReplaceRegistryCredential(command.Context(), args[0], args[1], api.RegistryCredentialReplacement{
+			User: api.RegistryUser(user), Password: password,
+		})
+	}, func(command *cobra.Command, _ *client.Client, args []string, replaced api.RegistryCredential) error {
+		return answer(command, replaced, fmt.Sprintf("Replaced the credential of the project %s for %s. It is now of %s.\n", args[0], replaced.Registry, replaced.User))
+	})
 }
 
 func newRegistryRemoveCommand() *cobra.Command {
-	return &cobra.Command{
+	return changes(&cobra.Command{
 		Use:   "remove <project> <registry>",
 		Short: "Delete the credential of a project for a registry",
 		Long: `Delete the credential of a project for a registry. The apps that run go on, and
@@ -146,14 +136,12 @@ start again without it. Creating or changing one that uses a private image there
 fails from then on.`,
 		Example: "  nori registry remove blog ghcr.io",
 		Args:    cobra.ExactArgs(2),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			if err := c.RemoveRegistryCredential(command.Context(), args[0], args[1]); err != nil {
-				return err
-			}
-			return answer(command, struct {
-				Project  string `json:"project"`
-				Registry string `json:"registry"`
-			}{args[0], args[1]}, fmt.Sprintf("Removed the credential of the project %s for %s.\n", args[0], args[1]))
-		}),
-	}
+	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (struct{}, error) {
+		return struct{}{}, with.RemoveRegistryCredential(command.Context(), args[0], args[1])
+	}, func(command *cobra.Command, _ *client.Client, args []string, _ struct{}) error {
+		return answer(command, struct {
+			Project  string `json:"project"`
+			Registry string `json:"registry"`
+		}{args[0], args[1]}, fmt.Sprintf("Removed the credential of the project %s for %s.\n", args[0], args[1]))
+	})
 }

@@ -27,9 +27,16 @@ type Operation struct {
 	Result   app.Result
 	Reason   string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
-	Allowed   bool
-	CreatedAt time.Time
-	EndedAt   time.Time // zero while it runs
+	Allowed bool
+	// Awaited are the apps for which the machine waits before it starts this one. They
+	// are here only until the operation is given to the machine, right after it was
+	// accepted, because the machine has them from then on.
+	Awaited []app.Awaited
+	// CancelRequested says that someone cancelled it, and that it did not end since. It ends
+	// as app.Cancelled only if the machine hears that in time.
+	CancelRequested bool
+	CreatedAt       time.Time
+	EndedAt         time.Time // zero while it runs
 }
 
 // BegunStep is a step that an operation began.
@@ -40,7 +47,8 @@ type BegunStep struct {
 
 const (
 	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
-		operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
+		operations.reason, operations.allowed_at IS NOT NULL,
+		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
 		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
 	operationTables = `operations
@@ -64,7 +72,7 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		var document, steps, volumes string
 		var createdAt int64
 		var endedAt sql.NullInt64
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt, &volumes, &o.Revision,
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
 			&o.Deletes.ID, &o.Deletes.Name)
 		if err != nil {
 			return nil, err
@@ -196,6 +204,30 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 	return do(&OperationChange{tx, sealer, operation})
 }
 
+// ChangeOperation changes an operation on an app of the project because someone asked
+// for it, as Store.ChangeOperation does. It returns ErrNotFound also for an operation of
+// another project. The entry of the change in the audit log then names the operation, and
+// says that it was accepted. It returns the operation as it is after that.
+func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
+	c.entry.Operation, c.entry.Result = id, accepted
+	err := changeOperation(ctx, c.tx, c.sealer, id, func(change *OperationChange) error {
+		if change.Operation.App.Project.ID != c.Project.ID {
+			return ErrNotFound
+		}
+		return do(change)
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, id)
+}
+
+// Cancel records that someone cancelled the operation, for the machine to hear.
+func (c *OperationChange) Cancel(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET cancelled_at = coalesce(cancelled_at, unixepoch()) WHERE id = ?`, c.Operation.ID)
+	return err
+}
+
 // Allow records that the machine can change something from now on.
 func (c *OperationChange) Allow(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET allowed_at = unixepoch() WHERE id = ?`, c.Operation.ID)
@@ -231,6 +263,14 @@ func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, 
 	return err
 }
 
+// SetImageHasCheck records whether the image of the current revision of the app has a
+// health check.
+func (c *OperationChange) SetImageHasCheck(ctx context.Context, has bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET image_has_check = ?2
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID, has)
+	return err
+}
+
 // SetShouldRun records whether a person wants the app to run.
 func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ? WHERE id = ?`, shouldRun, c.Operation.App.ID)
@@ -245,8 +285,11 @@ func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
 	return err
 }
 
-// RemoveApp removes the app, whose name another one can then have.
+// RemoveApp removes the app, whose name and ports others can then have.
 func (c *OperationChange) RemoveApp(ctx context.Context) error {
+	if _, err := c.tx.ExecContext(ctx, `DELETE FROM ports WHERE app_id = ?`, c.Operation.App.ID); err != nil {
+		return err
+	}
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, c.Operation.App.ID)
 	return err
 }

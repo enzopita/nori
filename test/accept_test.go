@@ -18,7 +18,13 @@ const lettingIn = 30*time.Second + patience
 // last connection, and returns the agent once the server refused it.
 func (c *computer) refuseRestored(admin *computer) *process {
 	c.t.Helper()
-	c.join(admin, "web").stop()
+	return c.refuseRestoredAs(admin, "web")
+}
+
+// refuseRestoredAs is refuseRestored for a machine with another name.
+func (c *computer) refuseRestoredAs(admin *computer, name string) *process {
+	c.t.Helper()
+	c.join(admin, name).stop()
 	backup := c.backUpAgent()
 	c.startAgent("agent").stop()
 	c.restoreAgent(backup)

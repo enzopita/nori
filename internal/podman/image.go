@@ -20,8 +20,9 @@ import (
 
 // downloaded is an image that the machine has.
 type downloaded struct {
-	exact   string   // the version that the machine got
-	folders []string // where it keeps data, in order
+	exact    string   // the version that the machine got
+	folders  []string // where it keeps data, in order
+	hasCheck bool     // whether the image has a health check of its own
 }
 
 // download downloads the image of an order. It fails if an app cannot run it here. If
@@ -49,6 +50,7 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 		Config       struct {
 			Volumes map[string]struct{} `json:"Volumes"`
 		} `json:"Config"`
+		Healthcheck *healthcheck `json:"Healthcheck"`
 	}
 	if err := json.Unmarshal(output, &found); err != nil {
 		return downloaded{}, fmt.Errorf("cannot read what Podman says of the image %s: %w", full, err)
@@ -76,7 +78,7 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 	if err != nil {
 		return downloaded{}, err
 	}
-	return downloaded{exact: exact, folders: slices.Compact(folders)}, nil
+	return downloaded{exact: exact, folders: slices.Compact(folders), hasCheck: found[0].Healthcheck.exists()}, nil
 }
 
 // pull downloads an image, and returns its ID.

@@ -18,6 +18,7 @@ const (
 	Description = "/v1/machine"
 	Containers  = "/v1/containers"
 	Apps        = "/v1/apps"
+	Ports       = "/v1/ports"
 	Logs        = "/logs" // of any app: only the end of the path
 
 	number     = "/v1/number"
@@ -48,11 +49,15 @@ type Machine struct {
 	// Progress is what the machine says of every operation. It accepts them all, unless
 	// this is empty.
 	Progress string
+	// Asked runs before the machine answers what the server asks of an operation, unless
+	// it is nil. The path ends with the ID of the operation, or has what follows it.
+	Asked func(method, path string)
 	// WritesLog writes what the machine says while the server follows a log, until it
 	// returns. It is nil for a machine whose apps write nothing.
 	WritesLog func(server io.Writer)
 	HangsUp   HangsUp
 	Delay     func() // runs before the machine keeps a number, unless it is nil
+	Hesitate  func() // runs before the machine accepts an order, unless it is nil
 	// LastConnection is what the machine keeps of its last connection, as the file
 	// of an agent has it, or empty before the first one.
 	LastConnection string
@@ -92,6 +97,9 @@ func (m *Machine) Connect(server net.Conn) (stop func()) {
 }
 
 func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Server) {
+	if m.Asked != nil && strings.HasPrefix(r.URL.Path, operations) {
+		m.Asked(r.Method, strings.TrimPrefix(r.URL.Path, operations))
+	}
 	switch {
 	case r.URL.Path == number && r.Method == http.MethodGet:
 		io.WriteString(w, cmp.Or(m.LastConnection, "{}")) //nolint:errcheck // it fails when the server hangs up on the agent
@@ -118,6 +126,9 @@ func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Ser
 	case strings.HasPrefix(r.URL.Path, operations) && r.Method == http.MethodGet:
 		io.WriteString(w, m.Progress) //nolint:errcheck // as above
 	case strings.HasPrefix(r.URL.Path, operations) && m.Progress != "":
+		if m.Hesitate != nil {
+			m.Hesitate()
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(r.URL.Path, following):
 		http.NewResponseController(w).Flush() //nolint:errcheck // as above

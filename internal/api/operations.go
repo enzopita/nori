@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
@@ -29,13 +30,14 @@ const (
 	OperationSucceeded OperationResult = OperationResult(app.Succeeded)
 	OperationUndone    OperationResult = OperationResult(app.Undone)
 	OperationFailed    OperationResult = OperationResult(app.Failed)
+	OperationCancelled OperationResult = OperationResult(app.Cancelled)
 	OperationUnknown   OperationResult = OperationResult(app.Unknown)
 	OperationAbandoned OperationResult = OperationResult(app.Abandoned)
 )
 
 // Schema lists the results.
 func (OperationResult) Schema(huma.Registry) *huma.Schema {
-	return enumOf(OperationRunning, OperationSucceeded, OperationUndone, OperationFailed, OperationUnknown, OperationAbandoned)
+	return enumOf(OperationRunning, OperationSucceeded, OperationUndone, OperationFailed, OperationCancelled, OperationUnknown, OperationAbandoned)
 }
 
 // OperationStep is a part of an operation that takes time.
@@ -44,6 +46,7 @@ type OperationStep string
 // The steps.
 const (
 	StepDownloading OperationStep = OperationStep(app.Downloading)
+	StepWaiting     OperationStep = OperationStep(app.Waiting)
 	StepStopping    OperationStep = OperationStep(app.Stopping)
 	StepStarting    OperationStep = OperationStep(app.Starting)
 	StepChecking    OperationStep = OperationStep(app.Checking)
@@ -53,44 +56,50 @@ const (
 
 // Schema lists the steps.
 func (OperationStep) Schema(huma.Registry) *huma.Schema {
-	return enumOf(StepDownloading, StepStopping, StepStarting, StepChecking, StepGoingBack, StepDeleting)
+	return enumOf(StepDownloading, StepWaiting, StepStopping, StepStarting, StepChecking, StepGoingBack, StepDeleting)
 }
 
 // BegunStep is a step that an operation began. It ends when the next one begins, or
 // with the operation.
 type BegunStep struct {
-	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready. With deleting, it deletes the data of a volume"`
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With waiting, it waits for the apps that this one depends on. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready. With deleting, it deletes the data of a volume"`
 	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
 }
 
 // Operation describes an operation.
 type Operation struct {
-	ID        string            `json:"id" doc:"Text that no other operation ever has"`
-	Action    OperationAction   `json:"action" doc:"What the operation does"`
-	Project   ProjectName       `json:"project" doc:"Name of the project of the app or of the volume"`
-	App       AppName           `json:"app,omitempty" doc:"Name of the app. It is missing if the operation is about a volume"`
-	AppID     string            `json:"app_id,omitempty" doc:"ID of the app. Another app can have the name later"`
-	Volume    VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is about an app"`
-	VolumeID  string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
-	Machine   MachineName       `json:"machine" doc:"Name of the machine where the operation happens"`
-	Document  *app.Document     `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
-	Volumes   []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
-	Revision  int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
-	Result    OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
-	Reason    string            `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
-	Steps     []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
-	CreatedAt time.Time         `json:"created_at" doc:"When the operation was accepted"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
+	ID              string            `json:"id" doc:"Text that no other operation ever has"`
+	Action          OperationAction   `json:"action" doc:"What the operation does"`
+	Project         ProjectName       `json:"project" doc:"Name of the project of the app or of the volume"`
+	App             AppName           `json:"app,omitempty" doc:"Name of the app. It is missing if the operation is about a volume"`
+	AppID           string            `json:"app_id,omitempty" doc:"ID of the app. Another app can have the name later"`
+	Volume          VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is about an app"`
+	VolumeID        string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
+	Machine         MachineName       `json:"machine" doc:"Name of the machine where the operation happens"`
+	Document        *app.Document     `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
+	Ports           []OpenPort        `json:"ports" doc:"Ports that the document opens on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
+	Volumes         []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
+	Revision        int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
+	Result          OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
+	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
+	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
+	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
+	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`
+	EndedAt         *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
 
 func operationOf(o project.Operation) Operation {
 	described := Operation{
 		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
-		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason,
+		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Ports: []OpenPort{},
+		Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested,
 		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),
 		CreatedAt: o.CreatedAt,
+	}
+	if o.Document != nil {
+		described.Ports = openPorts(*o.Document, o.App)
 	}
 	if !o.EndedAt.IsZero() {
 		described.EndedAt = &o.EndedAt
@@ -125,5 +134,19 @@ func (r routes) registerOperations() {
 			return nil, err
 		}
 		return &operationResponse{Body: operationOf(found)}, nil
+	})
+
+	registerChange(r, huma.Operation{
+		OperationID:   "cancel-operation",
+		Method:        http.MethodPost,
+		Path:          OperationsPath + "/{operation}/cancel",
+		Summary:       "Cancel an operation that did not begin to replace the container",
+		Description:   "It needs the permission that starting the operation needs. The answer comes before the machine stops. The operation says whether it was cancelled, or went on because it was too late.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, operationNotFound, projectNotFound, tooLateToCancel}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+		Operation OperationID `path:"operation" doc:"ID of the operation"`
+	},
+	) (project.Operation, error) {
+		return r.projects.Cancel(ctx, by, string(request.Operation))
 	})
 }
