@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/compose"
 )
 
@@ -30,13 +31,67 @@ volumes: {data: , Up.loads: {}, unused: {}}
 	if got, want := fmt.Sprint(plan.Volumes), "[{data  [web worker]} {up-loads  [web]} {web-cache  [web]}]"; got != want {
 		t.Errorf("the volumes are %s, want %s", got, want)
 	}
-	if got, want := fmt.Sprint(appOf(t, plan, "web").Document.Volumes), "[{data /var/www true} {up-loads /up false} {web-cache /cache false}]"; got != want {
+	if got, want := fmt.Sprint(appOf(t, plan, "web").Document.Volumes), "[{data /var/www} {up-loads /up} {web-cache /cache}]"; got != want {
 		t.Errorf("web has %s, want %s", got, want)
 	}
 	for _, text := range []string{"starts without the data", "an image can declare"} {
 		if want := (finding{"", "volumes", text, ""}); !want.isIn(plan.Warnings) {
 			t.Errorf("the warnings are %+v, want %q", plan.Warnings, text)
 		}
+	}
+}
+
+func TestVolumeThatTheAppCouldOnlyReadIsADifference(t *testing.T) {
+	t.Parallel()
+	const file = "{services: {web: {image: nginx, volumes: ['data:/data:ro', 'other:/other']}}, volumes: {data: , other: }}"
+	plan := planOf(t, source(file, nil), compose.Choices{})
+	if want := (finding{"web", "volumes", "can also write in the volume data", ""}); !want.isIn(plan.Differences) {
+		t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+	}
+	if len(plan.Differences) != 1 {
+		t.Errorf("the differences are %+v, want only the one of data", plan.Differences)
+	}
+}
+
+func TestVolumeWithALongNameGetsAShorterOne(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 70)
+	file := fmt.Sprintf("{services: {web: {image: nginx, volumes: ['%[1]sb:/b', '%[1]sc:/c']}}, volumes: {%[1]sb: , %[1]sc: }}", long)
+	names := volumesOf(planOf(t, source(file, nil), compose.Choices{}))
+	if len(names) != 2 || names[0] == names[1] {
+		t.Fatalf("the volumes are %q, want two", names)
+	}
+	for _, name := range names {
+		if len(name) > app.VolumeNameMaxLength {
+			t.Errorf("a volume has the name %s, longer than Nori takes", name)
+		}
+	}
+}
+
+func TestVolumeWhereNoAppCanHaveOneStopsTheImport(t *testing.T) {
+	t.Parallel()
+	for folder, isFine := range map[string]bool{"/data/": true, "/my data": false, "/": false, "/100%": false} {
+		t.Run(folder, func(t *testing.T) {
+			t.Parallel()
+			file := fmt.Sprintf("{services: {web: {image: nginx, volumes: ['/fine', 'data:%s']}}, volumes: {data: }}", folder)
+			plan := convert(t, source(file, nil), compose.Choices{})
+			want := finding{"web", "volumes", folder + ": it is not a folder where a volume can be", ""}
+			if want.isIn(plan.Stops) == isFine || len(plan.Stops) > 1 {
+				t.Errorf("the import is stopped by %+v, want that only if the folder is not fine", plan.Stops)
+			}
+		})
+	}
+}
+
+func TestTooManyVolumesOfAServiceStopTheImport(t *testing.T) {
+	t.Parallel()
+	var folders []string
+	for i := range 101 {
+		folders = append(folders, fmt.Sprintf("/data%d", i))
+	}
+	plan := convert(t, source(fmt.Sprintf("services: {web: {image: nginx, volumes: [%s]}}", strings.Join(folders, ", ")), nil), compose.Choices{})
+	if want := (finding{"web", "volumes", "at most 100 volumes", ""}); !want.isIn(plan.Stops) {
+		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
 	}
 }
 
@@ -213,7 +268,7 @@ func TestTwoThingsAtOnePathOfTheContainer(t *testing.T) {
 		t.Parallel()
 		const file = "{services: {web: {image: nginx, volumes: ['one:/data', 'two:/data']}}, volumes: {one: , two: }}"
 		plan := planOf(t, source(file, nil), compose.Choices{})
-		if got := fmt.Sprint(appOf(t, plan, "web").Document.Volumes); got != "[{two /data false}]" {
+		if got := fmt.Sprint(appOf(t, plan, "web").Document.Volumes); got != "[{two /data}]" {
 			t.Errorf("the app has %s, want only two", got)
 		}
 	})
