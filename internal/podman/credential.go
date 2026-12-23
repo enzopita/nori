@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/url"
 	"os"
-	"regexp"
-	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -40,8 +37,8 @@ func (s source) basicAuth() string {
 // project could use.
 //
 // The file is only in memory and in no directory, so nothing of it is left on the
-// machine however the download, the agent or the machine ends. Podman opens it more than once,
-// which a pipe does not allow. The caller erases it when Podman ended.
+// machine however the download, the agent or the machine ends. Podman opens it more
+// than once, which a pipe does not allow. The caller erases it when Podman ended.
 func (s source) authFile() (*os.File, error) {
 	type entry struct {
 		Auth string `json:"auth"`
@@ -76,26 +73,4 @@ func erase(file *os.File) {
 	if err := errors.Join(file.Truncate(0), file.Close()); err != nil {
 		slog.Error("could not erase the credential of a registry from memory", "error", err)
 	}
-}
-
-// addressQuery takes what follows the path of an address. A registry can send Podman
-// to an address where it lets whoever has the whole of it download for a while.
-var addressQuery = regexp.MustCompile(`(https?://[^\s"?]*)\?[^\s"]*`)
-
-// conceal returns what Podman said without what nobody may see. The registry has a
-// part in it, and can repeat the credential that it received, which Podman then writes
-// as it is, between quotes or as a part of an address.
-func (s source) conceal(said string) string {
-	said = addressQuery.ReplaceAllString(said, "$1")
-	if s.credential == nil {
-		return said
-	}
-	password := string(s.credential.Password)
-	quoted := strconv.Quote(password)
-	const hidden = "[hidden]"
-	return strings.NewReplacer(
-		quoted[1:len(quoted)-1], hidden, password, hidden,
-		url.QueryEscape(password), hidden, url.PathEscape(password), hidden,
-		s.basicAuth(), hidden,
-	).Replace(said)
 }
