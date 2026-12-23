@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// saysGoesOn is what an agent prints before it goes on with an operation without its server.
+const saysGoesOn = "going on with an operation"
+
 // The agent goes on alone only with a replacement that already interrupted an app. These
 // are the operations that look like one, and the ones that the agent knows to be over.
 func TestAgentAsksTheServerBeforeItGoesOn(t *testing.T) {
@@ -31,7 +34,7 @@ func TestAgentAsksTheServerBeforeItGoesOn(t *testing.T) {
 			agent := i.web.startAgentOffline()
 			agent.waitForMessage("not connected to the server")
 			time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
-			if agent.said("going on with an operation") {
+			if agent.said(saysGoesOn) {
 				t.Errorf("without the server, the agent printed %q, want it to wait", agent.stderr.String())
 			}
 			if got := i.web.containersOf(left.AppID); got != containers {
