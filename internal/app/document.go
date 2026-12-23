@@ -1,7 +1,8 @@
 // Package app is what the server and its agents both say about an app: its
 // configuration, what the server asks of the agent in an operation, and what the
-// agent answers. It decides nothing, and knows neither the data of the server nor
-// Podman.
+// agent answers. It decides nothing, and does not know the data of the server. It never runs
+// Podman, but it knows what Podman and systemd take, so that the server can refuse what no
+// machine could run.
 package app
 
 import (

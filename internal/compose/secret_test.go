@@ -89,9 +89,12 @@ services:
 		"umami": {"DATABASE_URL", "postgresql://umami:${DB_PASS}@db:5432/umami"},
 		"db":    {"POSTGRES_PASSWORD", "${DB_PASS}"},
 	} {
-		if got := variable(t, plan, app, want[0]).Document(); got != want[1] {
-			t.Errorf("the document of %s has %q, want %q", app, got, want[1])
-		}
+		t.Run(app, func(t *testing.T) {
+			t.Parallel()
+			if got := variable(t, plan, app, want[0]).Document(); got != want[1] {
+				t.Errorf("its document has %q, want %q", got, want[1])
+			}
+		})
 	}
 	if got := variable(t, plan, "umami", "DATABASE_URL").Value(); got != "postgresql://umami:hunter2hunter2@db:5432/umami" {
 		t.Errorf("the app gets %q", got)
@@ -456,9 +459,12 @@ services:
 	src.Found["none.env"] = compose.Found{Kind: compose.FoundNothing}
 	plan := planOf(t, src, compose.Choices{})
 	for name, want := range map[string]string{"A": "1", "B": "two words", "C": "file"} {
-		if got := variable(t, plan, "web", name).Value(); got != want {
-			t.Errorf("%s is %q, want %q", name, got, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := variable(t, plan, "web", name).Value(); got != want {
+				t.Errorf("it is %q, want %q", got, want)
+			}
+		})
 	}
 	if got := secretsOf(plan); !slices.Equal(got, []string{"API_TOKEN"}) {
 		t.Errorf("the secrets are %q, want API_TOKEN", got)

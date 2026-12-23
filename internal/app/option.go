@@ -161,14 +161,11 @@ func isCPUs(cpus float64) bool {
 
 // StopTime returns how long the app has to stop, or zero if the document does not say it.
 func (d Document) StopTime() (time.Duration, error) {
-	if d.StopTimeout == "" {
-		return 0, nil
+	chosen, ok := parseTime(d.StopTimeout, time.Second, maxStopTime)
+	if !ok {
+		return 0, errStopTime
 	}
-	parsed, err := time.ParseDuration(d.StopTimeout)
-	if err != nil || parsed < time.Second || parsed > maxStopTime || parsed%time.Second != 0 {
-		return 0, errStopTime // the one of the library has the text
-	}
-	return parsed, nil
+	return chosen, nil
 }
 
 func (d Document) checkUlimits() error {

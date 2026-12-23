@@ -58,9 +58,11 @@ func TestImportThatIsCancelledDuringItsJobStartsNothingElse(t *testing.T) {
 			}
 			s.checkResults(s.admin.endedImport(s.id), "cancelled", map[string]string{"db": "succeeded", "cache": "succeeded"})
 			for name, want := range map[string]string{"db": "healthy", "migrate": "failed", "cache": "running"} {
-				if state := s.app(name).State; state != want {
-					t.Errorf("%s is %s, want %s", name, state, want)
-				}
+				t.Run(name, func(t *testing.T) {
+					if state := readJSON[app](s.admin.in(t), "app", "show", "umami/"+name).State; state != want {
+						t.Errorf("it is %s, want %s", state, want)
+					}
+				})
 			}
 			if containers := s.web.containersOf(s.app("migrate").ID); containers != 1 {
 				t.Errorf("the job had %d containers, want 1", containers)
@@ -109,27 +111,29 @@ func TestImportGoesOnAsIfAJobThatSomeoneStoppedHadFailed(t *testing.T) {
 	s.checkNotStarted("web")
 }
 
-func TestCancellingAnImportNeedsAdminOverTheInstallation(t *testing.T) {
+func TestCancellingAnImportNeedsAdminOverTheInstallation(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s := preparesSite(t)
 	s.starts()
 	s.waitForStep("migrate", "running")
-	for name, token := range map[string]string{
+	for name, token := range map[string]string{ //nolint:paralleltest // the cases share a server
 		"read over the installation":    s.admin.createToken("reader", "read"),
 		"operate over the installation": s.admin.createToken("operator", "operate"),
 		"admin over the project":        s.admin.createProjectToken("owner", "admin", "umami"),
 	} {
-		o := s.admin.importNow(s.id)
-		client := signedInWith(t, token, s.server)
-		for _, id := range []string{o.ID, o.part("migrate").ID} {
-			r := client.cancel(id, "--json")
-			if r.exitCode != exitDenied {
-				t.Errorf("with %s, operation cancel exited with %d, want %d", name, r.exitCode, exitDenied)
+		t.Run(name, func(t *testing.T) {
+			o := s.admin.in(t).importNow(s.id)
+			client := signedInWith(t, token, s.server)
+			for _, id := range []string{o.ID, o.part("migrate").ID} {
+				r := client.cancel(id, "--json")
+				if r.exitCode != exitDenied {
+					t.Errorf("operation cancel exited with %d, want %d", r.exitCode, exitDenied)
+				}
+				if code := parseFailure(t, r.stderr).Code; code != "permission-denied" {
+					t.Errorf("the code is %q, want permission-denied", code)
+				}
 			}
-			if code := parseFailure(t, r.stderr).Code; code != "permission-denied" {
-				t.Errorf("with %s, the code is %q, want permission-denied", name, code)
-			}
-		}
+		})
 	}
 	if o := s.admin.importNow(s.id); o.Result != "running" {
 		t.Errorf("the import has %s, want it to go on", o.Result)

@@ -217,7 +217,7 @@ func TestRevisionIsReadyOnceTheAppStartsWithIt(t *testing.T) {
 	}
 }
 
-func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
+func TestSecondOperationOnABusyAppIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	release := web.holdsDownloads()
@@ -227,18 +227,24 @@ func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
 
 	var denied []entry
 	for _, action := range []string{"change", "update-image", "start", "stop", "restart", "apply", "remove"} {
-		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
-		if r.exitCode != exitConflict {
-			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitConflict)
-		}
-		refused := parseFailure(t, r.stderr)
-		if refused.Code != "operation-running" || refused.Operation != first.ID {
-			t.Errorf("app %s answered the code %q and the operation %q, want operation-running and %s", action, refused.Code, refused.Operation, first.ID)
-		}
-		if want := http.StatusConflict; refused.Status != want {
-			t.Errorf("the status of app %s is %d, want %d", action, refused.Status, want)
-		}
-		denied = append(denied, entry{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"})
+		t.Run(action, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != "operation-running" {
+				t.Errorf("the code is %q, want operation-running", refused.Code)
+			}
+			if refused.Operation != first.ID {
+				t.Errorf("the operation is %q, want %s", refused.Operation, first.ID)
+			}
+			if want := http.StatusConflict; refused.Status != want {
+				t.Errorf("the status is %d, want %d", refused.Status, want)
+			}
+			denied = append(denied, entry{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"})
+		})
 	}
 	if text, want := admin.change("stop", "blog/web").stderr, "To follow that one: nori operation watch "+first.ID; !strings.Contains(text, want) {
 		t.Errorf("app stop printed %q, want it to say %q", text, want)
@@ -253,11 +259,14 @@ func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
 	web.failsToRunApps()
 	second := readJSON[appOperation](admin, "app", "start", "blog/web", "--no-wait")
 	admin.waitForStep(second.ID, "checking")
-	for _, action := range []string{"stop", "go-back"} {
-		refused := parseFailure(t, admin.change(action, "blog/web", append(argumentsOf[action], "--json")...).stderr)
-		if refused.Operation != second.ID {
-			t.Errorf("while the app is starting, app %s was refused because of %q, want %s", action, refused.Operation, second.ID)
-		}
+	for _, action := range []string{"stop", "go-back"} { //nolint:paralleltest // the cases share a server
+		t.Run(action+" while the app is starting", func(t *testing.T) {
+			admin := admin.in(t)
+			refused := parseFailure(t, admin.change(action, "blog/web", append(argumentsOf[action], "--json")...).stderr)
+			if refused.Operation != second.ID {
+				t.Errorf("it was refused because of the operation %q, want %s", refused.Operation, second.ID)
+			}
+		})
 	}
 }
 
@@ -330,31 +339,35 @@ func TestChangingAnAppNeedsPermission(t *testing.T) {
 			admin.createdApp("blog/web")
 			client := signedInWith(t, admin.createProjectToken("client", test.permission, test.project), s)
 			for _, action := range test.actions {
-				start := len(admin.auditLog())
-				r := client.change(action, "blog/web", append(argumentsOf[action], "--json")...)
-				if r.exitCode != test.exitCode {
-					t.Errorf("app %s exited with %d, want %d: %s", action, r.exitCode, test.exitCode, r.stderr)
-				}
-				logged := entry{User: "admin", AccessTokenName: "client", Action: action + "-app", Target: "blog/web"}
-				if test.code != "" {
-					if got := parseFailure(t, r.stderr).Code; got != test.code {
-						t.Errorf("the code of app %s is %q, want %q", action, got, test.code)
+				t.Run(action, func(t *testing.T) {
+					admin := admin.in(t)
+					client := client.in(t)
+					start := len(admin.auditLog())
+					r := client.change(action, "blog/web", append(argumentsOf[action], "--json")...)
+					if r.exitCode != test.exitCode {
+						t.Errorf("exited with %d, want %d: %s", r.exitCode, test.exitCode, r.stderr)
 					}
-					logged.Result = "denied"
-					checkEntries(t, admin.auditLog()[start:], []entry{logged})
-					continue
-				}
-				accepted, succeeded := logged, logged
-				accepted.Operation = parseJSON(t, r.stdout)["id"]
-				succeeded.Operation = accepted.Operation
-				accepted.Result, succeeded.Result = "accepted", "succeeded"
-				checkEntries(t, admin.auditLog()[start:], []entry{accepted, succeeded})
+					logged := entry{User: "admin", AccessTokenName: "client", Action: action + "-app", Target: "blog/web"}
+					if test.code != "" {
+						if got := parseFailure(t, r.stderr).Code; got != test.code {
+							t.Errorf("the code is %q, want %q", got, test.code)
+						}
+						logged.Result = "denied"
+						checkEntries(t, admin.auditLog()[start:], []entry{logged})
+						return
+					}
+					accepted, succeeded := logged, logged
+					accepted.Operation = parseJSON(t, r.stdout)["id"]
+					succeeded.Operation = accepted.Operation
+					accepted.Result, succeeded.Result = "accepted", "succeeded"
+					checkEntries(t, admin.auditLog()[start:], []entry{accepted, succeeded})
+				})
 			}
 		})
 	}
 }
 
-func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
+func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	web := newMachine(t, "5.4.2")
@@ -367,15 +380,18 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 	start := len(admin.auditLog())
 
 	var denied []entry
-	for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply", "remove"} {
-		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
-		if r.exitCode != exitOffline {
-			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitOffline)
-		}
-		if got, want := parseFailure(t, r.stderr).Code, "machine-offline"; got != want {
-			t.Errorf("the code of app %s is %q, want %q", action, got, want)
-		}
-		denied = append(denied, entry{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"})
+	for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply", "remove"} { //nolint:paralleltest // the cases share a server
+		t.Run(action, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
+			if r.exitCode != exitOffline {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitOffline)
+			}
+			if got, want := parseFailure(t, r.stderr).Code, "machine-offline"; got != want {
+				t.Errorf("the code is %q, want %q", got, want)
+			}
+			denied = append(denied, entry{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"})
+		})
 	}
 	checkEntries(t, admin.auditLog()[start:], denied)
 
@@ -388,19 +404,22 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 	}
 }
 
-func TestMissingAppCannotBeChanged(t *testing.T) {
+func TestMissingAppCannotBeChanged(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply", "remove"} {
-		if got, want := parseFailure(t, admin.change(action, "blog/nothing", append(argumentsOf[action], "--json")...).stderr).Code, "app-not-found"; got != want {
-			t.Errorf("the code of app %s is %q, want %q", action, got, want)
-		}
+	for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply", "remove"} { //nolint:paralleltest // the cases share a server
+		t.Run(action, func(t *testing.T) {
+			admin := admin.in(t)
+			if got, want := parseFailure(t, admin.change(action, "blog/nothing", append(argumentsOf[action], "--json")...).stderr).Code, "app-not-found"; got != want {
+				t.Errorf("the code is %q, want %q", got, want)
+			}
+		})
 	}
 }
 
 // Someone can give a container the name of the one of an app while the app is
 // stopped. Starting the app would remove that container.
-func TestAppDoesNotReplaceAContainerOfSomeoneElse(t *testing.T) {
+func TestAppDoesNotReplaceAContainerOfSomeoneElse(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
@@ -408,14 +427,17 @@ func TestAppDoesNotReplaceAContainerOfSomeoneElse(t *testing.T) {
 	admin.changed("stop", "blog/web")
 	web.podmanLists([]byte(`[{"Names":["` + appPrefix + created.ID + `"],"Image":"nginx","State":"exited","Labels":null}]`))
 
-	for _, action := range []string{"change", "go-back", "update-image", "start", "restart", "apply"} {
-		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
-		if r.exitCode != exitNotDone {
-			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitNotDone)
-		}
-		if want := "which Nori did not create and does not replace"; !strings.Contains(r.stderr, want) {
-			t.Errorf("app %s printed %q, want it to say %q", action, r.stderr, want)
-		}
+	for _, action := range []string{"change", "go-back", "update-image", "start", "restart", "apply"} { //nolint:paralleltest // the cases share a server
+		t.Run(action, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
+			if r.exitCode != exitNotDone {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			if want := "which Nori did not create and does not replace"; !strings.Contains(r.stderr, want) {
+				t.Errorf("printed %q, want it to say %q", r.stderr, want)
+			}
+		})
 	}
 	if state := admin.appNow().State; state != "stopped" {
 		t.Errorf("the app is %s, want stopped", state)

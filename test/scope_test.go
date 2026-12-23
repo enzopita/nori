@@ -97,20 +97,26 @@ func TestAccessTokenForSomeProjectsListsOnlyThose(t *testing.T) {
 
 // The server gives the ranges in order, so the one of a project tells how many others there
 // were before it.
-func TestOnlyWhoCoversTheInstallationSeesTheRangeOfAProject(t *testing.T) {
+func TestOnlyWhoCoversTheInstallationSeesTheRangeOfAProject(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("internal")
 	admin.createProject("blog")
 	reader := signedInWith(t, admin.createToken("reader", "read"), s)
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
-	for _, args := range [][]string{{"project", "list", "--json"}, {"project", "show", "blog", "--json"}} {
-		if shown := reader.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog","id_range":1,`) {
-			t.Errorf("%v printed %q to who covers the installation, want the range 1", args, shown)
-		}
-		if shown := client.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog"`) || strings.Contains(shown, "id_range") {
-			t.Errorf("%v printed %q to who covers only the project, want it without the range", args, shown)
-		}
+	for _, args := range [][]string{{"project", "list", "--json"}, {"project", "show", "blog", "--json"}} { //nolint:paralleltest // the cases share a server
+		t.Run(strings.Join(args[:2], " "), func(t *testing.T) {
+			if shown := reader.in(t).nori("", args...).stdout; !strings.Contains(shown, `"name":"blog","id_range":1,`) {
+				t.Errorf("printed %q to who covers the installation, want the range 1", shown)
+			}
+			shown := client.in(t).nori("", args...).stdout
+			if !strings.Contains(shown, `"name":"blog"`) {
+				t.Errorf("printed %q to who covers only the project, want it to have the project", shown)
+			}
+			if strings.Contains(shown, "id_range") {
+				t.Errorf("printed %q to who covers only the project, want it without the range", shown)
+			}
+		})
 	}
 }
 

@@ -70,13 +70,16 @@ services:
 	}
 	shown := admin.nori("", append([]string{"import"}, chosen...)...).stdout
 	for service, port := range map[string]int{"api": ofAPI, "site": ofSite} {
-		says := fmt.Sprintf("the machine port is %d because --port says so", port)
-		if got := textAbout(plan.Choices, service, "ports"); got != says {
-			t.Errorf("the plan says about the port of %s: %q, want %q", service, got, says)
-		}
-		if want := "  " + service + " ports: " + says + "\n"; !strings.Contains(shown, want) {
-			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
-		}
+		t.Run(service, func(t *testing.T) {
+			t.Parallel()
+			says := fmt.Sprintf("the machine port is %d because --port says so", port)
+			if got := textAbout(plan.Choices, service, "ports"); got != says {
+				t.Errorf("the plan says about its port %q, want %q", got, says)
+			}
+			if want := "  " + service + " ports: " + says + "\n"; !strings.Contains(shown, want) {
+				t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
+			}
+		})
 	}
 
 	if r := admin.operate(append([]string{"import", "--plan", plan.Mark}, chosen...)...); r.exitCode != 0 {

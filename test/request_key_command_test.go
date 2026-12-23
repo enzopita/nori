@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // changingCommands runs each command that changes something, on a server with the
@@ -466,8 +465,6 @@ func (f *forgetful) connect(client net.Conn, address string) {
 	for {
 		n, err := client.Read(buffer)
 		if err != nil {
-			// The server is still doing what it was asked.
-			time.Sleep(time.Second)
 			return
 		}
 		asked.Add(1)
@@ -477,7 +474,8 @@ func (f *forgetful) connect(client net.Conn, address string) {
 	}
 }
 
-// hangUp ends every connection.
+// hangUp ends every connection, also the one to the server, so it comes after the server
+// did what it was asked.
 func (f *forgetful) hangUp() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

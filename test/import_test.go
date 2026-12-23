@@ -562,9 +562,12 @@ services:
 		"second": fmt.Sprintf("it is %d and not %d, because first has it already", got["second"], port),
 		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80", got["third"]),
 	} {
-		if text := textAbout(plan.Choices, service, "ports"); text != want {
-			t.Errorf("the plan says about the port of %s: %q, want %q", service, text, want)
-		}
+		t.Run(service, func(t *testing.T) {
+			t.Parallel()
+			if text := textAbout(plan.Choices, service, "ports"); text != want {
+				t.Errorf("the plan says about its port %q, want %q", text, want)
+			}
+		})
 	}
 }
 
@@ -700,17 +703,24 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 		t.Helper()
 		term := admin.in(t).openTerminal("import", path)
 		term.waitFor("ADMIN_PASSWORD (web), hidden, or Enter for a new password: ")
+		term.typeKeys(password + "\r")
+		term.waitFor("SITE_NAME (web, worker): ")
+		return term
+	}
+
+	t.Run("and hides only the secret", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path)
+		term.waitFor("ADMIN_PASSWORD (web), hidden, or Enter for a new password: ")
 		if term.showsWhatIsTyped() {
 			t.Error("the terminal shows what is typed while it asks for a secret")
 		}
-		term.typeKeys(password + "\r")
+		term.typeKeys("\r")
 		term.waitFor("SITE_NAME (web, worker): ")
 		if !term.showsWhatIsTyped() {
 			t.Error("the terminal hides what is typed while it asks for what is not a secret")
 		}
-		return term
-	}
-
+	})
 	t.Run("and makes the plan with them", func(t *testing.T) {
 		t.Parallel()
 		term := askedForSite(t, "correct-horse")
@@ -1062,7 +1072,7 @@ func TestPlanUsesNoVariableOfAnyEnvironment(t *testing.T) {
 	}
 }
 
-func TestNothingShowsAValueOfTheEnv(t *testing.T) {
+func TestNothingShowsAValueOfTheEnv(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	// The values reach every kind of option, and some of them stop the import.
@@ -1094,14 +1104,17 @@ services:
 		"the plan with a password in clear": {"import", path, "--not-secret", "PASSWORD", "--not-secret", "DB_PASSWORD"},
 		"the audit log":                     {"audit", "list", "--json"},
 	} {
-		r := admin.nori("", args...)
-		if r.stdout == "" {
-			t.Errorf("%s is empty: %s", name, r.stderr)
-		}
-		shown[name] = r.stdout + r.stderr
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.nori("", args...)
+			if r.stdout == "" {
+				t.Errorf("it is empty: %s", r.stderr)
+			}
+			shown[name] = r.stdout + r.stderr
+		})
 	}
 	shown["the log of the server"] = s.stdout.String() + s.stderr.String()
-	for where, text := range shown {
+	for where, text := range shown { //nolint:paralleltest // the cases above share a server
 		for _, value := range []string{"correct-horse", "quiet-otter", "4242", "77.77.77.77"} {
 			if strings.Contains(text, value) {
 				t.Errorf("%s has %q:\n%s", where, value, text)

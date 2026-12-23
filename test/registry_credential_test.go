@@ -215,20 +215,23 @@ func TestRegistryPasswordIsAskedForWithoutShowingIt(t *testing.T) {
 	}
 }
 
-func TestRegistryPasswordThatIsNotGivenChangesNothing(t *testing.T) {
+func TestRegistryPasswordThatIsNotGivenChangesNothing(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
-	for name, key := range map[string]string{"Ctrl+C": "\x03", "Ctrl+D": "\x04", "an empty line": "\r"} {
-		term := admin.openTerminal("registry", "add", "blog", "ghcr.io", "--user", "octocat")
-		term.waitFor("Password or token")
-		term.typeKeys(key)
-		if code := term.exitCode(); code != exitFailure {
-			t.Errorf("after %s, registry add exited with %d, want %d", name, code, exitFailure)
-		}
-		if want := "nothing was given"; !strings.Contains(term.screen.String(), want) {
-			t.Errorf("after %s, the terminal does not say %q:\n%s", name, want, term.screen.String())
-		}
+	for name, key := range map[string]string{"Ctrl+C": "\x03", "Ctrl+D": "\x04", "an empty line": "\r"} { //nolint:paralleltest // the cases share a server
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			term := admin.openTerminal("registry", "add", "blog", "ghcr.io", "--user", "octocat")
+			term.waitFor("Password or token")
+			term.typeKeys(key)
+			if code := term.exitCode(); code != exitFailure {
+				t.Errorf("registry add exited with %d, want %d", code, exitFailure)
+			}
+			if want := "nothing was given"; !strings.Contains(term.screen.String(), want) {
+				t.Errorf("the terminal does not say %q:\n%s", want, term.screen.String())
+			}
+		})
 	}
 	if got := admin.registryCredentials("blog"); len(got) != 0 {
 		t.Errorf("the project has %+v, want none", got)
@@ -407,17 +410,20 @@ func TestRegistryPasswordIsStoredEncryptedAndNeverShown(t *testing.T) {
 	checkHides(t, "the log of the server", s.stdout.String()+s.stderr.String(), registryPassword)
 }
 
-func TestAppIsCreatedFromAPrivateImageWithTheCredentialOfItsRegistry(t *testing.T) {
+func TestAppIsCreatedFromAPrivateImageWithTheCredentialOfItsRegistry(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
 	admin.addRegistryCredential("blog", "registry.example.com", "hubot", "another")
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 
-	for name, image := range map[string]string{"private": "ghcr.io/owner/site:2", "public": "nginx:1.29"} {
-		if r := admin.createApp("blog/"+name, "--image", image); r.exitCode != 0 {
-			t.Errorf("with the %s image, app create exited with %d: %s", name, r.exitCode, r.stderr)
-		}
+	for name, image := range map[string]string{"private": "ghcr.io/owner/site:2", "public": "nginx:1.29"} { //nolint:paralleltest // the cases share a server
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			if r := admin.createApp("blog/"+name, "--image", image); r.exitCode != 0 {
+				t.Errorf("app create exited with %d: %s", r.exitCode, r.stderr)
+			}
+		})
 	}
 }
 

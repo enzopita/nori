@@ -260,14 +260,17 @@ func TestVolumesOfAProjectNeedTheirOwnConfirmation(t *testing.T) {
 	}
 }
 
-func TestRemovingAProjectNeedsYesOutsideATerminal(t *testing.T) {
+func TestRemovingAProjectNeedsYesOutsideATerminal(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, args := range [][]string{{"blog", "--json"}, {"blog", "--delete-volumes", "--json"}} {
-		r := admin.nori("yes\n", append([]string{"project", "remove"}, args...)...)
-		if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
-			t.Errorf("project remove %v: the code is %q, want %q", args, got, want)
-		}
+	for _, args := range [][]string{{"blog", "--json"}, {"blog", "--delete-volumes", "--json"}} { //nolint:paralleltest // the cases share a server
+		t.Run("project remove "+strings.Join(args, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.nori("yes\n", append([]string{"project", "remove"}, args...)...)
+			if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
+				t.Errorf("the code is %q, want %q", got, want)
+			}
+		})
 	}
 	if projects := admin.projects(); len(projects) != 1 {
 		t.Errorf("the server has the projects %+v, want blog", projects)
@@ -362,14 +365,19 @@ var changesToAProject = map[string][]string{
 func (c *computer) checkUnchangeable(code, operation string) {
 	c.t.Helper()
 	for name, args := range changesToAProject {
-		r := c.nori("secret", append(args, "--json")...)
-		if r.exitCode != exitConflict {
-			c.t.Errorf("%s: exited with %d, want %d", name, r.exitCode, exitConflict)
-		}
-		refused := parseFailure(c.t, r.stderr)
-		if refused.Code != code || refused.Operation != operation {
-			c.t.Errorf("%s: the code is %q and the operation %q, want %q and %q", name, refused.Code, refused.Operation, code, operation)
-		}
+		c.t.Run(name, func(t *testing.T) {
+			r := c.in(t).nori("secret", append(args, "--json")...)
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != code {
+				t.Errorf("the code is %q, want %q", refused.Code, code)
+			}
+			if refused.Operation != operation {
+				t.Errorf("the operation is %q, want %q", refused.Operation, operation)
+			}
+		})
 	}
 }
 
@@ -560,23 +568,34 @@ func TestRemovalSaysWhatEachMachineDoes(t *testing.T) {
 		`^Steps: +stopping on db, deleting on db, stopping on web$`, `^Began: `, `^Ended: `, `^Log: +-$`)
 }
 
-func TestRemovingAProjectNeedsAdminOverTheInstallation(t *testing.T) {
+func TestRemovingAProjectNeedsAdminOverTheInstallation(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
 	admin.createdApp("blog/web")
-	for name, client := range map[string]*computer{
+	for name, client := range map[string]*computer{ //nolint:paralleltest // the cases share a server
 		"admin over the project":        signedInWith(t, admin.createProjectToken("over-blog", "admin", "blog"), s),
 		"operate over the installation": signedInWith(t, admin.createToken("operator", "operate"), s),
 	} {
-		start := len(admin.auditLog())
-		r := client.removeProject("blog", "--yes", "--json")
-		if r.exitCode != exitDenied {
-			t.Errorf("with %s, project remove exited with %d, want %d", name, r.exitCode, exitDenied)
-		}
-		denied := admin.auditLog()[start:]
-		if len(denied) != 1 || denied[0].Action != "remove-project" || denied[0].Target != "blog" || denied[0].Result != "denied" {
-			t.Errorf("with %s, the audit log has %+v, want that removing blog was denied", name, denied)
-		}
+		t.Run(name, func(t *testing.T) {
+			start := len(admin.in(t).auditLog())
+			r := client.in(t).removeProject("blog", "--yes", "--json")
+			if r.exitCode != exitDenied {
+				t.Errorf("project remove exited with %d, want %d", r.exitCode, exitDenied)
+			}
+			denied := admin.in(t).auditLog()[start:]
+			if len(denied) != 1 {
+				t.Fatalf("the audit log has %+v, want one entry", denied)
+			}
+			if got := denied[0].Action; got != "remove-project" {
+				t.Errorf("the audit log has the action %q, want remove-project", got)
+			}
+			if got := denied[0].Target; got != "blog" {
+				t.Errorf("the audit log has the target %q, want blog", got)
+			}
+			if got := denied[0].Result; got != "denied" {
+				t.Errorf("the audit log has the result %q, want denied", got)
+			}
+		})
 	}
 	if admin.removedAll(web) {
 		t.Error("the project was removed")

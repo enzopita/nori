@@ -138,13 +138,13 @@ func TestAppShowSaysWhyPodmanCannotListContainers(t *testing.T) {
 	}
 }
 
-func TestAppThatPodmanCannotStartSaysWhy(t *testing.T) {
+func TestAppThatPodmanCannotStartSaysWhy(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
 	web.breaksPodman(saysDamagedLater)
 
-	for name, test := range map[string]struct {
+	for name, test := range map[string]struct { //nolint:paralleltest // the cases share a server
 		becomes func()
 		want    shownState
 	}{
@@ -158,10 +158,12 @@ func TestAppThatPodmanCannotStartSaysWhy(t *testing.T) {
 			func() { web.givesUpApp(created.ID) }, shownState{State: "failed", Reason: reasonDamaged},
 		},
 	} {
-		test.becomes()
-		if got := admin.states()["blog/web"]; got != test.want {
-			t.Errorf("%s, the app is %+v, want %+v", name, got, test.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			test.becomes()
+			if got := admin.in(t).states()["blog/web"]; got != test.want {
+				t.Errorf("the app is %+v, want %+v", got, test.want)
+			}
+		})
 	}
 }
 

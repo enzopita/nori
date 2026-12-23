@@ -92,9 +92,9 @@ func (m *podmanMachine) holdsStartOf(id string) (release func()) {
 }
 
 // restartAgentDuringStart kills the agent while systemd starts an app, which release lets
-// go on. It calls that once the next agent asked for the same start too. The app then
-// comes from the start that the first agent asked for.
-func (m *podmanMachine) restartAgentDuringStart(agent *process, starting app, release func()) {
+// go on. It calls that once the next agent asked for the same start too, and returns whether
+// the app comes from the start that the first agent asked for.
+func (m *podmanMachine) restartAgentDuringStart(agent *process, starting app, release func()) (sameStart bool) {
 	m.t.Helper()
 	waitAtMost(m.t, operationPatience, "systemd starts the app", func() bool { return m.property(starting, "SubState") == "start-pre" })
 	first := m.property(starting, "InvocationID")
@@ -109,9 +109,7 @@ func (m *podmanMachine) restartAgentDuringStart(agent *process, starting app, re
 	}
 	release()
 	waitAtMost(m.t, operationPatience, "the app runs", func() bool { return m.property(starting, "ActiveState") == "active" })
-	if now := m.property(starting, "InvocationID"); now != first {
-		m.t.Error("systemd started the app again, and the first start had not ended")
-	}
+	return m.property(starting, "InvocationID") == first
 }
 
 func TestPodmanAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
@@ -142,7 +140,9 @@ func TestPodmanAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
 			}
 
 			web := app{ID: started.AppID}
-			m.restartAgentDuringStart(agent, web, release)
+			if !m.restartAgentDuringStart(agent, web, release) {
+				t.Error("systemd started the app again, and the first start had not ended")
+			}
 			waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 			if o := admin.operation(started.ID); o.Result != "succeeded" {
 				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)

@@ -25,8 +25,11 @@ func ParseSize(text string) (int64, error) {
 		number = digits
 	}
 	size, err := strconv.ParseFloat(number, 64)
+	if err != nil {
+		return 0, errSize
+	}
 	size *= math.Pow(1024, float64(unit))
-	if err != nil || size < 1 || size >= math.MaxInt64 || size != math.Trunc(size) {
+	if size < 1 || size >= math.MaxInt64 || size != math.Trunc(size) {
 		return 0, errSize
 	}
 	return int64(size), nil

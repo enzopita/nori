@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -36,6 +37,9 @@ type downloaded struct {
 	// Names are the ones that Nori gave to the image. It can have lost some since,
 	// because a name is of one image at a time.
 	Names []string `json:"names"`
+	// Indexes are the exact names of the indexes that came with the image, by the exact name
+	// of the manifest that came with each one. The newest one stays.
+	Indexes map[string]string `json:"indexes,omitempty"`
 	// Held has when each import downloaded the image for an app that it did not create
 	// yet, by the ID of the import.
 	Held map[string]time.Time `json:"held,omitempty"`
@@ -116,6 +120,32 @@ func (i *images) add(id, name string, isNew bool) error {
 	return i.keep(kept)
 }
 
+// addIndex writes down that an index came with a manifest of an image, by their exact names.
+func (i *images) addIndex(id, manifest, index string) error {
+	i.writing.Lock()
+	defer i.writing.Unlock()
+	kept, err := i.kept()
+	if err != nil {
+		return err
+	}
+	image := kept[id]
+	if image.Indexes == nil {
+		image.Indexes = map[string]string{}
+	}
+	image.Indexes[manifest] = index
+	kept[id] = image
+	return i.keep(kept)
+}
+
+// indexOf returns the exact name of the last index that came with a manifest of an image, or
+// nothing if none did.
+func (i *images) indexOf(id, manifest string) (string, error) {
+	i.writing.Lock()
+	defer i.writing.Unlock()
+	kept, err := i.kept()
+	return kept[id].Indexes[manifest], err
+}
+
 // hold keeps images that an import downloaded until its apps have them.
 func (i *images) hold(importing string, ids []string) error {
 	i.writing.Lock()
@@ -154,9 +184,18 @@ func (i *images) letGo(importing, name string) error {
 
 // listedImage is what Podman says of an image when it lists them.
 type listedImage struct {
-	ID         string   `json:"Id"`
-	Names      []string `json:"Names"` // none if another image has all of its names now
-	Containers int      `json:"Containers"`
+	ID          string   `json:"Id"`
+	Names       []string `json:"Names"`       // none if another image has all of its names now
+	RepoDigests []string `json:"RepoDigests"` // as of inspected, so none without a name either
+	Containers  int      `json:"Containers"`
+}
+
+// mayHaveDigest reports whether the machine can have the image with a digest already.
+func (i listedImage) mayHaveDigest(digest string) bool {
+	if i.ID != "" && len(i.RepoDigests) == 0 {
+		return true // Podman does not say it
+	}
+	return slices.ContainsFunc(i.RepoDigests, func(name string) bool { return strings.HasSuffix(name, "@"+digest) })
 }
 
 // listImages returns every image that the machine has, by ID.
@@ -231,8 +270,8 @@ func (a *Apps) DeleteUnusedImages(ctx context.Context, unfinished func() ([]Made
 }
 
 // neededImages returns the IDs of the images that an app has in its current or in its
-// previous revision, or that an operation gives to one. It fails if a unit does not say
-// which one it has.
+// previous revision, or that an operation gives to one. An app needs them also while its
+// unit is gone. It fails if a unit does not say which one it has.
 func neededImages(operations []Made) (map[string]bool, error) {
 	needed := map[string]bool{}
 	add := func(labels map[string]string) {
@@ -252,6 +291,13 @@ func neededImages(operations []Made) (map[string]bool, error) {
 			return nil, fmt.Errorf("the unit %s does not say which image it has", unit.name)
 		}
 		add(unit.labels)
+	}
+	kept, err := imagesOfApps()
+	if err != nil {
+		return nil, err
+	}
+	for _, images := range kept {
+		needed[images.Current], needed[images.Previous] = true, true
 	}
 	return needed, nil
 }

@@ -114,9 +114,12 @@ func TestStoppingAJobNeedsOperate(t *testing.T) {
 	started, _ := admin.startsJobWith(web, "run")
 	reader := signedInWith(t, admin.createProjectToken("reader", "read", "blog"), s)
 	for name, r := range map[string]result{"app stop": reader.change("stop", "blog/migrate"), "operation cancel": reader.cancel(started.ID)} {
-		if r.exitCode != exitDenied {
-			t.Errorf("with read, %s exited with %d, want %d: %s", name, r.exitCode, exitDenied, r.stderr)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if r.exitCode != exitDenied {
+				t.Errorf("exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+			}
+		})
 	}
 	if o := admin.operation(started.ID); o.Result != "running" || o.CancelRequested {
 		t.Errorf("the operation is %+v, want it to go on", o)
@@ -222,5 +225,64 @@ func TestJobHasTheTimeToStopThatItAsksFor(t *testing.T) {
 		if unit := web.unitOfApp(job.ID); !strings.Contains(unit, "\n"+want+"\n") {
 			t.Errorf("the unit of the job does not have %s:\n%s", want, unit)
 		}
+	}
+}
+
+// replacesSecretOfRunningJob gives the secret blog/PASSWORD another value while the job
+// blog/migrate runs, which has an ID. The job receives it the next time that it runs.
+func (i *interruption) replacesSecretOfRunningJob(jobID string) {
+	i.t.Helper()
+	release := i.web.holdsJobs()
+	running := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+	i.admin.waitForStep(running.ID, "running")
+	if r := i.admin.replaceSecret("PASSWORD", newSecretValue); r.exitCode != 0 {
+		i.t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.endsJob(jobID, 0)
+	i.admin.ended(running.ID)
+	release()
+}
+
+// The agent is killed after it gave the job its unit for this run, and before the job
+// starts. Whoever cancelled the run since expects that it never happens.
+func TestRunThatIsCancelledBeforeItsJobStartsNeverRuns(t *testing.T) {
+	t.Parallel()
+	for name, replaced := range map[string]bool{"as it is": false, "with the new value of a secret": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.createSecret("blog/PASSWORD", secretValue)
+			job := i.admin.createdApp("blog/migrate", "--job", "-e", "A="+asSecret("PASSWORD"))
+			if replaced {
+				i.replacesSecretOfRunningJob(job.ID)
+			}
+			before, containers := i.admin.jobNow().LastRun, i.web.containersOf(job.ID)
+			release := i.web.makesSystemd("reloads-held")
+			started := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+			waitUntil(t, "systemd is asked to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			i.admin.waitForMachine("web", false)
+			if r := i.admin.cancel(started.ID, "--no-wait"); r.exitCode != 0 {
+				t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+
+			release()
+			i.web.startAgent("agent")
+			if o := i.admin.ended(started.ID); o.Result != "cancelled" {
+				t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+			}
+			if got := i.web.containersOf(job.ID) - containers; got != 0 {
+				t.Errorf("the job ran %d times after someone cancelled that, want none", got)
+			}
+			now := i.admin.jobNow()
+			if now.State != "finished" || *now.LastRun != *before {
+				t.Errorf("the job is %s with the last run %+v, want finished with still %+v", now.State, now.LastRun, before)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the job has the drift %+v, want none", now.Drift)
+			}
+			i.admin.changed("run", "blog/migrate")
+		})
 	}
 }

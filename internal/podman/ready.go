@@ -78,11 +78,12 @@ type appCheck struct {
 	next            time.Time
 }
 
-// firstCheckTime is how long the first health check can take at least.
+// firstCheckTime is how long the first question to Podman of each kind can take at least.
 const firstCheckTime = 5 * time.Second
 
 // find finds out whether the app has a health check, which can be the one of its image.
-// If the app ends at that moment, the next attempt has to find it out.
+// If the app ends at that moment, or Podman does not answer, the next attempt has to find
+// it out.
 func (c *appCheck) find(ctx context.Context) {
 	if c.isKnown {
 		return
@@ -92,9 +93,20 @@ func (c *appCheck) find(ctx context.Context) {
 			Healthcheck *healthcheck `json:"Healthcheck"`
 		} `json:"Config"`
 	}
-	output, err := run(ctx, "container", "inspect", containerName(c.app))
-	if err == nil {
-		err = json.Unmarshal(output, &found)
+	limited, cancel := context.WithDeadline(ctx, c.until(c.err == nil))
+	defer cancel()
+	err := inCheckLimit(limited, func(ctx context.Context) error {
+		output, err := run(ctx, "container", "inspect", containerName(c.app))
+		if err != nil && ctx.Err() != nil {
+			return errNoAnswer
+		}
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(output, &found)
+	})
+	if errors.Is(err, errNoAnswer) && c.err != nil {
+		return // what Podman said before tells more
 	}
 	if err == nil && len(found) != 1 {
 		err = errors.New("the machine does not have it")
@@ -104,6 +116,18 @@ func (c *appCheck) find(ctx context.Context) {
 		return
 	}
 	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
+}
+
+var errNoAnswer = errors.New("no answer from Podman in time")
+
+// until returns until when Podman can take to answer, which is until the app has to be ready.
+// After an interruption, that time can be over although the app is ready, so the first
+// question has some time.
+func (c *appCheck) until(isFirst bool) time.Time {
+	if first := time.Now().Add(firstCheckTime); isFirst && first.After(c.deadline) {
+		return first
+	}
+	return c.deadline
 }
 
 // isDamaged reports whether nobody knows if the app has a health check because the database
@@ -126,13 +150,7 @@ func (c *appCheck) passes(ctx context.Context) bool {
 	if time.Now().Before(c.next) {
 		return false
 	}
-	// A check can take longer than the app has to become ready. After an interruption,
-	// that time can be over although the app is ready, so the first check has some time.
-	deadline := c.deadline
-	if first := time.Now().Add(firstCheckTime); c.next.IsZero() && first.After(deadline) {
-		deadline = first
-	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	ctx, cancel := context.WithDeadline(ctx, c.until(c.next.IsZero())) // the check can take longer than that
 	defer cancel()
 	_, err := run(ctx, "healthcheck", "run", containerName(c.app))
 	c.next = time.Now().Add(max(checkInterval, time.Since(c.begun)/5))

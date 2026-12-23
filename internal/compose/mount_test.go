@@ -346,16 +346,19 @@ secrets:
 		name, value string
 		from        compose.Origin
 	}{{"db_password", "hunter2hunter2", compose.FromFile}, {"other", "value", compose.FromEnvFile}} {
-		got := plan.Secrets[i]
-		if got.Name != want.name {
-			t.Errorf("secret %d is %q, want %q", i, got.Name, want.name)
-		}
-		if got.Value.Value() != want.value {
-			t.Errorf("%s has the value %q, want %q", want.name, got.Value.Value(), want.value)
-		}
-		if got.From != want.from {
-			t.Errorf("%s is from %s, want %s", want.name, got.From, want.from)
-		}
+		t.Run(want.name, func(t *testing.T) {
+			t.Parallel()
+			got := plan.Secrets[i]
+			if got.Name != want.name {
+				t.Errorf("secret %d is %q, want %q", i, got.Name, want.name)
+			}
+			if got.Value.Value() != want.value {
+				t.Errorf("it has the value %q, want %q", got.Value.Value(), want.value)
+			}
+			if got.From != want.from {
+				t.Errorf("it is from %s, want %s", got.From, want.from)
+			}
+		})
 	}
 }
 

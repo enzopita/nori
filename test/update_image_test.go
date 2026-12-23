@@ -70,13 +70,14 @@ func TestAppThatHasTheNewestVersionOfItsImageDoesNotChange(t *testing.T) {
 	}
 }
 
-// An image for several architectures has two digests, and Podman can say one of them on
-// one day and the other one on the next.
+// The registry has another index then, as when only the version for another architecture
+// changed.
 func TestAnotherDigestOfTheSameImageIsNoNewVersion(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	before := admin.createdApp("blog/web")
-	web.saysDigest(digestOfImage, movedDigest)
+	web.hasIndex(movedDigest)
+	web.downloadsVersion(movedDigest, runtime.GOARCH)
 
 	r := admin.change("update-image", "blog/web")
 	if want := "The app blog/web has the newest version of nginx:1.29 already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {

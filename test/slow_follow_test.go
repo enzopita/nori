@@ -160,8 +160,12 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 		})
 	}
 	t.Run("in the command", func(t *testing.T) {
-		if got, want := command.readToTheEnd(t), "the lines of the log were not read for too long"; !strings.Contains(got, want) {
-			t.Errorf("app logs said %q, want it to say %q", got, want)
+		said, err := command.readToTheEnd(t)
+		if err == nil {
+			t.Error("app logs succeeded")
+		}
+		if want := "the lines of the log were not read for too long"; !strings.Contains(said, want) {
+			t.Errorf("app logs said %q, want it to say %q", said, want)
 		}
 	})
 	// The server also hangs up on the caller that has a connection of its own.
@@ -198,19 +202,17 @@ func (c *computer) followsLogsUnread(args ...string) *unreadCommand {
 	return command
 }
 
-// readToTheEnd reads what the command printed until it ends, which has to be a failure,
-// and returns what it said. It gives up after a while, as lastRecord does.
-func (c *unreadCommand) readToTheEnd(t *testing.T) string {
+// readToTheEnd reads what the command printed until it ends, and returns what it said and
+// the error of a command that failed. It gives up after a while, as lastRecord does.
+func (c *unreadCommand) readToTheEnd(t *testing.T) (string, error) {
 	t.Helper()
 	giveUp := time.AfterFunc(patience, func() { kill(c.Cmd) })
 	defer giveUp.Stop()
 	if _, err := io.Copy(io.Discard, c.printed); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Wait(); err == nil {
-		t.Error("app logs succeeded")
-	}
-	return c.said.String()
+	err := c.Wait()
+	return c.said.String(), err
 }
 
 // lastRecord reads what the server sends until it ends, and returns the last record. It
@@ -255,7 +257,11 @@ func TestCommandSaysThatNothingReadsItsOutput(t *testing.T) {
 	waitAtMost(t, answerLimit+2*patience, "the server gives up on the command", func() bool {
 		return strings.Contains(s.stderr.String(), givesUpOnAFollower)
 	})
-	failed := parseFailure(t, command.readToTheEnd(t))
+	said, err := command.readToTheEnd(t)
+	if err == nil {
+		t.Error("app logs succeeded")
+	}
+	failed := parseFailure(t, said)
 	if want := "too-slow"; failed.Code != want {
 		t.Errorf("the code is %q, want %q", failed.Code, want)
 	}
