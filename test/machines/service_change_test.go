@@ -44,6 +44,7 @@ func TestAppsAreChangedOnEverySystem(t *testing.T) {
 		if before.State != "healthy" {
 			t.Errorf("the app is %s, want healthy", before.State)
 		}
+		log := m.logOfWeb(t)
 		m.must(t, m.change("web", "--image "+otherWebImage+" -e CHANGED=1"))
 		now := m.app(t, "web")
 		if now.State != "healthy" || now.Image == before.Image {
@@ -52,6 +53,7 @@ func TestAppsAreChangedOnEverySystem(t *testing.T) {
 		if got := m.variable(t, now, "CHANGED"); got != "1" {
 			t.Errorf("the app received %q, want 1", got)
 		}
+		m.checkLogOfWeb(t, log)
 	})
 	step(t, "or go back", func(t *testing.T, m *machine) {
 		before := m.app(t, "web")
