@@ -1,4 +1,6 @@
-package agent
+// Package podman is the only one that knows Podman, Quadlet and how systemd runs
+// containers. The rest of the agent speaks of machines and containers.
+package podman
 
 import (
 	"bytes"
@@ -15,9 +17,9 @@ import (
 	"github.com/enzopita/nori/internal/api"
 )
 
-// describe returns what the server shows of this machine.
-func describe(ctx context.Context) (api.MachineDescription, error) {
-	version, err := PodmanVersion(ctx)
+// Describe returns what the server shows of this machine.
+func Describe(ctx context.Context) (api.MachineDescription, error) {
+	version, err := Version(ctx)
 	if err != nil {
 		return api.MachineDescription{}, err
 	}
@@ -28,10 +30,10 @@ func describe(ctx context.Context) (api.MachineDescription, error) {
 	return description, nil
 }
 
-// containers returns every container that Podman shows to the user who runs the
+// Containers returns every container that Podman shows to the user who runs the
 // agent, including the stopped ones.
-func containers(ctx context.Context) ([]api.ContainerDescription, error) {
-	output, err := podman(ctx, "ps", "--all", "--format", "json")
+func Containers(ctx context.Context) ([]api.ContainerDescription, error) {
+	output, err := run(ctx, "ps", "--all", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("cannot list the containers: %w", err)
 	}
@@ -59,11 +61,11 @@ func containers(ctx context.Context) ([]api.ContainerDescription, error) {
 	return found, nil
 }
 
-// podman runs a command of Podman and returns what it printed. If ctx ends
+// run runs a command of Podman and returns what it printed. If ctx ends
 // first, it stops the command. Podman without root runs in a second process,
 // which ends only if the first one can pass the signal on, and which would
 // otherwise keep the output open.
-func podman(ctx context.Context, args ...string) ([]byte, error) {
+func run(ctx context.Context, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "podman", args...) //nolint:gosec // G204: only this file chooses the arguments
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = time.Second
@@ -77,11 +79,11 @@ func podman(ctx context.Context, args ...string) ([]byte, error) {
 	return output, nil
 }
 
-// PodmanVersion asks Podman for its version.
-func PodmanVersion(ctx context.Context) (string, error) {
+// Version asks Podman for its version.
+func Version(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	output, err := podman(ctx, "--version")
+	output, err := run(ctx, "--version")
 	if err != nil {
 		return "", fmt.Errorf("cannot run Podman, which every machine needs: %w", err)
 	}
