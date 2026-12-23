@@ -66,8 +66,11 @@ func TestOutdatedAppThatShouldRunIsNotChanged(t *testing.T) {
 			t.Errorf("app %s exited with %d, want %d: %s", said, r.exitCode, exitConflict, r.stderr)
 		}
 		refused := parseFailure(t, r.stderr)
-		if refused.Code != "app-outdated" || refused.Status != 409 {
-			t.Errorf("app %s was refused with %d and %q, want 409 and app-outdated", said, refused.Status, refused.Code)
+		if refused.Code != "app-outdated" {
+			t.Errorf("app %s was refused with the code %q, want app-outdated", said, refused.Code)
+		}
+		if refused.Status != 409 {
+			t.Errorf("app %s was refused with the status %d, want 409", said, refused.Status)
 		}
 		if refused.Detail != saysOutdated {
 			t.Errorf("app %s was refused because %q, want %q", said, refused.Detail, saysOutdated)
@@ -77,8 +80,15 @@ func TestOutdatedAppThatShouldRunIsNotChanged(t *testing.T) {
 		})
 	}
 
-	if now := i.admin.appNow(); *now.Revision != *before.Revision || now.State != "running" || len(now.Drift) != 0 {
-		t.Errorf("the app is %+v, want it as it was: %+v", now, before)
+	now := i.admin.appNow()
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+	}
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 	i.checkOutdated("blog/web", "PASSWORD")
 	if got := i.web.unitOfApp(created.ID); got != unit {
@@ -158,8 +168,12 @@ func TestOutdatedAppThatIsStoppedIsPreparedWithTheNewValue(t *testing.T) {
 	i.admin.changed("stop", "blog/web")
 
 	i.admin.changed("change", "blog/web", "-e", "B=2")
-	if now := i.admin.appNow(); now.State != "stopped" || now.Revision.Number != 3 {
-		t.Errorf("the app is %s with the revision %d, want it stopped with the revision 3", now.State, now.Revision.Number)
+	now := i.admin.appNow()
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped", now.State)
+	}
+	if now.Revision.Number != 3 {
+		t.Errorf("the app has the revision %d, want 3", now.Revision.Number)
 	}
 	if got := i.web.variablesInSecrets(created.ID)["A"]; got != newSecretValue {
 		t.Errorf("the app receives %q, want the new value", got)

@@ -366,8 +366,15 @@ func TestChangeThatNeverRanSaysThatTheAppHasWhatItHad(t *testing.T) {
 			if admin.operation(refused.Operation).Unrestored {
 				t.Error("the operation says that the app does not have back what it had")
 			}
-			if now := admin.appNow(); now.State != test.state || *now.Revision != *before.Revision || len(now.Drift) != 0 {
-				t.Errorf("the app is %+v, want %+v, %s", now, before, test.state)
+			now := admin.appNow()
+			if now.State != test.state {
+				t.Errorf("the app is %s, want %s", now.State, test.state)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the app has the drift %+v, want none", now.Drift)
 			}
 			if got := web.containersOf(before.ID); got != 1 {
 				t.Errorf("the app had %d containers, want the one from before", got)

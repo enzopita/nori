@@ -113,8 +113,12 @@ func TestAppWhoseUnitIsGoneKeepsItsImages(t *testing.T) {
 	web.pullsWith(noRegistry)
 	admin.changed("apply", "blog/web")
 	admin.changed("go-back", "blog/web", "1")
-	if now := admin.appNow(); now.State != "running" || now.Image != created.Image {
-		t.Errorf("the app is %+v, want it running, with the version %s", now, created.Image)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image != created.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, created.Image)
 	}
 }
 
