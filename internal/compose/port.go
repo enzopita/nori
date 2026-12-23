@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -11,11 +12,17 @@ import (
 // wantedPort is a port of the plan that has no place on the machine yet.
 type wantedPort struct {
 	service     string
-	index       int // in Document.Ports
-	first, last int // what the file asks for, or 0
+	index       int   // in Document.Ports
+	first, last int   // what the file asks for, or 0
+	refused     error // why the app does not have the first one
 }
 
-const maxPort = 65535
+const (
+	// firstPort is the first port that the user nori can open, once its machine was
+	// prepared.
+	firstPort = 80
+	maxPort   = 65535
+)
 
 func (s *service) portsOf(key string, value any) {
 	items, isList := value.([]any)
@@ -46,7 +53,7 @@ func (s *service) portsOf(key string, value any) {
 			}
 			address, err := netip.ParseAddr(port.HostIP)
 			isOpen = isOpen || err != nil || !address.IsLoopback()
-			s.ports = append(s.ports, &wantedPort{s.name, len(s.document.Ports), first, last})
+			s.ports = append(s.ports, &wantedPort{service: s.name, index: len(s.document.Ports), first: first, last: last})
 			s.document.Ports = append(s.document.Ports, Port{
 				App: Number[int]{int(port.Target), ofApp}, Machine: Number[int]{Given: ofMachine}, Protocol: protocol,
 			})
@@ -104,59 +111,85 @@ func portRange(text string) (first, last int, err error) {
 // choosePorts gives each port of an app one of the machine. The ones that the file asks
 // for come first, so that no other takes their place.
 func (c *converter) choosePorts() {
-	taken := map[string]bool{}
-	take := func(port int, protocol string) bool {
-		at := fmt.Sprintf("%d/%s", port, protocol)
-		if taken[at] || c.machine.FreePort != nil && !c.machine.FreePort(port, protocol) {
-			return false
+	owners := map[string]string{} // of the ports that the plan has already
+	take := func(wanted *wantedPort, number int, protocol string) error {
+		at := fmt.Sprintf("%d/%s", number, protocol)
+		if owner := owners[at]; owner != "" {
+			return errors.New(owner + " has it already")
 		}
-		taken[at] = true
-		return true
+		if number < firstPort {
+			return fmt.Errorf("the user nori cannot open a port below %d", firstPort)
+		}
+		if c.machine.FreePort != nil && !c.machine.FreePort(number, protocol) {
+			return errors.New("something on the machine has it already")
+		}
+		owners[at] = wanted.service
+		if len(c.portOf(wanted).Machine.Given) != 0 {
+			owners[at] = "something" // the plan does not say which port this service has
+		}
+		return nil
 	}
 	var others []*wantedPort
 	for _, wanted := range c.ports {
-		port := &c.apps[wanted.service].Document.Ports[wanted.index]
-		isFound := false
-		for number := wanted.first; number != 0 && number <= wanted.last && !isFound; number++ {
-			if take(number, port.Protocol) {
-				port.Machine.Value, isFound = number, true
+		port := c.portOf(wanted)
+		for number := wanted.first; number != 0 && number <= wanted.last && port.Machine.Value == 0; number++ {
+			err := take(wanted, number, port.Protocol)
+			if err == nil {
+				port.Machine.Value = number
 			}
+			wanted.refused = cmp.Or(wanted.refused, err)
 		}
-		if !isFound {
+		if port.Machine.Value == 0 {
 			others = append(others, wanted)
 		}
 	}
 	for _, wanted := range others {
-		port := &c.apps[wanted.service].Document.Ports[wanted.index]
-		given := strings.Join(port.Machine.Given, ", ")
-		isHidden := given != ""
+		port := c.portOf(wanted)
+		given := port.Machine.Given
 		// A port that is near the one of the .env would show it.
 		start := firstChosen
-		if wanted.first != 0 && !isHidden {
+		if wanted.first != 0 && len(given) == 0 {
 			start = wanted.first + 1
 			if wanted.first < 1024 {
 				start = firstChosen + wanted.first // 80 becomes 8080
 			}
 		}
-		chosen := 0
-		for number := start; number <= maxPort && chosen == 0; number++ {
-			if take(number, port.Protocol) {
-				chosen = number
+		port.Machine = Number[int]{}
+		for number := start; number <= maxPort && port.Machine.Value == 0; number++ {
+			if take(wanted, number, port.Protocol) == nil {
+				port.Machine.Value = number
 			}
 		}
-		if chosen == 0 {
+		if port.Machine.Value == 0 {
 			c.stop(wanted.service, "ports", "no port of 127.0.0.1 is free on the machine for this one")
 			continue
 		}
-		port.Machine = Number[int]{Value: chosen}
-		switch {
-		case wanted.first == 0:
-			c.choose(wanted.service, "ports", fmt.Sprintf("the file does not say which port of the machine to use, so it is %d", chosen))
-		case isHidden:
-			c.choose(wanted.service, "ports", fmt.Sprintf("the port that %s gives is not free on 127.0.0.1, so it is %d", given, chosen))
-		default:
-			c.choose(wanted.service, "ports", fmt.Sprintf("%d is not free on 127.0.0.1, so it is %d", wanted.first, chosen))
-		}
+		c.choose(wanted.service, "ports", wanted.whyMoved(port.Machine.Value, given))
+	}
+}
+
+func (c *converter) portOf(wanted *wantedPort) *Port {
+	return &c.apps[wanted.service].Document.Ports[wanted.index]
+}
+
+// whyMoved says why Nori chose a port of the machine, and what to change to have another
+// one, because no option does that. The variables of the .env that give the port that the
+// file asks for are the given ones.
+func (w *wantedPort) whyMoved(chosen int, given []string) string {
+	asked := strconv.Itoa(w.first)
+	if w.last != w.first {
+		asked += "-" + strconv.Itoa(w.last)
+	}
+	switch names := strings.Join(given, ", "); {
+	case w.first == 0:
+		return fmt.Sprintf(
+			"the file does not say which port of the machine to use, so it is %d. To choose another one, write it in ports of the Compose file, as in 8080:80", chosen)
+	case names != "":
+		// The exact reason would say something about the port.
+		return fmt.Sprintf(
+			"it is %d, because the machine cannot open the port that %s gives, or something has it already. To choose another one, give %s another value", chosen, names, names)
+	default:
+		return fmt.Sprintf("it is %d and not %s, because %s. To choose another one, change it in ports of the Compose file", chosen, asked, w.refused)
 	}
 }
 

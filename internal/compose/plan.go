@@ -85,7 +85,7 @@ const (
 
 // Machine is what the plan needs to know of the machine of the project.
 type Machine struct {
-	// FreePort reports whether an app can have a port of 127.0.0.1. Without it, every
+	// FreePort reports whether nothing there has a port of 127.0.0.1. Without it, every
 	// port is free.
 	FreePort func(port int, protocol string) bool
 }

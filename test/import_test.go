@@ -133,6 +133,17 @@ func placesOf(findings []importFinding) []string {
 	return places
 }
 
+// textAbout returns what the first finding about an option of a service says, or nothing
+// if there is none.
+func textAbout(findings []importFinding, service, option string) string {
+	for _, finding := range findings {
+		if finding.Service == service && finding.Option == option {
+			return finding.Text
+		}
+	}
+	return ""
+}
+
 // writeCompose writes a Compose file in a folder umami, with what is beside it, and
 // returns its path.
 func (c *computer) writeCompose(text string, beside map[string]string) string {
@@ -484,10 +495,15 @@ services:
 	if got["third"] < 80 {
 		t.Errorf("third has the port %d, which nori cannot open", got["third"])
 	}
-	places := placesOf(plan.Choices)
-	slices.Sort(places)
-	if want := []string{"second ports", "third ports"}; !slices.Equal(places, want) {
-		t.Errorf("the choices are about %q, want %q", places, want)
+	const change = ". To choose another one, change it in ports of the Compose file"
+	for service, want := range map[string]string{
+		"first":  "",
+		"second": fmt.Sprintf("it is %d and not 8080, because first has it already%s", got["second"], change),
+		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80%s", got["third"], change),
+	} {
+		if text := textAbout(plan.Choices, service, "ports"); text != want {
+			t.Errorf("the plan says about the port of %s: %q, want %q", service, text, want)
+		}
 	}
 }
 
