@@ -10,8 +10,10 @@ import (
 // Action is what an operation does to an app, to a volume or to a project.
 type Action string
 
-// The actions. A new one is a constant here, a case in each switch over the
-// actions, and a method of the project package that starts it.
+// The actions. A new one is a constant here, an answer of each method of Action, a case in
+// each switch over the actions, and in the project package its permission and a method that
+// starts it. The linter finds only a switch without a default that forgot it. KeepsApp says
+// yes for each action that it does not name.
 const (
 	Create      Action = "create"
 	Change      Action = "change"
