@@ -5,6 +5,64 @@ import (
 	"time"
 )
 
+// The app comes back while the server is away, wherever the machine was in the change when
+// it restarted.
+func TestAgentEndsAChangeWithoutTheServerAfterItsMachineRestarted(t *testing.T) {
+	t.Parallel()
+	for moment, held := range map[string]string{
+		"while the container from before stopped": "stops-held",
+		"before the new container started":        "starts-held",
+		"while the new container was checked":     "checks-held",
+	} {
+		for revision, test := range map[string]struct{ variable, result string }{
+			"that works":                {"B=1", "succeeded"},
+			"that ends":                 {"ENDS=1", "undone"},
+			"that runs and is not well": {"UNWELL=1", "undone"},
+		} {
+			t.Run(moment+", to a revision "+revision, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				i.web.checksAppsWith("")
+				created := i.admin.createdApp("blog/web", "--health-cmd", "true", "--variable", "A=1")
+				before := i.web.unitOfApp(created.ID)
+				i.web.failsToRunAppsWith("ENDS=1")
+				i.web.checksAppsWith(`! grep -q UNWELL "$HOME/.config/containers/systemd/$3.container"`)
+				started, release := i.changesUntil(held, "--variable", test.variable)
+				i.stopsBothSides()
+
+				i.web.restartsMachine(release)
+				i.web.startAgentOffline()
+				i.checkEndsAlone(started, created, test.result)
+				if now := i.web.unitOfApp(created.ID); test.result == "succeeded" {
+					checkUnitHas(t, now, `Environment="`+test.variable+`"`)
+				} else if now != before {
+					t.Errorf("the unit of the app is\n%s\nwant the one from before:\n%s", now, before)
+				}
+			})
+		}
+	}
+}
+
+func TestAgentGoesBackWithoutTheServerAfterItsMachineRestartedMeanwhile(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	before := i.web.unitOfApp(created.ID)
+	i.web.failsToRunAppsWith("ENDS=1")
+	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--variable", "ENDS=1", "--no-wait")
+	i.admin.waitForStep(started.ID, "checking")
+	release := i.web.holdsStarts()
+	i.admin.waitForStep(started.ID, "going-back")
+	i.stopsBothSides()
+
+	i.web.restartsMachine(release)
+	i.web.startAgentOffline()
+	i.checkEndsAlone(started, created, "undone")
+	if now := i.web.unitOfApp(created.ID); now != before {
+		t.Errorf("the unit of the app is\n%s\nwant the one from before:\n%s", now, before)
+	}
+}
+
 // The machine was off for longer than the revision from before has to become ready.
 func TestGoingBackHasItsTimeAgainAfterTheMachineRestarted(t *testing.T) {
 	t.Parallel()
