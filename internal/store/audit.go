@@ -34,9 +34,9 @@ func (w Written[T]) Read() (*T, error) {
 	return value, nil
 }
 
-// WrittenRelaxed returns what a document relaxes as an entry of the audit log keeps it,
+// WrittenRelaxed returns what an action relaxes as an entry of the audit log keeps it,
 // which is nothing if it relaxes nothing.
-func WrittenRelaxed(relaxed app.Relaxed) Written[app.Relaxed] {
+func WrittenRelaxed(relaxed app.RelaxedByAction) Written[app.RelaxedByAction] {
 	if !relaxed.Any() {
 		return ""
 	}
@@ -59,9 +59,9 @@ type AuditEntry struct {
 	// Operation is the ID of the operation that the action started, or empty if it
 	// started none. The entry with the result of the operation has the same one.
 	Operation string
-	// Relaxed is which protections the action relaxed in an app, or would have if it was
-	// not denied.
-	Relaxed Written[app.Relaxed]
+	// Relaxed is which protections the action relaxed in an app, or in the ones of an
+	// import, or would have if it was not denied.
+	Relaxed Written[app.RelaxedByAction]
 	Result  string
 	// Repeats is how many times the same happened again since the entry before
 	// that says it, or 0 if this entry is about a single time.

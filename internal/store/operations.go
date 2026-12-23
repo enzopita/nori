@@ -302,14 +302,18 @@ func (c *ProjectChange) give(ctx context.Context, operation string, id int64, do
 	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET document_id = ? WHERE id = ?`, id, operation); err != nil {
 		return Operation{}, err
 	}
-	if document.Relaxed().Any() { // one that relaxes nothing hides no other
-		c.relax(c.relaxed.With(document.Relaxed())) // an import starts one for each app
-	}
 	given, err := findOperationInOutline(ctx, c.tx, `operations.id = ?`, operation)
 	if err != nil {
 		return Operation{}, err
 	}
 	given.Document = &document
+	relaxed := document.Relaxed()
+	switch {
+	case c.partOf == "":
+		c.relax(app.RelaxedByAction{Relaxed: relaxed})
+	case relaxed.Any(): // an import gives one to each app
+		c.relax(c.relaxed.WithApp(given.App.Name, relaxed))
+	}
 	return given, nil
 }
 
@@ -391,7 +395,7 @@ func (c *change) EndAtOnce(ctx context.Context, operation Operation) (Operation,
 		return Operation{}, err
 	}
 	c.entry.Result = string(app.Succeeded)
-	c.relax(app.Relaxed{}) // the app is as it was
+	c.relax(app.RelaxedByAction{}) // the app is as it was
 	return c.again(ctx, operation)
 }
 

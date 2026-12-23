@@ -32,7 +32,7 @@ only some projects.
 
 An action that starts an operation has two lines with the same operation: one when
 it was accepted, and one with its result. If it gives an app more than others have,
-TARGET says which protections it relaxes.`,
+TARGET says which protections it relaxes, and in which app if it is an import.`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			log, err := c.AuditLog(command.Context(), limit)

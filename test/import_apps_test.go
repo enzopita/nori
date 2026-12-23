@@ -504,9 +504,15 @@ services:
 		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
 	}
 	id := parseJSON(t, r.stdout)["id"]
-	const relaxed = `{"add_capabilities":["NET_ADMIN","SYS_TIME"],"gain_new_privileges":true}`
+	const relaxed = `{"add_capabilities":["NET_ADMIN","SYS_TIME"],"gain_new_privileges":true,` +
+		`"apps":{"db":{"add_capabilities":["NET_ADMIN","SYS_TIME"]},"web":{"add_capabilities":["NET_ADMIN"],"gain_new_privileges":true}}}`
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: id, Relaxed: relaxed, Result: "accepted"},
 		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: id, Relaxed: relaxed, Result: "succeeded"},
 	})
+
+	shown := admin.nori("", "audit", "list").stdout
+	if want := "umami (relaxes add_capabilities=NET_ADMIN,SYS_TIME in db, add_capabilities=NET_ADMIN and gain_new_privileges in web) (operation " + id + ")"; !strings.Contains(shown, want) {
+		t.Errorf("audit list printed\n%s\nwant it to say %q", shown, want)
+	}
 }

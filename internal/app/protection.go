@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -50,6 +51,34 @@ func (r Relaxed) String() string {
 		options = append(options, "gain_new_privileges")
 	}
 	return strings.Join(options, " and ")
+}
+
+// RelaxedByAction is which protections an action takes away, as the audit log keeps it.
+type RelaxedByAction struct {
+	Relaxed // from all its apps together
+	// Apps says it for each app of an import, by its name. Any other action is about one
+	// app, which its entry in the audit log names already.
+	Apps map[string]Relaxed `json:"apps,omitempty" doc:"Which app of an import relaxes what, by the name of the app. The entry of any other action has its only app as the target"`
+}
+
+// WithApp returns what the action takes away with one more app of an import.
+func (r RelaxedByAction) WithApp(name string, relaxed Relaxed) RelaxedByAction {
+	apps := map[string]Relaxed{name: relaxed}
+	maps.Copy(apps, r.Apps)
+	return RelaxedByAction{Relaxed: r.With(relaxed), Apps: apps}
+}
+
+// String names the options with what they take away, for a person, and the apps if it has
+// them.
+func (r RelaxedByAction) String() string {
+	if len(r.Apps) == 0 {
+		return r.Relaxed.String()
+	}
+	var apps []string
+	for _, name := range slices.Sorted(maps.Keys(r.Apps)) {
+		apps = append(apps, r.Apps[name].String()+" in "+name)
+	}
+	return strings.Join(apps, ", ")
 }
 
 // Relaxed returns which protections the document takes away. An app that adds only
