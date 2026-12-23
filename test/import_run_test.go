@@ -243,7 +243,7 @@ func TestInterruptedImportGoesOn(t *testing.T) {
 			func(*siteImport) func() { return func() {} }, "migrate", "running", (*siteImport).restartsServer,
 		},
 		"after the agent was killed while an app started": {
-			func(s *siteImport) func() { return s.web.holdsStarts() }, "db", "starting", (*siteImport).restartsAgent,
+			func(s *siteImport) func() { return s.web.holdsStarts() }, "db", "starting", (*siteImport).restartsAgentDuringStarts,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -278,6 +278,20 @@ func (s *siteImport) restartsAgent() {
 		s.t.Errorf("without the machine, the import has %s, want unknown", o.Result)
 	}
 	s.agent = s.web.startAgent("agent")
+}
+
+// restartsAgentDuringStarts kills the agent, and starts it again while systemd still starts
+// the apps that need no other one. It returns once the new agent asked for them too.
+func (s *siteImport) restartsAgentDuringStarts() {
+	s.t.Helper()
+	starting := []string{s.app("db").ID, s.app("cache").ID}
+	for _, id := range starting {
+		s.web.waitForStarts(id, 1)
+	}
+	s.restartsAgent()
+	for _, id := range starting {
+		s.web.waitForStarts(id, 2)
+	}
 }
 
 // restartsServer kills the server, and starts it again.
