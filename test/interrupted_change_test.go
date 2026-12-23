@@ -102,3 +102,89 @@ func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 		})
 	}
 }
+
+// abandons loses the agent of the operation, and lets in one from a backup that was made
+// before the operation.
+func (i *interruption) abandons(backup string) {
+	i.t.Helper()
+	i.web.restoreAgent(backup)
+	restored := i.web.startAgentOffline()
+	restored.waitForMessage(saysMissingOperation)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		i.t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	restored.stop()
+	i.web.startAgent("agent")
+	i.admin.waitForMachine("web", true)
+}
+
+// Nobody knows whether the machine did what an abandoned operation says. Whatever it
+// did, the server still has the app, says how it is, and can do the same again.
+func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		action string
+		ended  bool   // whether the machine did all of it
+		state  string // after the operation was abandoned
+		again  string // the state after the same change once more
+	}{
+		// An app that has to run and does not is failed, and otherwise it is stopped.
+		"a start that did not begin":        {"start", false, "failed", "running"},
+		"a start that ended":                {"start", true, "running", "running"},
+		"a stop that began":                 {"stop", false, "running", "stopped"},
+		"a stop that ended":                 {"stop", true, "stopped", "stopped"},
+		"a restart that only stopped it":    {"restart", false, "failed", "running"},
+		"a restart that ended":              {"restart", true, "running", "running"},
+		"a removal that did not begin":      {"remove", false, "running", removed},
+		"a removal that left nothing of it": {"remove", true, "failed", removed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.hasAppFor(test.action)
+			backup := i.web.backUpAgent()
+			release := i.startsChange(test.action, created.ID)
+			if test.ended { // while the server is away, so that it never hears of it
+				kill(i.server.cmd)
+				<-i.server.exited
+				release()
+				i.web.waitForRecord(i.operation, `"outcome"`)
+			}
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			if test.ended {
+				i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			} else {
+				release()
+			}
+			i.abandons(backup)
+
+			if o := i.admin.operation(i.operation); o.Result != "abandoned" {
+				t.Errorf("the operation is %s, want abandoned", o.Result)
+			}
+			if state := i.admin.stateOfOnlyApp(); state != test.state {
+				t.Errorf("the app is %s, want %s", state, test.state)
+			}
+			refused := i.admin.createApp("blog/web", "--image", "nginx:1.29", "--json")
+			if got, want := parseFailure(t, refused.stderr).Code, "app-name-taken"; got != want {
+				t.Errorf("the code of another app with the name is %q, want %q", got, want)
+			}
+
+			if r := i.admin.change(test.action, "blog/web"); r.exitCode != 0 {
+				t.Fatalf("app %s once more exited with %d: %s", test.action, r.exitCode, r.stderr)
+			}
+			if state := i.admin.stateOfOnlyApp(); state != test.again {
+				t.Errorf("after app %s once more, the app is %s, want %s", test.action, state, test.again)
+			}
+			if test.again != removed {
+				return
+			}
+			if traces := i.web.traces(); len(traces) > 0 {
+				t.Errorf("the machine still has %v", traces)
+			}
+			if second := i.admin.createdApp("blog/web"); second.ID == created.ID {
+				t.Error("the new app has the ID of the one that was removed")
+			}
+		})
+	}
+}
