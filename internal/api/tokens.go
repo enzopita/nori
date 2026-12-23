@@ -68,11 +68,10 @@ func (r routes) registerAccessTokens() {
 		Method:      http.MethodGet,
 		Path:        AccessTokensPath,
 		Summary:     "List the access tokens, without the tokens themselves",
-		Errors:      []int{http.StatusForbidden},
-	}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
+	}, []failure{permissionDenied}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
 		tokens, err := r.control.Tokens(ctx, identityFrom(ctx))
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &listResponse{Body: AccessTokens{AccessTokens: each(tokens, accessTokenOf)}}, nil
 	})
@@ -84,11 +83,10 @@ func (r routes) registerAccessTokens() {
 		Path:          AccessTokensPath,
 		Summary:       "Create an access token",
 		DefaultStatus: http.StatusCreated,
-		Errors:        []int{http.StatusForbidden, http.StatusConflict},
-	}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
+	}, []failure{permissionDenied, accessTokenNameTaken}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
 		token, secret, err := r.control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), access.Permission(request.Body.Permission))
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &createResponse{Body: CreatedAccessToken{AccessToken: accessTokenOf(token), Secret: secret}}, nil
 	})
@@ -98,13 +96,12 @@ func (r routes) registerAccessTokens() {
 		Method:      http.MethodDelete,
 		Path:        AccessTokensPath + "/{name}",
 		Summary:     "Revoke an access token, which stops working at once",
-		Errors:      []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
-	}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, accessTokenNotFound, lastAdminToken}, func(ctx context.Context, request *struct {
 		Name AccessTokenName `path:"name" doc:"Name of the access token"`
 	},
 	) (*struct{}, error) {
 		if err := r.control.RevokeToken(ctx, identityFrom(ctx), string(request.Name)); err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content
 	})

@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -38,7 +38,7 @@ type MachineDescription struct {
 // Check returns why the API would refuse the description, if it would.
 func (d MachineDescription) Check() error {
 	if d.Architecture != "amd64" && d.Architecture != "arm64" {
-		return fmt.Errorf("%q is not an architecture that Nori runs on", d.Architecture)
+		return errors.New("what the machine says is not an architecture that Nori runs on")
 	}
 	return podmanVersionRule.check(string(d.PodmanVersion))
 }
@@ -93,10 +93,10 @@ func (r routes) registerMachines() {
 		Method:      http.MethodGet,
 		Path:        MachinesPath,
 		Summary:     "List the machines",
-	}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
+	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
 		machines, err := r.control.Machines(ctx)
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &listResponse{Body: Machines{Machines: each(machines, machineOf)}}, nil
 	})
@@ -106,13 +106,12 @@ func (r routes) registerMachines() {
 		Method:      http.MethodDelete,
 		Path:        MachinesPath + "/{name}",
 		Summary:     "Remove a machine, whose agent is disconnected and cannot connect again",
-		Errors:      []int{http.StatusForbidden, http.StatusNotFound},
-	}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, machineNotFound}, func(ctx context.Context, request *struct {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
 	) (*struct{}, error) {
 		if err := r.control.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content
 	})
@@ -124,11 +123,10 @@ func (r routes) registerMachines() {
 		Path:          JoinTokensPath,
 		Summary:       "Create a join token, with which one machine can join",
 		DefaultStatus: http.StatusCreated,
-		Errors:        []int{http.StatusForbidden},
-	}, func(ctx context.Context, _ *struct{}) (*createResponse, error) {
+	}, []failure{permissionDenied}, func(ctx context.Context, _ *struct{}) (*createResponse, error) {
 		token, expiresAt, err := r.control.CreateJoinToken(ctx, identityFrom(ctx))
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &createResponse{Body: CreatedJoinToken{Secret: token, ExpiresAt: expiresAt, ListensOn: r.listensOn}}, nil
 	})
@@ -141,17 +139,19 @@ func (r routes) registerMachines() {
 		Summary:       "Join a machine, with a join token instead of an access token",
 		DefaultStatus: http.StatusCreated,
 		Security:      []map[string][]string{{"joinToken": {}}},
-		Errors:        []int{http.StatusConflict},
 		Middlewares:   huma.Middlewares{r.recordUnclearJoin},
-	}, func(ctx context.Context, request *struct{ Body JoiningMachine }) (*joinResponse, error) {
+	}, []failure{machineNameTaken}, func(ctx context.Context, request *struct{ Body JoiningMachine }) (*joinResponse, error) {
 		machine := access.Machine{
 			Name:          string(request.Body.Name),
 			Architecture:  request.Body.Architecture,
 			PodmanVersion: string(request.Body.PodmanVersion),
 		}
 		certificate, err := r.control.Join(ctx, joiningFrom(ctx), machine, request.Body.CertificateRequest)
+		if errors.Is(err, access.ErrNotCertificateRequest) {
+			return nil, InvalidField("body.certificate_request", err)
+		}
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &joinResponse{Body: JoinedMachine{Certificate: certificate}}, nil
 	})

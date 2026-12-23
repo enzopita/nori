@@ -5,10 +5,9 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -48,6 +47,8 @@ func NewHandler(control *access.Control, agents Agents, authority *trust.Authori
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	config.CreateHooks = nil // they only link responses to SchemasPath
+	config.Transformers = append(config.Transformers, withCode)
+	config.RejectUnknownQueryParameters = true
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"accessToken": {Type: "http", Scheme: "bearer"},
 		"joinToken":   {Type: "http", Scheme: "bearer"},
@@ -71,7 +72,7 @@ func NewHandler(control *access.Control, agents Agents, authority *trust.Authori
 		w.Header().Set("Content-Type", "application/openapi+json")
 		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 	})
-	return authenticate(control, keepDeadlines(mux)), nil
+	return authenticate(control, keepDeadlines(withCodes(mux))), nil
 }
 
 // keepDeadlines hides from a handler how to change the deadlines of a request.
@@ -92,11 +93,23 @@ type routes struct {
 	listensOn string // address of the server
 }
 
-// register adds an operation to the API. Each one declares that it answers 401,
-// because authenticate refuses a caller without a valid token before any of them.
-func register[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	operation.Errors = append(operation.Errors, http.StatusUnauthorized)
-	huma.Register(api, operation, handler)
+// register adds an operation to the API, with the ways in which it can fail
+// besides the ones that every operation shares. An error of another kind is a
+// failure of the server.
+func register[I, O any](api huma.API, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
+	_, takesBody := reflect.TypeFor[I]().FieldByName("Body")
+	if !takesBody {
+		operation.Middlewares = append(operation.Middlewares, refuseBody)
+	}
+	failures := failuresOf(named, takesBody)
+	operation.Responses = describe(failures, api.OpenAPI().Components.Schemas)
+	huma.Register(api, operation, func(ctx context.Context, request *I) (*O, error) {
+		response, err := handler(ctx, request)
+		if err != nil {
+			return nil, answerTo(err, failures)
+		}
+		return response, nil
+	})
 }
 
 // Identity is who the server says is behind an access token.
@@ -112,18 +125,11 @@ func (r routes) registerWhoAmI() {
 		Method:      http.MethodGet,
 		Path:        WhoAmIPath,
 		Summary:     "Show the user and the permission of the access token in use",
-	}, func(ctx context.Context, _ *struct{}) (*response, error) {
+	}, nil, func(ctx context.Context, _ *struct{}) (*response, error) {
 		identity := identityFrom(ctx)
 		return &response{Body: Identity{User: identity.User, Permission: Permission(identity.Permission)}}, nil
 	})
 }
-
-// How the API answers a caller without a valid token.
-const (
-	challengeHeader        = "WWW-Authenticate"
-	challenge              = "Bearer"
-	unauthenticatedMessage = "the token is missing or not valid"
-)
 
 type callerKey struct{}
 
@@ -156,47 +162,12 @@ func authenticate(control *access.Control, next http.Handler) http.Handler {
 		} else {
 			caller, err = control.Authenticate(r.Context(), token)
 		}
-		switch {
-		case errors.Is(err, access.ErrUnauthenticated):
-			w.Header().Set(challengeHeader, challenge)
-			writeError(w, huma.Error401Unauthorized(unauthenticatedMessage))
-		case err != nil:
-			writeError(w, internalError(fmt.Errorf("check a token: %w", err)))
-		default:
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
+		if err != nil {
+			writeError(w, answerTo(fmt.Errorf("check a token: %w", err), []failure{unauthenticated}))
+			return
 		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	})
-}
-
-// apiError is how the API answers when an action was not possible. The caller
-// learns why when it can do something about it. Anything else is a failure of
-// the server.
-func apiError(err error) error {
-	_, denied := errors.AsType[access.DeniedError](err)
-	switch {
-	case errors.Is(err, access.ErrUnauthenticated):
-		// The token stopped being valid after the request was authenticated.
-		return huma.ErrorWithHeaders(huma.Error401Unauthorized(unauthenticatedMessage), http.Header{challengeHeader: {challenge}})
-	case denied:
-		return huma.Error403Forbidden(err.Error())
-	case errors.Is(err, access.ErrTokenNotFound), errors.Is(err, access.ErrMachineNotFound):
-		return huma.Error404NotFound(err.Error())
-	case errors.Is(err, access.ErrTokenNameTaken), errors.Is(err, access.ErrLastAdminToken),
-		errors.Is(err, access.ErrMachineNameTaken):
-		return huma.Error409Conflict(err.Error())
-	case errors.Is(err, access.ErrNotCertificateRequest):
-		return huma.Error422UnprocessableEntity(err.Error())
-	default:
-		return internalError(err)
-	}
-}
-
-// internalError writes a failure of the server to its log, and answers without
-// it: it means nothing to the caller, and could tell a stranger how the server
-// works.
-func internalError(err error) huma.StatusError {
-	slog.Error("a request failed", "error", err)
-	return huma.Error500InternalServerError("the server failed, and its log says why")
 }
 
 // each converts every item. The result is never nil, so that an empty list is
@@ -207,10 +178,4 @@ func each[T, U any](items []T, convert func(T) U) []U {
 		converted = append(converted, convert(item))
 	}
 	return converted
-}
-
-func writeError(w http.ResponseWriter, err huma.StatusError) {
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(err.GetStatus())
-	_ = json.NewEncoder(w).Encode(err) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 }
