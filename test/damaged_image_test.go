@@ -65,6 +65,203 @@ func TestImageThatPodmanCannotReadIsDownloadedAgain(t *testing.T) {
 	}
 }
 
+// endsUnread is why the app blog/web does not get another container: its image.
+const endsUnread = "Podman could not read the image of blog/web. To try downloading the same version again, run nori app apply blog/web. " +
+	"This replaces the app's configuration on the machine with the one Nori recorded."
+
+const endsUnchecked = "Podman could not check the image. Run nori doctor as nori on the machine that runs the app."
+
+// noRegistry is a script for pullsWith: nobody reaches the registry.
+const noRegistry = "echo 'Error: dial tcp: connect: connection refused' >&2; exit 125"
+
+// needsLocalImage has the commands that give the app blog/web another container with the
+// image that the machine has. Each one makes the app be ready for it.
+var needsLocalImage = map[string]struct {
+	args    []string
+	prepare func(admin *computer)
+	says    string // if the command does nothing
+	state   string // of the app before
+}{
+	"start": {[]string{"start", "blog/web"}, func(admin *computer) {
+		admin.createdApp("blog/web")
+		admin.changed("stop", "blog/web")
+	}, "the app blog/web was not started", "stopped"},
+	"restart": {[]string{"restart", "blog/web"}, func(admin *computer) {
+		admin.createdApp("blog/web")
+	}, "the app blog/web was not restarted", "running"},
+	"run": {[]string{"run", "blog/web"}, func(admin *computer) {
+		admin.createdApp("blog/web", "--job")
+	}, "the job blog/web did not run", "finished"},
+	"change nothing and run": {[]string{"change", "blog/web", "--run"}, func(admin *computer) {
+		admin.createdApp("blog/web", "--job")
+	}, "the job blog/web did not run", "finished"},
+}
+
+func TestNewContainerNeedsNoRegistry(t *testing.T) {
+	t.Parallel()
+	for name, test := range needsLocalImage {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			test.prepare(admin)
+			created := admin.appNow()
+			containers, downloads := web.containersOf(created.ID), web.downloads()
+			web.pullsWith(noRegistry)
+
+			admin.changed(test.args[0], test.args[1], test.args[2:]...)
+			if got := web.containersOf(created.ID) - containers; got != 1 {
+				t.Errorf("the app got %d containers, want 1", got)
+			}
+			if got := web.downloads() - downloads; got != 0 {
+				t.Errorf("Nori asked the registry %d times, want none", got)
+			}
+		})
+	}
+}
+
+func TestAppWhoseImagePodmanCannotReadIsNotDisturbed(t *testing.T) {
+	t.Parallel()
+	for name, happens := range map[string]func(web *computer){
+		"because someone deleted it": (*computer).losesImages,
+		"because it is damaged":      func(web *computer) { web.damagesImage(version1, unreadable) },
+	} {
+		for command, test := range needsLocalImage {
+			t.Run(command+" "+name, func(t *testing.T) {
+				t.Parallel()
+				_, admin, web := startServerWithMachine(t)
+				test.prepare(admin)
+				before := admin.appNow()
+				unit, containers, downloads := web.unitOfApp(before.ID), web.containersOf(before.ID), web.downloads()
+				service, starts := web.systemd().appState(appPrefix+before.ID), web.startsWithMachine(before.ID)
+				start := len(admin.auditLog())
+				happens(web)
+
+				failed := admin.checkFailedOnce(test.args[0], admin.change(test.args[0], test.args[1], append(test.args[2:], "--json")...), start, test.says, endsUnread)
+				if steps := failed.steps(); len(steps) != 0 {
+					t.Errorf("the operation began %v, want nothing", steps)
+				}
+				if got := web.downloads() - downloads; got != 0 {
+					t.Errorf("Nori asked the registry %d times, want none", got)
+				}
+				if got := web.containersOf(before.ID) - containers; got != 0 {
+					t.Errorf("the app got %d containers, want none", got)
+				}
+				if got := web.systemd().appState(appPrefix + before.ID); got != service || web.startsWithMachine(before.ID) != starts {
+					t.Errorf("the service of the app is %+v, want %+v as before", got, service)
+				}
+				if got := web.unitOfApp(before.ID); got != unit {
+					t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+				}
+				now := admin.appNow()
+				if now.State != test.state || *now.Revision != *before.Revision || len(now.Drift) != 0 {
+					t.Errorf("the app is %s with the revision %+v and the drift %+v, want %s with %+v and no drift", now.State, now.Revision, now.Drift, test.state, before.Revision)
+				}
+				if before.LastRun != nil && *now.LastRun != *before.LastRun {
+					t.Errorf("the job ran last as %+v, want %+v", now.LastRun, before.LastRun)
+				}
+			})
+		}
+	}
+}
+
+// The tag of the image has another version by then.
+func TestImageThatAStartNeedsIsRepairedByApplying(t *testing.T) {
+	t.Parallel()
+	for command, test := range needsLocalImage {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			test.prepare(admin)
+			before := admin.appNow()
+			web.downloadsVersion(version2, runtime.GOARCH)
+			web.damagesImage(version1, unreadable)
+			checkFailure(t, admin.change(test.args[0], test.args[1], append(test.args[2:], "--json")...), "failed", endsUnread)
+			containers := web.containersOf(before.ID)
+
+			web.pullsWith(noRegistry)
+			checkFailure(t, admin.change("apply", "blog/web", "--json"), "failed", "the app blog/web was not applied again", "does not answer")
+			if now := admin.appNow(); now.State != test.state || *now.Revision != *before.Revision {
+				t.Errorf("after a repair that failed, the app is %s with %+v, want %s with %+v", now.State, now.Revision, test.state, before.Revision)
+			}
+
+			web.pullsWith("")
+			admin.changed("apply", "blog/web")
+			now := admin.appNow()
+			if now.State != test.state || now.Image != before.Image || *now.Revision != *before.Revision {
+				t.Errorf("the repaired app is %s with %s and %+v, want %s with %s and %+v", now.State, now.Image, now.Revision, test.state, before.Image, before.Revision)
+			}
+			if web.isDamaged(version1) || !web.hasImage(version1) || web.hasImage(version2) {
+				t.Error("the machine does not have only the version of before, whole")
+			}
+			if test.state != "running" && web.containersOf(before.ID) != containers {
+				t.Error("applying the app again ran it")
+			}
+
+			containers = web.containersOf(before.ID)
+			admin.changed(test.args[0], test.args[1], test.args[2:]...)
+			if got := web.containersOf(before.ID) - containers; got != 1 {
+				t.Errorf("after the repair, the app got %d containers, want 1", got)
+			}
+		})
+	}
+}
+
+func TestSharedImageThatAStartNeedsIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.downloadsVersion(version2, runtime.GOARCH)
+	admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	web.runsWithoutNori(version2)
+	web.damagesImage(version2, unreadable)
+
+	checkFailure(t, admin.change("start", "blog/web", "--json"), "failed", endsUnread)
+	checkFailure(t, admin.change("apply", "blog/web", "--json"), "failed", "because a container uses it", "podman rmi --force ")
+	if !web.hasImage(version2) {
+		t.Error("the machine does not have the image anymore")
+	}
+}
+
+func TestImageThatNobodyCanCheckIsNotCalledUnreadable(t *testing.T) {
+	t.Parallel()
+	const inspects = `image\ inspect\ *`
+	for name, test := range map[string]struct{ commands, script, reason string }{
+		"because Podman does not answer":    {inspects, hangs, endsUnchecked},
+		"because its database is damaged":   {inspects, failsWith(saysDamaged, 125), endsDamaged},
+		"because its database is too":       {inspects + `|ps\ --all\ --quiet`, failsWith(saysDamagedLater, 125), endsDamaged},
+		"because nothing works anymore":     {inspects + `|ps\ --all\ --quiet`, failsWith(saysPrivate, 125), endsUnchecked},
+		"because it answers something else": {inspects, "echo no JSON", endsUnchecked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			admin.changed("stop", "blog/web")
+			start := len(admin.auditLog())
+			web.breaksPodmanFor(test.commands, test.script)
+
+			admin.checkFailedOnce("start", admin.change("start", "blog/web", "--json"), start, "the app blog/web was not started", test.reason)
+			if web.startsWithMachine(created.ID) {
+				t.Error("the app starts with the machine")
+			}
+		})
+	}
+}
+
+// Only Podman can say that it cannot read an image.
+func TestProgramThatFailsSaysNothingOfItsImage(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	web.failsToRunApps()
+
+	refused := checkFailure(t, admin.change("start", "blog/web", "--json"), "failed", "the app blog/web did not become ready")
+	if strings.Contains(refused.Error, "image") {
+		t.Errorf("printed %q, which speaks of the image", refused.Error)
+	}
+}
+
 // It is up to the person, who learns what to do.
 func TestDamagedImageThatSomeoneElseUsesStays(t *testing.T) {
 	t.Parallel()

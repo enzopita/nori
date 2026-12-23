@@ -565,6 +565,16 @@ func readUnit(appID string) (string, error) {
 	return string(content), nil
 }
 
+// imageIn returns the image that a unit gives to its container.
+func imageIn(unit string) string {
+	for line := range strings.Lines(unit) {
+		if image, isImage := strings.CutPrefix(strings.TrimSpace(line), "Image="); isImage {
+			return image
+		}
+	}
+	return ""
+}
+
 // isOfOperation reports whether an operation gave an app the configuration in its unit.
 func isOfOperation(unit, operation string) bool {
 	return strings.Contains(unit, "\nLogOpt=tag="+operation+"\n")

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -177,6 +178,61 @@ func keptImage(ctx context.Context, order app.Order) (kept image, found bool, er
 	return image{on.ID, order.Image, on.program(), folders, on.Healthcheck.exists()}, err == nil, err
 }
 
+// unreadableImageError means that an app cannot have another container, because Podman cannot
+// read its image or does not have it. Nori does not download it without being asked, because
+// that takes the credential of the project and gives the app its recorded unit again.
+type unreadableImageError struct{ fullName string }
+
+func (e unreadableImageError) Error() string {
+	return fmt.Sprintf("Podman could not read the image of %s. To try downloading the same version again, run nori app apply %[1]s. "+
+		"This replaces the app's configuration on the machine with the one Nori recorded.", e.fullName)
+}
+
+// uncheckedImageError means that nobody knows whether Podman can read an image.
+type uncheckedImageError struct{}
+
+func (uncheckedImageError) Error() string {
+	return "Podman could not check the image. Run nori doctor as nori on the machine that runs the app."
+}
+
+// checkImage returns why Podman cannot give an app that has its unit another container,
+// if it cannot read the image. It asks no registry, and it cannot tell whether every file
+// of the image is as it was.
+func checkImage(ctx context.Context, of app.App) error {
+	unit, err := readUnit(of.ID)
+	if err != nil {
+		return err
+	}
+	limit, err := time.ParseDuration(checkLimit)
+	if err != nil {
+		return err
+	}
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	_, err = inspect(limited, imageIn(unit))
+	_, hasRun := errors.AsType[*exec.ExitError](err)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case limited.Err() != nil:
+		return uncheckedImageError{}
+	case causeIn(err) == Damaged: // the database, which has no image
+		return err
+	case !hasRun && !errors.Is(err, errNoImage):
+		return uncheckedImageError{}
+	}
+	// What Podman said does not tell whether it is about the image, or nothing works.
+	if err := CheckListing(ctx); err != nil {
+		if failed, ok := errors.AsType[ListingError](err); ok && failed.Cause == Damaged {
+			return err
+		}
+		return uncheckedImageError{}
+	}
+	return unreadableImageError{of.FullName()}
+}
+
 // isSame reports whether an image of the machine is an exact version, which can have
 // another digest there. If the machine does not have that version, it is another one.
 func isSame(ctx context.Context, got image, exact string) bool {
@@ -201,6 +257,8 @@ type inspected struct {
 	Healthcheck *healthcheck `json:"Healthcheck"`
 }
 
+var errNoImage = errors.New("podman does not have the image")
+
 // inspect returns what Podman says of an image that the machine has. It takes a name or
 // an ID.
 func inspect(ctx context.Context, name string) (inspected, error) {
@@ -209,7 +267,7 @@ func inspect(ctx context.Context, name string) (inspected, error) {
 		return inspected{}, err
 	}
 	if len(found) != 1 {
-		return inspected{}, errors.New("podman does not have the image " + name)
+		return inspected{}, fmt.Errorf("%w %s", errNoImage, name)
 	}
 	return found[0], nil
 }
