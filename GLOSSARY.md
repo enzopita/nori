@@ -56,6 +56,10 @@ _Avoid_: Version (that is the one of an image), release, deployment
 One action of Nori on an **App**, such as creating it. It has an ID, goes on when nobody watches it, and ends with a result.
 _Avoid_: Task, deployment
 
+**Plan**:
+What importing a Compose file would create, with everything that Nori decided and everything that stops it. Making one creates nothing.
+_Avoid_: Preview, dry run, diff
+
 **Config File**:
 A text file that belongs to an **App**, which can read it but not change it.
 _Avoid_: Bind mount, config map
