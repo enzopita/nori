@@ -77,28 +77,29 @@ func startIdle(t *testing.T) (*server, *process) {
 	return s, agent
 }
 
-// A document can be larger than this one, with characters that grow in JSON or with large
-// variables. The library of SQLite then keeps some MB more for the next one, and has no way
-// to give them back.
-func TestNoriAfterTheLargestFilesStaysWithinTheMemoryBudget(t *testing.T) {
+func TestNoriAfterTheLargestDocumentStaysWithinTheMemoryBudget(t *testing.T) {
 	t.Parallel()
 	if !testsRelease() {
 		t.Skip("mise run test:memory measures the binary that is released")
 	}
+	what := fmt.Sprintf("a server and an agent, %v after an app got the largest document twice", settleTime)
+	checkMemory(t, what, startAfterTheLargestDocument)
+}
+
+// startAfterTheLargestDocument starts a server and an agent that created an app with a
+// document of the largest size, and changed it to another one.
+func startAfterTheLargestDocument(t *testing.T) (*server, *process) {
+	t.Helper()
 	s, admin := startServerAndSignIn(t)
 	web := newMachine(t, "5.4.2")
 	agent := web.join(admin, "web")
 	admin.createProject("blog")
-	files := encode(t, map[string]any{"image": "nginx:1.29", "files": largeFiles("name = value\n", largestFiles)})
-	newTool(t, s).createLarge(web, "web", files)
-	if r := admin.nori("", "app", "list"); r.exitCode != 0 { // which also reads the whole document
-		t.Fatalf("app list exited with %d: %s", r.exitCode, r.stderr)
-	}
-
-	waitUntil(t, "the server and the agent give back what the files needed", func() bool {
-		return s.residentMemory() <= serverBudget && agent.residentMemory() <= agentBudget
-	})
-	checkMemory(t, "a server and an agent after an app with 1 MiB of config files", s, agent)
+	document, tool := largestDocumentOf(t), newTool(t, s)
+	tool.createLarge(web, "web", document)
+	created := readJSON[app](admin, "app", "show", "blog/web")
+	tool.waitForLarge(web, tool.replace(created, strings.Replace(document, "nginx:1.29", "nginx:1.28", 1)))
+	time.Sleep(settleTime) // as in startIdle
+	return s, agent
 }
 
 func TestNoriWithSlowFollowersStaysWithinTheMemoryBudget(t *testing.T) {
