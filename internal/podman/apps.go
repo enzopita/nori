@@ -527,7 +527,16 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 // goes on trying.
 func start(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	appID := order.App.ID
-	if err := refuseContainerOfOthers(ctx, appID); err != nil {
+	made, err := journal.Made()
+	if err != nil {
+		return false, err
+	}
+	if made.Replaced {
+		err = refuseFoundContainerOfOthers(ctx, appID)
+	} else {
+		err = refuseContainerOfOthers(ctx, appID)
+	}
+	if err != nil {
 		return false, err
 	}
 	now, err := look(ctx, appID)
@@ -559,10 +568,6 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 	}
 	if now.phase == running {
 		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, journal)
-	}
-	made, err := journal.Made()
-	if err != nil {
-		return true, err
 	}
 	if now.phase == waiting && made.Tried.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
@@ -693,8 +698,9 @@ func removeContainers(ctx context.Context, appID string) error {
 	return nil
 }
 
-// refuseContainerOfOthers fails if the machine has a container with the name of the
-// one of an app, and Nori did not create it. Starting the unit would remove it.
+// refuseContainerOfOthers returns a foreignContainerError if the machine has a container
+// with the name of the one of an app, and Nori did not create it. Starting the unit would
+// remove it.
 func refuseContainerOfOthers(ctx context.Context, appID string) error {
 	listed, err := listContainers(ctx)
 	if err != nil {
@@ -702,10 +708,30 @@ func refuseContainerOfOthers(ctx context.Context, appID string) error {
 	}
 	for _, c := range listed {
 		if c.name() == containerName(appID) && c.appID() == "" {
-			return fmt.Errorf("the machine has the container %s, which Nori did not create and does not replace", c.name())
+			return foreignContainerError{c.name()}
 		}
 	}
 	return nil
+}
+
+// refuseFoundContainerOfOthers is refuseContainerOfOthers for an app that its operation
+// stopped. Such an app has to start again, so only a container that is there keeps it from
+// that: while Podman cannot list them, systemd goes on trying.
+func refuseFoundContainerOfOthers(ctx context.Context, appID string) error {
+	err := inCheckLimit(ctx, func(ctx context.Context) error { return refuseContainerOfOthers(ctx, appID) })
+	if _, isThere := errors.AsType[foreignContainerError](err); isThere || interrupted(ctx) {
+		return err
+	}
+	if err != nil {
+		slog.Warn("could not check whether a container of someone else has the name of the one of an app, which starts anyway", "app", appID, "error", err)
+	}
+	return nil
+}
+
+type foreignContainerError struct{ name string }
+
+func (e foreignContainerError) Error() string {
+	return fmt.Sprintf("the machine has the container %s, which Nori did not create and does not replace", e.name)
 }
 
 // forgetFailures makes systemd forget that an app failed. One that runs goes on as it

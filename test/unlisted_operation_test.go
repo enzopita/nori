@@ -247,6 +247,50 @@ func TestReplacementThatPodmanCannotDoLeavesTheAppRunning(t *testing.T) {
 	}
 }
 
+// onceStopped is a script that does something only while an app has no container, which is
+// from the moment that systemd stopped it until it starts again.
+func onceStopped(appID, script string) string {
+	return "[ -e \"$HOME/unit-in-container-" + appPrefix + appID + "\" ] || {\n" + script + "\n}"
+}
+
+// Nothing else would start the app again: systemd does not, after someone stopped it.
+func TestAppStartsAgainIfPodmanFailsOnceItIsStopped(t *testing.T) {
+	t.Parallel()
+	restarts := func(admin *computer) result { return admin.change("restart", "blog/web") }
+	for name, test := range map[string]struct {
+		does   func(admin *computer) result
+		script string
+		value  string // of the secret, which the app then has
+	}{
+		"while a secret is replaced": {func(admin *computer) result { return admin.replaceSecret("PASSWORD", newSecretValue) }, failsWith(saysDamaged, 125), newSecretValue},
+		"while it is applied again":  {func(admin *computer) result { return admin.change("apply", "blog/web") }, failsWith(saysDamaged, 125), secretValue},
+		"while it is only restarted": {restarts, failsWith(saysDamaged, 125), secretValue},
+		"because it does not answer": {restarts, hangs, secretValue},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			admin.createSecret("blog/PASSWORD", secretValue)
+			created := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+			web.breaksPodmanFor(`ps\ *`, onceStopped(created.ID, test.script))
+
+			if r := test.does(admin); r.exitCode != 0 {
+				t.Errorf("nori exited with %d, want 0: %s", r.exitCode, r.stderr)
+			}
+			if got := web.containersOf(created.ID); got != 2 {
+				t.Errorf("the app had %d containers, want the one from before and one more", got)
+			}
+			if got := web.variablesInSecrets(created.ID)["A"]; got != test.value {
+				t.Errorf("the app receives %q, want %q", got, test.value)
+			}
+			now := readJSON[outdatedApp](admin, "app", "show", "blog/web")
+			if now.State != "running" || len(now.Drift) != 0 || len(now.Outdated) != 0 {
+				t.Errorf("the app is %s with the drift %+v and an older value of %v, want it only to run", now.State, now.Drift, now.Outdated)
+			}
+		})
+	}
+}
+
 func TestChangeThatPodmanCannotDoIsCleanedUp(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

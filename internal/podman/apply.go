@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"regexp"
 
 	"github.com/enzopita/nori/internal/app"
@@ -112,7 +113,8 @@ func clearAgain(ctx context.Context, order app.Order) error {
 	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)))
 }
 
-// replaceAll gives a prepared app its unit again, and ends the container that it has.
+// replaceAll gives a prepared app its unit again, and ends the container that it has. Once
+// systemd stopped the app, nothing that Podman cannot do keeps it from starting again.
 func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journal Journal) error {
 	content := []byte(made.Next)
 	if !order.Stopped {
@@ -124,8 +126,12 @@ func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journ
 	if err := stopUnit(ctx, order.App.ID); err != nil {
 		return err
 	}
-	if err := removeContainers(ctx, order.App.ID); err != nil {
-		return err
+	err := inCheckLimit(ctx, func(ctx context.Context) error { return removeContainers(ctx, order.App.ID) })
+	if err != nil {
+		if interrupted(ctx) {
+			return err
+		}
+		slog.Warn("could not remove what is left of the containers of an app, which its next start does", "app", order.App.ID, "error", err)
 	}
 	return journal.Keep(func(m *Made) { m.Replaced = true })
 }
