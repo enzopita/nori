@@ -396,3 +396,27 @@ func TestSameDocumentAgainChangesNothing(t *testing.T) {
 		t.Errorf("the audit log has %v, want %v", results, want)
 	}
 }
+
+func TestEveryChangeAsksTheRegistryWhetherTheProjectCanHaveTheImage(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasPrivateImages("octocat", registryPassword)
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != 0 {
+		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+	admin.changed("change", "blog/web", "--variable", "A=1")
+
+	if r := admin.nori("", "registry", "remove", "blog", "ghcr.io"); r.exitCode != 0 {
+		t.Fatalf("registry remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	before := admin.appNow()
+	r := admin.change("change", "blog/web", "--variable", "A=2", "--json")
+	checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", "the project blog has no credential for ghcr.io")
+	if got := web.containersOf(before.ID); got != 2 {
+		t.Errorf("the app had %d containers, want 2: the first one and the one of the first change", got)
+	}
+	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
+		t.Errorf("the app is %+v, want %+v", now, before)
+	}
+}
