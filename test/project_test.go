@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // project is what the list of projects says about one.
@@ -284,8 +285,8 @@ func TestInstallationHasAtMost256Projects(t *testing.T) {
 	})
 }
 
-// startServerWithProjects starts a server whose data a statement changed, because
-// no command removes a project yet. It returns it with the computer of an
+// startServerWithProjects starts a server whose data a statement changed, because so
+// many projects take long to create. It returns it with the computer of an
 // administrator.
 func startServerWithProjects(t *testing.T, statement string) (s *server, admin *computer) {
 	t.Helper()
@@ -299,29 +300,20 @@ func startServerWithProjects(t *testing.T, statement string) (s *server, admin *
 	return s, admin
 }
 
-func TestNewProjectHasNothingOfTheOneThatHadItsName(t *testing.T) {
-	t.Parallel()
-	_, admin := startServerWithProjects(t, `INSERT INTO projects (id, name, id_range, removed_at) VALUES ('old', 'blog', 0, 100)`)
-	if projects := admin.projects(); len(projects) != 0 {
-		t.Errorf("a project that was removed is listed: %+v", projects)
-	}
-
-	created := admin.createProject("blog")
-	if created.ID == "old" {
-		t.Error("the new project has the ID of the one that was removed")
-	}
-	if created.IDRange == 0 {
-		t.Error("the new project has the range of the one that was removed, although others had no project")
-	}
-}
-
 func TestNewProjectGetsTheRangeThatIsFreeForLongestOnceAllHadOne(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerWithProjects(t, `WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < 255)
 		INSERT INTO projects (id, name, id_range, removed_at)
-			SELECT n, 'project-' || n, n, CASE n WHEN 7 THEN 200 WHEN 9 THEN 100 END FROM numbers
+			SELECT n, 'project-' || n, n, NULL FROM numbers
 			UNION ALL SELECT 'older', 'older', 7, 50`)
 
+	for _, name := range []string{"project-9", "project-7"} {
+		if r := admin.removeProject(name, "--yes"); r.exitCode != 0 {
+			t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+		}
+		removed := time.Now().Unix() // the server keeps the second
+		waitUntil(t, "another second begins", func() bool { return time.Now().Unix() > removed })
+	}
 	for i, want := range []int{9, 7} {
 		if got := admin.createProject("new-" + strconv.Itoa(i)).IDRange; got != want {
 			t.Errorf("the new project has the range %d, want %d", got, want)

@@ -266,30 +266,6 @@ func TestMissingProjectIsNotRecordedAsDeniedToWhoCoversAll(t *testing.T) {
 	checkEntries(t, admin.auditLog()[start:], []entry{})
 }
 
-func TestNewProjectWithAnOldNameIsNotCovered(t *testing.T) {
-	t.Parallel()
-	admin, data := newComputer(t), t.TempDir()
-	s := admin.startServer("--data", data, "--listen", ownAddress())
-	admin.signIn(s)
-	admin.createProject("blog")
-	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
-	s.stop()
-	changeData(t, data, `UPDATE projects SET removed_at = 100`) // no command removes a project yet
-	admin.startServer("--data", data, "--listen", s.address)
-	admin.createProject("blog")
-
-	if listed := client.projects(); len(listed) != 0 {
-		t.Errorf("the access token lists %+v", listed)
-	}
-	r := client.nori("", "project", "show", "blog", "--json")
-	if got, want := parseFailure(t, r.stderr).Code, "project-not-found"; got != want {
-		t.Errorf("the code is %q, want %q", got, want)
-	}
-	if covered, want := client.scope(), scopeOver(); !reflect.DeepEqual(covered, want) {
-		t.Errorf("the access token covers %+v, want %+v", covered, want)
-	}
-}
-
 func TestAccessTokenIsRefusedAProjectThatDoesNotExist(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)

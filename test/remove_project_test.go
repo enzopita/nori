@@ -1,6 +1,8 @@
 package test
 
 import (
+	"context"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -298,13 +300,13 @@ func startServerWithFullProject(t *testing.T) (admin, web *computer) {
 	return admin, web
 }
 
-// waitForPart waits until a machine began a step of its part of an operation.
-func (c *computer) waitForPart(id, machine, step string) {
+// waitForDeletion waits until a machine deletes volumes in its part of an operation.
+func (c *computer) waitForDeletion(id, machine string) {
 	c.t.Helper()
-	waitUntil(c.t, "the machine "+machine+" is "+step, func() bool {
+	waitUntil(c.t, "the machine "+machine+" deletes volumes", func() bool {
 		for _, part := range c.operation(id).Parts {
 			for _, begun := range part.Steps {
-				if part.Machine == machine && begun.Step == step {
+				if part.Machine == machine && begun.Step == "deleting" {
 					return true
 				}
 			}
@@ -318,7 +320,7 @@ func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
 	admin, web := startServerWithFullProject(t)
 	web.deletesVolumesWith(waitsToGoOn)
 	removing := readJSON[appOperation](admin, "project", "remove", "blog", "--yes", "--delete-volumes", "--no-wait")
-	admin.waitForPart(removing.ID, "web", "deleting")
+	admin.waitForDeletion(removing.ID, "web")
 
 	admin.checkUnchangeable("operation-running", removing.ID)
 	if state := admin.projects()[0].State; state != "removing" {
@@ -367,5 +369,174 @@ func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {
 	}
 	if !admin.removedAll(web) {
 		t.Error("the project was not removed")
+	}
+}
+
+func TestRemovalSaysWhatEachMachineDoes(t *testing.T) {
+	t.Parallel()
+	admin, _, _ := startServerWithTwoMachines(t)
+	admin.createdApp("blog/web", "--machine", "web")
+	admin.createdApp("blog/db", "--machine", "db", "--volume", "data:/data")
+
+	r := admin.removeProject("blog", "--yes", "--delete-volumes")
+	said := strings.Split(strings.TrimSpace(r.stderr), "\n")
+	slices.Sort(said) // the machines work at the same time
+	if want := []string{"Deleting the volumes on db", "Removing the apps from db", "Removing the apps from web"}; !slices.Equal(said, want) {
+		t.Errorf("project remove said %q, want %q", said, want)
+	}
+	id := admin.auditLog()[len(admin.auditLog())-1].Operation
+	checkLines(t, admin.nori("", "operation", "show", id).stdout,
+		`^ID: +`+id+`$`, `^Action: +remove-project$`, `^Project: +blog$`, `^Machine: +db \(succeeded\), web \(succeeded\)$`, `^Result: +succeeded$`, `^Reason: +-$`,
+		`^Steps: +stopping on db, deleting on db, stopping on web$`, `^Began: `, `^Ended: `, `^Log: +-$`)
+}
+
+func TestRemovingAProjectNeedsAdminOverTheInstallation(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	for name, client := range map[string]*computer{
+		"admin over the project":        signedInWith(t, admin.createProjectToken("over-blog", "admin", "blog"), s),
+		"operate over the installation": signedInWith(t, admin.createToken("operator", "operate"), s),
+	} {
+		start := len(admin.auditLog())
+		r := client.removeProject("blog", "--yes", "--json")
+		if r.exitCode != exitDenied {
+			t.Errorf("with %s, project remove exited with %d, want %d", name, r.exitCode, exitDenied)
+		}
+		denied := admin.auditLog()[start:]
+		if len(denied) != 1 || denied[0].Action != "remove-project" || denied[0].Target != "blog" || denied[0].Result != "denied" {
+			t.Errorf("with %s, the audit log has %+v, want that removing blog was denied", name, denied)
+		}
+	}
+	if admin.removedAll(web) {
+		t.Error("the project was removed")
+	}
+}
+
+func TestRemovingAProjectLeavesTheOthers(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createProject("shop")
+	admin.createdApp("shop/web", "--volume", "data:/data", "--variable", "A=\uffff")
+	before := append(web.traces(), web.keptVolumes()...)
+	web.podmanLists([]byte(`[{"Names":["site"],"Image":"nginx","State":"running","Labels":{"nori.project":"copied"},"Networks":["podman"]}]`))
+	admin.createdApp("blog/web", "--volume", "data:/data", "--variable", "A=\uffff")
+
+	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
+		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if after := append(web.traces(), web.keptVolumes()...); !slices.Equal(after, before) {
+		t.Errorf("the machine has %v, want %v", after, before)
+	}
+	if state := readJSON[app](admin, "app", "show", "shop/web").State; state != "running" {
+		t.Errorf("the app of the other project is %s, want running", state)
+	}
+	for _, asked := range web.askedOfPodman() {
+		if strings.HasPrefix(asked, "rm ") {
+			t.Errorf("the agent asked Podman for %q, which removes a container of someone else", asked)
+		}
+	}
+}
+
+func TestProjectWhoseNetworkSomeoneElseUsesIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	network := "nori-project-" + readJSON[project](admin, "project", "show", "blog").ID
+	before := web.traces()
+	web.podmanLists([]byte(`[
+		{"Names":["` + appPrefix + created.ID + `"],"Image":"nginx","State":"running","Labels":{"nori.app":"` + created.ID + `"},"Networks":["` + network + `"]},
+		{"Names":["site"],"Image":"nginx","State":"running","Networks":["podman","` + network + `"]}
+	]`))
+
+	r := admin.removeProject("blog", "--yes")
+	if r.exitCode != exitNotDone {
+		t.Errorf("project remove exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	for _, want := range []string{"the project blog was not removed, and is as it was", "Disconnect them first: site"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("printed %q, want it to say %q", r.stderr, want)
+		}
+	}
+	if traces := web.traces(); !slices.Equal(traces, before) {
+		t.Errorf("the machine has %v, want %v", traces, before)
+	}
+	if state := admin.projects()[0].State; state != "active" {
+		t.Errorf("the project is %s, want active", state)
+	}
+	admin.changed("restart", "blog/web")
+}
+
+func TestNewProjectWithTheNameOfARemovedOneIsAnother(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	old := readJSON[project](admin, "project", "show", "blog")
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	removed := admin.createdApp("blog/web", "--volume", "data:/data")
+	if r := admin.nori("secret", "registry", "add", "blog", "ghcr.io", "--user", "octocat"); r.exitCode != 0 {
+		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
+		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	created := admin.createProject("blog")
+	if created.ID == old.ID {
+		t.Error("the new project has the ID of the one that was removed")
+	}
+	if created.IDRange == old.IDRange {
+		t.Error("the new project has the range of the one that was removed, although others had no project")
+	}
+	if listed := client.projects(); len(listed) != 0 {
+		t.Errorf("the access token for the old project lists %+v", listed)
+	}
+	if got, want := parseFailure(t, client.nori("", "project", "show", "blog", "--json").stderr).Code, "project-not-found"; got != want {
+		t.Errorf("with the access token for the old project, the code is %q, want %q", got, want)
+	}
+	if covered, want := client.scope(), scopeOver(); !reflect.DeepEqual(covered, want) {
+		t.Errorf("the access token covers %+v, want %+v", covered, want)
+	}
+	if list := admin.nori("", "registry", "list", "blog").stdout; strings.Contains(list, "ghcr.io") {
+		t.Errorf("the new project has the credential of the old one:\n%s", list)
+	}
+	if second := admin.createdApp("blog/web"); second.ID == removed.ID || second.Revision.Number != 1 {
+		t.Errorf("the app of the new project is %+v, want a new one", second)
+	}
+	if o := admin.operation(removed.Revision.Operation); o.AppID != removed.ID || o.Result != "succeeded" {
+		t.Errorf("the operation that created the old app is %+v, want it to stay", o)
+	}
+}
+
+// Whoever loses the race is refused. Nothing of a project that was removed stays.
+func TestProjectIsEitherRemovedOrChanged(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"by a new app":    {"app", "create", "blog/api", "--image", "nginx", "--volume", "data:/data", "--json"},
+		"by a change":     {"app", "change", "blog/web", "--volume", "data:/data", "--json"},
+		"by a credential": {"registry", "add", "blog", "ghcr.io", "--user", "octocat", "--json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			admin.createdApp("blog/web")
+			removing := start(t, admin.command(context.Background(), "project", "remove", "blog", "--yes", "--json"))
+			change := admin.command(context.Background(), args...)
+			change.Stdin = strings.NewReader("secret")
+			changing := start(t, change)
+			removed, changed := removing.exitCode() == 0, changing.exitCode() == 0
+
+			if !removed && !changed {
+				t.Errorf("both were refused:\n%s\n%s", removing.stderr.String(), changing.stderr.String())
+			}
+			if admin.removedAll(web) != removed {
+				t.Errorf("project remove exited with 0: %t, and the project does not say so", removed)
+			}
+			if refused := removing.stderr.String(); !removed && !regexp.MustCompile(`"code":"(revision-changed|operation-running|volumes-not-confirmed)"`).MatchString(refused) {
+				t.Errorf("removing was refused with %s", refused)
+			}
+			if refused := changing.stderr.String(); !changed && !regexp.MustCompile(`"code":"(project-not-found|operation-running)"`).MatchString(refused) {
+				t.Errorf("the change was refused with %s", refused)
+			}
+		})
 	}
 }
