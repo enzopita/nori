@@ -365,6 +365,49 @@ func TestImportDownloadsPrivateImages(t *testing.T) {
 	}
 }
 
+// Only a terminal can give more than one: standard input has a single password.
+func TestImportAsksForThePasswordOfEachRegistry(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	const otherPassword = "yak-of-another-registry"
+	web.pullsWith(`case "$5" in
+ghcr.io/*) needs='` + authFile("ghcr.io", "octocat", registryPassword) + `' ;;
+quay.io/*) needs='` + authFile("quay.io", "hubot", otherPassword) + `' ;;
+esac
+if [ "$(cat "$4")" != "$needs" ]; then echo 'Error: reading manifest: unauthorized' >&2; exit 125; fi`)
+	path := admin.writeCompose(`
+name: umami
+services:
+  web: {image: "ghcr.io/octocat/site:1"}
+  worker: {image: "quay.io/hubot/worker:1"}
+`, nil)
+
+	term := admin.openTerminal("import", path, "--registry", "ghcr.io=octocat", "--registry", "quay.io=hubot")
+	for _, asked := range []struct{ question, password string }{
+		{"Password or token of octocat for ghcr.io: ", registryPassword},
+		{"Password or token of hubot for quay.io: ", otherPassword},
+	} {
+		term.waitFor(asked.question)
+		if term.showsWhatIsTyped() {
+			t.Errorf("the terminal shows what is typed after %q", asked.question)
+		}
+		term.typeKeys(asked.password + "\r")
+	}
+	term.waitFor("Create this project? [y/N] ")
+	term.typeKeys("yes\r")
+	code, screen := term.exitCode(), term.screen.String()
+	if code != 0 {
+		t.Errorf("import exited with %d:\n%s", code, screen)
+	}
+	if strings.Contains(screen, registryPassword) || strings.Contains(screen, otherPassword) {
+		t.Errorf("the terminal shows a password:\n%s", screen)
+	}
+	want := []registryCredential{{Registry: "ghcr.io", User: "octocat"}, {Registry: "quay.io", User: "hubot"}}
+	if got := admin.registryCredentials("umami"); !slices.Equal(got, want) {
+		t.Errorf("the project has the credentials %+v, want %+v", got, want)
+	}
+}
+
 func TestPlanNamesTheRegistriesWithACredential(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
