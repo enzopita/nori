@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -106,19 +105,12 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerContainers()
 	r.registerRequestKeys()
 	r.registerCertificateAuthority()
-	document, err := json.Marshal(api.OpenAPI())
+	described, err := documentOf(api.OpenAPI())
 	if err != nil {
 		return nil, err
 	}
-	// Only the document needs the description of each answer, and together they would take
-	// almost 1 MB for as long as the server runs.
-	for _, operation := range operations {
-		operation.Responses = nil
-	}
-	mux.HandleFunc("GET "+openAPIPath, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/openapi+json")
-		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
-	})
+	keepWhatRequestsNeed(api.OpenAPI(), operations)
+	mux.Handle("GET "+openAPIPath, described)
 	return authenticate(control, memory.GiveBackAfterLarge(keepDeadlines(withCodes(mux)))), nil
 }
 
