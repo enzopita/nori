@@ -201,3 +201,45 @@ func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
 	}
 	waitUntilForgotten(t, m.data)
 }
+
+func TestPodmanAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	plain := registry.push("plain", appImage{command: []string{"serve", "hello"}})
+	db := admin.createdApp("blog/db", "--image", registry.push("db", appImage{
+		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
+	}))
+	admin.createSecret("blog/PASSWORD", secretValue)
+	waits := func() appOperation {
+		t.Helper()
+		m.run("podman", "exec", appPrefix+db.ID, "/"+appProgram, "break")
+		started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", plain, "--depends-on", "db=healthy",
+			"-e", "PASSWORD="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/secrets/password", "--no-wait")
+		admin.waitForStep(started.ID, "waiting")
+		if secrets := m.secretsOf(m.projects[0]); len(secrets) != 0 {
+			t.Errorf("while the app waits, Podman has the secrets %v, want none", secrets)
+		}
+		return started
+	}
+
+	if r := admin.cancel(waits().ID); r.exitCode != 0 {
+		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if secrets := m.secretsOf(m.projects[0]); len(secrets) != 0 {
+		t.Errorf("after the creation was cancelled, Podman has the secrets %v, want none", secrets)
+	}
+
+	started := waits()
+	m.run("podman", "exec", appPrefix+db.ID, "/"+appProgram, "mend")
+	if r := admin.operate("operation", "watch", started.ID); r.exitCode != 0 {
+		t.Fatalf("the operation exited with %d: %s", r.exitCode, r.stderr)
+	}
+	web := admin.appNow()
+	m.checkEnvironment(web, map[string]string{"PASSWORD": secretValue})
+	if _, got := m.fileOf(web, "/run/secrets/password"); got != secretValue {
+		t.Errorf("the app has the file %q, want %q", got, secretValue)
+	}
+	m.checkShowsNoSecret(web)
+}
