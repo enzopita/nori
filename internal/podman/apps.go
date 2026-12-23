@@ -173,13 +173,13 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 	case app.Change, app.GoBack, app.UpdateImage:
 		return o.change(ctx)
 	case app.Start:
-		applied, err := start(ctx, o.order, o.notes)
+		applied, err := o.start(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.Stop:
-		applied, err := stop(ctx, o.order.App.ID, o.notes)
+		applied, err := o.stop(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.Restart:
-		applied, err := restart(ctx, o.order, o.notes)
+		applied, err := o.restart(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
 		applied, err := o.runAgain(ctx)
@@ -192,7 +192,7 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 	case app.Apply, app.ReplaceSecret:
 		return o.apply(ctx)
 	case app.Remove:
-		applied, err := o.apps.remove(ctx, o.order.App, o.notes)
+		applied, err := o.remove(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.DeleteVolume:
 		applied, err := deleteVolume(ctx, o.order, o.notes)
@@ -482,9 +482,9 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 // already goes on as it is, whatever happened to the ones that it depends on. One that is
 // waiting for its next attempt gets it at once. If the app does not become ready, systemd
 // goes on trying.
-func start(ctx context.Context, order app.Order, notes Notes) (applied bool, err error) {
-	appID := order.App.ID
-	made, err := notes.Made()
+func (o *operation) start(ctx context.Context) (applied bool, err error) {
+	appID := o.order.App.ID
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
@@ -501,7 +501,7 @@ func start(ctx context.Context, order app.Order, notes Notes) (applied bool, err
 		return false, err
 	}
 	if now.phase != running {
-		if err := waitForDependencies(ctx, order, notes); err != nil {
+		if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
 			return false, err
 		}
 		if now, err = look(ctx, appID); err != nil { // which can be long after the first time
@@ -509,7 +509,7 @@ func start(ctx context.Context, order app.Order, notes Notes) (applied bool, err
 		}
 	}
 	if now.phase != running {
-		if err := checkOnce(ctx, order.App, notes, checkImage); err != nil {
+		if err := checkOnce(ctx, o.order.App, o.notes, checkImage); err != nil {
 			return false, err
 		}
 	}
@@ -517,36 +517,36 @@ func start(ctx context.Context, order app.Order, notes Notes) (applied bool, err
 	if now.phase == running {
 		step = app.Checking
 	}
-	if err := notes.Begin(step); err != nil { // from here on, it is too late to cancel
+	if err := o.notes.Begin(step); err != nil { // from here on, it is too late to cancel
 		return false, err
 	}
 	if _, err := startWithMachine(ctx, appID, true); err != nil {
 		return false, err
 	}
 	if now.phase == running {
-		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, notes)
+		return true, checkUntilReady(ctx, appID, o.order.ReadyTimeout, o.notes)
 	}
 	if now.phase == waiting && made.Tried.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
 	}
-	return true, startUnit(ctx, appID, order.ReadyTimeout, notes)
+	return true, startUnit(ctx, appID, o.order.ReadyTimeout, o.notes)
 }
 
 // stop makes an app stay stopped until someone starts it, also when the machine
 // starts again.
-func stop(ctx context.Context, appID string, notes Notes) (applied bool, err error) {
-	if err := notes.Begin(app.Stopping); err != nil {
+func (o *operation) stop(ctx context.Context) (applied bool, err error) {
+	if err := o.notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	changed, err := startWithMachine(ctx, appID, false)
+	changed, err := startWithMachine(ctx, o.order.App.ID, false)
 	if err != nil {
 		return false, err
 	}
-	if err := stopUnit(ctx, appID); err != nil {
+	if err := stopUnit(ctx, o.order.App.ID); err != nil {
 		if changed && !interrupted(ctx) {
-			_, undoErr := startWithMachine(ctx, appID, true)
+			_, undoErr := startWithMachine(ctx, o.order.App.ID, true)
 			err = withCleanup(err, undoErr)
 		}
 		return false, err
@@ -557,29 +557,29 @@ func stop(ctx context.Context, appID string, notes Notes) (applied bool, err err
 // restart stops the container of an app, if it runs, and then does what start does. The
 // app goes on running while it waits for the ones that it depends on, and if Podman cannot
 // list the containers or read its image, because it could not start the app again.
-func restart(ctx context.Context, order app.Order, notes Notes) (applied bool, err error) {
-	made, err := notes.Made()
+func (o *operation) restart(ctx context.Context) (applied bool, err error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
 	if !made.Replaced {
-		if err := waitForDependencies(ctx, order, notes); err != nil {
+		if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
 			return false, err
 		}
-		if err := checkOnce(ctx, order.App, notes, checkListingAndImage); err != nil {
+		if err := checkOnce(ctx, o.order.App, o.notes, checkListingAndImage); err != nil {
 			return false, err
 		}
-		if err := notes.Begin(app.Stopping); err != nil {
+		if err := o.notes.Begin(app.Stopping); err != nil {
 			return false, err
 		}
-		if err := stopUnit(ctx, order.App.ID); err != nil {
+		if err := stopUnit(ctx, o.order.App.ID); err != nil {
 			return false, err
 		}
-		if err := notes.Keep(func(m *Made) { m.Replaced = true }); err != nil {
+		if err := o.notes.Keep(func(m *Made) { m.Replaced = true }); err != nil {
 			return false, err
 		}
 	}
-	return start(ctx, order, notes)
+	return o.start(ctx)
 }
 
 // checkOnce checks an app before its operation changes anything, unless the operation did
@@ -605,16 +605,16 @@ func checkListingAndImage(ctx context.Context, of app.App) error {
 // remove removes an app with all that Nori created for it, and the network of its
 // project with the last app. The volumes stay, and DeleteUnusedImages deletes its images.
 // Doing it again after it failed removes what is left.
-func (a *Apps) remove(ctx context.Context, of app.App, notes Notes) (applied bool, err error) {
-	if err := notes.Begin(app.Stopping); err != nil {
+func (o *operation) remove(ctx context.Context) (applied bool, err error) {
+	if err := o.notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	if err := a.removeApp(ctx, of.ID); err != nil {
+	if err := o.apps.removeApp(ctx, o.order.App.ID); err != nil {
 		return false, err
 	}
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
-	if err := removeUnusedNetwork(ctx, of.Project); err != nil {
+	o.apps.reserving.Lock()
+	defer o.apps.reserving.Unlock()
+	if err := removeUnusedNetwork(ctx, o.order.App.Project); err != nil {
 		return false, err
 	}
 	return true, nil
