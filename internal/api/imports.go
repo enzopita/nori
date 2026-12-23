@@ -122,7 +122,7 @@ type ImportPlan struct {
 	Stops       []Finding         `json:"stops" doc:"Everything that stops the import"`
 	Differences []Finding         `json:"differences" doc:"Everything that is different from Docker"`
 	Warnings    []Finding         `json:"warnings" doc:"What to know before the import"`
-	Choices     []Finding         `json:"choices" doc:"Everything that Nori decided. Each one has the options that change it, unless a person chose it, or its text says what to change in the Compose file"`
+	Choices     []Finding         `json:"choices" doc:"Choices made by Nori or requested with an option. Each choice Nori makes lists the options that change it. Only a choice you supplied can omit that list."`
 }
 
 // Finding is something that the plan says about a Compose file.

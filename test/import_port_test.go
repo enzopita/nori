@@ -2,6 +2,7 @@ package test
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -56,6 +57,41 @@ func TestPlanShowsAnotherPortIfTheMachineUsesTheOneOfTheFile(t *testing.T) {
 			// What the plan shows can be created.
 			admin.createdApp("blog/site", "--port", fmt.Sprintf("%d:80", got))
 		})
+	}
+}
+
+func TestPlanStopsOnceAtEachEntryOverUDP(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const (
+		overUDP = "an app opens its ports only over TCP"
+		file    = "services: {site: {image: nginx}, dns: {image: dns, ports: [%s]}}"
+		ports   = `"10000-10100:10000-10100/udp", 80, "53:53/udp"`
+	)
+	path := admin.writeCompose(fmt.Sprintf(file, ports), nil)
+
+	plan := admin.planOf(path)
+	want := importFinding{Service: "dns", Option: "ports", Text: overUDP}
+	if !reflect.DeepEqual(plan.Stops, []importFinding{want, want}) {
+		t.Errorf("the stops are %+v, want %+v two times", plan.Stops, want)
+	}
+	if ports := plan.Apps[0].Ports; len(ports) != 1 || ports[0].Container != 80 {
+		t.Errorf("dns has the ports %+v, want only 80, which is over TCP", ports)
+	}
+	r := admin.nori("", "import", path)
+	if r.exitCode != exitFailure {
+		t.Errorf("import exited with %d, want %d", r.exitCode, exitFailure)
+	}
+	if got := strings.Count(r.stdout, "  dns ports: "+overUDP+"\n"); got != 2 {
+		t.Errorf("import printed the stop %d times, want 2:\n%s", got, r.stdout)
+	}
+
+	if without := admin.planOf(path, "--without", "dns"); !without.Importable {
+		t.Errorf("without dns, the stops are %+v, want none", without.Stops)
+	}
+	admin.writeCompose(fmt.Sprintf(file, `80, "53:53/udp"`), nil)
+	if plan := admin.planOf(path); len(plan.Stops) != 1 {
+		t.Errorf("without the range, the stops are %+v, want the other entry", plan.Stops)
 	}
 }
 

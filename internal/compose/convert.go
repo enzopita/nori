@@ -109,8 +109,13 @@ func (c *converter) differ(service, key, text string) {
 	c.plan.Differences = append(c.plan.Differences, Finding{service, key, text, nil})
 }
 
+// warn says once what to know before the import, also if two mounts of a service have the
+// same folder.
 func (c *converter) warn(service, key, text string) {
-	c.plan.Warnings = append(c.plan.Warnings, Finding{service, key, text, nil})
+	isSaid := func(f Finding) bool { return f.Service == service && f.Key == key && f.Text == text }
+	if !slices.ContainsFunc(c.plan.Warnings, isSaid) {
+		c.plan.Warnings = append(c.plan.Warnings, Finding{service, key, text, nil})
+	}
 }
 
 func (c *converter) choose(service, key, text string, options ...string) {

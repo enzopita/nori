@@ -2,6 +2,7 @@ package compose_test
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -160,10 +161,26 @@ func TestFolderWithoutAnythingBecomesAVolume(t *testing.T) {
 			if got, want := volumesOf(plan), []string{"data-db"}; !slices.Equal(got, want) {
 				t.Errorf("the volumes are %q, want %q", got, want)
 			}
-			if want := (finding{"web", "volumes", text, ""}); !want.isIn(plan.Choices) {
-				t.Errorf("the choices are %+v, want %+v", plan.Choices, want)
+			want := []compose.Finding{{Service: "web", Key: "volumes", Text: text}} // without options, because none changes it
+			if got := aboutService(plan.Warnings, "web"); !reflect.DeepEqual(got, want) {
+				t.Errorf("the warnings about web are %+v, want %+v", got, want)
+			}
+			if choices := aboutKey(plan.Choices, "volumes"); len(choices) != 0 {
+				t.Errorf("the plan also has the choices %+v, want none", choices)
 			}
 		})
+	}
+}
+
+func TestFolderThatIsNotThereIsOneWarningForEachService(t *testing.T) {
+	t.Parallel()
+	file := source("{services: {web: {image: nginx, volumes: ['./none:/a', './none:/b']}, api: {image: api, volumes: ['./none:/a']}}}", nil)
+	file.Found["none"] = compose.Found{Kind: compose.FoundNothing}
+	plan := planOf(t, file, compose.Choices{})
+	for _, service := range []string{"api", "web"} {
+		if got := aboutService(plan.Warnings, service); len(got) != 1 {
+			t.Errorf("the warnings about %s are %+v, want one", service, got)
+		}
 	}
 }
 

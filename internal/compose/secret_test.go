@@ -455,37 +455,52 @@ func TestVariablesOfDockerComposeInTheEnvAreADifference(t *testing.T) {
 
 func TestTheChoiceOfASecretNamesNoOptionThatDoesNothing(t *testing.T) {
 	t.Parallel()
+	const (
+		ofFile   = "KEY is a secret, because the Compose file has it as one. If it is not, put it in configs of the Compose file"
+		ofDollar = "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file"
+		fileKey  = "{services: {web: {image: nginx, environment: {KEY: '${KEY}'}, secrets: [KEY]}}, secrets: {KEY: {environment: KEY}}}"
+	)
 	for name, test := range map[string]struct {
 		file, env string
 		choices   compose.Choices
-		want      string
+		choice    string // of the person
+		warning   string // because the file leaves nothing to choose
 	}{
 		"that a person chose": {
 			file: "services: {web: {image: nginx, environment: {PIN: '1234'}}}", choices: compose.Choices{Secrets: []string{"PIN"}},
-			want: "PIN is a secret, because --secret says so",
+			choice: "PIN is a secret, because --secret says so",
 		},
-		"that is a file of an app, and a variable of it": {
-			file: "{services: {web: {image: nginx, environment: {KEY: '${KEY}'}, secrets: [KEY]}}, secrets: {KEY: {environment: KEY}}}", env: "KEY=abc",
-			want: "KEY is a secret, because the Compose file has it as one. If it is not, put it in configs of the Compose file",
+		"that is a file of an app": {
+			file: "{services: {web: {image: nginx, secrets: [KEY]}}, secrets: {KEY: {environment: KEY}}}", env: "KEY=abc", warning: ofFile,
+		},
+		"that is a file of an app, and a variable of it": {file: fileKey, env: "KEY=abc", warning: ofFile},
+		"that is a file, and a variable that is no secret for a person": {
+			file: fileKey, env: "KEY=abc", choices: compose.Choices{NotSecrets: []string{"KEY"}}, warning: ofFile,
 		},
 		"that no app can have as text": {
-			file: "services: {web: {image: nginx, environment: {A: '$$${PASSWORD}'}}}", env: "PASSWORD=x",
-			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file",
+			file: "services: {web: {image: nginx, environment: {A: '$$${PASSWORD}'}}}", env: "PASSWORD=x", warning: ofDollar,
 		},
 		"that no app can have as text once a copy is not in it": {
-			file: "services: {web: {image: nginx, environment: {A: '$$hunter2hunter2', PASSWORD: hunter2hunter2}}}",
-			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file",
+			file: "services: {web: {image: nginx, environment: {A: '$$hunter2hunter2', PASSWORD: hunter2hunter2}}}", warning: ofDollar,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			plan := planOf(t, compose.Source{File: test.file, Found: env(test.env)}, test.choices)
-			at := slices.IndexFunc(plan.Choices, func(choice compose.Finding) bool { return choice.Text == test.want })
-			if at < 0 {
-				t.Fatalf("the choices are %+v, want %q", plan.Choices, test.want)
+			withoutOption := func(findings []compose.Finding) string {
+				var texts []string
+				for _, found := range aboutKey(findings, "secrets") {
+					if len(found.Options) == 0 {
+						texts = append(texts, found.Text)
+					}
+				}
+				return strings.Join(texts, "\n")
 			}
-			if options := plan.Choices[at].Options; len(options) != 0 {
-				t.Errorf("the plan names %q, which would do nothing", options)
+			if got := withoutOption(plan.Choices); got != test.choice {
+				t.Errorf("the choices that name no option are %q, want %q", got, test.choice)
+			}
+			if got := withoutOption(plan.Warnings); got != test.warning {
+				t.Errorf("the warnings are %q, want %q", got, test.warning)
 			}
 		})
 	}

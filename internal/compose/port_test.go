@@ -132,6 +132,17 @@ func TestAPortOverUDPStopsTheImport(t *testing.T) {
 	}
 }
 
+// One edit corrects a range, which has one protocol, and another entry needs its own.
+func TestEachEntryOverUDPIsOneStop(t *testing.T) {
+	t.Parallel()
+	const overUDP = "an app opens its ports only over TCP"
+	plan := convert(t, source(withKey("ports: ['10000-10100:10000-10100/udp', '8080:80', '53:53/udp']"), nil), compose.Choices{})
+	checkFindings(t, "stops", plan.Stops, "ports", overUDP, overUDP)
+	if got, want := portsOf(t, plan, "web"), "8080:80"; got != want {
+		t.Errorf("the ports are %q, want the one over TCP, %q", got, want)
+	}
+}
+
 func TestPortsThatNoAppCanHaveStopTheImport(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ ports, want string }{
