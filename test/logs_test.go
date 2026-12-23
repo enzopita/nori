@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/enzopita/nori/test/hostile"
 )
 
 // logLine is what nori says about a line of a log.
@@ -515,6 +517,44 @@ func TestOperationThatStartedNothingHasNoLog(t *testing.T) {
 	shown := admin.nori("", "operation", "show", admin.auditLog("--limit", "1")[0].Operation).stdout
 	if want := "Log:     -\n"; !strings.Contains(shown, want) {
 		t.Errorf("operation show printed %q, want it to have %q", shown, want)
+	}
+}
+
+func TestLogThatAMachineCannotSendIsNotShown(t *testing.T) {
+	t.Parallel()
+	const (
+		created  = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
+		position = "s=0123456789abcdef0123456789abcdef;i=1;b=0123456789abcdef0123456789abcdef;m=1;t=1;x=1"
+		line     = `{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":"aGlkZGVu","operation":"aaaaaaaaaaaa","container":"0123456789ab"}` // hidden
+	)
+	answer := func(lines, newest string) string { return `{"lines":[` + lines + `],"newest":"` + newest + `"}` }
+	for name, test := range map[string]struct {
+		answer string
+		shown  bool
+	}{
+		"unless it is right":                      {answer(line, position), true},
+		"because it has too many lines":           {answer(strings.Repeat(line+",", 100)+line, position), false},
+		"because it has a position that is none":  {answer(line, `\u001b[2J`), false},
+		"because no line comes from there":        {answer(strings.Replace(line, "stdout", `\u001b[2J`, 1), position), false},
+		"because the operation is none":           {answer(strings.Replace(line, "aaaaaaaaaaaa", `\u001b[2J`, 1), position), false},
+		"because the container is none":           {answer(strings.Replace(line, "0123456789ab", `\u001b[2J`, 1), position), false},
+		"because it is longer than a server asks": {answer(strings.Replace(line, "aGlkZGVu", strings.Repeat("aGlk", 20_000), 1), position), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			admin := hostileMachine(t, created, map[string]string{hostile.Apps: "{}", hostile.Logs: test.answer})
+			admin.createdApp("blog/web")
+			r := admin.nori("", "app", "logs", "blog/web")
+			if shown := r.stdout == "hidden\n"; shown != test.shown {
+				t.Errorf("app logs printed %q and %q, want it to show the line: %v", r.stdout, r.stderr, test.shown)
+			}
+			if (r.exitCode == 0) != test.shown {
+				t.Errorf("app logs exited with %d", r.exitCode)
+			}
+			if strings.Contains(r.stdout+r.stderr, "\x1b") {
+				t.Errorf("the machine controls the terminal with %q", r.stdout+r.stderr)
+			}
+		})
 	}
 }
 

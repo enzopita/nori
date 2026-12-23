@@ -18,6 +18,7 @@ const (
 	Description = "/v1/machine"
 	Containers  = "/v1/containers"
 	Apps        = "/v1/apps"
+	Logs        = "/logs" // of any app: only the end of the path
 
 	number     = "/v1/number"
 	operations = "/v1/operations/"
@@ -119,6 +120,8 @@ func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Ser
 			m.WritesLog(w)
 		}
 		<-r.Context().Done()
+	case strings.HasSuffix(r.URL.Path, Logs):
+		io.WriteString(w, m.Answers[Logs]) //nolint:errcheck // as above
 	default:
 		io.WriteString(w, m.Answers[r.URL.Path]) //nolint:errcheck // as above
 	}
