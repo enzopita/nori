@@ -54,6 +54,7 @@ type App struct {
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
+	Volumes  []AppVolume  `json:"volumes" doc:"Which volume is in each folder of the app, also the ones that nobody chose. The document has only the ones that a person chose"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
 }
@@ -70,7 +71,7 @@ type Revision struct {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Failures: a.Failures, Document: a.Document,
+		State: AppState(a.State), Failures: a.Failures, Document: a.Document, Volumes: each(a.Volumes, appVolumeOf),
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
@@ -171,7 +172,7 @@ func (r routes) registerApps() {
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
@@ -199,10 +200,11 @@ func (r routes) registerApps() {
 		Description: "The document replaces the whole one of the app. The ID and the revision are the ones that the app had when the caller read it. " +
 			"If they are not the current ones anymore, nothing changes, and the answer says which ones are. " +
 			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had. " +
-			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed.",
+			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed. " +
+			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -232,7 +234,7 @@ func (r routes) registerApps() {
 		Method:        http.MethodDelete,
 		Path:          ProjectsPath + "/{project}/apps/{app}",
 		Summary:       "Start the operation that removes an app",
-		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app.",
+		Description:   "It removes the container of the app and what Nori created for it on the machine, except its volumes, which stay with their data. The name is then free for another app.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
 		Project  ProjectName `path:"project" doc:"Name of the project"`

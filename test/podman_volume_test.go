@@ -1,0 +1,194 @@
+package test
+
+import (
+	"errors"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// counted returns how many times an app that counts them started, according to what it
+// keeps, or why it does not answer.
+func (m *podmanMachine) counted(of app) string {
+	m.t.Helper()
+	answer, err := m.fetch(of, "http://localhost:8080")
+	if err != nil {
+		return err.Error()
+	}
+	return answer
+}
+
+func TestPodmanVolumeKeepsTheDataOfAnApp(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		image appImage
+		args  []string
+	}{
+		"that the document names":  {appImage{command: []string{"count", "/data"}}, []string{"--volume", "data:/data"}},
+		"that the image declares":  {appImage{command: []string{"count", "/data"}, volume: "/data"}, nil},
+		"that both of them have":   {appImage{command: []string{"count", "/data"}, volume: "/data/"}, []string{"--volume", "data:/data"}},
+		"in a folder in a folder":  {appImage{command: []string{"count", "/data/db"}, volume: "/data"}, []string{"--volume", "data:/data/db"}},
+		"in a folder that is deep": {appImage{command: []string{"count", "/var/lib/data"}}, []string{"--volume", "data:/var/lib/data"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			image := m.startRegistry().push("1", test.image)
+			created := admin.createdApp("blog/db", append(test.args, "--image", image)...)
+			if got := m.counted(created); got != "1" {
+				t.Errorf("the app started %s times, want 1", got)
+			}
+
+			m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+			waitUntil(t, "the app has what it kept", func() bool { return m.counted(created) == "2" })
+			m.checkVolumes(created)
+		})
+	}
+}
+
+// checkVolumes checks that the container of an app has the volumes that the server says,
+// and no others. Podman gives one without a name to a folder of the image that has none.
+func (m *podmanMachine) checkVolumes(of app) {
+	m.t.Helper()
+	var want []string
+	for _, volume := range of.Volumes {
+		want = append(want, volumePrefix+volume.ID+" "+volume.Folder)
+	}
+	mounts := strings.Split(m.inspect(of, `{{range .Mounts}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}`), "\n")
+	slices.Sort(want)
+	slices.Sort(mounts)
+	if !slices.Equal(mounts, want) {
+		m.t.Errorf("the container has the volumes %q, want %q", mounts, want)
+	}
+}
+
+func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	counts := []string{"count", "/data"}
+	admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "no data yet"}}))
+	for i, step := range []struct {
+		name   string
+		args   []string
+		result string // of the change
+	}{
+		{"an image that keeps data", []string{"--image", registry.push("2", appImage{command: counts, volume: "/data"})}, ""},
+		{"another variable", []string{"--variable", "A=1"}, ""},
+		{"a version that declares nothing", []string{"--image", registry.push("3", appImage{command: counts})}, ""},
+		{"a version that ends at once", []string{
+			"--image", registry.push("4", appImage{command: []string{"fail", "no such file"}, volume: "/config"}), "--ready-timeout", "10s",
+		}, "undone"},
+	} {
+		r := admin.change("change", "blog/web", append(step.args, "--json")...)
+		if step.result == "" && r.exitCode != 0 {
+			t.Fatalf("a change to %s exited with %d: %s", step.name, r.exitCode, r.stderr)
+		}
+		if step.result != "" {
+			checkFailure(t, r, step.result)
+		}
+		now := admin.appNow()
+		if got, want := placed(now.Volumes), []string{"/data web-data"}; !slices.Equal(got, want) {
+			t.Errorf("after %s, the app has the volumes %q, want %q", step.name, got, want)
+		}
+		if got, want := m.counted(now), strconv.Itoa(i+1); got != want {
+			t.Errorf("after %s, the app started %s times with its data, want %s", step.name, got, want)
+		}
+		m.checkVolumes(now)
+	}
+
+	left := admin.volumeNamed("blog/web-config")
+	if left.ID == "" || !slices.Contains(m.volumesOf(m.projects[0]), volumePrefix+left.ID) {
+		t.Errorf("the change that went back left the volume %+v, and the machine has %v", left, m.volumesOf(m.projects[0]))
+	}
+	if r := admin.deleteVolume("blog/web-config", "--yes"); r.exitCode != 0 {
+		t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+func TestPodmanVolumeIsSharedOnlyInItsProject(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog", "shop")
+	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}})
+	for _, test := range []struct{ name, starts string }{
+		{"blog/web", "1"},
+		{"blog/worker", "2"}, // it finds what the other one wrote
+		{"shop/web", "1"},
+	} {
+		created := admin.createdApp(test.name, "--image", image, "--volume", "data:/data")
+		if got := m.counted(created); got != test.starts {
+			t.Errorf("%s finds that it started %s times, want %s", test.name, got, test.starts)
+		}
+	}
+}
+
+func TestPodmanVolumesOfAnAppThatWasNotCreatedAreNotKept(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	image := registry.push("1", appImage{command: []string{"serve", "hello"}, volume: "/image"})
+	release := registry.hold()
+	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--volume", "mine:/a", "--volume", "taken:/b", "--no-wait")
+	taken := volumePrefix + started.Volumes[1].ID
+	m.run("podman", "volume", "create", taken)
+	t.Cleanup(func() {
+		if _, err := m.try("podman", "volume", "rm", taken); err != nil {
+			t.Errorf("the volume of someone else is gone: %v", err)
+		}
+	})
+
+	release()
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	ended := admin.operation(started.ID)
+	if want := "the volume " + taken + ", which Nori did not create"; ended.Result != "failed" || !strings.Contains(ended.Reason, want) {
+		t.Errorf("the operation has %s because %q, want failed and %q", ended.Result, ended.Reason, want)
+	}
+	if found := m.traces(m.projects[0]); found != "" {
+		t.Errorf("the machine has this, want nothing:\n%s", found)
+	}
+	if volumes := admin.volumes(); len(volumes) != 0 {
+		t.Errorf("the server has the volumes %+v, want none", volumes)
+	}
+}
+
+func TestPodmanVolumeIsDeletedWithItsData(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}})
+	created := admin.createdApp("blog/db", "--image", image, "--volume", "data:/data")
+	name := volumePrefix + created.Volumes[0].ID
+	folder := strings.TrimSpace(m.run("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", name))
+
+	admin.changed("remove", "blog/db")
+	again := admin.createdApp("blog/again", "--image", image, "--volume", "data:/data")
+	if got := m.counted(again); got != "2" {
+		t.Errorf("after the first app was removed, another one with its volume started %s times, want 2", got)
+	}
+	admin.changed("remove", "blog/again")
+
+	m.run("podman", "create", "--name", m.name, "--volume", name+":/data", m.createImage(), "sleep", "infinity")
+	r := admin.deleteVolume("blog/data", "--yes")
+	if want := "is being used by the following container"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
+		t.Errorf("while another container has the volume, volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	}
+	if _, err := os.Stat(folder); err != nil {
+		t.Errorf("the data is gone: %v", err)
+	}
+	m.run("podman", "rm", m.name)
+	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
+		t.Fatalf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the machine still has %s: %v", folder, err)
+	}
+	if left := m.volumesOf(m.projects[0]); len(left) != 0 {
+		t.Errorf("the machine still has the volumes %v", left)
+	}
+}
