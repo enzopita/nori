@@ -11,6 +11,7 @@ import (
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/store"
+	"github.com/enzopita/nori/internal/trust"
 )
 
 var (
@@ -80,7 +81,7 @@ func (m *Manager) ContentsOf(ctx context.Context, by access.Identity, name strin
 func contentsOf(project store.Project, stored store.Contents, machines []access.Machine) Contents {
 	contents := Contents{Project: project, Contents: stored}
 	for _, machine := range stored.Machines {
-		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == machine.Fingerprint }) {
+		if !isOnline(machines, machine.Fingerprint) {
 			contents.Offline = append(contents.Offline, machine.Name)
 		}
 	}
@@ -155,18 +156,25 @@ func refusal(contents Contents, confirmed Confirmed, unfinished string) error {
 		}
 		return fmt.Errorf("the project has volumes (%s), and %w", strings.Join(names, ", "), ErrVolumesNotConfirmed)
 	case len(contents.Offline) > 0:
-		return offlineError{contents.Offline}
+		return offlineError(fmt.Sprintf("a project is removed only while all of its machines are online, and %s %s not, so nothing was removed",
+			strings.Join(contents.Offline, " and "), isOrAre(contents.Offline)))
 	default:
 		return nil
 	}
 }
 
-// offlineError is an ErrMachineOffline that says which machines are not connected.
-type offlineError struct{ machines []string }
+// offlineError is an ErrMachineOffline that says which machines are not connected, and what
+// did not happen because of that.
+type offlineError string
 
-func (e offlineError) Error() string {
-	return fmt.Sprintf("a project is removed only while all of its machines are online, and %s %s not, so nothing was removed",
-		strings.Join(e.machines, " and "), isOrAre(e.machines))
+func (e offlineError) Error() string { return string(e) }
+
+// Is reports whether target is ErrMachineOffline.
+func (offlineError) Is(target error) bool { return target == ErrMachineOffline }
+
+// isOnline reports whether the machine with a fingerprint is connected.
+func isOnline(machines []access.Machine, fingerprint trust.Fingerprint) bool {
+	return slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == fingerprint })
 }
 
 func isOrAre(names []string) string {
@@ -175,6 +183,3 @@ func isOrAre(names []string) string {
 	}
 	return "is"
 }
-
-// Is reports whether target is ErrMachineOffline.
-func (offlineError) Is(target error) bool { return target == ErrMachineOffline }

@@ -740,7 +740,7 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action ap
 				return StartedChange{}, err
 			}
 		}
-		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
+		if !isOnline(machines, found.Machine.Fingerprint) {
 			return StartedChange{}, access.RefusedError{Reason: ErrMachineOffline}
 		}
 		return StartedChange{Operation: started}, nil
