@@ -105,3 +105,96 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 		})
 	})
 }
+
+// The server and the registry are on one machine, and the apps on another. An image without
+// a name is one that Podman does not find for the next container, and the app that runs with
+// it goes on. The registry only has to answer for the repair.
+func TestImageThatAMachineLostIsRepairedByApplying(t *testing.T) {
+	home, on := pair[0], pair[1]
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
+	i := install(t, home, pair...)
+	i.join(t, on)
+	registry := startPrivateRegistry(t, home, pair)
+	home.must(t, "nori project create blog")
+	if r := home.runWith(t, "nori registry add blog "+registry.host+" --user octocat", strings.NewReader(registry.password), nil); r.exitCode != 0 {
+		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
+	}
+	type tested struct {
+		name, command string
+		before        listedApp
+		starts        int
+	}
+	web, stopped, job := &tested{name: "web", command: "restart"}, &tested{name: "stopped", command: "start"}, &tested{name: "job", command: "run"}
+	all := []*tested{web, stopped, job}
+	nameOf := func(a *tested) string { return "blog/" + on.system + "-" + a.name }
+	show := func(t *testing.T, a *tested) listedApp {
+		t.Helper()
+		return answerOf[listedApp](t, home, "app show "+nameOf(a))
+	}
+	image := registry.host + "/owner/site:1"
+	home.must(t, on.create("web", image))
+	home.must(t, on.create("stopped", image)+" && nori app stop "+nameOf(stopped))
+	home.must(t, on.create("job", image)+" --job --entrypoint true")
+
+	home.must(t, "sudo -iu nori podman stop --time 0 registry")
+	for _, a := range all {
+		home.must(t, "nori app "+a.command+" "+nameOf(a)) // with the image of the machine alone
+	}
+	home.must(t, "nori app stop "+nameOf(stopped))
+	for _, a := range all {
+		a.before = show(t, a)
+		a.starts = on.starts(t, a.before)
+	}
+	process := on.property(t, "nori-app-"+web.before.ID, "MainPID")
+	on.must(t, "sudo -iu nori sh -c 'podman untag $(podman image inspect --format {{.Id}} "+web.before.Image+")'")
+
+	checkSame := func(t *testing.T, a *tested) {
+		t.Helper()
+		if now := show(t, a); now.State != a.before.State || now.Image != a.before.Image {
+			t.Errorf("the app %s is %s with %s, want %s with %s", a.name, now.State, now.Image, a.before.State, a.before.Image)
+		}
+		if got := on.starts(t, a.before); got != a.starts {
+			t.Errorf("systemd started the app %s %d times, want %d", a.name, got, a.starts)
+		}
+	}
+	t.Run("refused before anything stops", func(t *testing.T) {
+		for _, a := range all {
+			r := home.run(t, "nori app "+a.command+" "+nameOf(a))
+			want := "Podman could not read the image of " + nameOf(a) + ". To try downloading the same version again, run nori app apply " + nameOf(a) + "."
+			if r.exitCode != notDone || !strings.Contains(r.stderr, want) {
+				t.Errorf("app %s exited with %d and printed %q, want %d and %q", a.command, r.exitCode, r.stderr, notDone, want)
+			}
+			checkSame(t, a)
+		}
+	})
+	t.Run("not repaired without the registry", func(t *testing.T) {
+		if r := home.run(t, "nori app apply "+nameOf(web)); r.exitCode != notDone || !strings.Contains(r.stderr, registry.host) {
+			t.Errorf("app apply exited with %d and printed %q, want %d and the registry", r.exitCode, r.stderr, notDone)
+		}
+		checkSame(t, web)
+		if now := on.property(t, "nori-app-"+web.before.ID, "MainPID"); now != process {
+			t.Errorf("the app has the process %s, want %s, which never stopped", now, process)
+		}
+	})
+	t.Run("repaired with the same version", func(t *testing.T) {
+		home.must(t, "sudo -iu nori podman start registry")
+		waitUntil(t, "the registry answers", func() bool {
+			return home.run(t, "curl --silent --output /dev/null --write-out '%{http_code}' http://"+registry.host+"/v2/").stdout == "401"
+		})
+		for _, a := range []*tested{stopped, job} { // the first one repairs it for all of them
+			home.must(t, "nori app apply "+nameOf(a))
+			checkSame(t, a)
+		}
+		home.must(t, "nori app apply "+nameOf(web))
+		for _, a := range all {
+			starts := on.starts(t, a.before)
+			home.must(t, "nori app "+a.command+" "+nameOf(a))
+			if got := on.starts(t, a.before) - starts; got != 1 {
+				t.Errorf("after the repair, systemd started the app %s %d times, want 1", a.name, got)
+			}
+			if now := show(t, a); now.Image != a.before.Image {
+				t.Errorf("the app %s has the image %s, want %s", a.name, now.Image, a.before.Image)
+			}
+		}
+	})
+}
