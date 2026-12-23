@@ -47,3 +47,27 @@ func TestIDOfAContainerHasLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestPositionInALogHasTheDigitsOfTheJournal(t *testing.T) {
+	t.Parallel()
+	id := strings.Repeat("0", 32)
+	number := strings.Repeat("f", 16)
+	for position, accepted := range map[app.LogPosition]bool{
+		app.LogPosition("s=" + id + ";i=1;b=" + id + ";m=2;t=3;x=4"):                                                true,
+		app.LogPosition("s=" + id + ";i=" + number + ";b=" + id + ";m=" + number + ";t=" + number + ";x=" + number): true,
+		app.LogPosition("s=" + id + "0;i=1;b=" + id + ";m=2;t=3;x=4"):                                               false,
+		app.LogPosition("s=" + id[1:] + ";i=1;b=" + id + ";m=2;t=3;x=4"):                                            false,
+		app.LogPosition("s=" + id + ";i=1;b=" + id[1:] + ";m=2;t=3;x=4"):                                            false,
+		app.LogPosition("s=" + id + ";i=1;b=" + id + ";m=2;t=3;x=" + number + "f"):                                  false,
+		app.LogPosition("s=" + id + ";i=" + number + "f;b=" + id + ";m=2;t=3;x=4"):                                  false,
+		app.LogPosition("s=" + id + ";i=;b=" + id + ";m=2;t=3;x=4"):                                                 false,
+		app.LogPosition("s=" + id + ";i=1;b=" + id + ";m=2;t=3"):                                                    false,
+		app.LogPosition("i=1;s=" + id + ";b=" + id + ";m=2;t=3;x=4"):                                                false,
+		app.LogPosition("s=" + id + ";i=1;b=" + id + ";m=2;t=3;x=g"):                                                false,
+		"": false,
+	} {
+		if err := position.Check(); (err == nil) != accepted {
+			t.Errorf("the position %q gives the error %v", position, err)
+		}
+	}
+}

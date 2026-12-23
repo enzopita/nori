@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -651,5 +652,28 @@ func TestTokenCreateSaysThatLogsCanHaveSecrets(t *testing.T) {
 		if !strings.Contains(help, part) {
 			t.Errorf("the help does not say %q:\n%s", part, r.stdout)
 		}
+	}
+}
+
+func TestPositionWithOtherDigitsIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	id := strings.Repeat("0", 32)
+	position := url.QueryEscape("s=" + id + "0;i=1;b=" + id + ";m=2;t=3;x=4")
+	for path, location := range map[string]string{
+		"/api/v1/projects/blog/apps/web/logs?before=" + position: "query.before",
+		followPath + "?after=" + position:                        "query.after",
+	} {
+		t.Run(location, func(t *testing.T) {
+			t.Parallel()
+			response := newTool(t, s).call(http.MethodGet, path, "Bearer "+s.token())
+			body := readAll(t, response)
+			if response.StatusCode != http.StatusUnprocessableEntity {
+				t.Errorf("the server answered %s, want 422", response.Status)
+			}
+			if !strings.Contains(body, location) {
+				t.Errorf("the answer does not blame %s: %s", location, body)
+			}
+		})
 	}
 }
