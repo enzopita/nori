@@ -222,14 +222,14 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
-		applied, err := runAgain(ctx, order, journal)
+		applied, err := a.runAgain(ctx, order, confidential, journal)
 		if errors.Is(err, errJobStopped) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
 		return outcomeOf(ctx, applied, err)
 	case app.Download:
 		return a.downloadAll(ctx, order, confidential.Registries, journal)
-	case app.Apply:
+	case app.Apply, app.ReplaceSecret:
 		return a.apply(ctx, order, confidential, journal)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
@@ -253,7 +253,7 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 		return a.clear(ctx, order)
 	case app.Change, app.GoBack, app.UpdateImage:
 		return clearChange(ctx, order)
-	case app.Apply:
+	case app.Apply, app.ReplaceSecret:
 		return clearAgain(ctx, order)
 	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject, app.Download:
 		return nil // they change nothing before a step that is too late to cancel
@@ -457,7 +457,7 @@ func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.Re
 }
 
 func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
-	if order.Action == app.GoBack || order.Action == app.Apply || order.Import != "" {
+	if order.Action == app.GoBack || order.GivesAgain() || order.Import != "" {
 		kept, found, err := keptImage(ctx, order)
 		if err != nil || found {
 			return kept, err
@@ -481,7 +481,8 @@ func (a *Apps) letGoImage(order app.Order) {
 }
 
 // madeRevision returns the ID of the operation that made the revision that an order gives
-// to its app. It is another one than the operation of the order only for Apply.
+// to its app. It is another one than the operation of the order only if the order
+// GivesAgain.
 func madeRevision(order app.Order) string { return cmp.Or(order.Revision, order.Operation) }
 
 // clear removes what prepare left of the app of an order, which will not exist, except

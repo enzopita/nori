@@ -89,6 +89,11 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/secrets": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects/blog/secrets", `{"name":"PASSWORD","generate":true,"show":true}`}
 	},
+	"post /api/v1/projects/{project}/secrets/{secret}/replace": func(_ *testing.T, admin, _ *computer) change {
+		admin.createSecret("blog/PASSWORD", secretValue)
+		admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+		return change{"POST", "/api/v1/projects/blog/secrets/PASSWORD/replace", `{"seen":"` + admin.seenUses() + `","generate":true,"show":true}`}
+	},
 	"delete /api/v1/projects/{project}/secrets/{secret}": func(_ *testing.T, admin, _ *computer) change {
 		admin.createSecret("blog/PASSWORD", secretValue)
 		return change{"DELETE", "/api/v1/projects/blog/secrets/PASSWORD?id=" + admin.secrets("blog")[0].ID, ""}

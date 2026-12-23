@@ -9,10 +9,11 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// apply makes an app as its order says, whatever someone did to it outside Nori, and
-// waits until it is ready if someone wants it to run. The app gets everything again: its
-// unit, a new container and what it receives, which is as the order has it now. Only its
-// volumes are the same ones. If the machine does not have one of them, nothing changes.
+// apply makes an app as its order says, and waits until it is ready if someone wants it to
+// run. It loses what someone did to the app outside Nori, unless the order says how the
+// server recorded the app. The app gets everything again: its unit, a new container and
+// what it receives, which is as the order has it now. Only its volumes are the same ones.
+// If the machine does not have one of them, nothing changes.
 //
 // Until the unit is replaced, a failure leaves the app as it was. After that, the app is
 // as Nori recorded it, and there is nothing to go back to: if it does not become ready,
@@ -72,6 +73,13 @@ func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential a
 	}
 	if !order.Stopped { // otherwise, whoever starts the app opens them
 		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
+	}
+	// The download and the other apps can take minutes, and this would lose what someone
+	// did meanwhile.
+	if order.Recorded != nil {
+		if err := refuseDrift(ctx, order); err != nil {
 			return err
 		}
 	}

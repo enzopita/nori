@@ -236,7 +236,7 @@ func (r routes) registerRequestKeys() {
 			if err != nil {
 				return nil, err
 			}
-			if used.Answer, err = json.Marshal(first); err != nil {
+			if used.Answer, err = json.Marshal(first); err != nil { //nolint:gosec // G117: the field has the name of a secret
 				return nil, err
 			}
 		}

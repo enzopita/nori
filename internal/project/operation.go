@@ -109,8 +109,8 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 		return m.cancelImport(ctx, by, found)
 	}
 	project := found.App.Project.Name
-	// What the operation is about is an app or a volume.
-	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name))
+	// What the operation is about is an app, a volume or a secret.
+	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name, found.Replaces.Name))
 	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
 		func(change *store.ProjectChange) (Operation, error) {
 			if err := by.MayCancel(found.Document); err != nil {
@@ -150,17 +150,21 @@ func (m *Manager) refuseToCancelRemoval(ctx context.Context, by access.Identity,
 // machine did not begin. It returns ErrTooLate if it is too late for that, and
 // store.ErrNotFound if the operation ended.
 func cancel(ctx context.Context, change *store.ProjectChange, id string) (Operation, error) {
-	return change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
-		operation := change.Operation
-		switch {
-		case replaces(operation) && operation.Action != app.Run:
-			return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, whatBegan(operation))}
-		case !operation.Allowed:
-			return end(ctx, change, app.Outcome{Result: app.Cancelled})
-		default:
-			return change.Cancel(ctx)
-		}
-	})
+	return change.ChangeOperation(ctx, id, func(change *store.OperationChange) error { return cancelUnfinished(ctx, change) })
+}
+
+func cancelUnfinished(ctx context.Context, change *store.OperationChange) error {
+	operation := change.Operation
+	switch {
+	case len(operation.Parts) > 0:
+		return cancelParts(ctx, change)
+	case replaces(operation) && operation.Action != app.Run:
+		return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, whatBegan(operation))}
+	case !operation.Allowed:
+		return end(ctx, change, app.Outcome{Result: app.Cancelled})
+	default:
+		return change.Cancel(ctx)
+	}
 }
 
 // whatBegan says why it is too late to cancel an operation that began to replace what
@@ -186,10 +190,14 @@ func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string,
 }
 
 // tell tells the machine of an operation that someone cancelled it or stopped its job, if
-// the operation did not end and the machine is connected. A connection that comes later
-// finds what was recorded, also if the server is stopping now.
+// the operation did not end and the machine is connected, and the machines of its parts
+// too. A connection that comes later finds what was recorded, also if the server is
+// stopping now.
 func (m *Manager) tell(operation Operation) {
-	if !operation.EndedAt.IsZero() {
+	for i := range operation.Parts {
+		m.tell(operation.Parts[i])
+	}
+	if !operation.EndedAt.IsZero() || !operation.CancelRequested && !operation.StopRequested {
 		return
 	}
 	_ = m.work.Go(func(ctx context.Context) { //nolint:errcheck // see above
@@ -216,17 +224,18 @@ func tellAgent(ctx context.Context, agent Agent, operation Operation) error {
 // Removing a project is missing, because nobody can cancel it, and so are an import and its
 // parts, which need admin permission over the installation.
 var permissions = map[app.Action]access.Permission{
-	app.Create:       access.PermissionAdmin,
-	app.Change:       access.PermissionAdmin,
-	app.GoBack:       access.PermissionAdmin,
-	app.UpdateImage:  access.PermissionAdmin,
-	app.Start:        access.PermissionOperate,
-	app.Stop:         access.PermissionOperate,
-	app.Restart:      access.PermissionOperate,
-	app.Run:          access.PermissionOperate,
-	app.Apply:        access.PermissionOperate,
-	app.Remove:       access.PermissionAdmin,
-	app.DeleteVolume: access.PermissionAdmin,
+	app.Create:        access.PermissionAdmin,
+	app.Change:        access.PermissionAdmin,
+	app.GoBack:        access.PermissionAdmin,
+	app.UpdateImage:   access.PermissionAdmin,
+	app.Start:         access.PermissionOperate,
+	app.Stop:          access.PermissionOperate,
+	app.Restart:       access.PermissionOperate,
+	app.Run:           access.PermissionOperate,
+	app.Apply:         access.PermissionOperate,
+	app.Remove:        access.PermissionAdmin,
+	app.DeleteVolume:  access.PermissionAdmin,
+	app.ReplaceSecret: access.PermissionAdmin,
 }
 
 // Resume ends the operations that no machine was let begin before the server stopped.
@@ -388,13 +397,15 @@ func orderOf(operation Operation) app.Order {
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change, app.GoBack, app.UpdateImage:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
-	case app.Apply: // it runs no job
+	case app.Apply, app.ReplaceSecret: // which run no job
+		order.Stopped = !operation.App.ShouldRun
+	case app.Create, app.Run, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject, app.Import, app.Download: // no revision from before has to become ready
+	}
+	if operation.GivesAgain() {
 		of := operation.App
 		document := of.Document.WithPorts(of.ChosenPorts)
 		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
 		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
-		order.Stopped = !of.ShouldRun
-	case app.Create, app.Run, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject, app.Import, app.Download: // no revision from before has to become ready
 	}
 	if operation.Action.NeedsNoDrift() {
 		order.Recorded = &operation.App.Unit
@@ -432,7 +443,7 @@ func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (con
 		if !ok {
 			return unread
 		}
-		return change.Explain(ctx, unreadable.whyItWaits(operation.ID))
+		return change.Explain(ctx, unreadable.whyItWaits(cmp.Or(operation.PartOf, operation.ID)))
 	})
 	if err != nil {
 		return app.Confidential{}, false, err
@@ -475,7 +486,7 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		name := app.FullName(operation.App.Project.Name, unreadable.Name)
 		return app.Confidential{}, unreadableError{
 			what:   fmt.Sprintf("the server cannot read the secret %s of the project %s", unreadable.Name, operation.App.Project.Name),
-			repair: "delete the secret: nori secret delete " + name + ", and store it again: nori secret create " + name,
+			repair: "replace the secret: nori secret replace " + name,
 			inUse:  true,
 			err:    err,
 		}
@@ -488,7 +499,7 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		confidential.Registries, err = credentialsForImages(ctx, change)
 		return confidential, err
 	}
-	if !operation.Action.Downloads() {
+	if !operation.Action.Downloads() && !operation.RunsAnew {
 		return confidential, nil
 	}
 	document := operation.Document
@@ -796,17 +807,25 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		if !outcome.Applied {
 			return nil
 		}
+		if change.Operation.RunsAnew && outcome.Result != app.Abandoned {
+			if err := keepGivenAgain(ctx, change, outcome); err != nil {
+				return err
+			}
+		}
 		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Stop:
 		if !outcome.Applied {
 			return nil
 		}
 		return change.SetShouldRun(ctx, false)
-	case app.Apply:
-		if !outcome.Applied || outcome.Result == app.Abandoned {
-			return nil // the machine shows whether the app is as it was recorded
+	case app.Apply, app.ReplaceSecret:
+		if change.Operation.Replaces != (store.SecretName{}) {
+			return nil // each part decides about its app
 		}
-		if err := errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck), change.KeepPorts(ctx)); err != nil {
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // the machine shows whether the app is as it was recorded, unless it has older secrets
+		}
+		if err := keepGivenAgain(ctx, change, outcome); err != nil {
 			return err
 		}
 		if !change.Operation.App.ShouldRun {
@@ -836,10 +855,16 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 	}
 }
 
+// keepGivenAgain records what an app has of the revision that an operation gave it again.
+func keepGivenAgain(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck),
+		change.KeepPorts(ctx), change.KeepSecrets(ctx))
+}
+
 // addRevision makes a revision of what an operation gave to its app, which was started
 // with it or not.
 func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
-	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+	if err := errors.Join(change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded), change.KeepSecrets(ctx)); err != nil {
 		return err
 	}
 	if outcome.Image == "" {

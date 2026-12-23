@@ -32,6 +32,9 @@ const (
 	Import Action = "import"
 	// Download downloads the images of an import, and changes nothing else.
 	Download Action = "download"
+	// ReplaceSecret gives an app the new value of a secret, with a new container if the app
+	// should run.
+	ReplaceSecret Action = "replace-secret"
 )
 
 // Changes reports whether the action gives an app that exists another configuration.
@@ -39,9 +42,13 @@ const (
 // not become ready.
 func (a Action) Changes() bool { return a == Change || a == GoBack || a == UpdateImage }
 
-// Downloads reports whether the action can download the image of an app. Only then does
-// the machine need the credential of the registry.
-func (a Action) Downloads() bool { return a == Create || a.Changes() || a == Apply }
+// Downloads reports whether the action can download the image of the app. Only then
+// does the machine need the credential of the registry.
+func (a Action) Downloads() bool { return a == Create || a.Changes() || a.GivesAgain() }
+
+// GivesAgain reports whether the action gives an app the revision that it has already, with
+// everything that it receives as that is now.
+func (a Action) GivesAgain() bool { return a == Apply || a == ReplaceSecret }
 
 // Project is what a machine needs to know of the project of an app.
 type Project struct {
@@ -68,7 +75,7 @@ type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
 	App       App       `json:"app"`                // for DeleteVolume, RemoveProject and Download, only its project
-	Document  *Document `json:"document,omitempty"` // only for Create, an action that Changes, and Apply
+	Document  *Document `json:"document,omitempty"` // only for Create, an action that Changes, and an order that GivesAgain
 	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
 	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 	// Apps are the IDs of the apps that the server knows of the project, on the machine
@@ -80,9 +87,9 @@ type Order struct {
 	// Image is the exact version that the app will have. For Change, it is the one that
 	// the app has, and only if the document names the same image as before. For GoBack, it
 	// is the one of the older revision. For UpdateImage, it is the one that the app has,
-	// and keeps only if there is no newer one. For Apply, it is the one that the app has,
-	// if the server knows it. For a Create of an import, it is the one that the import
-	// downloaded. No other action has it.
+	// and keeps only if there is no newer one. For an order that GivesAgain, it is the one
+	// that the app has, if the server knows it. For a Create of an import, it is the one that
+	// the import downloaded. No other order has it.
 	Image string `json:"image,omitempty"`
 	// Images are the complete names of the ones that Download downloads.
 	Images []string `json:"images,omitempty"`
@@ -91,7 +98,7 @@ type Order struct {
 	// someone cancels the import before the app starts. Then it is not started.
 	Import string `json:"import,omitempty"`
 	// Stopped says that nobody wants the app to run, or that the job does not run now. It
-	// is only for an action that Changes, and for Apply, which then start nothing.
+	// is only for an action that Changes or GivesAgain, which then starts nothing.
 	Stopped bool `json:"stopped,omitempty"`
 	// Run is the number of the time that the job runs because of the order, or 0 if no job
 	// does. Among the ones of a job, a later one has a higher number.
@@ -105,17 +112,26 @@ type Order struct {
 	// or give it a document.
 	Dependencies []Awaited `json:"dependencies,omitempty"`
 	// Revision is the ID of the operation that made the revision that the app has. It is
-	// only for Apply, so that what the app writes goes on being of that revision.
+	// only for an order that GivesAgain, so that what the app writes goes on being of that
+	// revision.
 	Revision string `json:"revision,omitempty"`
 	// Recorded is how the server recorded the unit of the app. It is only for an action
 	// that NeedsNoDrift, which does nothing if the app is not like that.
 	Recorded *Unit `json:"recorded,omitempty"`
 }
 
+// GivesAgain reports whether the order gives the app the revision that it has already, with
+// everything that it receives as that is now. Run does it only for a job of which the
+// machine has older secrets than the ones that it runs with, and the order has the document
+// then.
+func (o Order) GivesAgain() bool {
+	return o.Action.GivesAgain() || o.Action == Run && o.Document != nil
+}
+
 // NeedsNoDrift reports whether the action is refused for an app that is not as Nori
 // recorded it, because it could lose what someone changed, or run it as if Nori knew it.
 func (a Action) NeedsNoDrift() bool {
-	return a.Changes() || a == Start || a == Stop || a == Restart || a == Run
+	return a.Changes() || a == Start || a == Stop || a == Restart || a == Run || a == ReplaceSecret
 }
 
 // KeepsApp reports whether the action is about an app that exists, with its unit, once the
@@ -195,7 +211,7 @@ type Outcome struct {
 	// volume. The agent created the DataVolume of each one, if the volumes are there.
 	DataFolders []string `json:"data_folders,omitempty"`
 	// ImageHasCheck says whether the image has a health check, if Create or an action that
-	// Changes was applied, or Apply without the Image of the order.
+	// Changes was applied, or one that GivesAgain without the Image of the order.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// Images are the exact versions of the ones that Download downloaded, by the names
 	// that the order has.

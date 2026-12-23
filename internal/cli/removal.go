@@ -140,18 +140,34 @@ func partsText(o api.Operation) (machines, steps string) {
 	if app.Action(o.Action) == app.Import {
 		return machinesText(o), stepsOfImport(o)
 	}
-	machines = shownList(each(o.Parts, func(p api.OperationPart) string { return fmt.Sprintf("%s (%s)", p.Machine, p.Result) }))
+	machines = shownList(each(o.Parts, func(p api.OperationPart) string { return fmt.Sprintf("%s (%s)", partName(p), p.Result) }))
 	var all []string
 	for i := range o.Parts {
-		all = append(all, each(o.Parts[i].Steps, func(s api.BegunStep) string { return nameOf(s) + " on " + string(o.Parts[i].Machine) })...)
+		place := placeText(o.Parts[i])
+		all = append(all, each(o.Parts[i].Steps, func(s api.BegunStep) string { return nameOf(s) + " " + place })...)
 	}
 	return machines, shownList(all)
+}
+
+// placeText says where a part of an operation happens, after what it does.
+func placeText(part api.OperationPart) string {
+	if part.App == "" {
+		return "on " + string(part.Machine)
+	}
+	return "for " + partName(part)
 }
 
 // partStepText says to a person what a machine is doing in an operation that has parts.
 func partStepText(o api.Operation, part *api.OperationPart, step api.OperationStep) string {
 	if app.Action(o.Action) == app.Import {
 		return stepOfImportText(o, part, step)
+	}
+	if part.App != "" {
+		text := stepText(api.Operation{Machine: part.Machine}, step)
+		if text == "" {
+			return ""
+		}
+		return partName(*part) + ": " + text
 	}
 	switch step {
 	case api.StepStopping:

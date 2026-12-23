@@ -55,6 +55,7 @@ type App struct {
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer. A job that does not run is finished if it ended well the last time that it ran, failed if it did not, and unknown if nobody will ever know"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Drift    []Drift      `json:"drift,omitempty" doc:"What is not as Nori recorded it, because someone changed it outside Nori, or because of an operation that was abandoned. It is missing if nothing is, or if the machine does not answer. Until someone applies the app again, Nori only does that or removes it"`
+	Outdated []SecretName `json:"outdated,omitempty" doc:"Names of the secrets of which the app has the value from before, because it did not get the new one when someone replaced them. It is missing if there is none. Applying the app again gives it the values of now"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Ports    []OpenPort   `json:"ports" doc:"Ports of the app that are open on its machine, with the ones that Nori chose"`
 	Volumes  []AppVolume  `json:"volumes" doc:"Which volume is in each folder of the app, also the ones that nobody chose. The document has only the ones that a person chose"`
@@ -75,6 +76,13 @@ type Drift struct {
 	Kind    app.DriftKind `json:"kind" enum:"unit-missing,unit-changed,container-changed,stopped,started,file-missing,file-changed" doc:"What is different. With unit-missing, the file from which systemd runs the app is gone. With unit-changed, a file changes how systemd runs it. With container-changed, the container is not as the revision says. With stopped, the app is stopped and should run. With started, it runs and should be stopped. With file-missing or file-changed, a config file is gone or is another one"`
 	File    string        `json:"file,omitempty" doc:"Path of the file on the machine, if the difference is in one"`
 	Options []string      `json:"options,omitempty" doc:"Names of what is different, as systemd or Podman calls them. It never has a value, which can be a password. It is missing if nobody knows"`
+}
+
+func outdatedOf(secrets []string) []SecretName {
+	if len(secrets) == 0 {
+		return nil
+	}
+	return each(secrets, func(name string) SecretName { return SecretName(name) })
 }
 
 func driftOf(drift []app.Drift) []Drift {
@@ -100,7 +108,7 @@ func revisionOf(r store.Revision) Revision {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Failures: a.Failures, Drift: driftOf(a.Drift), Document: a.Document, Ports: openPorts(a.Document, a.App),
+		State: AppState(a.State), Failures: a.Failures, Drift: driftOf(a.Drift), Outdated: outdatedOf(a.Outdated), Document: a.Document, Ports: openPorts(a.Document, a.App),
 		Volumes: each(a.Volumes, appVolumeOf),
 	}
 	if a.Revision != nil {

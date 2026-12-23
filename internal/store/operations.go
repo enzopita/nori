@@ -26,6 +26,12 @@ type Operation struct {
 	// Removes are the IDs of the apps that the machine still has of the project that the
 	// operation removes.
 	Removes []string
+	// Replaces is the secret that the operation replaces, if it does. It is empty in its
+	// parts.
+	Replaces SecretName
+	// WithoutPart are the apps that use that secret, and for which no machine has to do
+	// anything now.
+	WithoutPart []AppWithoutPart
 	// DeletesVolumes says that a person confirmed that the volumes of the project go too.
 	DeletesVolumes bool
 	// Images are the ones that the operation downloads for an import, by their complete
@@ -39,11 +45,14 @@ type Operation struct {
 	Revision int64 // number of the one that the operation made, or 0 if it made none
 	// Run is the number of the time that a job runs because of the operation, or 0 if no
 	// job does. A later one has a higher number.
-	Run    int64
-	BackTo *OldRevision // the one that the operation goes back to, if it does
-	Steps  []BegunStep
-	Result app.Result
-	Reason string // why it did not succeed, or why it does not go on now while it runs
+	Run int64
+	// RunsAnew says that the job gets its secrets again before it runs, because its machine
+	// has an older version of one.
+	RunsAnew bool
+	BackTo   *OldRevision // the one that the operation goes back to, if it does
+	Steps    []BegunStep
+	Result   app.Result
+	Reason   string // why it did not succeed, or why it does not go on now while it runs
 	// Allowed says that the machine may have changed something.
 	Allowed bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
@@ -62,6 +71,19 @@ type Operation struct {
 	CreatedAt     time.Time
 	EndedAt       time.Time // zero while it runs
 }
+
+// AppWithoutPart is an app that an operation names, and for which it has no part. Its names
+// are the ones that it has or had last.
+type AppWithoutPart struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Machine string `json:"machine"`
+	// Runs says that it is a job that ran then, and not an app of a machine that was offline.
+	Runs bool `json:"runs"`
+}
+
+// GivesAgain is the one of app.Order.
+func (o *Operation) GivesAgain() bool { return o.Action.GivesAgain() || o.RunsAnew }
 
 // OldRevision is a revision that an app had before.
 type OldRevision struct {
@@ -86,16 +108,22 @@ const (
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
 		coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0),
+		operations.action = '` + string(app.Run) + `' AND EXISTS (SELECT 1 FROM operation_secrets WHERE operation_secrets.operation_id = operations.id),
 		operations.ended_at IS NULL AND EXISTS (SELECT 1 FROM job_runs WHERE job_runs.operation_id = operations.id AND job_runs.stopped_at IS NOT NULL),
 		coalesce(deleted.id, ''), coalesce(deleted.name, ''),
 		(SELECT json_group_array(removed.id ORDER BY removed.id) FROM apps AS removed
 			WHERE operations.action = ` + removeProject + ` AND removed.project_id = operations.project_id
 				AND removed.machine_id = operations.machine_id AND removed.removed_at IS NULL),
 		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, ''), coalesce(operations.images, 'null'),
+		coalesce(replaced.id, ''), coalesce(replaced.name, ''),
+		(SELECT json_group_array(json_object('id', named.id, 'name', named.name, 'machine', of_named.name, 'runs', json(iif(left_out.runs, 'true', 'false'))) ORDER BY named.name)
+			FROM replacements_without_part AS left_out JOIN apps AS named ON named.id = left_out.app_id JOIN machines AS of_named ON of_named.id = named.machine_id
+			WHERE left_out.operation_id = operations.id),
 		operations.back_to, older.image, older.image_has_check IS FALSE`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
 		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
+		LEFT JOIN secrets AS replaced ON replaced.id = operations.secret_id
 		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id, operations.project_id)
 		LEFT JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id, operations.machine_id)
 		` + lastOfApps + `
@@ -130,20 +158,20 @@ func operationsWithoutParts(ctx context.Context, db querier, columns, condition 
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps, volumes, removes, images string
+		var document, steps, volumes, removes, images, withoutPart string
 		var createdAt int64
 		var endedAt, backTo sql.NullInt64
 		var oldImage sql.NullString
 		var oldLacksCheck bool
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &images,
-			&backTo, &oldImage, &oldLacksCheck)
+			&o.Run, &o.RunsAnew, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &images,
+			&o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
 			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes),
-			json.Unmarshal([]byte(images), &o.Images)); err != nil {
+			json.Unmarshal([]byte(images), &o.Images), json.Unmarshal([]byte(withoutPart), &o.WithoutPart)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -314,6 +342,12 @@ func (c *OperationChange) Whole(ctx context.Context) (*OperationChange, error) {
 		return nil, err
 	}
 	return &OperationChange{tx: c.tx, sealer: c.sealer, Operation: whole}, nil
+}
+
+// ChangePart changes a part of the operation in the same transaction, as ChangeOperation
+// does. When do returns, the operation can have ended together with the part.
+func (c *OperationChange) ChangePart(ctx context.Context, id string, do func(*OperationChange) error) error {
+	return changeOperation(ctx, c.tx, c.sealer, id, do)
 }
 
 // ChangeOperation changes the operation with an ID. It returns ErrNotFound if there

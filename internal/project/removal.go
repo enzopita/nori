@@ -165,11 +165,15 @@ func refusal(contents Contents, confirmed Confirmed, unfinished string) error {
 type offlineError struct{ machines []string }
 
 func (e offlineError) Error() string {
-	are := "is"
-	if len(e.machines) > 1 {
-		are = "are"
+	return fmt.Sprintf("a project is removed only while all of its machines are online, and %s %s not, so nothing was removed",
+		strings.Join(e.machines, " and "), isOrAre(e.machines))
+}
+
+func isOrAre(names []string) string {
+	if len(names) > 1 {
+		return "are"
 	}
-	return fmt.Sprintf("a project is removed only while all of its machines are online, and %s %s not, so nothing was removed", strings.Join(e.machines, " and "), are)
+	return "is"
 }
 
 // Is reports whether target is ErrMachineOffline.

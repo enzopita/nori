@@ -112,6 +112,7 @@ var (
 	secretNameTaken            = failure{status: http.StatusConflict, code: "secret-name-taken", cause: project.ErrSecretNameTaken}
 	secretInUse                = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrSecretInUse}
 	secretChanged              = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherSecret}
+	secretUsesChanged          = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrSecretUsesChanged}
 	revisionChanged            = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
 	drift                      = failure{status: http.StatusConflict, code: "drift", cause: project.ErrDrift}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}

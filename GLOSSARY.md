@@ -57,7 +57,7 @@ One action of Nori on an **App**, such as creating it, the deletion of a **Volum
 _Avoid_: Task, deployment
 
 **Part**:
-What an **Operation** that covers several **Machines** does on one of them, or what an **Import** does for one **App**. The first one of an **Import** downloads every image. Each one ends separately, and the result of the **Operation** combines theirs.
+What an **Operation** that covers several **Machines** or **Apps** does on one of them, or what an **Import** does for one **App**. The first one of an **Import** downloads every image. Each one ends separately, and the result of the **Operation** combines theirs.
 _Avoid_: Step (those follow one another on one **Machine**), subtask
 
 **Plan**:
@@ -75,6 +75,10 @@ _Avoid_: Bind mount, config map
 **Secret**:
 A value that belongs to a **Project** and that its **Apps** use by name, such as a password. Once it is stored, Nori never shows it again.
 _Avoid_: Environment variable, credential
+
+**Outdated**:
+The state of an **App** whose next start uses an older value of a **Secret** than its **Project** has, because the new one did not reach it. Applying the **App** again gives it the new value. It is not **Drift**, because the **App** is as Nori recorded it.
+_Avoid_: Stale, out of sync
 
 **Registry Credential**:
 What a **Project** uses to download images from a private registry. No **App** can read it.

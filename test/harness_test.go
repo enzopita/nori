@@ -255,7 +255,13 @@ type result struct {
 // nori runs a command to its end, with stdin as its input.
 func (c *computer) nori(stdin string, args ...string) result {
 	c.t.Helper()
-	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
+	return c.noriWithin(patience, stdin, args...)
+}
+
+// noriWithin is nori for a command that can take as long as the limit.
+func (c *computer) noriWithin(limit time.Duration, stdin string, args ...string) result {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), limit)
 	defer cancel()
 
 	searchForNewSecret(c.t, stdin, args)

@@ -27,7 +27,7 @@ import (
 
 // isOfImport reports whether an operation is a part of an import.
 func isOfImport(operation Operation) bool {
-	return operation.PartOf != "" && operation.Action != app.RemoveProject
+	return operation.PartOf != "" && (operation.Action == app.Download || operation.Action == app.Create)
 }
 
 // goOnWithImport lets the machine begin the parts of an import that can begin now.
