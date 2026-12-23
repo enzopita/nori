@@ -416,9 +416,9 @@ func (c *OperationChange) ChangePart(ctx context.Context, id string, do func(*Op
 	return changeOperation(ctx, c.tx, c.sealer, id, do)
 }
 
-// ChangeOperation changes the operation with an ID. It returns ErrNotFound if there
-// is none, or if it ended. Otherwise it returns what do returns, and nothing
-// changes if that is an error.
+// ChangeOperation changes the operation with an ID. It returns ErrNotFound only if there
+// is none, or if it ended. Otherwise it returns the error of do, and nothing changes if
+// there is one.
 func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		return changeOperation(ctx, tx, s.sealer, id, do)
@@ -430,7 +430,11 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 	if err != nil {
 		return err
 	}
-	return do(&OperationChange{tx: tx, sealer: sealer, Operation: operation})
+	err = do(&OperationChange{tx: tx, sealer: sealer, Operation: operation})
+	if errors.Is(err, ErrNotFound) { // which would say that the operation ended
+		return fmt.Errorf("could not change the operation %s: %s", id, err.Error())
+	}
+	return err
 }
 
 // ChangeOperation changes an operation on an app of the project because someone asked
@@ -439,12 +443,10 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 // says that it was accepted. It returns the operation as it is after that, with its app as
 // StartOperation does.
 func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
-	return c.changeOperation(ctx, id, func(change *OperationChange) error {
-		if change.Operation.App.Project.ID != c.Project.ID {
-			return ErrNotFound
-		}
-		return do(change)
-	})
+	if _, err := findOperationInOutline(ctx, c.tx, `operations.id = ? AND projects.id = ?`, id, c.Project.ID); err != nil {
+		return Operation{}, err
+	}
+	return c.changeOperation(ctx, id, do)
 }
 
 // ChangeOperation changes an operation of any project, as the one of ProjectChange does.
