@@ -21,8 +21,9 @@ Each rule says what to do, then why. A review cites a rule by its number. `mise 
 5. **When three or more functions take the same dependencies, give them a type that holds them.**
    Parameters that never change hide the ones that do.
 
-6. **Define the JSON format of the API only in the `api` package: tags such as `json`, `doc` and `enum` go on its types. The format of what only a command prints, or of a file, goes in the package that writes it.**
+6. **Define the JSON format of the API only in the `api` package: tags such as `json`, `doc` and `enum` go on its types. The format of what only a command prints, or of a file, goes in the package that writes it. The document of an app goes in the `app` package.**
    A wire format in the domain forces twin structs, and conversions between them that do nothing.
+   The document is the exception because it has one format everywhere: the API takes it, the server keeps it and the agent receives it. A second struct for it could only differ by mistake.
 
 7. **Give every sentinel value a name, such as `nobody`.**
    A bare `Identity{}` does not say whether it means the server or someone unknown.

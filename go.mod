@@ -4,6 +4,8 @@ go 1.27.0
 
 require (
 	github.com/danielgtaylor/huma/v2 v2.41.0
+	github.com/distribution/reference v0.6.0
+	github.com/opencontainers/go-digest v1.0.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	golang.org/x/crypto v0.62.0
