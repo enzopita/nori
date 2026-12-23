@@ -38,6 +38,18 @@ const LastIDRange = 255
 // idsPerRange is how many user IDs a project has.
 const idsPerRange = 65536
 
+// firewallFile is the configuration of Podman that every app has, beside the folder of
+// the units, and firewallSettings is what it says. Podman reads it last, so it counts
+// more than what the machine says.
+//
+// Podman can also write the rules of the firewall with iptables, and then the end of any
+// isolated network removes the rule that keeps the others apart (seen with netavark
+// 1.16.1). With nftables, that rule stays.
+const (
+	firewallFile     = "nori.conf"
+	firewallSettings = "# Written by nori, which replaces it.\n[network]\nfirewall_driver = \"nftables\"\n"
+)
+
 // unit is a file of Quadlet that is being written. Every value goes through set, so
 // that none can add a line or an option.
 type unit struct {
@@ -94,6 +106,8 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	u.set("NoNewPrivileges", "true")
 
 	u.section("Service")
+	// %E is the folder of the configuration of the user.
+	u.text.WriteString("Environment=CONTAINERS_CONF_OVERRIDE=%E/containers/" + firewallFile + "\n")
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
@@ -121,25 +135,35 @@ func unitDirectory() (string, error) {
 	return filepath.Join(config, "containers", "systemd"), nil
 }
 
-// writeUnit replaces the unit of an app as a whole, and makes systemd read it. A
-// container that runs goes on as it is.
+// writeUnit replaces the unit of an app as a whole, with the settings that it needs, and
+// makes systemd read it. A container that runs goes on as it is.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
-	file, err := private.Create(path)
-	if err != nil {
+	settings := filepath.Join(filepath.Dir(filepath.Dir(path)), firewallFile)
+	if err := replace(settings, []byte(firewallSettings)); err != nil {
 		return err
 	}
-	if err := file.Replace(content); err != nil {
+	if err := replace(path, content); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")
 	return err
 }
 
-// removeUnit undoes writeUnit, whether it worked or not.
+// replace writes a file as a whole.
+func replace(path string, content []byte) error {
+	file, err := private.Create(path)
+	if err != nil {
+		return err
+	}
+	return file.Replace(content)
+}
+
+// removeUnit undoes writeUnit, whether it worked or not. The settings stay, because the
+// other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
