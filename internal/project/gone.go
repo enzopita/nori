@@ -78,8 +78,9 @@ func (m *Manager) AsNow(ctx context.Context, by access.Identity, o Operation) (E
 // advice is a sentence of a reason in which a machine says what a person can do with a
 // command of nori, as in: To start it: nori app start blog/db. It has the name of the app, if
 // the command is about one, and otherwise the command is about the project. A period in it,
-// as in the name of a registry, has no space after it.
-var advice = regexp.MustCompile("\\. To [^.]*\\bnori [a-z]+ [a-z]+ `?[a-z0-9-]+(?:/([a-z0-9-]+))?(?:[^.]|\\.[^ ])*")
+// as in the name of a registry, has no space after it. A sentence that begins with This says
+// what the command does.
+var advice = regexp.MustCompile("\\. To [^.]*\\bnori [a-z]+ [a-z]+ `?[a-z0-9-]+(?:/([a-z0-9-]+))?(?:[^.]|\\.[^ ])*(?:\\. This (?:[^.]|\\.[^ ])*)?")
 
 // dropAdvice drops from the reasons of an operation the advice about each app that is not
 // among the ones with these names. The reason of a whole one has the ones of its parts.
