@@ -51,8 +51,39 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		waitAtMost(t, operationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
 	}
 
+	checkMemory(t, "an idle server with one connected agent that has 5 apps", s, agent)
+}
+
+// A document can be larger than this one, with characters that grow in JSON or with large
+// variables. The library of SQLite then keeps some MB more for the next one, and has no way
+// to give them back.
+func TestNoriAfterTheLargestFilesStaysWithinTheMemoryBudget(t *testing.T) {
+	t.Parallel()
+	if !testsRelease() {
+		t.Skip("mise run test:memory measures the binary that is released")
+	}
+	s, admin := startServerAndSignIn(t)
+	web := newMachine(t, "5.4.2")
+	agent := web.join(admin, "web")
+	admin.createProject("blog")
+	files := encode(t, map[string]any{"image": "nginx:1.29", "files": largeFiles("name = value\n", largestFiles)})
+	newTool(t, s).createLarge(web, "web", files)
+	if r := admin.nori("", "app", "list"); r.exitCode != 0 { // which also reads the whole document
+		t.Fatalf("app list exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	waitUntil(t, "the server and the agent give back what the files needed", func() bool {
+		return s.residentMemory() <= serverBudget && agent.residentMemory() <= agentBudget
+	})
+	checkMemory(t, "a server and an agent after an app with 1 MiB of config files", s, agent)
+}
+
+// checkMemory checks that a server and an agent stay within the budget for some
+// seconds.
+func checkMemory(t *testing.T, what string, s *server, agent *process) {
+	t.Helper()
 	// Nothing tells that memory will not grow any more, so this waits only to
-	// catch what grows while nobody asks for anything. The highest value counts.
+	// catch what grows while nothing changes. The highest value counts.
 	var serverUse, agentUse int
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		serverUse = max(serverUse, s.residentMemory())
@@ -66,7 +97,7 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		{"server", serverUse, serverBudget},
 		{"agent", agentUse, agentBudget},
 	}
-	summary := "### Memory of an idle server with one connected agent that has 5 apps\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
+	summary := "### Memory of " + what + "\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
 	for _, m := range memories {
 		summary += fmt.Sprintf("| %s | %s | %s |\n", m.process, megabytes(m.use), megabytes(m.budget))
 	}
@@ -77,7 +108,7 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 			t.Parallel()
 			t.Logf("uses %s", megabytes(m.use))
 			if m.use > m.budget {
-				t.Errorf("the idle %s is above its limit of %s", m.process, megabytes(m.budget))
+				t.Errorf("the %s is above its limit of %s", m.process, megabytes(m.budget))
 			}
 		})
 	}

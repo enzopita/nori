@@ -207,8 +207,10 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 
+	// The cache is 256 KiB for each connection. With the 2 MB of SQLite, an app with large
+	// files would leave the server with 6 MB more for good.
 	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: url.Values{
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)", "cache_size(-256)"},
 		"_txlock": {"immediate"},
 	}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
