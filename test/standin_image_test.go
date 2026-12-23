@@ -61,7 +61,8 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 		mv "$names.new" "$names"
 	done
 	echo "$5" >>"$HOME/images/$id/names"
-	echo "$version" >"$HOME/images/$id/version"
+	echo "$version" >"$HOME/images/$id/version.new" # whoever inspects the image reads all of it
+	mv "$HOME/images/$id/version.new" "$HOME/images/$id/version"
 	echo "$id" ;;
 "image inspect "*)
 	id=$3
