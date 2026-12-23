@@ -195,7 +195,6 @@ func deleteSecret(command *cobra.Command, c *client.Client, with *client.Change,
 	}
 }
 
-// appNames lists the names of apps, for a person.
 // usersOf names the apps that use a secret, and says which ones have the value from before.
 func usersOf(secret api.Secret) string {
 	names := make([]string, 0, len(secret.Apps))
