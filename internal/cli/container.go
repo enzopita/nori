@@ -33,7 +33,7 @@ changes it.`,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			if command.Flags().Changed("machine") {
 				// An empty name would otherwise ask for every machine.
-				if err := api.MachineName(machine).Check(); err != nil {
+				if err := api.InvalidField("query.machine", api.MachineName(machine).Check()); err != nil {
 					return err
 				}
 			}

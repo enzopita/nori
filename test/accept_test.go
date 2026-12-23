@@ -178,12 +178,16 @@ func TestAcceptNeedsYesOutsideATerminal(t *testing.T) {
 	newMachine(t, "5.4.2").refuseRestored(admin)
 	start := len(admin.auditLog())
 
-	r := admin.nori("yes\n", "machine", "accept", "web")
+	r := admin.nori("yes\n", "machine", "accept", "web", "--json")
 	if r.exitCode != exitFailure {
 		t.Errorf("machine accept exited with %d, want %d", r.exitCode, exitFailure)
 	}
-	if !strings.Contains(r.stderr, "--yes") {
-		t.Errorf("printed %q, want it to say how to go on", r.stderr)
+	f := parseFailure(t, r.stderr)
+	if want := "confirmation-needed"; f.Code != want {
+		t.Errorf("the code is %q, want %q", f.Code, want)
+	}
+	if !strings.Contains(f.Error, "--yes") {
+		t.Errorf("printed %q, want it to say how to go on", f.Error)
 	}
 	if admin.machines()[0].Refusal == nil {
 		t.Error("the agent was accepted")
@@ -214,19 +218,23 @@ func TestAcceptSaysWhenThereIsNothingToAccept(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	newMachine(t, "5.4.2").join(admin, "web")
-	for name, message := range map[string]string{
-		"web": "is not refusing an agent of web",
-		"db":  "no machine has this name",
-		"..":  "cannot be the name of a machine",
+	for name, want := range map[string]struct{ message, code string }{
+		"web": {"is not refusing an agent of web", "machine-not-refused"},
+		"db":  {"no machine has this name", "machine-not-found"},
+		"..":  {"cannot be the name of a machine", "invalid-request"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := admin.in(t).nori("", "machine", "accept", name, "--yes")
+			r := admin.in(t).nori("", "machine", "accept", name, "--yes", "--json")
 			if r.exitCode != exitFailure {
 				t.Errorf("machine accept exited with %d, want %d", r.exitCode, exitFailure)
 			}
-			if !strings.Contains(r.stderr, message) {
-				t.Errorf("printed %q, want it to say %q", r.stderr, message)
+			f := parseFailure(t, r.stderr)
+			if !strings.Contains(f.Error, want.message) {
+				t.Errorf("printed %q, want it to say %q", f.Error, want.message)
+			}
+			if f.Code != want.code {
+				t.Errorf("the code is %q, want %q", f.Code, want.code)
 			}
 		})
 	}
@@ -294,6 +302,9 @@ func TestServerAcceptsOnlyTheRefusalThatWasShown(t *testing.T) {
 	if response.StatusCode != http.StatusConflict {
 		t.Errorf("the server answered %s, want %d", response.Status, http.StatusConflict)
 	}
+	if got, want := parseFailure(t, readAll(t, response)).Code, "refusal-changed"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
 	if admin.machines()[0].Refusal == nil {
 		t.Error("the other agent was accepted")
 	}
@@ -341,12 +352,16 @@ func TestRefusedMachineCannotJoinAgain(t *testing.T) {
 	m.refuseRestored(admin).stop()
 	added := admin.addMachine()
 
-	r := m.nori("", append(added.arguments(t), "--name", "again")...)
+	r := m.nori("", append(added.arguments(t), "--name", "again", "--json")...)
 	if r.exitCode != exitUnauthenticated {
 		t.Errorf("the agent exited with %d, want %d", r.exitCode, exitUnauthenticated)
 	}
-	if !strings.Contains(r.stderr, "nori machine accept web") {
-		t.Errorf("printed %q, want it to say how to let the agent in", r.stderr)
+	f := parseFailure(t, r.stderr)
+	if want := "machine-not-accepted"; f.Code != want {
+		t.Errorf("the code is %q, want %q", f.Code, want)
+	}
+	if !strings.Contains(f.Error, "nori machine accept web") {
+		t.Errorf("printed %q, want it to say how to let the agent in", f.Error)
 	}
 	if list := admin.machines(); len(list) != 1 {
 		t.Errorf("the server has %d machines, want 1: %+v", len(list), list)

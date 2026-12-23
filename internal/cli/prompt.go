@@ -29,8 +29,12 @@ func readToken(command *cobra.Command) (string, error) {
 	return token, nil
 }
 
-// errNeedsYes means that nobody can be asked.
-var errNeedsYes = errors.New("this asks first, and there is no terminal to ask in. To go on without asking, use --yes")
+var (
+	// errNeedsYes means that nobody can be asked.
+	errNeedsYes = errors.New("this asks first, and there is no terminal to ask in. To go on without asking, use --yes")
+	// errNotConfirmed means that the person was asked, and did not say yes.
+	errNotConfirmed = errors.New("nothing changed, because the answer was not yes")
+)
 
 // confirm asks the person at the terminal, and reports whether the answer is yes.
 // It returns errNeedsYes if there is no terminal.

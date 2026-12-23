@@ -7,36 +7,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
+	"sync/atomic"
 	"time"
-
-	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/trust"
 )
 
 var (
-	// ErrTokenRefused means that the server does not accept the access token.
-	ErrTokenRefused = errors.New("the server refused the access token")
-	// ErrDenied means that the access token is valid but may not do this.
-	ErrDenied = errors.New("the permission is not enough")
-	// ErrJoinTokenRefused means that the server does not accept the join token.
-	ErrJoinTokenRefused = errors.New("the server refused the join token")
+	// ErrUnreachable means that the server could not be reached or trusted, or that
+	// the connection ended before the answer to a question. Nothing changed.
+	ErrUnreachable = errors.New("cannot use the server")
+	// ErrAnswerLost means that the connection ended after a change was sent, and
+	// before its answer. The server may have made the change.
+	ErrAnswerLost = errors.New("the answer was lost")
+	// ErrUnexpectedAnswer means that the server answered something that is not of
+	// this version of its API.
+	ErrUnexpectedAnswer = errors.New("the server gave an answer that nori does not know")
 )
-
-// ConflictError means that the server changed nothing, because what it has does
-// not go with the request.
-type ConflictError struct{ Message string }
-
-func (e ConflictError) Error() string { return e.Message }
 
 // Client calls one server with one access token, or with the join token of a
 // machine that joins.
@@ -74,20 +71,22 @@ func New(address, token string) (*Client, error) {
 }
 
 // hostNamePattern takes the names that a resolver takes: parts with letters,
-// digits, - and _ between dots, and a dot to end the name where it is whole.
+// digits, - and _ between dots, and a dot to end the name where it is whole. A
+// part has at most 63 characters, so a token is not a name, and no error shows one
+// that was given as the address.
 var hostNamePattern = regexp.MustCompile(`^` + hostNamePart + `(\.` + hostNamePart + `)*\.?$`)
 
 // endsInNumber takes an IP address with a mistake in it, such as 10.0.0.300. No
 // name ends like that, because no domain at the top is a number.
 var endsInNumber = regexp.MustCompile(`(^|\.)[0-9]+\.?$`)
 
-const hostNamePart = `[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?`
+const hostNamePart = `[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?`
 
 // CheckAddress returns why New would refuse an address, if it would. With it, a
 // command can refuse the address before it asks for a token.
 func CheckAddress(address string) error {
 	if !isAddress(address) {
-		return fmt.Errorf("%q is not the address of a server: it needs a host name or an IP address, and a port", address)
+		return errors.New("this is not the address of a server: it needs a host name or an IP address, and a port")
 	}
 	return nil
 }
@@ -140,7 +139,7 @@ func (c *Client) Tokens(ctx context.Context) (api.AccessTokens, error) {
 
 // RevokeToken revokes an access token.
 func (c *Client) RevokeToken(ctx context.Context, name string) error {
-	if err := api.AccessTokenName(name).Check(); err != nil {
+	if err := api.InvalidField("path.name", api.AccessTokenName(name).Check()); err != nil {
 		return err
 	}
 	return c.call(ctx, http.MethodDelete, api.AccessTokensPath+"/"+url.PathEscape(name), nil, nil)
@@ -177,10 +176,11 @@ func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
 	return fetch[api.Machines](ctx, c, http.MethodGet, api.MachinesPath, nil)
 }
 
-// AcceptMachine accepts the agent of a machine that the server refused. It returns
-// a ConflictError if the last refusal of the machine is not the one with this ID.
+// AcceptMachine accepts the agent of a machine that the server refused. It fails
+// with the code refusal-changed if the last refusal of the machine is not the one
+// with this ID.
 func (c *Client) AcceptMachine(ctx context.Context, name, refusal string) error {
-	if err := api.MachineName(name).Check(); err != nil {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
 		return err
 	}
 	return c.call(ctx, http.MethodPost, api.MachinesPath+"/"+url.PathEscape(name)+"/accept", api.Acceptance{Refusal: refusal}, nil)
@@ -188,7 +188,7 @@ func (c *Client) AcceptMachine(ctx context.Context, name, refusal string) error 
 
 // RemoveMachine removes a machine.
 func (c *Client) RemoveMachine(ctx context.Context, name string) error {
-	if err := api.MachineName(name).Check(); err != nil {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
 		return err
 	}
 	return c.call(ctx, http.MethodDelete, api.MachinesPath+"/"+url.PathEscape(name), nil, nil)
@@ -214,9 +214,9 @@ func (c *Client) Join(ctx context.Context, machine api.JoiningMachine) (api.Join
 	// The agent then opens a connection of another kind, and needs no other.
 	defer c.http.CloseIdleConnections()
 	joined, err := fetch[api.JoinedMachine](ctx, c, http.MethodPost, api.JoinPath, machine)
-	if errors.Is(err, ErrTokenRefused) {
-		return api.JoinedMachine{}, fmt.Errorf("%w: it was used already, it expired, or %s does not know it. "+
-			"Create another one with nori machine add", ErrJoinTokenRefused, c.address)
+	if refused, ok := errors.AsType[*api.Error](err); ok && refused.Status == http.StatusUnauthorized {
+		return api.JoinedMachine{}, explainedError{fmt.Sprintf("the server refused the join token: it was used already, it expired, or %s does not know it. "+
+			"Create another one with nori machine add", c.address), refused}
 	}
 	return joined, err
 }
@@ -240,6 +240,9 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 			return err
 		}
 	}
+	// Nothing is sent before there is a connection to a server that proved who it is.
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	request, err := http.NewRequestWithContext(ctx, method, "https://"+c.address+path, &content)
 	if err != nil {
 		return err
@@ -248,12 +251,13 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	changes := method != http.MethodGet
 	response, err := c.http.Do(request)
 	if err != nil {
 		if e, ok := errors.AsType[*url.Error](err); ok {
 			err = e.Err // without the method and the URL, which mean nothing to a person
 		}
-		return fmt.Errorf("cannot use the server at %s: %w", c.address, err)
+		return c.disconnected(changes && connected.Load(), err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusMultipleChoices {
@@ -262,32 +266,50 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 	if answer == nil {
 		return nil
 	}
-	return json.NewDecoder(response.Body).Decode(answer)
+	received, err := io.ReadAll(response.Body)
+	if err != nil {
+		return c.disconnected(changes, err)
+	}
+	if err := json.Unmarshal(received, answer); err != nil {
+		if changes {
+			return c.disconnected(changes, ErrUnexpectedAnswer)
+		}
+		return fmt.Errorf("%w: %s sent it", ErrUnexpectedAnswer, c.address)
+	}
+	return nil
 }
 
-// refusal explains why the server did not do what it was asked. It never says
-// "cannot use the server", which is for a server that cannot be reached or
-// trusted: this one answered.
+// disconnected explains why there is no answer. If the request was a change that
+// may have reached the server, nobody knows whether it was made.
+func (c *Client) disconnected(sentChange bool, why error) error {
+	if sentChange {
+		return fmt.Errorf("%w, so %s may have made the change or not (%w). Look before you repeat the command", ErrAnswerLost, c.address, why)
+	}
+	return fmt.Errorf("%w at %s: %w", ErrUnreachable, c.address, why)
+}
+
+// explainedError is an error of the API, in words for whoever ran the command.
+type explainedError struct {
+	text    string
+	refused *api.Error
+}
+
+func (e explainedError) Error() string { return e.text }
+func (e explainedError) Unwrap() error { return e.refused }
+
+// refusal explains why the server did not do what it was asked. The error has the
+// one of the API. It is never ErrUnreachable, because this server answered.
 func (c *Client) refusal(response *http.Response) error {
-	if response.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s does not know it, or it was revoked", ErrTokenRefused, c.address)
+	refused := new(api.Error)
+	if err := json.NewDecoder(response.Body).Decode(refused); err != nil || refused.Code == "" {
+		return fmt.Errorf("%w: %s answered %s", ErrUnexpectedAnswer, c.address, response.Status)
 	}
-	var problem huma.ErrorModel
-	if err := json.NewDecoder(response.Body).Decode(&problem); err != nil || problem.Detail == "" {
-		return fmt.Errorf("the server at %s answered %s", c.address, response.Status)
+	switch response.StatusCode {
+	case http.StatusUnauthorized:
+		return explainedError{fmt.Sprintf("the server refused the access token: %s does not know it, or it was revoked", c.address), refused}
+	case http.StatusForbidden:
+		return explainedError{"the permission is not enough: " + refused.Error(), refused}
+	default:
+		return refused
 	}
-	var message strings.Builder
-	message.WriteString(problem.Detail)
-	for _, detail := range problem.Errors {
-		// The value is whatever was sent, so it is quoted: as it is, it could
-		// take control of the terminal that shows it.
-		fmt.Fprintf(&message, ": %s (%s: %q)", detail.Message, detail.Location, fmt.Sprint(detail.Value))
-	}
-	if response.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("%w: %s", ErrDenied, message.String())
-	}
-	if response.StatusCode == http.StatusConflict {
-		return ConflictError{message.String()}
-	}
-	return errors.New(message.String())
 }

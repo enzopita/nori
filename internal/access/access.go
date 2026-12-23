@@ -27,6 +27,9 @@ const (
 // unknown.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
+// ErrDenied is what every DeniedError is.
+var ErrDenied = errors.New("the permission is not enough")
+
 // DeniedError means that an access token does not have the permission that an
 // action needs.
 type DeniedError struct{ Has, Needs Permission }
@@ -34,6 +37,9 @@ type DeniedError struct{ Has, Needs Permission }
 func (e DeniedError) Error() string {
 	return fmt.Sprintf("this needs %s permission, and the access token has %s permission", e.Needs, e.Has)
 }
+
+// Is reports whether target is ErrDenied.
+func (DeniedError) Is(target error) bool { return target == ErrDenied }
 
 // Identity is who is behind an access token, and what the token allows.
 type Identity struct {

@@ -24,7 +24,7 @@ func (r routes) registerCertificateAuthority() {
 		Method:      http.MethodGet,
 		Path:        CertificateAuthorityPath,
 		Summary:     "Show the certificate authority of the server, with which other tools can verify it",
-	}, func(context.Context, *struct{}) (*response, error) {
+	}, nil, func(context.Context, *struct{}) (*response, error) {
 		return &response{Body: CertificateAuthority{Fingerprint: r.authority.Fingerprint().String(), Certificates: r.authority.PEM()}}, nil
 	})
 }

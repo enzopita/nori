@@ -156,7 +156,7 @@ it accepts nothing, and asks again.`,
 // acceptMachine shows why the server refused the agent of a machine, and accepts
 // that agent if the person says so. It returns the machine as it was shown.
 func acceptMachine(command *cobra.Command, c *client.Client, name string, yes bool) (api.Machine, error) {
-	if err := api.MachineName(name).Check(); err != nil {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
 		return api.Machine{}, err
 	}
 	for {
@@ -172,11 +172,11 @@ func acceptMachine(command *cobra.Command, c *client.Client, name string, yes bo
 				return api.Machine{}, err
 			}
 			if !accepts {
-				return api.Machine{}, errors.New("nothing was accepted")
+				return api.Machine{}, errNotConfirmed
 			}
 		}
 		err = c.AcceptMachine(command.Context(), name, machine.Refusal.ID)
-		if _, changed := errors.AsType[client.ConflictError](err); changed && !yes {
+		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "refusal-changed" && !yes {
 			fmt.Fprintln(command.ErrOrStderr(), "Nothing was accepted: meanwhile, the server refused another agent, or for another reason.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
@@ -186,6 +186,11 @@ func acceptMachine(command *cobra.Command, c *client.Client, name string, yes bo
 		return machine, nil
 	}
 }
+
+var (
+	errMachineNotFound = errors.New("no machine has this name")
+	errNothingToAccept = errors.New("the server is not refusing an agent")
+)
 
 // refusedMachine returns the machine with a name, or an error if the server is
 // not refusing its agent.
@@ -199,11 +204,11 @@ func refusedMachine(ctx context.Context, c *client.Client, name string) (api.Mac
 			continue
 		}
 		if machine.Refusal == nil {
-			return api.Machine{}, fmt.Errorf("the server is not refusing an agent of %s, so there is nothing to accept", name)
+			return api.Machine{}, fmt.Errorf("%w of %s, so there is nothing to accept", errNothingToAccept, name)
 		}
 		return machine, nil
 	}
-	return api.Machine{}, errors.New("no machine has this name")
+	return api.Machine{}, errMachineNotFound
 }
 
 func newMachineRemoveCommand() *cobra.Command {

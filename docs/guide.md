@@ -111,9 +111,13 @@ Your session has your access token, in `~/.config/nori/session.json`. If other u
 
 Every command answers in JSON with `--json`. There, only `nori login` and `nori whoami` have the warning about your session.
 
+When a command fails, its exit code says what a script can do about it, and `nori --help` lists them. With `--json`, the error also has a `code`, such as `machine-not-found`, which never changes, unlike its text. If the connection breaks before the answer to a change, the code is `answer-lost`, and `nori` exits with 10: the change may have been made, so look before you repeat it.
+
+An error names the field that is wrong, and never repeats what you wrote there, because it can be a password in the wrong place.
+
 ### From another tool
 
-Another tool can use the API of the server, as `nori` does. `/api/openapi.json` describes it, and needs an access token like the rest.
+Another tool can use the API of the server, as `nori` does. `/api/openapi.json` describes it, and needs an access token like the rest. Every error has the same `code` as in `nori --json`, and the API refuses a field that it does not know instead of ignoring it.
 
 First, let the tool verify the server, so that it never sends an access token to another one. The server has a certificate authority of its own, which no system knows. Get it on a computer where you are signed in. `nori` checks that it is the one of your server:
 

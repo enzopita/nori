@@ -40,15 +40,14 @@ func (r routes) registerAuditLog() {
 		Method:      http.MethodGet,
 		Path:        AuditLogPath,
 		Summary:     "List the audit log in parts, from the newest entries to the oldest",
-		Errors:      []int{http.StatusForbidden},
-	}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied}, func(ctx context.Context, request *struct {
 		Limit  int   `query:"limit" minimum:"1" maximum:"1000" default:"100" doc:"How many entries to list"`
 		Before int64 `query:"before" minimum:"1" doc:"Lists the entries right before those of another answer, which has this number as older. Without it, the newest are listed"`
 	},
 	) (*listResponse, error) {
 		page, err := r.control.AuditLog(ctx, identityFrom(ctx), request.Before, request.Limit)
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &listResponse{Body: AuditLog{
 			Entries: each(page.Entries, func(e access.AuditEntry) AuditEntry { return AuditEntry(e) }),

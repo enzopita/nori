@@ -36,11 +36,10 @@ func (r textRule) schema() *huma.Schema {
 	}
 }
 
-// check returns why the API would refuse the text, if it would.
+// check returns why the API would refuse the text, if it would, without the text.
 func (r textRule) check(text string) error {
 	if len(text) > r.maxLength || !r.pattern.MatchString(text) {
-		return fmt.Errorf("%q cannot be %s: it needs to be %s, with at most %d characters",
-			text, r.what, r.description, r.maxLength)
+		return fmt.Errorf("it cannot be %s: it needs to be %s, with at most %d characters", r.what, r.description, r.maxLength)
 	}
 	return nil
 }

@@ -94,6 +94,7 @@ linters:
         - shadow # err := inside an if is how Go checks errors
     misspell:
       locale: US
+      ignore-rules: [cancelled] # how the API spells the result of an operation
     nolintlint:
       require-explanation: true
       require-specific: true
