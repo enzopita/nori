@@ -57,6 +57,10 @@ type Order struct {
 	// Stopped says that nobody wants the app to run. It is only for Change, which then
 	// starts nothing.
 	Stopped bool `json:"stopped,omitempty"`
+	// ReadyTimeout is how long the revision that the app has now has to become ready, as
+	// its document has it. It is only for Start and Restart, and for Change, which can go
+	// back to that revision.
+	ReadyTimeout string `json:"ready_timeout,omitempty"`
 }
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")

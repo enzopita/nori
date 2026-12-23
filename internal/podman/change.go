@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/systemd"
@@ -35,7 +38,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 	if made.Failure == "" {
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {
-			cleanAfter(ctx, order, func(name string) bool { return ofApp(order.App.ID)(name) && !ofOperation(order)(name) })
+			cleanBefore(ctx, order)
 			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image}, nil
 		}
 		if interrupted(ctx) {
@@ -47,6 +50,10 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
 		}
+	}
+	if made.Replaced && order.Document.StayAfterFailure {
+		cleanBefore(ctx, order)
+		return app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true, Image: made.Image}, nil
 	}
 	err = goBack(ctx, order, made, journal)
 	if err != nil && interrupted(ctx) {
@@ -107,7 +114,7 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 			return err
 		}
 	}
-	return startUnit(ctx, order.App.ID, journal)
+	return startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
 }
 
 // goBack gives an app its unit from before a change again, and waits until it is
@@ -136,7 +143,25 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 	if _, err := systemd.Control(ctx, "start", service(order.App.ID)); err != nil {
 		slog.Warn("an app did not start at once after it went back", "app", order.App.ID, "error", err)
 	}
-	return waitUntilReady(ctx, order.App.ID)
+	since, err := keptTime(journal, func(m *Made) *time.Time { return &m.TriedAgain })
+	if err != nil {
+		return err
+	}
+	// If the machine started again since, it was perhaps off for longer than the app has.
+	// Nothing happens to the app if it is not ready in time now, so it can have the time
+	// again. A new revision does not get that, or it could keep a machine from staying on.
+	if started, err := startOfMachine(); err == nil && started.After(since) {
+		since = started
+	}
+	return waitUntilReady(ctx, order.App.ID, order.ReadyTimeout, since)
+}
+
+func startOfMachine() (time.Time, error) {
+	var on unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &on); err != nil {
+		return time.Time{}, err
+	}
+	return time.Now().Add(-time.Duration(on.Nano())), nil
 }
 
 // startingWithMachine returns a unit that makes the app start with the machine.
@@ -145,6 +170,11 @@ func startingWithMachine(unit string) []byte {
 		unit += installSection
 	}
 	return []byte(unit)
+}
+
+// cleanBefore is cleanAfter for a change that stays: the secrets from before it go.
+func cleanBefore(ctx context.Context, order app.Order) {
+	cleanAfter(ctx, order, func(name string) bool { return ofApp(order.App.ID)(name) && !ofOperation(order)(name) })
 }
 
 // cleanAfter removes the secrets that the app does not need after a change. If that

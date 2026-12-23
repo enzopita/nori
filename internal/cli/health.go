@@ -71,6 +71,19 @@ func (h *healthFlags) apply(flags *pflag.FlagSet, document *app.Document) error 
 	return err
 }
 
+// shownReadiness is how a person reads when an app is ready, and what happens if it is
+// not.
+func shownReadiness(document app.Document) string {
+	text := shownHealthCheck(document.HealthCheck)
+	if document.ReadyTimeout != "" {
+		text += "Ready within: " + shownText(document.ReadyTimeout) + "\n"
+	}
+	if document.StayAfterFailure {
+		text += "After a change that does not become ready: stays\n"
+	}
+	return text
+}
+
 // shownHealthCheck is how a person reads the health check that an app has in its
 // document.
 func shownHealthCheck(check *app.HealthCheck) string {

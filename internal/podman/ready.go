@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,20 +15,24 @@ import (
 // waitUntilReady waits until an app that systemd started is ready, or returns why it is
 // not: its health check passed or, without one, it ran for long enough in a row. The app
 // can end meanwhile, and systemd starts it again: the limit includes those attempts and
-// the waits between them. It counts from the end of the first attempt to start the
+// the waits between them. It counts since the end of the first attempt to start the
 // container, because before that, Podman can take minutes to prepare the files of a
-// large image.
-func waitUntilReady(ctx context.Context, appID string) error {
+// large image. An empty timeout is the one of an app whose document has none.
+func waitUntilReady(ctx context.Context, appID, timeout string, since time.Time) error {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
 		return err
 	}
-	limit, err := time.ParseDuration(readyLimit)
+	timeout = cmp.Or(timeout, readyLimit)
+	limit, err := time.ParseDuration(timeout)
 	if err != nil {
 		return err
 	}
-	begun, exitCode := time.Now(), ""
-	check := appCheck{app: appID, begun: begun, deadline: begun.Add(limit)}
+	if now := time.Now(); since.After(now) {
+		since = now // the clock of a machine that started again can be behind for a while
+	}
+	exitCode := ""
+	check := appCheck{app: appID, timeout: timeout, begun: since, deadline: since.Add(limit)}
 	for {
 		now, err := look(ctx, appID)
 		if err != nil {
@@ -66,11 +71,15 @@ func waitUntilReady(ctx context.Context, appID string) error {
 // less, as the app takes longer.
 type appCheck struct {
 	app             string
+	timeout         string // from begun to deadline, for a person
 	begun, deadline time.Time
 	isKnown, exists bool
 	err             error // why it is not known whether there is one
 	next            time.Time
 }
+
+// firstCheckTime is how long the first health check can take at least.
+const firstCheckTime = 5 * time.Second
 
 // find finds out whether the app has a health check, which can be the one of its image.
 // If the app ends at that moment, the next attempt has to find it out.
@@ -109,8 +118,13 @@ func (c *appCheck) passes(ctx context.Context) bool {
 	if time.Now().Before(c.next) {
 		return false
 	}
-	// A check can take longer than the app has to become ready.
-	ctx, cancel := context.WithDeadline(ctx, c.deadline)
+	// A check can take longer than the app has to become ready. After an interruption,
+	// that time can be over although the app is ready, so the first check has some time.
+	deadline := c.deadline
+	if first := time.Now().Add(firstCheckTime); c.next.IsZero() && first.After(deadline) {
+		deadline = first
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	_, err := run(ctx, "healthcheck", "run", containerName(c.app))
 	c.next = time.Now().Add(max(checkInterval, time.Since(c.begun)/5))
@@ -123,9 +137,9 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	var reason strings.Builder
 	switch {
 	case c.exists:
-		fmt.Fprintf(&reason, "its health check did not pass within %s.", readyLimit)
+		fmt.Fprintf(&reason, "its health check did not pass within %s.", c.timeout)
 	case c.isKnown || c.err == nil:
-		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, readyLimit)
+		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, c.timeout)
 	default:
 		fmt.Fprintf(&reason, "%s.", c.err)
 	}

@@ -179,6 +179,11 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 // was when the operation was accepted, because it has only one at a time.
 func orderOf(operation Operation) app.Order {
 	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
+	switch operation.Action {
+	case app.Start, app.Restart, app.Change:
+		order.ReadyTimeout = operation.App.Document.ReadyTimeout
+	case app.Create, app.Stop, app.Remove: // no revision from before has to become ready
+	}
 	if operation.Action == app.Change {
 		order.Stopped = !operation.App.ShouldRun
 		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {

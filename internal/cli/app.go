@@ -38,7 +38,8 @@ row.
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
 
-If the app does not become ready, it stays stopped, and the command exits with 7.
+If the app does not become ready within 2 minutes, or within its --ready-timeout, it
+stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
 		Args:    cobra.ExactArgs(1),
@@ -80,6 +81,8 @@ type documentFlags struct {
 	image     string
 	variables []string
 	health    healthFlags
+	timeout   string
+	stays     bool
 }
 
 func (f *documentFlags) addTo(command *cobra.Command) {
@@ -87,6 +90,8 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	f.health.addTo(command)
+	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
+	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
 }
 
 func (f *documentFlags) change(document *app.Document) error {
@@ -101,6 +106,12 @@ func (f *documentFlags) change(document *app.Document) error {
 		document.Variables = map[string]string{}
 	}
 	maps.Copy(document.Variables, variables)
+	if f.flags.Changed("ready-timeout") {
+		document.ReadyTimeout = f.timeout
+	}
+	if f.flags.Changed("stay-after-failure") {
+		document.StayAfterFailure = f.stays
+	}
 	return f.health.apply(f.flags, document)
 }
 
@@ -117,7 +128,8 @@ ready. The others stay as they are.
 The machine downloads the image before it stops anything. If that fails, the app goes
 on as it was. If the app does not become ready, Nori goes back to the revision that it
 had, and the command exits with 7. Going back restores the configuration and the
-image, never data.
+image, never data. With --stay-after-failure, the app stays at the new revision, and
+the machine goes on starting it.
 
 If someone else changes the app at the same time, nothing changes, and the command
 exits with 8.
@@ -215,7 +227,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownHealthCheck(found.Document.HealthCheck)+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownReadiness(found.Document)+shownVariables(found.Document.Variables))
 		}),
 	}
 }
@@ -228,8 +240,9 @@ the app also starts with its machine.
 An app that is running goes on as it is. One that is waiting for its next attempt
 after it failed starts at once.
 
-If the app does not become ready within 2 minutes, the command exits with 7, and the
-machine goes on starting it. To end that, stop the app.
+An app has 2 minutes to become ready, unless it has a --ready-timeout of its own. If
+it does not, the command exits with 7, and the machine goes on starting it. To end
+that, stop the app.
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StartApp)
 }
 

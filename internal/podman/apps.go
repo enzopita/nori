@@ -26,7 +26,8 @@ var (
 	// readyTime is how long an app without a health check has to run in a row to be
 	// ready.
 	readyTime = "10s"
-	// readyLimit is how long an app has to become ready, since it was first tried.
+	// readyLimit is how long an app has to become ready, since it was first tried, if
+	// its document does not say it.
 	readyLimit = "2m"
 	// stableTime is how long an app has to run in a row for its failures to be
 	// forgotten.
@@ -61,6 +62,11 @@ type Made struct {
 	Failure string `json:"failure,omitempty"`
 	// Restored says that the change stopped its own container for good.
 	Restored bool `json:"restored,omitempty"`
+	// Tried is when the first attempt to start the container ended, and TriedAgain is
+	// the same for the one that a change goes back to. The time that the app has to
+	// become ready counts from there, however often the operation is interrupted.
+	Tried      time.Time `json:"tried,omitzero"`
+	TriedAgain time.Time `json:"tried_again,omitzero"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -78,13 +84,13 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Change:
 		return change(ctx, order, confidential, journal)
 	case app.Start:
-		applied, err := start(ctx, order.App.ID, journal)
+		applied, err := start(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Stop:
 		applied, err := stop(ctx, order.App.ID, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Restart:
-		applied, err := restart(ctx, order.App.ID, journal)
+		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
@@ -138,7 +144,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order.App)))
 		}
 	}
-	err = startUnit(ctx, order.App.ID, journal)
+	err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
 	if err == nil {
 		_, err = startWithMachine(ctx, order.App.ID, true)
 	}
@@ -220,7 +226,8 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 // start makes an app run from now on, and waits until it is ready. One that runs
 // already goes on as it is. One that is waiting for its next attempt gets it at once.
 // If the app does not become ready, systemd goes on trying.
-func start(ctx context.Context, appID string, journal Journal) (applied bool, err error) {
+func start(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
+	appID := order.App.ID
 	if err := refuseContainerOfOthers(ctx, appID); err != nil {
 		return false, err
 	}
@@ -232,14 +239,14 @@ func start(ctx context.Context, appID string, journal Journal) (applied bool, er
 		return false, err
 	}
 	if now.phase == running {
-		return true, checkUntilReady(ctx, appID, journal)
+		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, journal)
 	}
 	if now.phase == waiting {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
 	}
-	return true, startUnit(ctx, appID, journal)
+	return true, startUnit(ctx, appID, order.ReadyTimeout, journal)
 }
 
 // stop makes an app stay stopped until someone starts it, also when the machine
@@ -262,15 +269,22 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 	return true, nil
 }
 
-// restart stops the container of an app, if it runs, and then does what start does.
-func restart(ctx context.Context, appID string, journal Journal) (applied bool, err error) {
+// restart stops the container of an app, if it runs, and then does what start does. If
+// something interrupted it after that, it does not stop the new container.
+func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	if err := stopUnit(ctx, appID); err != nil {
+	made, err := journal.Made()
+	if err != nil {
 		return false, err
 	}
-	return start(ctx, appID, journal)
+	if made.Tried.IsZero() {
+		if err := stopUnit(ctx, order.App.ID); err != nil {
+			return false, err
+		}
+	}
+	return start(ctx, order, journal)
 }
 
 // remove removes an app with all that Nori created for it, and the network of its
@@ -353,8 +367,8 @@ func stopUnit(ctx context.Context, appID string) error {
 }
 
 // startUnit starts the container of an app that does not run, and returns why the
-// app did not become ready, if it did not. systemd goes on trying then.
-func startUnit(ctx context.Context, appID string, journal Journal) error {
+// app did not become ready in its time, if it did not. systemd goes on trying then.
+func startUnit(ctx context.Context, appID, timeout string, journal Journal) error {
 	if err := journal.Begin(app.Starting); err != nil {
 		return err
 	}
@@ -362,14 +376,31 @@ func startUnit(ctx context.Context, appID string, journal Journal) error {
 		// Only the first attempt failed, so whether systemd makes another one decides.
 		slog.Warn("an app did not start at once", "app", appID, "error", err)
 	}
-	return checkUntilReady(ctx, appID, journal)
+	return checkUntilReady(ctx, appID, timeout, journal)
 }
 
-func checkUntilReady(ctx context.Context, appID string, journal Journal) error {
+func checkUntilReady(ctx context.Context, appID, timeout string, journal Journal) error {
 	if err := journal.Begin(app.Checking); err != nil {
 		return err
 	}
-	return waitUntilReady(ctx, appID)
+	since, err := keptTime(journal, func(m *Made) *time.Time { return &m.Tried })
+	if err != nil {
+		return err
+	}
+	return waitUntilReady(ctx, appID, timeout, since)
+}
+
+// keptTime returns a time of an operation, which is now if the operation has none yet.
+func keptTime(journal Journal, of func(*Made) *time.Time) (time.Time, error) {
+	made, err := journal.Made()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if kept := *of(&made); !kept.IsZero() {
+		return kept, nil
+	}
+	now := time.Now()
+	return now, journal.Keep(func(m *Made) { *of(m) = now })
 }
 
 // whereToLook says how a person finds out what happened to an app.

@@ -201,6 +201,9 @@ func check(order app.Order) error {
 	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
 	}
+	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
+		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
+	}
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}

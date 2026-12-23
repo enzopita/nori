@@ -217,6 +217,9 @@ func failedText(o api.Operation) string {
 	case action == app.Change && began(o, api.StepGoingBack):
 		return fmt.Sprintf("the app %s did not become ready, and the revision that it had did not either after Nori went back to it. "+
 			"That restored its configuration and its image, but no data. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Change && o.Revision != 0:
+		return fmt.Sprintf("the app %s did not become ready with the revision %d, and stays at it, because it has the option stay_after_failure. "+
+			"Its machine goes on starting it, which nori app stop %[1]s ends", name, o.Revision)
 	case action == app.Change:
 		return fmt.Sprintf("the app %s was not changed, and is as it was", name)
 	case action == app.Stop:
