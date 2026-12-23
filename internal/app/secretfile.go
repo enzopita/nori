@@ -3,10 +3,8 @@ package app
 import (
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // SecretFile is a file of the app that has the whole value of a secret, and nothing
@@ -21,8 +19,6 @@ type SecretFile struct {
 
 const (
 	defaultMode = "0444"
-	// maxPath is how many bytes the path of a file can have.
-	maxPath = 1024
 	// maxSecretFiles is far more than any app needs. Each one takes a call of Podman.
 	maxSecretFiles = 100
 	// maxInSecretFiles is how many bytes they can have together, so that the server can
@@ -116,11 +112,6 @@ func (d Document) checkSizeOfFiles(sizeOf func(secret string) (int, bool)) error
 	return nil
 }
 
-// isFile reports whether a text is the path of a file where a secret can be. Two
-// different ones are never the same file, and a unit can have each as it is.
-func isFile(text string) bool {
-	unsafe := strings.ContainsFunc(text, func(r rune) bool {
-		return unicode.IsSpace(r) || !unicode.IsPrint(r) || strings.ContainsRune(`"'\%$:,`, r)
-	})
-	return !unsafe && len(text) <= maxPath && path.IsAbs(text) && path.Clean(text) == text && text != "/"
-}
+// isFile reports whether a text is the path of a file where a secret can be, which is any
+// path that isFolder takes, without a comma: that divides the options of a secret in a unit.
+func isFile(text string) bool { return isFolder(text) && !strings.Contains(text, ",") }

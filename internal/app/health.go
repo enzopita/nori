@@ -152,15 +152,15 @@ func checkTest(texts []template, sizeOf func(secret string) (int, bool)) error {
 
 // Times returns the times that a person chose, or an InvalidError.
 func (h HealthCheck) Times() (HealthTimes, error) {
-	interval, ok := parseTime(h.Interval, time.Second)
+	interval, ok := parseTime(h.Interval, time.Second, maxTime)
 	if !ok {
 		return HealthTimes{}, InvalidError{"health_check.interval", errCheckTime}
 	}
-	timeout, ok := parseTime(h.Timeout, time.Second)
+	timeout, ok := parseTime(h.Timeout, time.Second, maxTime)
 	if !ok {
 		return HealthTimes{}, InvalidError{"health_check.timeout", errCheckTime}
 	}
-	startPeriod, ok := parseTime(h.StartPeriod, 0)
+	startPeriod, ok := parseTime(h.StartPeriod, 0, maxTime)
 	if !ok {
 		return HealthTimes{}, InvalidError{"health_check.start_period", errStartPeriod}
 	}
@@ -203,7 +203,7 @@ var errReadyTime = errors.New("it is not a time, such as 5m, in whole seconds, f
 // ReadyTime reads how long an app has to become ready, as a document has it. It is zero
 // if nobody chose it.
 func ReadyTime(text string) (time.Duration, error) {
-	chosen, ok := parseTime(text, minReadyTime)
+	chosen, ok := parseTime(text, minReadyTime, maxTime)
 	if !ok {
 		return 0, errReadyTime
 	}
@@ -212,12 +212,12 @@ func ReadyTime(text string) (time.Duration, error) {
 
 // parseTime reads a time that a person wrote, in whole seconds, and reports whether it
 // is long enough and not too long. An empty text is zero: nobody chose the time.
-func parseTime(text string, least time.Duration) (parsed time.Duration, ok bool) {
+func parseTime(text string, least, most time.Duration) (parsed time.Duration, ok bool) {
 	if text == "" {
 		return 0, true
 	}
 	parsed, err := time.ParseDuration(text)
-	if err != nil || parsed < least || parsed > maxTime || parsed%time.Second != 0 {
+	if err != nil || parsed < least || parsed > most || parsed%time.Second != 0 {
 		return 0, false
 	}
 	return parsed, true

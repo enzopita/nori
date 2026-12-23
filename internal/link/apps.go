@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -106,23 +107,27 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		answer(w, r, func(context.Context) (app.Kept, error) { return apps.Kept() })
 	})
 	mux.HandleFunc("PUT "+operationPath, func(w http.ResponseWriter, r *http.Request) {
+		operation := r.PathValue("operation")
 		order, err := readKnown[app.Order](r.Body)
-		if err != nil || order.Operation != r.PathValue("operation") {
-			slog.Error("the server sent an order that this agent does not understand. A newer version of Nori may")
-			http.Error(w, "the order is not clear", http.StatusBadRequest)
+		if err != nil {
+			answerUnclear(w, "the order of the operation "+operation, err)
+			return
+		}
+		if order.Operation != operation {
+			answerUnclear(w, "the order of the operation "+operation, fmt.Errorf("it says that it is of the operation %q", order.Operation))
 			return
 		}
 		change(w, func() error { return apps.Accept(order) })
 	})
 	mux.HandleFunc("PUT "+allowPath, func(w http.ResponseWriter, r *http.Request) {
+		operation := r.PathValue("operation")
 		confidential, err := readKnown[app.Confidential](r.Body)
 		if err != nil {
 			// The error can have a part of what is confidential, so the log does not have it.
-			slog.Error("the server sent what an operation needs in a way that this agent does not understand. A newer version of Nori may")
-			http.Error(w, "what the operation needs is not clear", http.StatusBadRequest)
+			answerUnclear(w, "what the operation "+operation+" needs", errUnreadable)
 			return
 		}
-		change(w, func() error { return apps.Allow(r.PathValue("operation"), confidential) })
+		change(w, func() error { return apps.Allow(operation, confidential) })
 	})
 	mux.HandleFunc("PUT "+cancelPath, func(w http.ResponseWriter, r *http.Request) {
 		change(w, func() error { return apps.Cancel(r.PathValue("operation")) })
@@ -136,7 +141,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 	mux.HandleFunc("GET "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		seen, err := strconv.Atoi(r.URL.Query().Get(seenParameter))
 		if err != nil {
-			http.Error(w, "the number of steps is not clear", http.StatusBadRequest)
+			answerUnclear(w, "the number of steps", err)
 			return
 		}
 		progress, err := apps.Progress(r.Context(), r.PathValue("operation"), seen)
@@ -151,7 +156,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		for _, text := range r.URL.Query()[portParameter] {
 			port, err := strconv.ParseUint(text, 10, 16)
 			if err != nil {
-				http.Error(w, "one of the ports is not clear", http.StatusBadRequest)
+				answerUnclear(w, "one of the ports", err)
 				return
 			}
 			ports = append(ports, int(port))
@@ -161,8 +166,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 	mux.HandleFunc("POST "+appsPath, func(w http.ResponseWriter, r *http.Request) {
 		recorded, err := readKnown[app.Recorded](r.Body)
 		if err != nil {
-			slog.Error("the server asked about the apps in a way that this agent does not understand. A newer version of Nori may")
-			http.Error(w, "what the server recorded is not clear", http.StatusBadRequest)
+			answerUnclear(w, "what the server recorded", err)
 			return
 		}
 		answer(w, r, func(ctx context.Context) (app.Statuses, error) { return apps.States(ctx, recorded) })
@@ -180,6 +184,13 @@ func readKnown[T any](body io.Reader) (T, error) {
 		return nothing, err
 	}
 	return value, nil
+}
+
+// answerUnclear refuses what the server sent, because of err. The server does not learn why,
+// so the log of the agent says it, and err cannot have anything confidential.
+func answerUnclear(w http.ResponseWriter, what string, err error) {
+	slog.Error("this agent does not understand what the server sent. A newer version of Nori may", "what", what, "error", err)
+	http.Error(w, what+" is not clear", http.StatusBadRequest)
 }
 
 func answerOperationFailure(w http.ResponseWriter, err error) {
@@ -216,7 +227,7 @@ func (a *Agent) Accept(ctx context.Context, order app.Order) error {
 func (a *Agent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
 	ctx, cancel := context.WithTimeout(ctx, orderTimeout) // it can have megabytes of secrets
 	defer cancel()
-	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/permission", confidential)
+	return a.tell(ctx, http.MethodPut, pathAbout(allowPath, operation), confidential)
 }
 
 // Cancel tells the agent that someone cancelled an operation. The result says whether it
@@ -224,7 +235,7 @@ func (a *Agent) Allow(ctx context.Context, operation string, confidential app.Co
 func (a *Agent) Cancel(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/cancellation", struct{}{})
+	return a.tell(ctx, http.MethodPut, pathAbout(cancelPath, operation), struct{}{})
 }
 
 // StopJob tells the agent that someone stopped the job that an operation runs. The result
@@ -232,7 +243,7 @@ func (a *Agent) Cancel(ctx context.Context, operation string) error {
 func (a *Agent) StopJob(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/job-stop", struct{}{})
+	return a.tell(ctx, http.MethodPut, pathAbout(stopJobPath, operation), struct{}{})
 }
 
 // Progress asks the agent how far an operation is, as Apps says. The answer is safe
@@ -296,4 +307,12 @@ func (a *Agent) States(ctx context.Context, recorded app.Recorded) (app.Statuses
 	return statuses, nil
 }
 
-func pathOf(operation string) string { return operationsPath + "/" + url.PathEscape(operation) }
+func pathOf(operation string) string { return pathAbout(operationPath, operation) }
+
+// pathAbout returns a path that the agent offers, such as allowPath, with an ID in the place
+// that it has for one.
+func pathAbout(path, id string) string {
+	before, rest, _ := strings.Cut(path, "{")
+	_, after, _ := strings.Cut(rest, "}")
+	return before + url.PathEscape(id) + after
+}
