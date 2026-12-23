@@ -157,6 +157,14 @@ func (r *registry) hold() (release func()) {
 	return sync.OnceFunc(func() { close(held) })
 }
 
+// withdraw makes the registry answer that it has no image. A download that began can
+// end.
+func (r *registry) withdraw() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.manifests)
+}
+
 // published reports whether the registry has a version of an image with a digest.
 func (r *registry) published(digest string) bool {
 	r.mu.Lock()

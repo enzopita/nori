@@ -17,6 +17,24 @@ type listedApp struct {
 	Image string `json:"image"`
 }
 
+// listedOperation is what "nori operation show" says about an operation.
+type listedOperation struct {
+	ID     string `json:"id"`
+	AppID  string `json:"app_id"`
+	Result string `json:"result"`
+	Reason string `json:"reason"`
+	Steps  []struct {
+		Step string `json:"step"`
+	} `json:"steps"`
+	EndedAt string `json:"ended_at"`
+}
+
+// How nori exits when an operation did not work, and when nobody knows how it goes.
+const (
+	notDone  = 7
+	notKnown = 10
+)
+
 // appsOf is what a test creates on one machine.
 type appsOf struct {
 	web, db   listedApp // of one project
@@ -47,9 +65,8 @@ func (m *machine) createApps(t *testing.T) appsOf {
 	for _, name := range []string{"web", "db"} {
 		m.must(t, m.create(name, webImage))
 	}
-	const failed = 7 // how nori exits when an operation did not work
-	if r := m.run(t, m.create("ended", "busybox:1.37")); r.exitCode != failed {
-		t.Errorf("creating an app that ends at once exited with %d, want %d: %s", r.exitCode, failed, r.stderr)
+	if r := m.run(t, m.create("ended", "busybox:1.37")); r.exitCode != notDone {
+		t.Errorf("creating an app that ends at once exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
 	}
 	return appsOf{web: m.app(t, "web"), db: m.app(t, "db"), ended: m.app(t, "ended"), unmanaged: m.unmanaged(t)}
 }
@@ -160,24 +177,20 @@ func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
 	i := install(t, home, pair...)
 	i.join(t, other)
 	home.must(t, "nori project create blog")
-	type operation struct {
-		ID     string `json:"id"`
-		Result string `json:"result"`
-		Reason string `json:"reason"`
-		Steps  []struct {
-			Step string `json:"step"`
-		} `json:"steps"`
-	}
-
 	t.Run("the agent goes on while the network fails", func(t *testing.T) {
-		started := answerOf[operation](t, home, strings.TrimPrefix(other.create("web", webImage), "nori ")+" --no-wait")
+		started := answerOf[listedOperation](t, home, strings.TrimPrefix(other.create("web", webImage), "nori ")+" --no-wait")
 		waitUntil(t, "the agent begins", func() bool {
-			return len(answerOf[operation](t, home, "operation show "+started.ID).Steps) > 0
+			return len(answerOf[listedOperation](t, home, "operation show "+started.ID).Steps) > 0
 		})
 		other.must(t, "sudo ip route add blackhole "+home.private)
 		i.waitForMachine(t, other, false)
-		if now := answerOf[operation](t, home, "operation show "+started.ID); now.Result != "running" {
-			t.Errorf("without the machine, the operation has %s (%s), want running", now.Result, now.Reason)
+		if now := answerOf[listedOperation](t, home, "operation show "+started.ID); now.Result != "unknown" {
+			t.Errorf("without the machine, the operation has %s (%s), want unknown", now.Result, now.Reason)
+		}
+		watched := home.run(t, "nori operation watch "+started.ID)
+		t.Logf("following it printed:\n%s", watched.stderr)
+		if watched.exitCode != notKnown {
+			t.Errorf("following it exited with %d, want %d", watched.exitCode, notKnown)
 		}
 		refused := home.run(t, other.create("late", webImage))
 		const offline = 9 // how nori exits when a machine is offline
@@ -186,6 +199,7 @@ func TestAppIsCreatedAcrossAConnectionThatFails(t *testing.T) {
 		}
 		other.must(t, "sudo ip route delete blackhole "+home.private)
 		began := time.Now()
+		i.waitForMachine(t, other, true)
 		if said := home.must(t, "nori operation watch "+started.ID); !strings.Contains(said, "Created the app") {
 			t.Errorf("following the operation printed %q", said)
 		}

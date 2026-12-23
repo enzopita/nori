@@ -114,6 +114,8 @@ nori operation watch <id>
 nori operation show <id>
 ```
 
+The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. If the agent or the machine stops in the middle, the operation goes on when they are back and the server says that it still counts. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
+
 While the image is still downloading, you can cancel the operation, with the permission that starting it needs:
 
 ```sh
@@ -154,7 +156,7 @@ nori audit list
 
 A new access token can have the name of one that was revoked. The token ID, which `nori token list` also shows, tells them apart. When someone that the server does not accept keeps trying, the log has the first attempt at once, and then one entry per hour that says how many more there were.
 
-Remove a machine, and it loses access at once. Its containers stay as they are. To join it again, add it again:
+Remove a machine, and it loses access at once. Its containers stay as they are, and an operation that it did not finish ends as `abandoned`, because nobody will know its result. To join it again, add it again:
 
 ```sh
 nori machine remove web
@@ -167,6 +169,8 @@ nori machine accept web
 ```
 
 It shows the reason and asks first. In a script, add `--yes`. The agent goes on trying, so it connects by itself within half a minute, and from then on the server refuses the one that was connected before. After you restore the server from a backup, accept each machine that connected since the backup. A machine that was refused like this does not join again: remove it first.
+
+The server also refuses an agent that has no record of an operation that the server let it begin, and shows the machine as `offline (missing-operation)`. The agent was restored from a backup of before the operation, or the connection failed at the very moment in between. Nobody can know what the machine did, so the operation stays `unknown` until you accept the agent, which ends it as `abandoned`. Then look at the app with `nori app show` before you create it again.
 
 Your session has your access token, in `~/.config/nori/session.json`. If other users can read it, each command that uses it warns you, and says how to change that.
 
