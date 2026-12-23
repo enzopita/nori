@@ -66,6 +66,7 @@ const podmanForApps = `"volume ls --format json")
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
 "container inspect nori-app-"*)
+	while [ -e "$HOME/inspect-held" ]; do touch "$HOME/inspect-waits"; sleep 0.02; done
 	shift 2
 	list= missing=
 	for name; do

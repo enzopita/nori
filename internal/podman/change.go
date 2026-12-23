@@ -233,9 +233,9 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 // container to replace it, or its job without anyone who looks at it, and did not end. The
 // operation wrote down that it began to stop the app, or to run the job.
 //
-// What it wrote down is not enough. The container can still run, and the operation can have
-// ended long ago if the agent is from a backup. So the unit of the app has to be the last
-// one that the operation wrote and, unless it is a job, one that someone wants to run.
+// What it wrote down is not enough, also if it is the last one that changed the app, as
+// ReachOf says: the container can still run. So the unit of the app has to be the last one
+// that the operation wrote and, unless it is a job, one that someone wants to run.
 func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	unit, err := readUnit(order.App.ID)
 	if errors.Is(err, fs.ErrNotExist) {
