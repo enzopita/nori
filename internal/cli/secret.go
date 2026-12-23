@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,7 +16,8 @@ import (
 )
 
 func newSecretCommand() *cobra.Command {
-	return newGroupCommand("secret", "Manage the passwords, keys and tokens that apps use", newSecretCreateCommand(), newSecretListCommand())
+	return newGroupCommand("secret", "Manage the passwords, keys and tokens that apps use",
+		newSecretCreateCommand(), newSecretListCommand(), newSecretDeleteCommand())
 }
 
 func newSecretCreateCommand() *cobra.Command {
@@ -59,7 +61,16 @@ It never changes a secret that exists.`,
 			if show {
 				text += fmt.Sprintf("Its value, shown only this once:\n\n  %s\n", created.Value)
 			}
-			return answer(command, created, text)
+			err = answer(command, created, text)
+			if err == nil || !show {
+				return err
+			}
+			// Nobody has the value, and the name would be taken. Stopping the command must
+			// not leave it either.
+			if deleteErr := c.DeleteSecret(context.WithoutCancel(command.Context()), project, name, created.ID); deleteErr != nil {
+				return fmt.Errorf("the secret %s could not be shown (%w), nor deleted afterwards: %w", name, err, deleteErr)
+			}
+			return fmt.Errorf("the secret %s could not be shown, so it was deleted: %w", name, err)
 		}),
 	}
 	command.Flags().BoolVar(&generate, "generate", false, "make a value of 32 letters and digits, instead of asking for one")
@@ -106,6 +117,68 @@ func newSecretListCommand() *cobra.Command {
 			}
 			return answer(command, list, table(rows))
 		}),
+	}
+}
+
+func newSecretDeleteCommand() *cobra.Command {
+	var yes bool
+	command := &cobra.Command{
+		Use:   "delete <project>/<NAME>",
+		Short: "Delete a secret that no app uses",
+		Long: `Delete a secret that no app uses. Nori cannot give its value back.
+
+A new secret with the same name is another one. If another secret gets the name while
+the command asks, it deletes nothing, and asks again.`,
+		Example: "  nori secret delete blog/DB_PASSWORD",
+		Args:    cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			project, name, err := splitSecretName(args[0])
+			if err != nil {
+				return err
+			}
+			deleted, err := deleteSecret(command, c, project, name, yes)
+			if err != nil {
+				return err
+			}
+			return answer(command, struct {
+				ID      string `json:"id"`
+				Project string `json:"project"`
+				Name    string `json:"name"`
+			}{deleted.ID, project, string(name)}, fmt.Sprintf("Deleted the secret %s of the project %s.\n", name, project))
+		}),
+	}
+	command.Flags().BoolVar(&yes, "yes", false, "delete the secret without asking")
+	return command
+}
+
+// deleteSecret deletes a secret that no app uses if the person says so, and returns it.
+func deleteSecret(command *cobra.Command, c *client.Client, project string, name api.SecretName, yes bool) (api.Secret, error) {
+	for {
+		found, err := c.Secret(command.Context(), project, name)
+		if err != nil {
+			return api.Secret{}, err
+		}
+		if !yes {
+			if err := found.CheckUnused(); err != nil {
+				return api.Secret{}, err
+			}
+			deletes, err := confirm(command, fmt.Sprintf("This deletes the secret %s of the project %s, which no app uses. Nori cannot give its value back.\nDelete it?", name, project))
+			if err != nil {
+				return api.Secret{}, err
+			}
+			if !deletes {
+				return api.Secret{}, errNotConfirmed
+			}
+		}
+		err = c.DeleteSecret(command.Context(), project, name, found.ID)
+		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
+			fmt.Fprintln(command.ErrOrStderr(), "Nothing was deleted: meanwhile, another secret got the name.") //nolint:errcheck // the question that follows fails too
+			continue
+		}
+		if err != nil {
+			return api.Secret{}, err
+		}
+		return found, nil
 	}
 }
 

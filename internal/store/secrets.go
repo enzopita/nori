@@ -38,9 +38,36 @@ func secretLabel(project, id, name string, version int64) string {
 
 // Secrets returns the ones of the project with an ID, by name, if it is covered.
 func (v View) Secrets(ctx context.Context, project string) ([]Secret, error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.changed_at, `+appsUsingIt+`
+	return secrets(ctx, v.db, `projects.id = ?2 AND `+coveredByToken, v.by, project)
+}
+
+// Secret returns the secret with a name of the project with an ID. It returns
+// ErrNotFound if there is none, or if the project is not covered.
+func (v View) Secret(ctx context.Context, project, name string) (Secret, error) {
+	return findSecret(ctx, v.db, `projects.id = ?2 AND secrets.name = ?3 AND `+coveredByToken, v.by, project, name)
+}
+
+// Secret returns the secret of the project with a name, or ErrNotFound if there is
+// none.
+func (c *ProjectChange) Secret(ctx context.Context, name string) (Secret, error) {
+	return findSecret(ctx, c.tx, `projects.id = ? AND secrets.name = ?`, c.Project.ID, name)
+}
+
+func findSecret(ctx context.Context, db querier, condition string, args ...any) (Secret, error) {
+	found, err := secrets(ctx, db, condition, args...)
+	if err != nil {
+		return Secret{}, err
+	}
+	if len(found) == 0 {
+		return Secret{}, ErrNotFound
+	}
+	return found[0], nil
+}
+
+func secrets(ctx context.Context, db querier, condition string, args ...any) ([]Secret, error) {
+	rows, err := db.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.changed_at, `+appsUsingIt+`
 		FROM secrets JOIN projects ON projects.id = secrets.project_id
-		WHERE secrets.removed_at IS NULL AND projects.id = ?2 AND `+coveredByToken+` ORDER BY secrets.name`, v.by, project)
+		WHERE secrets.removed_at IS NULL AND `+condition+` ORDER BY secrets.name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +108,13 @@ func (c *ProjectChange) CreateSecret(ctx context.Context, name string, value app
 		return Secret{}, ErrNameTaken
 	}
 	return secret, nil
+}
+
+// DeleteSecret deletes the value of the secret of the project with an ID for good. What
+// is left says that an old revision used this one, and no other with the same name.
+func (c *ProjectChange) DeleteSecret(ctx context.Context, id string) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE secrets SET sealed_value = NULL, removed_at = unixepoch() WHERE id = ? AND project_id = ?`, id, c.Project.ID)
+	return err
 }
 
 // UseSecrets records that an operation uses the secrets of the project with these

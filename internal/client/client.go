@@ -353,6 +353,38 @@ func (c *Client) CreateSecret(ctx context.Context, project string, secret api.Ne
 	return fetch[api.CreatedSecret](ctx, c, http.MethodPost, path, secret)
 }
 
+// Secret returns the secret with a name of a project, without its value.
+func (c *Client) Secret(ctx context.Context, project string, name api.SecretName) (api.Secret, error) {
+	path, err := pathOfSecret(project, name)
+	if err != nil {
+		return api.Secret{}, err
+	}
+	return fetch[api.Secret](ctx, c, http.MethodGet, path, nil)
+}
+
+// DeleteSecret deletes a secret of a project. It fails with the code revision-changed if
+// the secret with the name is not the one with this ID, and with in-use if an app uses
+// it.
+func (c *Client) DeleteSecret(ctx context.Context, project string, name api.SecretName, id string) error {
+	path, err := pathOfSecret(project, name)
+	if err != nil {
+		return err
+	}
+	return c.call(ctx, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil, nil)
+}
+
+// pathOfSecret returns the path of a secret of a project.
+func pathOfSecret(project string, name api.SecretName) (string, error) {
+	path, err := secretsOf(project)
+	if err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.secret", name.Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(string(name)), nil
+}
+
 // secretsOf returns the path of the secrets of a project.
 func secretsOf(project string) (string, error) {
 	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {

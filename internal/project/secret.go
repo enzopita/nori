@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"math/big"
+	"strings"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
@@ -19,7 +20,23 @@ var (
 	ErrSecretNotFound = errors.New("the project has no secret with this name")
 	// ErrSecretNameTaken means that another secret of the project has the same name.
 	ErrSecretNameTaken = errors.New("another secret of the project already has this name, and nothing changed")
+	// ErrSecretInUse means that a secret cannot be deleted. A SecretInUseError says who
+	// uses it.
+	ErrSecretInUse = errors.New("apps use the secret, and nothing changed")
+	// ErrOtherSecret means that the secret that was confirmed is not the one that has the
+	// name now.
+	ErrOtherSecret = errors.New("another secret has this name now, and nothing was deleted")
 )
+
+// SecretInUseError is ErrSecretInUse with the names of the apps, in their current
+// revision or in an operation that did not end.
+type SecretInUseError struct{ Apps []string }
+
+func (e SecretInUseError) Error() string {
+	return "these apps use the secret, and nothing changed: " + strings.Join(e.Apps, ", ")
+}
+
+func (SecretInUseError) Unwrap() error { return ErrSecretInUse }
 
 // secretTarget is what the audit log says that an action on a secret is about.
 func secretTarget(project, name string) string { return project + "/" + name }
@@ -79,4 +96,45 @@ func (m *Manager) CreateSecret(ctx context.Context, by access.Identity, project,
 		return Secret{}, err
 	}
 	return created, nil
+}
+
+// Secret describes a secret of the project with a name. It returns
+// access.ErrProjectNotFound as above, and ErrSecretNotFound if the project has no such
+// secret.
+func (m *Manager) Secret(ctx context.Context, by access.Identity, project, name string) (Secret, error) {
+	found, err := m.control.Project(ctx, by, access.ActionReadSecret, project, secretTarget(project, name))
+	if err != nil {
+		return Secret{}, err
+	}
+	secret, err := m.control.View(by).Secret(ctx, found.ID, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return Secret{}, ErrSecretNotFound
+	}
+	if err != nil {
+		return Secret{}, err
+	}
+	return secret, nil
+}
+
+// DeleteSecret deletes a secret of a project for good. It needs admin permission over
+// the project. The ID is of the secret that a person confirmed. It returns
+// access.ErrProjectNotFound as above, ErrSecretNotFound if the project has no such
+// secret, ErrOtherSecret if another one has the name since then, and a SecretInUseError
+// if an app uses it. It records in the audit log what it did or denied.
+func (m *Manager) DeleteSecret(ctx context.Context, by access.Identity, project, name, id string) error {
+	return m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionDeleteSecret, project, secretTarget(project, name),
+		func(change *store.ProjectChange) error {
+			found, err := change.Secret(ctx, name)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				return ErrSecretNotFound
+			case err != nil:
+				return err
+			case found.ID != id:
+				return access.RefusedError{Reason: ErrOtherSecret}
+			case len(found.Apps) > 0:
+				return access.RefusedError{Reason: SecretInUseError{found.Apps}}
+			}
+			return change.DeleteSecret(ctx, id)
+		})
 }

@@ -22,6 +22,12 @@ func (SecretName) Schema(huma.Registry) *huma.Schema { return secretNameRule.sch
 // before it asks for the value, and before it puts the name in a path.
 func (n SecretName) Check() error { return secretNameRule.check(string(n)) }
 
+// SecretID is the ID of a secret.
+type SecretID string
+
+// Schema describes the IDs that the API accepts.
+func (SecretID) Schema(huma.Registry) *huma.Schema { return secretIDRule.schema() }
+
 // Secret describes a secret, without its value.
 type Secret struct {
 	ID        string      `json:"id" doc:"Text that no other secret ever has, not even one that gets the name of this one once it is deleted"`
@@ -29,6 +35,15 @@ type Secret struct {
 	Name      SecretName  `json:"name" doc:"Name of the secret, which no other secret of the project has"`
 	ChangedAt time.Time   `json:"changed_at" doc:"When the secret got the value that it has"`
 	Apps      []AppName   `json:"apps" doc:"Names of the apps that use the secret, in their current revision or in an operation that did not end"`
+}
+
+// CheckUnused returns why the API would refuse to delete the secret, if apps use it. A
+// client checks it before it asks a person to confirm what cannot happen.
+func (s Secret) CheckUnused() error {
+	if len(s.Apps) == 0 {
+		return nil
+	}
+	return secretInUse.answer(project.SecretInUseError{Apps: each(s.Apps, func(name AppName) string { return string(name) })})
 }
 
 func secretOf(project ProjectName, s project.Secret) Secret {
@@ -95,6 +110,24 @@ func (r routes) registerSecrets() {
 		return &listResponse{Body: Secrets{Secrets: each(found, func(s project.Secret) Secret { return secretOf(request.Project, s) })}}, nil
 	})
 
+	type showResponse struct{ Body Secret }
+	register(r.api, huma.Operation{
+		OperationID: "get-secret",
+		Method:      http.MethodGet,
+		Path:        path + "/{secret}",
+		Summary:     "Show a secret, without its value",
+	}, []failure{projectNotFound, secretNotFound}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		Secret  SecretName  `path:"secret" doc:"Name of the secret"`
+	},
+	) (*showResponse, error) {
+		found, err := r.projects.Secret(ctx, identityFrom(ctx), string(request.Project), string(request.Secret))
+		if err != nil {
+			return nil, err
+		}
+		return &showResponse{Body: secretOf(request.Project, found)}, nil
+	})
+
 	type createResponse struct{ Body CreatedSecret }
 	register(r.api, huma.Operation{
 		OperationID:   "create-secret",
@@ -125,5 +158,23 @@ func (r routes) registerSecrets() {
 			answer.Value = string(value)
 		}
 		return &createResponse{Body: answer}, nil
+	})
+
+	register(r.api, huma.Operation{
+		OperationID: "delete-secret",
+		Method:      http.MethodDelete,
+		Path:        path + "/{secret}",
+		Summary:     "Delete a secret that no app uses",
+		Description: "Another secret can then have the name. It is another one also for the revisions that used this one.",
+	}, []failure{permissionDenied, projectNotFound, secretNotFound, secretInUse, secretChanged}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		Secret  SecretName  `path:"secret" doc:"Name of the secret"`
+		ID      SecretID    `query:"id" required:"true" doc:"ID of the secret that was confirmed. If another secret has the name now, nothing is deleted"`
+	},
+	) (*struct{}, error) {
+		if err := r.projects.DeleteSecret(ctx, identityFrom(ctx), string(request.Project), string(request.Secret), string(request.ID)); err != nil {
+			return nil, err
+		}
+		return nil, nil //nolint:nilnil // Huma answers that there is no content
 	})
 }

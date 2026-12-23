@@ -298,13 +298,14 @@ func TestSecretNeedsReadToSeeItAndAdminToChangeIt(t *testing.T) {
 	other := signedInWith(t, admin.createProjectToken("other", "admin", "shop"), s)
 
 	create := []string{"secret", "create", "blog/PASSWORD", "--json"}
+	remove := []string{"secret", "delete", "blog/PASSWORD", "--yes", "--json"}
 	for _, denied := range []*computer{operator, reader} {
 		r := denied.nori(secretValue, create...)
 		if r.exitCode != exitDenied {
 			t.Errorf("without admin permission, secret create exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
 		}
 	}
-	for _, args := range [][]string{create, {"secret", "list", "blog", "--json"}} {
+	for _, args := range [][]string{create, {"secret", "list", "blog", "--json"}, remove} {
 		if got, want := parseFailure(t, other.nori(secretValue, args...).stderr).Code, "project-not-found"; got != want {
 			t.Errorf("with admin permission over another project, %v has the code %q, want %q", args, got, want)
 		}
@@ -314,6 +315,12 @@ func TestSecretNeedsReadToSeeItAndAdminToChangeIt(t *testing.T) {
 		t.Errorf("with read permission, secret list has %q, want %q", got, want)
 	}
 	owner.nori(secretValue, create...) // whose name is taken
+	if r := operator.nori("", remove...); r.exitCode != exitDenied {
+		t.Errorf("without admin permission, secret delete exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+	}
+	if r := owner.nori("", remove...); r.exitCode != 0 {
+		t.Errorf("with admin permission, secret delete exited with %d: %s", r.exitCode, r.stderr)
+	}
 
 	by := func(token, action, target, result string) entry {
 		return entry{User: "admin", AccessTokenName: token, Action: action, Target: target, Result: result}
@@ -323,8 +330,11 @@ func TestSecretNeedsReadToSeeItAndAdminToChangeIt(t *testing.T) {
 		by("reader", "create-secret", "blog/PASSWORD", "denied"),
 		by("other", "create-secret", "blog/PASSWORD", "denied"),
 		by("other", "list-secrets", "blog", "denied"),
+		by("other", "read-secret", "blog/PASSWORD", "denied"),
 		by("owner", "create-secret", "blog/PASSWORD", "success"),
 		by("owner", "create-secret", "blog/PASSWORD", "denied"),
+		by("operator", "delete-secret", "blog/PASSWORD", "denied"),
+		by("owner", "delete-secret", "blog/PASSWORD", "success"),
 	})
 }
 

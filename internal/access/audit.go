@@ -37,6 +37,8 @@ const (
 
 	ActionCreateSecret = "create-secret"
 	ActionListSecrets  = "list-secrets"
+	ActionReadSecret   = "read-secret"
+	ActionDeleteSecret = "delete-secret"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

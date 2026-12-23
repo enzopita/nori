@@ -96,6 +96,8 @@ var (
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
 	secretNotFound             = failure{status: http.StatusNotFound, code: "secret-not-found", cause: project.ErrSecretNotFound}
 	secretNameTaken            = failure{status: http.StatusConflict, code: "secret-name-taken", cause: project.ErrSecretNameTaken}
+	secretInUse                = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrSecretInUse}
+	secretChanged              = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherSecret}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
 	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
