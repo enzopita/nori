@@ -556,9 +556,11 @@ func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) erro
 	return err
 }
 
-// SetUnit records how the operation left the unit of the app.
+// SetUnit records how the operation left the unit of the app. The unit can have a secret, so
+// its digest is sealed.
 func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET unit = ?, starts = ? WHERE id = ?`, unit.Digest, unit.Starts, c.Operation.App.ID)
+	id := c.Operation.App.ID
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET sealed_unit = ?, starts = ? WHERE id = ?`, c.sealer.seal(unitLabel(id), []byte(unit.Digest)), unit.Starts, id)
 	return err
 }
 

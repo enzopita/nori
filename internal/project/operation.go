@@ -380,7 +380,12 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 		}
 		operation.App.Document = whole.App.Document
 	}
-	err = agent.Accept(ctx, orderOf(operation))
+	order := orderOf(operation)
+	if operation.Action.NeedsNoDrift() {
+		recorded := m.unitOf(operation.App)
+		order.Recorded = &recorded
+	}
+	err = agent.Accept(ctx, order)
 	if err == nil {
 		return agent, ""
 	}
@@ -422,9 +427,6 @@ func orderOf(operation Operation) app.Order {
 		document := of.Document.WithPorts(of.ChosenPorts)
 		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
 		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
-	}
-	if operation.Action.NeedsNoDrift() {
-		order.Recorded = &operation.App.Unit
 	}
 	if !operation.Action.Changes() {
 		return order

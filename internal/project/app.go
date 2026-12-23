@@ -232,7 +232,7 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 			machines[a.Machine.Fingerprint] = machine
 		}
 		if a.Revision != nil && isAsRecorded(*a) {
-			machine.recorded[a.ID] = a.Unit
+			machine.recorded[a.ID] = m.unitOf(*a)
 		}
 	}
 	var asking sync.WaitGroup
@@ -245,6 +245,17 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 		described = append(described, App{stored[i], machines[stored[i].Machine.Fingerprint].of(stored[i])})
 	}
 	return described
+}
+
+// unitOf returns how Nori left the unit of an app on its machine. If the server cannot read
+// that, nobody knows it anymore, and the app has drift until someone applies it again.
+func (m *Manager) unitOf(a store.App) app.Unit {
+	unit, err := m.control.UnitOf(a)
+	if err != nil {
+		slog.Error("could not read how the unit of an app was left", "app", a.ID, "error", err)
+		return app.Unit{}
+	}
+	return unit
 }
 
 // machineStates are what a machine says of its apps, if it answers.
