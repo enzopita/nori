@@ -61,17 +61,26 @@ const checkInterval = 500 * time.Millisecond
 // an operation would have ended.
 var ErrInterrupted = errors.New("nori or the machine is stopping")
 
+// operation is an order that this machine carries out, with what that needs besides it.
+type operation struct {
+	apps         *Apps
+	order        app.Order
+	confidential app.Confidential
+	notes        Notes
+}
+
 // CarryOut does what an order says, which was checked. It fails only if something
 // interrupted it. Doing the same order again then goes on from what the notes say,
 // or from the beginning if that changes nothing. It leaves nothing of what is
 // confidential, which the order needs only to begin.
 func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
+	o := &operation{a, order, confidential, notes}
 	if order.Recorded != nil {
-		if err := checkRecorded(ctx, order, notes); err != nil {
+		if err := o.checkRecorded(ctx); err != nil {
 			return outcomeOf(ctx, false, err)
 		}
 	}
-	outcome, err := a.carryOut(ctx, order, confidential, notes)
+	outcome, err := o.carryOut(ctx)
 	if err != nil || !order.Action.KeepsApp() || !outcome.Applied && order.Recorded == nil {
 		return outcome, err
 	}
@@ -100,15 +109,15 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 // checkRecorded fails if the app of an order is not as the server recorded it, before
 // the order changes anything. The server looked too, but someone can change the app
 // between both.
-func checkRecorded(ctx context.Context, order app.Order, notes Notes) error {
-	made, err := notes.Made()
+func (o *operation) checkRecorded(ctx context.Context) error {
+	made, err := o.notes.Made()
 	if err != nil || made.Checked {
 		return err
 	}
-	if err := refuseDrift(ctx, order); err != nil {
+	if err := refuseDrift(ctx, o.order); err != nil {
 		return err
 	}
-	id := order.App.ID
+	id := o.order.App.ID
 	// So the unit is the one that Nori wrote, also if what the machine kept of it is not,
 	// because someone restored only a part of the machine.
 	unit, err := readUnit(id)
@@ -124,7 +133,7 @@ func checkRecorded(ctx context.Context, order app.Order, notes Notes) error {
 			return err
 		}
 	}
-	return notes.Keep(func(m *Made) { m.Checked = true })
+	return o.notes.Keep(func(m *Made) { m.Checked = true })
 }
 
 // refuseDrift fails if the app of an order is not as the server recorded it at this
@@ -157,39 +166,39 @@ func refuseDrift(ctx context.Context, order app.Order) error {
 	return unchecked
 }
 
-func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
-	switch order.Action {
+func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
+	switch o.order.Action {
 	case app.Create:
-		return a.create(ctx, order, confidential, notes)
+		return o.apps.create(ctx, o.order, o.confidential, o.notes)
 	case app.Change, app.GoBack, app.UpdateImage:
-		return a.change(ctx, order, confidential, notes)
+		return o.apps.change(ctx, o.order, o.confidential, o.notes)
 	case app.Start:
-		applied, err := start(ctx, order, notes)
+		applied, err := start(ctx, o.order, o.notes)
 		return outcomeOf(ctx, applied, err)
 	case app.Stop:
-		applied, err := stop(ctx, order.App.ID, notes)
+		applied, err := stop(ctx, o.order.App.ID, o.notes)
 		return outcomeOf(ctx, applied, err)
 	case app.Restart:
-		applied, err := restart(ctx, order, notes)
+		applied, err := restart(ctx, o.order, o.notes)
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
-		applied, err := a.runAgain(ctx, order, confidential, notes)
+		applied, err := o.apps.runAgain(ctx, o.order, o.confidential, o.notes)
 		if errors.Is(err, errJobStopped) || errors.Is(err, ErrNeverStarted) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
 		return outcomeOf(ctx, applied, err)
 	case app.Download:
-		return a.downloadAll(ctx, order, confidential.Registries, notes)
+		return o.apps.downloadAll(ctx, o.order, o.confidential.Registries, o.notes)
 	case app.Apply, app.ReplaceSecret:
-		return a.apply(ctx, order, confidential, notes)
+		return o.apps.apply(ctx, o.order, o.confidential, o.notes)
 	case app.Remove:
-		applied, err := a.remove(ctx, order.App, notes)
+		applied, err := o.apps.remove(ctx, o.order.App, o.notes)
 		return outcomeOf(ctx, applied, err)
 	case app.DeleteVolume:
-		applied, err := deleteVolume(ctx, order, notes)
+		applied, err := deleteVolume(ctx, o.order, o.notes)
 		return outcomeOf(ctx, applied, err)
 	case app.RemoveProject:
-		applied, err := a.removeProject(ctx, order, notes)
+		applied, err := o.apps.removeProject(ctx, o.order, o.notes)
 		return outcomeOf(ctx, applied, err)
 	default:
 		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
