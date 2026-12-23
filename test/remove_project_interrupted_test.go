@@ -42,7 +42,7 @@ func startsRemoval(t *testing.T, prepare func(*removal)) *removal {
 // onlyWaitsForDB waits until web ended its part, and db began to delete its volume.
 func (r *removal) onlyWaitsForDB() {
 	r.t.Helper()
-	r.admin.waitForDeletion(r.operation, "db")
+	r.admin.waitForPart(r.operation, "db", "deleting")
 	r.waitForResult("web", "succeeded")
 }
 
@@ -160,8 +160,8 @@ func TestRemovalThatWasAbandonedGoesOnWithTheSameCommand(t *testing.T) {
 func TestPartsOfARemovalEndSeparately(t *testing.T) {
 	t.Parallel()
 	r := startsRemoval(t, func(r *removal) { r.web.deletesVolumesWith(waitsToGoOn) })
-	r.admin.waitForDeletion(r.operation, "db")
-	r.admin.waitForDeletion(r.operation, "web")
+	r.admin.waitForPart(r.operation, "db", "deleting")
+	r.admin.waitForPart(r.operation, "web", "deleting")
 	if removed := r.admin.nori("", "machine", "remove", "db"); removed.exitCode != 0 {
 		t.Fatalf("machine remove exited with %d: %s", removed.exitCode, removed.stderr)
 	}

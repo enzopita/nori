@@ -300,13 +300,13 @@ func startServerWithFullProject(t *testing.T) (admin, web *computer) {
 	return admin, web
 }
 
-// waitForDeletion waits until a machine deletes volumes in its part of an operation.
-func (c *computer) waitForDeletion(id, machine string) {
+// waitForPart waits until a machine began a step in its part of an operation.
+func (c *computer) waitForPart(id, machine, step string) {
 	c.t.Helper()
-	waitUntil(c.t, "the machine "+machine+" deletes volumes", func() bool {
+	waitUntil(c.t, "the machine "+machine+" is "+step, func() bool {
 		for _, part := range c.operation(id).Parts {
 			for _, begun := range part.Steps {
-				if part.Machine == machine && begun.Step == "deleting" {
+				if part.Machine == machine && begun.Step == step {
 					return true
 				}
 			}
@@ -320,7 +320,7 @@ func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
 	admin, web := startServerWithFullProject(t)
 	web.deletesVolumesWith(waitsToGoOn)
 	removing := readJSON[appOperation](admin, "project", "remove", "blog", "--yes", "--delete-volumes", "--no-wait")
-	admin.waitForDeletion(removing.ID, "web")
+	admin.waitForPart(removing.ID, "web", "deleting")
 
 	admin.checkUnchangeable("operation-running", removing.ID)
 	if state := admin.projects()[0].State; state != "removing" {
