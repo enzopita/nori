@@ -91,6 +91,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerProjects()
 	r.registerProjectRemoval()
 	r.registerApps()
+	r.registerRevisions()
 	r.registerLogs()
 	r.registerFollowLogs()
 	r.registerVolumes()

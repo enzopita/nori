@@ -81,6 +81,12 @@ func (r routes) registerFollowLogs() {
 		return &response{Body: func(ctx huma.Context) {
 			defer stream.Close()
 			ctx.SetHeader("Content-Type", recordsType)
+			if ctx.Version().ProtoMajor == 1 {
+				// Otherwise, the connection of a caller that was too slow would stay, with all
+				// that the caller did not read, until the server closes it for being idle. In
+				// HTTP/2, other requests use the same one.
+				ctx.SetHeader("Connection", "close")
+			}
 			sender := newRecordSender(ctx)
 			err := sender.sendAll(stream)
 			if errors.Is(err, errDeaf) || errors.Is(err, errTooSlow) {

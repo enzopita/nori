@@ -116,3 +116,13 @@ func mountsOf(volumes []store.PlacedVolume) []app.Mount {
 	}
 	return mounts
 }
+
+// mountsAgain is mountsOf for the volumes that an app has already, so that the machine
+// never creates an empty one in the place of one that is gone.
+func mountsAgain(volumes []store.PlacedVolume) []app.Mount {
+	mounts := mountsOf(volumes)
+	for i := range mounts {
+		mounts[i].New = false
+	}
+	return mounts
+}

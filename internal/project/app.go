@@ -38,6 +38,8 @@ var (
 	// ErrRevisionChanged means that an app is not as whoever asked for something knew
 	// it. An OtherRevisionError says how it is.
 	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
+	// ErrDrift means that an app is not as Nori recorded it. A DriftError says how.
+	ErrDrift = app.ErrDrift
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
@@ -59,6 +61,16 @@ func (e BusyError) Error() string {
 // Unwrap returns ErrBusy.
 func (BusyError) Unwrap() error { return ErrBusy }
 
+// DriftError is ErrDrift with what is different in an app.
+type DriftError struct {
+	app.DriftError
+	App string // its full name
+}
+
+func (e DriftError) Error() string {
+	return fmt.Sprintf("%s. To make the app as Nori recorded it again, which loses those changes: nori app apply %s", e.DriftError, e.App)
+}
+
 // Seen is the revision of an app that whoever asks for something knows.
 type Seen struct {
 	App      string // its ID
@@ -79,11 +91,7 @@ func (OtherRevisionError) Unwrap() error { return ErrRevisionChanged }
 
 // Apps describes every app that the access token covers.
 func (m *Manager) Apps(ctx context.Context, by access.Identity) ([]App, error) {
-	stored, err := m.control.View(by).Apps(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return m.withStates(ctx, stored), nil
+	return m.withStates(ctx, func() ([]store.App, error) { return m.control.View(by).Apps(ctx) })
 }
 
 // AppsOfProject describes every app of the project with a name. It returns
@@ -93,11 +101,7 @@ func (m *Manager) AppsOfProject(ctx context.Context, by access.Identity, project
 	if err != nil {
 		return nil, err
 	}
-	stored, err := m.control.View(by).AppsOfProject(ctx, found.ID)
-	if err != nil {
-		return nil, err
-	}
-	return m.withStates(ctx, stored), nil
+	return m.withStates(ctx, func() ([]store.App, error) { return m.control.View(by).AppsOfProject(ctx, found.ID) })
 }
 
 // App describes an app of the project with a name. It returns
@@ -108,7 +112,17 @@ func (m *Manager) App(ctx context.Context, by access.Identity, project, name str
 	if err != nil {
 		return App{}, err
 	}
-	return m.withStates(ctx, []store.App{found})[0], nil
+	described, err := m.withStates(ctx, func() ([]store.App, error) {
+		again, err := m.control.View(by).App(ctx, found.Project.ID, name)
+		return []store.App{again}, err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return App{}, ErrAppNotFound // someone removed it meanwhile
+	}
+	if err != nil {
+		return App{}, err
+	}
+	return described[0], nil
 }
 
 // find returns what the server keeps of an app, for an action that reads something of
@@ -146,13 +160,63 @@ func (m *Manager) Places(ctx context.Context, by access.Identity) (map[string]Pl
 	return places, nil
 }
 
-// withStates asks each machine that has one of the apps what happens to them. It
-// asks all of them at the same time, and one that does not answer hides nothing of
-// the others.
-func (m *Manager) withStates(ctx context.Context, stored []store.App) []App {
+// attempts is how often the server asks the machines about apps that change meanwhile.
+const attempts = 3
+
+// withStates reads apps, and asks each machine that has one of them what happens to
+// them. It asks all of them at the same time, and one that does not answer hides nothing
+// of the others.
+//
+// An operation can change an app between both, and what the machine says then looks like
+// drift. So if an app has drift, and Nori did something to it meanwhile, it asks again.
+// An app that still changes after that has no drift that anybody could know of.
+func (m *Manager) withStates(ctx context.Context, read func() ([]store.App, error)) ([]App, error) {
+	stored, err := read()
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 1; ; attempt++ {
+		described := m.askForStates(ctx, stored)
+		if !slices.ContainsFunc(described, func(a App) bool { return len(a.Drift) > 0 }) {
+			return described, nil
+		}
+		if stored, err = read(); err != nil {
+			return nil, err
+		}
+		now := make(map[string]store.App, len(stored))
+		for i := range stored {
+			now[stored[i].ID] = stored[i]
+		}
+		changed := false
+		for i := range described {
+			a := &described[i]
+			if len(a.Drift) > 0 && !isUntouched(a.App, now[a.ID]) {
+				a.Drift, changed = nil, true
+			}
+		}
+		if !changed || attempt == attempts {
+			return described, nil
+		}
+	}
+}
+
+// isUntouched reports whether Nori did nothing to an app between two moments.
+func isUntouched(before, after store.App) bool {
+	return before.ID == after.ID && before.LastOperation == after.LastOperation && before.Changing == "" && after.Changing == ""
+}
+
+func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 	machines := map[trust.Fingerprint]*machineStates{}
 	for i := range stored {
-		machines[stored[i].Machine.Fingerprint] = &machineStates{machine: stored[i].Machine}
+		a := &stored[i]
+		machine := machines[a.Machine.Fingerprint]
+		if machine == nil {
+			machine = &machineStates{machine: a.Machine, recorded: app.Recorded{}}
+			machines[a.Machine.Fingerprint] = machine
+		}
+		if a.Revision != nil && a.Changing == "" { // otherwise, the app does not have to be as it was recorded
+			machine.recorded[a.ID] = a.Unit
+		}
 	}
 	var asking sync.WaitGroup
 	for _, machine := range machines {
@@ -169,6 +233,7 @@ func (m *Manager) withStates(ctx context.Context, stored []store.App) []App {
 // machineStates are what a machine says of its apps, if it answers.
 type machineStates struct {
 	machine  store.Machine
+	recorded app.Recorded
 	statuses app.Statuses
 	answered bool
 }
@@ -178,7 +243,7 @@ func (s *machineStates) ask(ctx context.Context, agents Agents) {
 	if err != nil {
 		return // it is offline
 	}
-	statuses, err := agent.States(ctx)
+	statuses, err := agent.States(ctx, s.recorded)
 	if err != nil {
 		if ctx.Err() == nil { // otherwise, whoever asked hung up
 			slog.Error("could not ask a machine for the states of its apps", "machine", s.machine.Name, "error", err)
@@ -192,15 +257,18 @@ func (s *machineStates) of(a store.App) app.Status {
 	if !s.answered {
 		return app.Status{State: app.StateUnknown}
 	}
-	status, goesOn := s.statuses[a.ID]
+	status, isKnown := s.statuses[a.ID]
+	if _, asked := s.recorded[a.ID]; !asked && len(status.Drift) > 0 {
+		status, isKnown = app.Status{}, false // someone else controls the machine
+	}
 	switch {
 	case a.Revision == nil:
 		return app.Status{State: app.StateStarting} // the operation that creates it did not end
-	case goesOn:
+	case isKnown:
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove, a.Removing:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
-	case a.Changing == app.Start, a.Changing == app.Restart, a.Changing == app.Change && a.ShouldRun:
+	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing.Changes() || a.Changing == app.Apply) && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return app.Status{State: app.StateFailed}
@@ -276,27 +344,41 @@ func (m *Manager) begin(started Operation) {
 // covers, ErrAppNotFound if the project has no such app, a BusyError if the app has
 // an operation that did not end, and ErrMachineOffline if the machine is not
 // connected. It records in the audit log what it accepted or denied.
-func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
 	return m.changeApp(ctx, by, app.Start, access.ActionStartApp, project, name, plainly(app.Start))
 }
 
 // StopApp starts the operation that makes an app stay stopped until someone starts
 // it, as StartApp does.
-func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
 	return m.changeApp(ctx, by, app.Stop, access.ActionStopApp, project, name, plainly(app.Stop))
 }
 
 // RestartApp starts the operation that stops an app, if it runs, and starts it
 // again, as StartApp does.
-func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
 	return m.changeApp(ctx, by, app.Restart, access.ActionRestartApp, project, name, plainly(app.Restart))
+}
+
+// ApplyApp starts the operation that makes an app as Nori recorded it again, as StartApp
+// does. It loses what is not as Nori recorded it, and is the only way out of drift
+// besides removing the app. One that should be stopped stays stopped.
+func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
+	return m.changeApp(ctx, by, app.Apply, access.ActionApplyApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			started, err := change.StartOperation(ctx, found.ID, app.Apply, nil)
+			if err != nil {
+				return Operation{}, err
+			}
+			return started, change.UseSecretsAgain(ctx, started)
+		})
 }
 
 // RemoveApp starts the operation that removes an app, as StartApp does. It needs
 // admin permission over the project, and the revision that a person confirmed. If the
 // app has another one now, or another app has the name, it returns an
 // OtherRevisionError.
-func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name string, confirmed Seen) (Operation, error) {
+func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name string, confirmed Seen) (StartedChange, error) {
 	return m.changeApp(ctx, by, app.Remove, access.ActionRemoveApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != confirmed {
@@ -315,10 +397,11 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // If something of the machine has a port that the document adds, it returns a
 // PortInUseError, and an app.InvalidError if the document uses a secret that the project
 // does not have, or if the values of its secrets are too large. If the app has that
-// document already, the operation ended when it returns, and did nothing.
-func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (Operation, error) {
+// document already, the operation ended when it returns, and did nothing. The answer then
+// says what is not as Nori recorded it, which stays like that.
+func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (StartedChange, error) {
 	// As in CreateApp, the caller learns what this found only if they can change the app.
-	ports, unusable := m.portsForChange(ctx, by, project, name, document)
+	ports, unusable := m.portsForChange(ctx, by, project, name, func(store.App) (app.Document, error) { return document, nil })
 	return m.changeApp(ctx, by, app.Change, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
@@ -340,24 +423,19 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 			if started, err = change.PlaceVolumes(ctx, started); err != nil {
 				return Operation{}, err
 			}
-			started, err = change.ReservePorts(ctx, started, ports.free)
-			if refusal := portRefusal(err); refusal != nil {
+			started, refusal, err := ports.reserve(ctx, change, by, started)
+			if refusal != nil {
 				return Operation{}, access.RefusedError{Reason: refusal}
 			}
-			if err != nil {
-				return Operation{}, err
-			}
-			if refusal := ports.check(by, document, started.App.ChosenPorts); refusal != nil {
-				return Operation{}, access.RefusedError{Reason: refusal}
-			}
-			return started, nil
+			return started, err
 		})
 }
 
 // portsForChange returns what the machine of an app says of the ports that a document
-// adds to it, or why it says nothing. It finds nothing for an app that does not exist,
-// or that whoever asks does not see.
-func (m *Manager) portsForChange(ctx context.Context, by access.Identity, project, name string, document app.Document) (machinePorts, error) {
+// adds to it, or why it says nothing. The function returns the document for the app. It
+// finds nothing for an app or a document that does not exist, or that whoever asks does
+// not see.
+func (m *Manager) portsForChange(ctx context.Context, by access.Identity, project, name string, documentFor func(store.App) (app.Document, error)) (machinePorts, error) {
 	view := m.control.View(by)
 	of, err := view.Project(ctx, project)
 	if errors.Is(err, store.ErrProjectNotFound) {
@@ -367,6 +445,13 @@ func (m *Manager) portsForChange(ctx context.Context, by access.Identity, projec
 		return machinePorts{}, err
 	}
 	found, err := view.App(ctx, of.ID, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return machinePorts{}, nil
+	}
+	if err != nil {
+		return machinePorts{}, err
+	}
+	document, err := documentFor(found)
 	if errors.Is(err, store.ErrNotFound) {
 		return machinePorts{}, nil
 	}
@@ -399,47 +484,92 @@ func plainly(action app.Action) starting {
 	}
 }
 
+// StartedChange is an operation on an app that existed.
+type StartedChange struct {
+	Operation
+	// Drift is what is not as Nori recorded it, if the operation did nothing and ended.
+	// Any other one is refused then, or leaves nothing of it.
+	Drift []app.Drift
+}
+
+// errTouched means that Nori did something to an app after its machine was asked about
+// it, so that nobody knows whether the app has drift.
+var errTouched = errors.New("the app has another operation since its machine was asked about it, and nothing changed")
+
 // changeApp starts an operation with an action on an app that exists. The audit log has
 // it under the name audited.
-func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, start starting) (Operation, error) {
+func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, start starting) (StartedChange, error) {
+	for range attempts {
+		// Asking takes a while, so it comes before the transaction. Whoever asks for the
+		// change can read the app, or is refused below.
+		asked, err := m.withStates(ctx, func() ([]store.App, error) { return m.control.View(by).AppsNamed(ctx, project, name) })
+		if err != nil {
+			return StartedChange{}, err
+		}
+		var seen App // the zero one if there is none
+		if len(asked) > 0 {
+			seen = asked[0]
+		}
+		started, err := m.startAsSeen(ctx, by, action, audited, project, name, &seen, start)
+		if !errors.Is(err, errTouched) {
+			return started, err
+		}
+	}
+	return m.startAsSeen(ctx, by, action, audited, project, name, nil, start)
+}
+
+// startAsSeen does what changeApp does, for an app as its machine just said that it is. It
+// returns errTouched if Nori did something to the app since. Without what the machine
+// said, only the machine finds out whether the app has drift, before it begins.
+func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, seen *App, start starting) (StartedChange, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
-		return Operation{}, err
+		return StartedChange{}, err
 	}
-	started, err := m.control.ChangeProject(ctx, by, permissions[action], audited, project, app.FullName(project, name), func(change *store.ProjectChange) (Operation, error) {
+	started, err := m.control.ChangeProject(ctx, by, permissions[action], audited, project, app.FullName(project, name), func(change *store.ProjectChange) (StartedChange, error) {
 		found, err := change.App(ctx, name)
 		if errors.Is(err, store.ErrNotFound) {
-			return Operation{}, ErrAppNotFound
+			return StartedChange{}, ErrAppNotFound
 		}
 		if err != nil {
-			return Operation{}, err
+			return StartedChange{}, err
 		}
 		started, err := start(ctx, change, found)
 		if busy, ok := errors.AsType[store.BusyError](err); ok {
-			return Operation{}, access.RefusedError{Reason: BusyError{What: "the app", Operation: busy.Operation}}
+			return StartedChange{}, access.RefusedError{Reason: BusyError{What: "the app", Operation: busy.Operation}}
 		}
 		if errors.Is(err, ErrRevisionChanged) {
-			return Operation{}, access.RefusedError{Reason: err}
+			return StartedChange{}, access.RefusedError{Reason: err}
 		}
 		if err != nil {
-			return Operation{}, volumeRefusal(err)
+			return StartedChange{}, volumeRefusal(err)
+		}
+		var drift []app.Drift
+		if seen != nil {
+			if !isUntouched(seen.App, found) {
+				return StartedChange{}, errTouched // which undoes the operation, as each error below does
+			}
+			drift = seen.Drift
 		}
 		if !started.EndedAt.IsZero() {
-			return started, nil
+			return StartedChange{started, drift}, nil
+		}
+		if started.Action.NeedsNoDrift() && len(drift) > 0 {
+			return StartedChange{}, access.RefusedError{Reason: DriftError{app.DriftError{Drift: drift}, app.FullName(project, name)}}
 		}
 		if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
-			return Operation{}, err
+			return StartedChange{}, err
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
-			return Operation{}, access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
+			return StartedChange{}, access.RefusedError{Reason: ErrMachineOffline}
 		}
-		return started, nil
+		return StartedChange{Operation: started}, nil
 	})
 	if err != nil {
-		return Operation{}, err
+		return StartedChange{}, err
 	}
 	if started.EndedAt.IsZero() {
-		m.begin(started)
+		m.begin(started.Operation)
 	}
 	return started, nil
 }

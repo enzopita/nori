@@ -31,6 +31,7 @@ var ErrPortInUse = errors.New("a port that the app needs is not free")
 // PortInUseError says which port of a document is not free, and what has it.
 type PortInUseError struct {
 	Option string // as the document names it
+	Port   int    // the one that a person chose, or 0 if they left that to Nori
 	Reason error
 }
 
@@ -148,6 +149,22 @@ func portsToChooseFrom(needed int) []int {
 	return ports
 }
 
+// reserve gives the app of an operation that this change started the ports of its new
+// document. The refusal is a PortInUseError if it cannot have one of them.
+func (p machinePorts) reserve(ctx context.Context, change *store.ProjectChange, by access.Identity, started Operation) (reserved Operation, refusal, err error) {
+	reserved, err = change.ReservePorts(ctx, started, p.free)
+	if refusal := portRefusal(err); refusal != nil {
+		return Operation{}, refusal, nil
+	}
+	if err != nil {
+		return Operation{}, nil, err
+	}
+	if refusal := p.check(by, *reserved.Document, reserved.App.ChosenPorts); refusal != nil {
+		return Operation{}, refusal, nil
+	}
+	return reserved, nil, nil
+}
+
 // check returns a PortInUseError if something of the machine that is not an app of
 // Nori has a port of a document. The ones that Nori chose are in chosen, some of them
 // since before. It names only what whoever asks can see.
@@ -164,10 +181,11 @@ func (p machinePorts) check(by access.Identity, document app.Document, chosen ma
 		case used.Container != "":
 			reason = fmt.Errorf("the container %s has it", used.Container)
 		}
-		if document.Ports[i].Machine == 0 { // so the person does not know which one it is
+		chosen := document.Ports[i].Machine
+		if chosen == 0 { // so the person does not know which one it is
 			reason = fmt.Errorf("the app had %d before, and %w", port.Machine, reason)
 		}
-		return portInUse(i, reason)
+		return portInUse(i, chosen, reason)
 	}
 	return nil
 }
@@ -179,8 +197,8 @@ var (
 	errNoFreePort       = fmt.Errorf("nothing that Nori tried from %d to %d is free, so choose one", firstChosenPort, lastChosenPort)
 )
 
-func portInUse(index int, reason error) error {
-	return PortInUseError{Option: app.PortOption(index) + ".machine", Reason: reason}
+func portInUse(index, port int, reason error) error {
+	return PortInUseError{Option: app.PortOption(index) + ".machine", Port: port, Reason: reason}
 }
 
 // portRefusal returns a PortInUseError if an error of the store says that an app could
@@ -194,10 +212,10 @@ func portRefusal(err error) error {
 	case !ok:
 		return nil
 	case taken.ChosenFor != 0:
-		return portInUse(taken.Index, fmt.Errorf("the app has it already, for its port %d", taken.ChosenFor))
+		return portInUse(taken.Index, taken.Port, fmt.Errorf("the app has it already, for its port %d", taken.ChosenFor))
 	case taken.App == "":
-		return portInUse(taken.Index, errSomethingHasPort)
+		return portInUse(taken.Index, taken.Port, errSomethingHasPort)
 	default:
-		return portInUse(taken.Index, fmt.Errorf("the app %s has it", taken.App))
+		return portInUse(taken.Index, taken.Port, fmt.Errorf("the app %s has it", taken.App))
 	}
 }

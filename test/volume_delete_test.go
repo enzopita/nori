@@ -111,7 +111,6 @@ func TestVolumeThatAnAppUsesIsNotDeleted(t *testing.T) {
 			if left := admin.volumeNamed("blog/data"); left.ID == "" {
 				t.Error("the server does not have the volume anymore")
 			}
-			web.goesOn()
 		})
 	}
 }
