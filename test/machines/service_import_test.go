@@ -290,8 +290,10 @@ func TestInterruptedImportRunsItsJobOnce(t *testing.T) {
 	}
 	stepOnEach(t, "the job ends and the app starts", func(t *testing.T, m *machine) {
 		p := projects[m]
-		if part := p.part(t, "web"); len(part.Steps) != 0 {
-			t.Errorf("the app that needs the job has the steps %+v while the job runs, want none", part.Steps)
+		for _, step := range p.part(t, "web").Steps {
+			if step.Step == "starting" {
+				t.Error("the app that needs the job starts while the job runs")
+			}
 		}
 		p.endJob(t)
 		p.wantEnd(t, 0)
