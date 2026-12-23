@@ -30,6 +30,19 @@ func (m *podmanMachine) checkShowsNoSecret(of app) {
 	}
 	checkNoSecret(m.t, "the service", []byte(m.run("systemctl", "--user", "show", name)))
 	checkNoSecret(m.t, "the arguments of programs", []byte(m.run("ps", "-ww", "-e", "-o", "args")))
+	checkNoSecret(m.t, "the events of Podman", []byte(m.run("podman", "events", "--stream=false", "--since", "10m")))
+	checkNoSecret(m.t, "the journal", []byte(m.journalWith(of)))
+}
+
+// journalWith returns all that the journal keeps of the last minutes, with what it says
+// about who wrote it. It has to know the app.
+func (m *podmanMachine) journalWith(of app) string {
+	m.t.Helper()
+	journal := m.run("journalctl", "--user", "--no-pager", "--output", "export", "--since", "-10min")
+	if !strings.Contains(journal, appPrefix+of.ID) {
+		m.t.Errorf("the journal says nothing about the app, in %d bytes", len(journal))
+	}
+	return journal
 }
 
 func TestPodmanAppReceivesItsSecretsExactly(t *testing.T) {
