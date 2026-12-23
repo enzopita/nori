@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The programs that reach the journal of systemd. Every computer of a test finds
@@ -208,7 +210,8 @@ func (q *journalQuery) answer() error {
 	if err := os.WriteFile(q.systemd.follower(os.Getpid()), nil, 0o600); err != nil {
 		return err
 	}
-	for seen := len(entries); ; time.Sleep(10 * time.Millisecond) {
+	reader := []unix.PollFd{{Fd: int32(os.Stdout.Fd())}}
+	for seen := len(entries); ; {
 		var added []journalEntry
 		if added, next, err = q.systemd.readJournal(next); err != nil {
 			return err
@@ -222,8 +225,9 @@ func (q *journalQuery) answer() error {
 		if err := out.Flush(); err != nil {
 			return err
 		}
-		if os.Getppid() == 1 {
-			return nil // whoever asked is gone
+		// The real one also ends when nobody can read what it prints anymore.
+		if gone, err := unix.Poll(reader, 10); gone > 0 || err != nil && !errors.Is(err, unix.EINTR) {
+			return err
 		}
 	}
 }
