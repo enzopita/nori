@@ -2,7 +2,6 @@ package compose
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -213,36 +212,6 @@ func (s *service) addVolume(key, source, wanted string, loaded option, mount typ
 		s.differ(s.name, key, fmt.Sprintf("the app can also write in the volume %s, because no volume of Nori is only to read", volume.Name))
 	}
 	s.document.Volumes = append(s.document.Volumes, Mount{Volume: volume.Name, Folder: loaded.text(mount.Target)})
-}
-
-// checkVolumes refuses the volumes that no app can have, by the rules of the document of
-// an app.
-func (c *converter) checkVolumes() {
-	for _, name := range c.names {
-		var used []app.UsedVolume
-		areFine := true
-		for _, mount := range c.apps[name].Document.Volumes {
-			volume := app.UsedVolume{Name: mount.Volume, Folder: path.Clean(mount.Folder.Value())}
-			used = append(used, volume)
-			// One at a time, because the document only says what is wrong with the first one.
-			if err := cannotUse(volume); err != nil {
-				c.stop(name, "volumes", fmt.Sprintf("%s: %s", mount.Folder, err))
-				areFine = false
-			}
-		}
-		if err := cannotUse(used...); areFine && err != nil {
-			c.stop(name, "volumes", err.Error())
-		}
-	}
-}
-
-// cannotUse returns why no app can have these volumes, if that is so.
-func cannotUse(volumes ...app.UsedVolume) error {
-	err := app.CheckVolumes(volumes)
-	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-		return invalid.Reason
-	}
-	return err
 }
 
 func (c *converter) hasVolume(name string) bool {

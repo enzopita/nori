@@ -94,6 +94,7 @@ func TestOptionThatDoesNotMakeSenseIsRefused(t *testing.T) {
 		"tmpfs with an unknown option":      {`"tmpfs":[{"folder":"/tmp","uid":1}]`, "tmpfs[0].uid", "does not know"},
 		"tmpfs with a wrong mode":           {`"tmpfs":[{"folder":"/tmp","mode":"0999"}]`, "tmpfs[0].mode", "such as 1777"},
 		"tmpfs twice in a folder":           {`"tmpfs":[{"folder":"/tmp"},{"folder":"/tmp"}]`, "tmpfs[1].folder", "something else"},
+		"tmpfs in the place of a volume":    {`"tmpfs":[{"folder":"/hunter2"}],"volumes":[{"name":"data","folder":"/hunter2"}]`, "tmpfs[0].folder", "something else"},
 		"an unknown limit":                  {`"ulimits":[{"name":"hunter2","soft":1,"hard":1}]`, "ulimits[0].name", "nofile"},
 		"a limit twice":                     {`"ulimits":[{"name":"core","soft":1,"hard":1},{"name":"core","soft":1,"hard":1}]`, "ulimits[1].name", "twice"},
 		"a limit above its maximum":         {`"ulimits":[{"name":"core","soft":2,"hard":1}]`, "ulimits[0].soft", "hard"},

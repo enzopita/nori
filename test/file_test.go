@@ -75,6 +75,8 @@ func TestFileThatNoAppCanHaveIsRefused(t *testing.T) {
 		"in a folder of the kernel": {`"files":[{"path":"/sys/hunter2","content":""}]`, "files[0].path", "/proc"},
 		"twice in a place":          {`"files":[{"path":"/hunter2","content":""},{"path":"/hunter2","content":""}]`, "files[1].path", "something else"},
 		"in the place of a tmpfs":   {`"files":[{"path":"/hunter2","content":""}],"tmpfs":[{"folder":"/hunter2"}]`, "files[0].path", "something else"},
+		"in the place of a volume":  {`"files":[{"path":"/hunter2","content":""}],"volumes":[{"name":"data","folder":"/hunter2"}]`, "files[0].path", "something else"},
+		"in the way of a volume":    {`"files":[{"path":"/hunter2","content":""}],"volumes":[{"name":"data","folder":"/hunter2/x"}]`, "files[0].path", "a file is not a folder"},
 		"in another file":           {`"files":[{"path":"/hunter2","content":""},{"path":"/hunter2/x","content":""}]`, "files[1].path", "a file is not a folder"},
 		"around another file":       {`"files":[{"path":"/hunter2/x","content":""},{"path":"/hunter2","content":""}]`, "files[1].path", "a file is not a folder"},
 		"in the way of a tmpfs":     {`"files":[{"path":"/hunter2","content":""}],"tmpfs":[{"folder":"/hunter2/x"}]`, "files[0].path", "a file is not a folder"},

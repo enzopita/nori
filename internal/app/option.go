@@ -205,10 +205,18 @@ func (d Document) checkExtraHosts() error {
 // checkPlaces returns an InvalidError if two things of the app are in the same place,
 // or if one is where nothing can be.
 func (d Document) checkPlaces() error {
+	if err := checkVolumes(d.Volumes); err != nil {
+		return err
+	}
 	if len(d.Tmpfs) > maxInList {
 		return InvalidError{"tmpfs", errLongList}
 	}
 	taken := places{}
+	for i, volume := range d.Volumes {
+		if err := taken.add(volume.Folder, false); err != nil {
+			return InvalidError{fmt.Sprintf("volumes[%d].folder", i), err}
+		}
+	}
 	for i, folder := range d.Tmpfs {
 		option := fmt.Sprintf("tmpfs[%d]", i)
 		if err := taken.add(folder.Folder, false); err != nil {
@@ -222,6 +230,14 @@ func (d Document) checkPlaces() error {
 		}
 	}
 	return d.checkFiles(taken)
+}
+
+// Fills reports whether a person chose what is in a folder of the app. If the image
+// keeps data there, the app needs no volume for it.
+func (d Document) Fills(folder string) bool {
+	return slices.ContainsFunc(d.Volumes, func(v UsedVolume) bool { return v.Folder == folder }) ||
+		slices.ContainsFunc(d.Tmpfs, func(t Tmpfs) bool { return t.Folder == folder }) ||
+		slices.ContainsFunc(d.Files, func(f File) bool { return f.Path == folder })
 }
 
 // places are the paths where an app has something, and whether each one is a file.

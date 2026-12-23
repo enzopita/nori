@@ -82,6 +82,11 @@ func (c *converter) settled(name string) []settled {
 	add(c.limitKey(name, "cpus", "cpus"), func(document *app.Document) { document.CPUs = d.CPUs.Value })
 	add(c.limitKey(name, "pids_limit", "pids"), func(document *app.Document) { document.Processes = d.Processes.Value })
 	add("shm_size", func(document *app.Document) { document.ShmSize = d.ShmSize.Value })
+	for _, volume := range d.Volumes {
+		all = append(all, settled{key: "volumes", about: volume.Folder.Shown() + ": ", to: func(document *app.Document) {
+			document.Volumes = append(document.Volumes, app.UsedVolume{Name: volume.Volume, Folder: path.Clean(volume.Folder.Value())})
+		}})
+	}
 	for _, folder := range d.Tmpfs {
 		add("tmpfs", func(document *app.Document) {
 			document.Tmpfs = append(document.Tmpfs, app.Tmpfs{Folder: folder.Folder.Value(), Size: folder.Size.Value, Mode: folder.Mode.Value()})

@@ -94,7 +94,7 @@ func (d Document) Check() error {
 	if _, err := ReadyTime(d.ReadyTimeout); err != nil {
 		return InvalidError{"ready_timeout", err}
 	}
-	return CheckVolumes(d.Volumes)
+	return nil
 }
 
 // Is reports whether two documents say the same, however they were written.

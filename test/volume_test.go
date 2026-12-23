@@ -281,6 +281,8 @@ func TestVolumeFollowsTheRules(t *testing.T) {
 		"data:/my data":                      folder,
 		"data:/data\nImage=other":            folder,
 		"data:/%h":                           folder,
+		"data:/proc/data":                    folder,
+		"data:/dev":                          folder,
 		"data:/" + strings.Repeat("a", 1024): folder,
 	} {
 		number++
@@ -408,6 +410,18 @@ func TestFolderWhereTheImageKeepsDataGetsAVolume(t *testing.T) {
 	}
 	if len(kept) != len(want) {
 		t.Errorf("the machine has the volumes %v, want %d", kept, len(want))
+	}
+}
+
+func TestFolderInMemoryWhereTheImageKeepsDataGetsNoVolume(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data")
+	if created := admin.createdApp("blog/web", "--tmpfs", "/data"); len(created.Volumes) != 0 {
+		t.Errorf("the app has the volumes %+v, want none", created.Volumes)
+	}
+	if kept := web.keptVolumes(); len(kept) != 0 {
+		t.Errorf("the machine has the volumes %v, want none", kept)
 	}
 }
 
