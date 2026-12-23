@@ -16,6 +16,38 @@ var capabilities = strings.Fields(`AUDIT_CONTROL AUDIT_READ AUDIT_WRITE BLOCK_SU
 	PERFMON SETFCAP SETGID SETPCAP SETUID SYSLOG SYS_ADMIN SYS_BOOT SYS_CHROOT SYS_MODULE SYS_NICE SYS_PACCT SYS_PTRACE SYS_RAWIO SYS_RESOURCE
 	SYS_TIME SYS_TTY_CONFIG WAKE_ALARM`)
 
+// usualCapabilities are the ones that Podman gives to every app.
+var usualCapabilities = strings.Fields("CHOWN DAC_OVERRIDE FOWNER FSETID KILL NET_BIND_SERVICE SETFCAP SETGID SETPCAP SETUID SYS_CHROOT")
+
+// Relaxed is which protections of every app a document takes away (ADR 0007), as its
+// options say it. The zero value takes none.
+type Relaxed struct {
+	AddCapabilities   []string `json:"add_capabilities,omitempty" doc:"Capabilities that Podman does not give to every app"`
+	GainNewPrivileges bool     `json:"gain_new_privileges,omitempty" doc:"Whether a program of the app can gain more privileges than the app started with"`
+}
+
+// Any reports whether there is any.
+func (r Relaxed) Any() bool { return len(r.AddCapabilities) > 0 || r.GainNewPrivileges }
+
+// String names the options with what they take away, for a person.
+func (r Relaxed) String() string {
+	var options []string
+	if len(r.AddCapabilities) > 0 {
+		options = append(options, "add_capabilities="+strings.Join(r.AddCapabilities, ","))
+	}
+	if r.GainNewPrivileges {
+		options = append(options, "gain_new_privileges")
+	}
+	return strings.Join(options, " and ")
+}
+
+// Relaxed returns which protections the document takes away. An app that adds only
+// capabilities of every app has no more than the others, even if it drops the rest.
+func (d Document) Relaxed() Relaxed {
+	more := slices.DeleteFunc(slices.Clone(d.AddCapabilities), func(name string) bool { return slices.Contains(usualCapabilities, name) })
+	return Relaxed{AddCapabilities: more, GainNewPrivileges: d.GainNewPrivileges}
+}
+
 var (
 	errCapability      = fmt.Errorf("it is not a capability that Linux has, such as NET_ADMIN, or %s", AllCapabilities)
 	errCapabilityTwice = errors.New("the app has this capability twice")

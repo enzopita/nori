@@ -176,6 +176,9 @@ var migrations = []string{
 	// A revision of an app that was stopped was not tried until the app starts.
 	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
 	UPDATE revisions SET tried_at = created_at;`,
+
+	// What an action relaxed in an app, in JSON, or NULL if it relaxed nothing.
+	`ALTER TABLE audit_log ADD COLUMN relaxed TEXT;`,
 }
 
 // Store is an open database.

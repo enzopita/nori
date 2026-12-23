@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // change is a change that is open: what it does happens together with its entry in
@@ -25,6 +27,15 @@ type InstallationChange struct{ change }
 type ProjectChange struct {
 	change
 	Project Project
+	relaxed app.Relaxed
+}
+
+// Relaxed is which protections the change takes away from an app. Whoever may not do
+// that has to undo the change.
+func (c *ProjectChange) Relaxed() app.Relaxed { return c.relaxed }
+
+func (c *ProjectChange) relax(relaxed app.Relaxed) {
+	c.relaxed, c.entry.Relaxed = relaxed, WrittenRelaxed(relaxed)
 }
 
 // ChangeInstallation makes a change on behalf of the access token with the id by,
@@ -48,7 +59,7 @@ func (s *Store) ChangeProject(ctx context.Context, by int64, name string, entry 
 		if err != nil {
 			return err
 		}
-		return do(&ProjectChange{open, project})
+		return do(&ProjectChange{change: open, Project: project})
 	})
 }
 

@@ -140,6 +140,9 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		return Operation{}, BusyError{busy.ID}
 	}
 	c.entry.Operation, c.entry.Result = id, accepted
+	if document != nil && document.Relaxed().Any() { // one that relaxes nothing hides no other
+		c.relax(document.Relaxed())
+	}
 	return findOperation(ctx, c.tx, `operations.id = ?`, id)
 }
 
@@ -150,6 +153,7 @@ func (c *ProjectChange) EndAtOnce(ctx context.Context, operation Operation) (Ope
 		return Operation{}, err
 	}
 	c.entry.Result = string(app.Succeeded)
+	c.relax(app.Relaxed{}) // the app is as it was
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
@@ -241,9 +245,9 @@ func (c *OperationChange) End(ctx context.Context, result app.Result, reason str
 		return err
 	}
 	var entry AuditEntry
-	if err := c.tx.QueryRowContext(ctx, `SELECT user_name, access_token_name, access_token_id, access_token_scope, action, target
+	if err := c.tx.QueryRowContext(ctx, `SELECT user_name, access_token_name, access_token_id, access_token_scope, action, target, coalesce(relaxed, '')
 		FROM audit_log WHERE operation_id = ? ORDER BY id LIMIT 1`, c.Operation.ID).
-		Scan(&entry.User, &entry.AccessTokenName, &entry.AccessTokenID, &entry.AccessTokenScope, &entry.Action, &entry.Target); err != nil {
+		Scan(&entry.User, &entry.AccessTokenName, &entry.AccessTokenID, &entry.AccessTokenScope, &entry.Action, &entry.Target, &entry.Relaxed); err != nil {
 		return err
 	}
 	entry.Operation, entry.Result = c.Operation.ID, string(result)

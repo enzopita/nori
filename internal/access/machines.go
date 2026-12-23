@@ -158,7 +158,7 @@ func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, ce
 // RefuseJoin records in the audit log that a machine was refused because it did
 // not say clearly what it is. What it said is not safe to record.
 func (c *Control) RefuseJoin(ctx context.Context, joining Joining) error {
-	return c.recordDenied(ctx, joining.by, actionJoinMachine, "")
+	return c.store.AddAuditEntry(context.WithoutCancel(ctx), joining.by.entry(actionJoinMachine, "", resultDenied))
 }
 
 // AuthenticateMachine returns the name of the machine that has the certificate

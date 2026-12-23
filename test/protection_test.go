@@ -99,3 +99,205 @@ func TestProtectionThatDoesNotMakeSenseIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// relaxesNetAdmin is what the audit log says of an app with the capability NET_ADMIN.
+const relaxesNetAdmin = `{"add_capabilities":["NET_ADMIN"]}`
+
+func TestEveryRevisionThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		created []string // arguments of the app that is there, or nil if there is none
+		command string
+		args    []string
+		action  string
+		relaxes writtenAs
+		says    string
+	}{
+		"an app with more capabilities": {
+			nil, "create",
+			[]string{"--add-capability", "SYS_TIME", "--add-capability", "CHOWN", "--add-capability", "NET_ADMIN"},
+			"create-app",
+			`{"add_capabilities":["SYS_TIME","NET_ADMIN"]}`, "add_capabilities=SYS_TIME,NET_ADMIN",
+		},
+		"an app with every capability but one": {
+			nil, "create",
+			[]string{"--add-capability", "ALL", "--drop-capability", "SYS_ADMIN"},
+			"create-app",
+			`{"add_capabilities":["ALL"]}`, "add_capabilities=ALL",
+		},
+		"an app that gains privileges": {
+			nil, "create", []string{"--gain-new-privileges"}, "create-app", `{"gain_new_privileges":true}`, "gain_new_privileges",
+		},
+		"a change that adds a capability": {
+			[]string{}, "change", []string{"--add-capability", "NET_ADMIN"}, "change-app", relaxesNetAdmin, "add_capabilities=NET_ADMIN",
+		},
+		"another image for an app that has one": {
+			[]string{"--add-capability", "NET_ADMIN"}, "change", []string{"--image", "nginx:1.30"}, "change-app", relaxesNetAdmin, "add_capabilities=NET_ADMIN",
+		},
+		"a change that puts back only one of two": {
+			[]string{"--add-capability", "NET_ADMIN", "--gain-new-privileges"},
+			"change",
+			[]string{"--add-capability", ""},
+			"change-app",
+			`{"gain_new_privileges":true}`, "gain_new_privileges",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			var before app
+			var unit string
+			if test.created != nil {
+				before = admin.createdApp("blog/web", test.created...)
+				unit = web.unitOfApp(before.ID)
+			} else {
+				test.args = append(test.args, "--image", "nginx:1.29")
+			}
+			client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+			start, traces := len(admin.auditLog()), web.traces()
+
+			r := client.change(test.command, "blog/web", append(test.args, "--json")...)
+			if r.exitCode != exitDenied {
+				t.Errorf("app %s exited with %d, want %d: %s", test.command, r.exitCode, exitDenied, r.stderr)
+			}
+			refused := parseFailure(t, r.stderr)
+			if want := "permission-denied"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			want := "relaxing a protection with " + test.says + " needs admin permission over the whole installation, each time that the app changes, " +
+				"and the access token has admin permission, only over some projects"
+			if !strings.HasSuffix(refused.Error, want) {
+				t.Errorf("printed %q, want it to end with %q", refused.Error, want)
+			}
+			checkEntries(t, admin.auditLog()[start:], []entry{
+				{User: "admin", AccessTokenName: "client", Action: test.action, Target: "blog/web", Relaxed: test.relaxes, Result: "denied"},
+			})
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if test.created == nil {
+				if apps := admin.apps(); len(apps) != 0 {
+					t.Errorf("the server has the apps %+v, want none", apps)
+				}
+				return
+			}
+			if now := admin.appNow(); *now.Revision != *before.Revision || now.Document.Image != before.Document.Image {
+				t.Errorf("the app is %+v, want %+v", now, before)
+			}
+			if got := web.unitOfApp(before.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+		})
+	}
+}
+
+func TestAdminOverTheProjectPutsTheProtectionsBack(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN", "--gain-new-privileges")
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	start := len(admin.auditLog())
+
+	client.changed("change", "blog/web", "--image", "nginx:1.30", "--add-capability", "", "--gain-new-privileges=false")
+	if got, want := web.protectionsOf(created.ID), []string{"NoNewPrivileges=true"}; !slices.Equal(got, want) {
+		t.Errorf("the machine has the unit with %q, want %q", got, want)
+	}
+	made := admin.appNow().Revision
+	if made.Number != 2 {
+		t.Errorf("the app has the revision %d, want 2", made.Number)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "client", Action: "change-app", Target: "blog/web", Operation: made.Operation, Result: "accepted"},
+		{User: "admin", AccessTokenName: "client", Action: "change-app", Target: "blog/web", Operation: made.Operation, Result: "succeeded"},
+	})
+}
+
+// An app with only some of the capabilities of every app is more protected than others.
+func TestAdminOverTheProjectChoosesAmongTheCapabilitiesOfEveryApp(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	created := client.createdApp("blog/web", "--drop-capability", "ALL", "--add-capability", "CHOWN", "--add-capability", "SETUID")
+	want := []string{"NoNewPrivileges=true", "DropCapability=ALL", "AddCapability=CHOWN", "AddCapability=SETUID"}
+	if got := web.protectionsOf(created.ID); !slices.Equal(got, want) {
+		t.Errorf("the machine has the unit with %q, want %q", got, want)
+	}
+	for _, e := range admin.auditLog() {
+		if e.Relaxed != "" {
+			t.Errorf("the audit log says that %s of %s relaxed %s", e.Action, e.Target, e.Relaxed)
+		}
+	}
+}
+
+func TestAuditLogShowsWhichProtectionsWereRelaxed(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	start := len(admin.auditLog())
+	first := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN")
+	admin.changed("change", "blog/web", "--gain-new-privileges", "--add-capability", "SYS_TIME", "--add-capability", "SYS_NICE")
+	second := admin.appNow().Revision.Operation
+	admin.changed("restart", "blog/web")
+
+	log := admin.auditLog()[start:]
+	const changed = `{"add_capabilities":["SYS_TIME","SYS_NICE"],"gain_new_privileges":true}`
+	checkEntries(t, log[:4], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "create-app", Target: "blog/web", Operation: first.Revision.Operation, Relaxed: relaxesNetAdmin, Result: "accepted"},
+		{User: "admin", AccessTokenName: "first", Action: "create-app", Target: "blog/web", Operation: first.Revision.Operation, Relaxed: relaxesNetAdmin, Result: "succeeded"},
+		{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Operation: second, Relaxed: changed, Result: "accepted"},
+		{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Operation: second, Relaxed: changed, Result: "succeeded"},
+	})
+	for _, e := range log[4:] {
+		if e.Relaxed != "" {
+			t.Errorf("%s relaxed %s, want nothing", e.Action, e.Relaxed)
+		}
+	}
+	shown := admin.nori("", "audit", "list").stdout
+	if want := "blog/web (relaxes add_capabilities=SYS_TIME,SYS_NICE and gain_new_privileges) (operation " + second + ")"; !strings.Contains(shown, want) {
+		t.Errorf("audit list printed\n%s\nwant it to say %q", shown, want)
+	}
+}
+
+func TestAppWithARelaxedProtectionIsControlledAsAnyOther(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN", "--gain-new-privileges")
+	operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
+	for _, action := range []string{"stop", "start", "restart"} {
+		operator.changed(action, "blog/web")
+	}
+	if got, want := web.protectionsOf(created.ID), []string{"AddCapability=NET_ADMIN"}; !slices.Equal(got, want) {
+		t.Errorf("the machine has the unit with %q, want %q", got, want)
+	}
+
+	// The same document again makes no revision.
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	start := len(admin.auditLog())
+	r := client.change("change", "blog/web", "--image", "nginx:1.29")
+	if want := "The app blog/web is like that already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
+		t.Errorf("app change exited with %d and printed %q, want %q: %s", r.exitCode, r.stdout, want, r.stderr)
+	}
+	for _, e := range admin.auditLog()[start:] {
+		if e.Relaxed != "" {
+			t.Errorf("a change that did nothing relaxed %s", e.Relaxed)
+		}
+	}
+	client.changed("remove", "blog/web")
+}
+
+func TestAppGoesBackByItselfToARevisionThatRelaxesAProtection(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	before := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN", "--gain-new-privileges")
+	unit := web.unitOfApp(before.ID)
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	web.failsToRunAppsWith("BAD=1")
+
+	r := client.change("change", "blog/web", "--variable", "BAD=1", "--add-capability", "", "--gain-new-privileges=false", "--json")
+	checkFailure(t, r, "undone", "Nori went back to the revision that it had, and it runs")
+	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
+		t.Errorf("the app is %+v, want %+v", now, before)
+	}
+	if got := web.unitOfApp(before.ID); got != unit {
+		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+}

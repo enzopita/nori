@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -52,17 +53,24 @@ type DeniedError struct {
 	// WholeInstallation means that the action needs the permission over the whole
 	// installation, and not only over a project.
 	WholeInstallation bool
+	// Relaxes is which protections of an app the action would have relaxed, if that is
+	// what needs the permission.
+	Relaxes app.Relaxed
 }
 
 func (e DeniedError) Error() string {
-	needs, has := "", ""
+	what, needs, has := "this", "", ""
 	if e.WholeInstallation {
 		needs = " over the whole installation"
+	}
+	if e.Relaxes.Any() {
+		what = "relaxing a protection with " + e.Relaxes.String()
+		needs += ", each time that the app changes" // also if it has them already
 	}
 	if e.OnlyProjects {
 		has = ", only over some projects"
 	}
-	return fmt.Sprintf("this needs %s permission%s, and the access token has %s permission%s", e.Needs, needs, e.Has, has)
+	return fmt.Sprintf("%s needs %s permission%s, and the access token has %s permission%s", what, e.Needs, needs, e.Has, has)
 }
 
 // Is reports whether target is ErrDenied.
@@ -141,27 +149,35 @@ func (c *Control) Authenticate(ctx context.Context, token string) (Identity, err
 // requireAdmin returns a DeniedError, and records it in the audit log, unless
 // the access token has admin permission over the whole installation.
 func (c *Control) requireAdmin(ctx context.Context, by Identity, action, target string) error {
-	if by.Permission == PermissionAdmin && by.Scope.Installation {
+	if by.managesInstallation() {
 		return nil
 	}
-	return c.deny(ctx, by, action, target, DeniedError{
-		Has: by.Permission, Needs: PermissionAdmin, OnlyProjects: !by.Scope.Installation, WholeInstallation: true,
-	})
+	return c.deny(ctx, by, action, target, by.deniedOverInstallation())
+}
+
+func (i Identity) managesInstallation() bool {
+	return i.Permission == PermissionAdmin && i.Scope.Installation
+}
+
+// deniedOverInstallation says that the action needs admin permission over the whole
+// installation.
+func (i Identity) deniedOverInstallation() DeniedError {
+	return DeniedError{Has: i.Permission, Needs: PermissionAdmin, OnlyProjects: !i.Scope.Installation, WholeInstallation: true}
 }
 
 // deny records in the audit log that an action was denied. It returns why, or
 // why it could not record it.
 func (c *Control) deny(ctx context.Context, by Identity, action, target string, why error) error {
-	if err := c.recordDenied(ctx, by, action, target); err != nil {
+	entry := by.entry(action, target, resultDenied)
+	if denied, ok := errors.AsType[DeniedError](why); ok {
+		entry.Relaxed = store.WrittenRelaxed(denied.Relaxes)
+	}
+	// The caller can hang up as soon as it is denied, which must not erase the
+	// attempt.
+	if err := c.store.AddAuditEntry(context.WithoutCancel(ctx), entry); err != nil {
 		return err
 	}
 	return why
-}
-
-func (c *Control) recordDenied(ctx context.Context, by Identity, action, target string) error {
-	// The caller can hang up as soon as it is denied, which must not erase the
-	// attempt.
-	return c.store.AddAuditEntry(context.WithoutCancel(ctx), by.entry(action, target, resultDenied))
 }
 
 // entry is what the audit log says about an action of this identity.

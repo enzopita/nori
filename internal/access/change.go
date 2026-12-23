@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 )
 
@@ -68,6 +69,9 @@ func (c *Control) NotFound(ctx context.Context, by Identity, action, target stri
 // access token is checked too. If the change starts an operation, the audit log says
 // that it was accepted, and later how the operation ended.
 //
+// A change that relaxes a protection of an app needs admin permission over the whole
+// installation too.
+//
 // It returns ErrProjectNotFound if there is no such project that the access token
 // covers, a DeniedError if the permission is not enough, and ErrUnauthenticated if
 // the access token was revoked since it was authenticated. It records these in the
@@ -79,12 +83,28 @@ func (c *Control) ChangeProject(ctx context.Context, by Identity, needs Permissi
 		if !by.Permission.includes(needs) {
 			return RefusedError{by.deniedOverProject(needs)}
 		}
-		return change(open)
+		if err := change(open); err != nil {
+			return err
+		}
+		return by.mayRelax(open.Relaxed())
 	})
 	if errors.Is(err, store.ErrProjectNotFound) {
 		return c.NotFound(ctx, by, action, target, ErrProjectNotFound)
 	}
 	return c.recordRefusal(ctx, by, action, target, err)
+}
+
+// mayRelax returns a RefusedError if a change to an app relaxes protections, and the
+// access token does not allow that: an escape puts every project of the machine at risk
+// (ADR 0007). ChangeProject asks it after any change, whatever started it, and only then
+// is the change kept. So nothing that gives an app a document can forget to ask.
+func (i Identity) mayRelax(relaxed app.Relaxed) error {
+	if !relaxed.Any() || i.managesInstallation() {
+		return nil
+	}
+	denied := i.deniedOverInstallation()
+	denied.Relaxes = relaxed
+	return RefusedError{denied}
 }
 
 // deniedOverProject says that the permission over a project is not enough.

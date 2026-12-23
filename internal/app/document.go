@@ -41,9 +41,9 @@ type Document struct {
 	ExtraHosts        []ExtraHost       `json:"extra_hosts,omitempty" doc:"Hosts that the app reaches by a name, although no DNS server knows them"`
 	StopSignal        string            `json:"stop_signal,omitempty" minLength:"1" maxLength:"64" doc:"Signal that asks the app to stop, such as SIGINT. Without it, the one of the image, or SIGTERM"`
 	StopTimeout       string            `json:"stop_timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long the app has to stop before Linux ends it, such as 1m30s, up to 1 hour. Without it, 10 seconds"`
-	AddCapabilities   []string          `json:"add_capabilities,omitempty" doc:"Capabilities of Linux that the app has besides the ones that Podman gives to every app, by their names, such as NET_ADMIN, or ALL. One that Podman does not give relaxes a protection"`
+	AddCapabilities   []string          `json:"add_capabilities,omitempty" doc:"Capabilities of Linux that the app has besides the ones that Podman gives to every app, by their names, such as NET_ADMIN, or ALL. One that Podman does not give relaxes a protection, so each change that has it needs admin permission over the whole installation"`
 	DropCapabilities  []string          `json:"drop_capabilities,omitempty" doc:"Capabilities of Linux that the app does not have, by their names, such as CHOWN. ALL leaves only the ones that it adds"`
-	GainNewPrivileges bool              `json:"gain_new_privileges,omitempty" doc:"Whether a program of the app can gain more privileges than the app started with, as sudo does. It relaxes a protection, which is no-new-privileges"`
+	GainNewPrivileges bool              `json:"gain_new_privileges,omitempty" doc:"Whether a program of the app can gain more privileges than the app started with, as sudo does. It relaxes a protection, no-new-privileges, so each change that has it needs admin permission over the whole installation"`
 	Files             []File            `json:"files,omitempty" doc:"Config files of the app, which can read them and not change them. Each one can have 256 KiB, and all of them 1 MiB together, as the app reads them"`
 	// HealthCheck is nil if nobody chose anything about it.
 	HealthCheck *HealthCheck `json:"health_check,omitempty" doc:"How the machine finds out whether the app works. Without it, the app has the health check of its image, if Podman finds one there"`
