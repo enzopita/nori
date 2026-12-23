@@ -41,6 +41,10 @@ of the image.
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
 
+A capability that other apps do not have, or --gain-new-privileges, relaxes a
+protection. That needs admin permission over the whole installation, now and each
+time that the app changes.
+
 If the app does not become ready within 2 minutes, or within its --ready-timeout, it
 stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
@@ -153,6 +157,10 @@ An option that you can repeat, such as --file or --tmpfs, changes only what has 
 name in the app, and --remove-file, --remove-tmpfs and so on take one out. What follows
 -- is the new command of the app. The app has its config files as they were when you
 gave them, until you give them again.
+
+If the app has a capability that others do not have, or --gain-new-privileges, each
+change needs admin permission over the whole installation. With admin permission over
+only its project, take that out in the same change.
 
 The machine downloads the image before it stops anything. If that fails, the app goes
 on as it was. If the app does not become ready, Nori goes back to the revision that it
