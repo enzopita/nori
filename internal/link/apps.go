@@ -76,7 +76,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 	mux.HandleFunc("PUT "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		// An option that this agent does not know could change what the others mean, so
 		// it is refused, and not ignored.
-		decoder := json.NewDecoder(io.LimitReader(r.Body, maxAnswer))
+		decoder := json.NewDecoder(io.LimitReader(r.Body, maxOrder))
 		decoder.DisallowUnknownFields()
 		var order app.Order
 		if err := decoder.Decode(&order); err != nil || order.Operation != r.PathValue("operation") {
@@ -131,7 +131,7 @@ func (a *Agent) Kept(ctx context.Context) (app.Kept, error) {
 // Accept gives an order to the agent. The agent wrote it down if this returns no
 // error, and otherwise may have or not. Either way, it does nothing before Allow.
 func (a *Agent) Accept(ctx context.Context, order app.Order) error {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, orderTimeout)
 	defer cancel()
 	return a.tell(ctx, http.MethodPut, pathOf(order.Operation), order)
 }

@@ -10,6 +10,13 @@ import (
 // webImage is a small web server from Docker Hub, written as a person writes it.
 const webImage = "nginx:1.29-alpine"
 
+// The variables of an app as a person writes them in Bash, and as the app prints them.
+// A unit cannot have the text of the second one, so it is a secret of Podman.
+const (
+	writtenVariables  = ` -e $'IN_UNIT=50% "$HOME"\n[Service]\\' -e $'IN_SECRET=a\r\n\xef\xbf\xbf'`
+	receivedVariables = "50% \"$HOME\"\n[Service]\\\n" + "a\r\n\uffff\n"
+)
+
 // listedApp is what "nori app show" says about an app.
 type listedApp struct {
 	ID    string `json:"id"`
@@ -85,9 +92,9 @@ func (m *machine) createApps(t *testing.T) appsOf {
 		return answerOf[startedOperation](t, m, strings.TrimPrefix(command, "nori ")+" --no-wait")
 	}
 	ended, failing := start(m.create("ended", endsAtOnce)), start(m.create("failing", endsAtOnce))
-	for _, name := range []string{"web", "db", "stopped"} {
-		m.must(t, m.create(name, webImage))
-	}
+	m.must(t, m.create("web", webImage))
+	m.must(t, m.create("db", webImage)+writtenVariables)
+	m.must(t, m.create("stopped", webImage))
 	m.must(t, "nori app stop blog/"+m.system+"-stopped")
 	m.fails(t, ended)
 	m.fails(t, failing)
@@ -112,6 +119,9 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 		return strings.Contains(r.stdout, "Welcome to nginx")
 	}
 	waitUntil(t, "the apps of "+m.system+" reach each other by name", reachable)
+	if got := m.must(t, "sudo -iu nori podman exec nori-app-"+apps.db.ID+" printenv IN_UNIT IN_SECRET"); got != receivedVariables {
+		t.Errorf("the app received the variables %q, want %q", got, receivedVariables)
+	}
 	for what, app := range map[string]listedApp{"failed when it was created": apps.ended, "someone stopped": apps.stopped} {
 		if state := m.property(t, "nori-app-"+app.ID, "ActiveState"); state != "inactive" {
 			t.Errorf("the app that %s is %s, want inactive", what, state)

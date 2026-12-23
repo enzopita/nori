@@ -101,6 +101,16 @@ nori app create blog/web --image nginx:1.29
 
 If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet. Private images do not work yet either.
 
+Give the app variables with `--variable`, or `-e`, once for each one:
+
+```sh
+nori app create blog/web --image nginx:1.29 -e TZ=America/Sao_Paulo -e 'GREETING=Hello, "world"'
+```
+
+The app receives each value exactly as you wrote it, also with quotes, `%`, `$` or several lines. Only `${` is different, because it is kept for secrets: write `$${` where the app has to receive `${`, between single quotes so that your shell does not change it. A name has up to 255 letters, digits, `_`, `.` and `-`, and starts with a letter or `_`. A variable can have 128 KiB with its name, because Linux starts no program with a larger one. All of them together can have 1 MiB, and an app can have 1000.
+
+Do not put a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Nori has no secrets yet.
+
 The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready. If it does not, it is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
 
 ```sh

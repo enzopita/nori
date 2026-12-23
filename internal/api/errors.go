@@ -113,7 +113,7 @@ var (
 
 // The failures of every operation that takes a body.
 var (
-	malformedRequest     = failure{status: http.StatusBadRequest, code: "malformed-request", detail: "the request needs a body, in JSON that is valid"}
+	malformedRequest     = failure{status: http.StatusBadRequest, code: "malformed-request", detail: "the request needs a body, in JSON that is valid, with its text in Unicode, and no name twice in the same object"}
 	requestTimeout       = failure{status: http.StatusRequestTimeout, code: "request-timeout", detail: "the request took too long to arrive"}
 	requestTooLarge      = failure{status: http.StatusRequestEntityTooLarge, code: "request-too-large", detail: "the request is too large"}
 	unsupportedMediaType = failure{status: http.StatusUnsupportedMediaType, code: "unsupported-media-type", detail: "the body needs to be in JSON"}

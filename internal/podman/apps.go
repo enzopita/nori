@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -137,6 +138,10 @@ func (a *Apps) create(ctx context.Context, order app.Order, journal Journal) (ap
 // prepare does all that comes before the container, and returns the exact version of
 // the image. It can run again after an interruption.
 func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (image string, err error) {
+	variables, err := deliver(order)
+	if err != nil {
+		return "", err
+	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return "", err
 	}
@@ -144,8 +149,11 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 	if err != nil {
 		return "", err
 	}
-	content, err := appUnit(order.App, image)
+	content, err := configuration{app: order.App, image: image, variables: variables}.unit()
 	if err != nil {
+		return "", err
+	}
+	if err := createSecrets(ctx, order.App, variables); err != nil {
 		return "", err
 	}
 	a.reserving.Lock()
@@ -160,6 +168,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 }
 
 // clear removes what prepare left of an app that will not exist, except for the image.
+// It goes on after a failure, so that as little as possible stays.
 func (a *Apps) clear(ctx context.Context, of app.App) error {
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
@@ -167,15 +176,10 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 	if err != nil {
 		return err
 	}
-	for _, unit := range written {
-		if unit.labels[appLabel] != of.ID {
-			continue
-		}
-		if err := removeUnit(ctx, of.ID); err != nil {
-			return err
-		}
+	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
+		err = removeUnit(ctx, of.ID)
 	}
-	return removeUnusedNetwork(ctx, of.Project)
+	return errors.Join(err, removeSecrets(ctx, secretsOf(of.ID)), removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -275,6 +279,9 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
 	if err := removeUnit(ctx, of.ID); err != nil {
+		return false, err
+	}
+	if err := removeSecrets(ctx, secretsOf(of.ID)); err != nil {
 		return false, err
 	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {

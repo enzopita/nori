@@ -37,6 +37,18 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
 		"that creates nothing":               func(o *app.Order) { o.Document = nil },
 		"that stops and configures":          func(o *app.Order) { o.Action = app.Stop },
+		"with a line in the name of a variable": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A=\nNetwork": "host"})
+		},
+		"with an option in the name of a variable": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A,uid=0": "x"})
+		},
+		"with a variable that has NUL": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A": "x\x00B=y"})
+		},
+		"with a variable that is too large": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A": strings.Repeat("x", 128<<10)})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -51,6 +63,10 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withVariables(variables map[string]string) *app.Document {
+	return &app.Document{Image: "nginx:1.29", Variables: variables}
 }
 
 // validOrder is one that a server sends.

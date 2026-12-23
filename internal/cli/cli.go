@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/spf13/cobra"
 
@@ -105,7 +107,7 @@ With --json, an error has a code that tells more.`,
 	}
 	shown := show(err)
 	if asksForJSON(command, readFlags, args) {
-		_ = json.NewEncoder(stderr).Encode(shown) //nolint:errcheck // nothing else can take the error
+		_ = writeJSON(stderr, shown) //nolint:errcheck // nothing else can take the error
 	} else {
 		fmt.Fprintln(stderr, "Error:", shown.Text) //nolint:errcheck // nothing else can take the error
 	}
@@ -167,9 +169,30 @@ func groupError(group *cobra.Command) error {
 // or text for a person.
 func answer(command *cobra.Command, value any, text string) error {
 	if answersInJSON(command) {
-		return json.NewEncoder(command.OutOrStdout()).Encode(value)
+		return writeJSON(command.OutOrStdout(), value)
 	}
 	_, err := fmt.Fprint(command.OutOrStdout(), text)
+	return err
+}
+
+// writeJSON prints a value in JSON, in which nothing controls a terminal or hides
+// what it says. The package json leaves as they are some characters that can.
+func writeJSON(w io.Writer, value any) error {
+	content, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var text strings.Builder
+	for _, r := range string(content) { // what is not printable is always inside a text
+		if unicode.IsPrint(r) {
+			text.WriteRune(r)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&text, `\u%04x`, unit)
+		}
+	}
+	_, err = fmt.Fprintln(w, text.String())
 	return err
 }
 

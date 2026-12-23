@@ -63,6 +63,16 @@ func runAsApp(args []string) int {
 		}
 		fmt.Println("ended")
 		return 3
+	case "environment": // prints the variables that the first program of the container received
+		content, err := os.ReadFile("/proc/1/environ")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if _, err := os.Stdout.Write(content); err != nil {
+			return 1
+		}
+		return 0
 	case "fetch": // prints what an address answers
 		if err := fetch(stop, args[1], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -131,7 +141,8 @@ type appImage struct {
 	command      []string
 	entrypoint   string // appProgram, if it is empty
 	volume       string
-	inIndex      bool // whether an index lists the image, with its architecture
+	variables    []string // each one as name=value
+	inIndex      bool     // whether an index lists the image, with its architecture
 }
 
 const (
@@ -206,6 +217,9 @@ func (r *registry) push(tag string, image appImage) string {
 	config := map[string]any{
 		// The label gives each test an image of its own, which it can remove.
 		"Entrypoint": []string{"/" + image.entrypoint}, "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
+	}
+	if image.variables != nil {
+		config["Env"] = image.variables
 	}
 	if image.volume != "" {
 		config["Volumes"] = map[string]any{image.volume: map[string]any{}}

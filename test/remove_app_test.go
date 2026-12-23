@@ -18,7 +18,10 @@ func TestRemovedAppLeavesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			created := admin.createdApp("blog/web")
+			created := admin.createdApp("blog/web", "--variable", "A=\uffff") // which needs a secret of Podman
+			if len(web.secretsOfPodman()) == 0 {
+				t.Fatal("Podman has no secret of the app")
+			}
 			prepare(admin, web, created)
 			start := len(admin.auditLog())
 
