@@ -122,6 +122,9 @@ func (m *machine) prepareToTest() error {
 	if err := m.connect(ctx); err != nil {
 		return err
 	}
+	if err := m.surviveKernelPanics(ctx); err != nil {
+		return err
+	}
 	for source, command := range map[string]string{
 		filepath.Join(m.files, noriFile):   "cat >nori && " + installNori,
 		"../../scripts/prepare-machine.sh": "cat >prepare-machine.sh",
@@ -131,6 +134,26 @@ func (m *machine) prepareToTest() error {
 		}
 	}
 	return m.joinPrivateNetwork(ctx)
+}
+
+// surviveKernelPanics makes the machine start again when its kernel panics, which
+// Linux does not do by itself. In Multipass for Windows, the kernel of Ubuntu
+// 26.04 (7.0.0-48) panics in about 1 of 100 starts, less than a second after it
+// begins and before it has a network. Multipass does not notice: it goes on
+// saying that the machine runs, without an address.
+func (m *machine) surviveKernelPanics(ctx context.Context) error {
+	if m.system != "ubuntu" {
+		return nil
+	}
+	r, err := m.execute(ctx, "sudo tee /etc/default/grub.d/99-panic.cfg >/dev/null && sudo update-grub",
+		strings.NewReader(`GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=1"`+"\n"), nil)
+	if err != nil {
+		return fmt.Errorf("cannot change how the kernel starts: %w", err)
+	}
+	if r.exitCode != 0 {
+		return fmt.Errorf("cannot change how the kernel starts: exited with %d: %s", r.exitCode, r.stderr)
+	}
+	return nil
 }
 
 // joinPrivateNetwork gives the machine its address in the private network, now
