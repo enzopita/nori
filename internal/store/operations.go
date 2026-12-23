@@ -14,13 +14,18 @@ import (
 
 // Operation is what the store keeps of an operation.
 type Operation struct {
-	ID       string
-	Action   app.Action
-	App      App           // as it is now
-	Document *app.Document // the one that the operation gives to the app, if it does
+	ID     string
+	Action app.Action
+	// App is as it is now. An operation that deletes a volume is about no app, and has
+	// here only the project and the machine of the volume.
+	App      App
+	Document *app.Document  // the one that the operation gives to the app, if it does
+	Volumes  []PlacedVolume // the ones that the operation gives to the app
+	Deletes  VolumeName     // the volume that the operation deletes, if it does
+	Revision int64          // number of the one that the operation made, or 0 if it made none
 	Steps    []BegunStep
 	Result   app.Result
-	Reason   string // why it failed or was abandoned, if it was
+	Reason   string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
 	Allowed   bool
 	CreatedAt time.Time
@@ -33,10 +38,18 @@ type BegunStep struct {
 	At   int64    `json:"at"` // seconds since 1970, when the server learned it
 }
 
-const operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
-	operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at`
-
-const operationTables = appTables + ` JOIN operations ON operations.app_id = apps.id`
+const (
+	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
+		operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
+		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
+		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
+	operationTables = `operations
+		LEFT JOIN apps ON apps.id = operations.app_id
+		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
+		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id)
+		JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id)
+		` + currentRevision
+)
 
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
@@ -48,14 +61,16 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps string
+		var document, steps, volumes string
 		var createdAt int64
 		var endedAt sql.NullInt64
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt, &volumes, &o.Revision,
+			&o.Deletes.ID, &o.Deletes.Name)
 		if err != nil {
 			return nil, err
 		}
-		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps)); err != nil {
+		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
+			json.Unmarshal([]byte(volumes), &o.Volumes)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -115,9 +130,8 @@ func (e BusyError) Error() string {
 }
 
 // StartOperation starts an operation on the app of the project with an ID. A
-// document is only for an operation that gives one to the app. The entry of the
-// change in the audit log then names the operation, and says that it was accepted.
-// It returns a BusyError if the app has an operation that did not end.
+// document is only for an operation that gives one to the app, which then needs
+// PlaceVolumes too. It returns a BusyError if the app has an operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
@@ -137,8 +151,24 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		}
 		return Operation{}, BusyError{busy.ID}
 	}
-	c.entry.Operation, c.entry.Result = id, accepted
-	return findOperation(ctx, c.tx, `operations.id = ?`, id)
+	return c.accept(ctx, id)
+}
+
+// accept returns the operation that the change started. The entry of the change in the
+// audit log then names it, and says that it was accepted.
+func (c *ProjectChange) accept(ctx context.Context, operation string) (Operation, error) {
+	c.entry.Operation, c.entry.Result = operation, accepted
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
+}
+
+// EndAtOnce ends an operation that this change started, because there is nothing to do.
+// The audit log has only the entry of the change, with the result.
+func (c *ProjectChange) EndAtOnce(ctx context.Context, operation Operation) (Operation, error) {
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, ended_at = unixepoch() WHERE id = ?`, app.Succeeded, operation.ID); err != nil {
+		return Operation{}, err
+	}
+	c.entry.Result = string(app.Succeeded)
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
 // OperationChange is an open change to an operation that did not end. The server
@@ -188,11 +218,12 @@ func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 }
 
 // AddRevision gives the app the document of the operation, as its new current
-// revision.
-func (c *OperationChange) AddRevision(ctx context.Context, image string, ready bool) error {
-	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document, image, ready, created_at)
-		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document, ?, ?, unixepoch()
-		FROM operations WHERE id = ?`, image, ready, c.Operation.ID)
+// revision. It says whether the app was tried with it, and whether it became ready.
+func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, ready bool) error {
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document, image, tried_at, ready, created_at)
+		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document, ?,
+			iif(?, unixepoch(), NULL), ?, unixepoch()
+		FROM operations WHERE id = ?`, image, tried, ready, c.Operation.ID)
 	if err != nil {
 		return err
 	}
@@ -206,10 +237,11 @@ func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) erro
 	return err
 }
 
-// MarkReady records that the app became ready with its current revision.
-func (c *OperationChange) MarkReady(ctx context.Context) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET ready = TRUE
-		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID)
+// MarkTried records that the app was started with its current revision, and whether it
+// became ready with it now. One that was ready before stays so.
+func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET tried_at = coalesce(tried_at, unixepoch()), ready = ready OR ?2
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID, ready)
 	return err
 }
 

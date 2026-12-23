@@ -2,6 +2,7 @@ package compose
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -11,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // ofMachine is why a folder or a file outside stops the import.
@@ -182,6 +185,9 @@ func (s *service) checkVolume(name string, value any) {
 
 var notInVolumeName = regexp.MustCompile(`[^a-z0-9_-]+`)
 
+// maxVolumeName leaves space for the number that tells two volumes apart.
+const maxVolumeName = app.VolumeNameMaxLength - len("-1000")
+
 // addVolume puts a volume in the app. What it comes from is the same for every service
 // that shares it.
 func (s *service) addVolume(key, source, wanted string, loaded option, mount types.ServiceVolumeConfig, folder Text) {
@@ -194,6 +200,7 @@ func (s *service) addVolume(key, source, wanted string, loaded option, mount typ
 		if name == "" {
 			name = s.name + "-data"
 		}
+		name = strings.TrimRight(name[:min(len(name), maxVolumeName)], "-_")
 		volume = &Volume{Name: name, Folder: folder}
 		for i := 2; s.hasVolume(volume.Name); i++ {
 			volume.Name = fmt.Sprintf("%s-%d", name, i)
@@ -203,9 +210,40 @@ func (s *service) addVolume(key, source, wanted string, loaded option, mount typ
 	if !slices.Contains(volume.Apps, s.name) {
 		volume.Apps = append(volume.Apps, s.name)
 	}
-	s.document.Volumes = append(s.document.Volumes, Mount{
-		Volume: volume.Name, Folder: loaded.text(mount.Target), ReadOnly: mount.ReadOnly,
-	})
+	if mount.ReadOnly {
+		s.differ(s.name, key, fmt.Sprintf("the app can also write in the volume %s, because no volume of Nori is only to read", volume.Name))
+	}
+	s.document.Volumes = append(s.document.Volumes, Mount{Volume: volume.Name, Folder: loaded.text(mount.Target)})
+}
+
+// checkVolumes refuses the volumes that no app can have, by the rules of the document of
+// an app.
+func (c *converter) checkVolumes() {
+	for _, name := range c.names {
+		var used []app.UsedVolume
+		areFine := true
+		for _, mount := range c.apps[name].Document.Volumes {
+			volume := app.UsedVolume{Name: mount.Volume, Folder: path.Clean(mount.Folder.Value())}
+			used = append(used, volume)
+			// One at a time, because the document only says what is wrong with the first one.
+			if err := cannotUse(volume); err != nil {
+				c.stop(name, "volumes", fmt.Sprintf("%s: %s", mount.Folder, err))
+				areFine = false
+			}
+		}
+		if err := cannotUse(used...); areFine && err != nil {
+			c.stop(name, "volumes", err.Error())
+		}
+	}
+}
+
+// cannotUse returns why no app can have these volumes, if that is so.
+func cannotUse(volumes ...app.UsedVolume) error {
+	err := app.CheckVolumes(volumes)
+	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
+		return invalid.Reason
+	}
+	return err
 }
 
 func (c *converter) hasVolume(name string) bool {

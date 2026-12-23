@@ -37,6 +37,12 @@ const (
 
 var appOutput = "hello\n\x1b[31mred\x1b[0m\n\xff\x00\xfe\n" + strings.Repeat("long ", 10_000) + "\n"
 
+// What the program check says, and the file that makes it fail.
+const (
+	checkSays  = "said-by-the-check"
+	brokenFile = "/broken"
+)
+
 // runAsApp is what an app of the tests does in its container.
 func runAsApp(args []string) int {
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
@@ -48,6 +54,19 @@ func runAsApp(args []string) int {
 		}))
 		<-stop.Done()
 		return 0
+	case "count": // answers with how many times it started, which it keeps in a folder
+		file := filepath.Join(args[1], "starts")
+		starts, err := os.ReadFile(file)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		starts = append(starts, '.')
+		if err := os.WriteFile(file, starts, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return runAsApp([]string{"serve", strconv.Itoa(len(starts))})
 	case "end": // ends with an exit code after a while
 		code, codeErr := strconv.Atoi(args[1])
 		after, afterErr := time.ParseDuration(args[2])
@@ -88,6 +107,29 @@ func runAsApp(args []string) int {
 		os.Stderr.WriteString(appErrors) //nolint:errcheck // as above
 		<-stop.Done()
 		os.Stdout.WriteString(appLastWords) //nolint:errcheck // as above
+		return 0
+	case "check": // is a health check: says checkSays, and ends well unless the app is broken
+		fmt.Println(checkSays)
+		if _, err := os.Stat(brokenFile); err == nil || os.Getenv("BROKEN") != "" {
+			return 1
+		}
+		return 0
+	case "break": // makes check fail from now on
+		if err := os.WriteFile(brokenFile, nil, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	case "mend": // undoes break
+		if err := os.Remove(brokenFile); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	case "same": // ends well if its argument is what the variable EXPECTED says
+		if args[1] != os.Getenv("EXPECTED") {
+			return 1
+		}
 		return 0
 	case "fail": // says why, and ends
 		fmt.Fprintln(os.Stderr, args[1])
@@ -218,11 +260,14 @@ type appImage struct {
 	volume       string
 	variables    []string // each one as name=value
 	inIndex      bool     // whether an index lists the image, with its architecture
+	healthCheck  []string // as CMD and a program, which runs each second. 2 failures are enough
+	ofDocker     bool     // whether the image has the format of Docker, and not the one of OCI
 }
 
 const (
 	manifestType = "application/vnd.oci.image.manifest.v1+json"
 	indexType    = "application/vnd.oci.image.index.v1+json"
+	dockerType   = "application/vnd.docker.distribution.manifest.v2+json"
 )
 
 // startRegistry starts a registry for the images of one test.
@@ -326,6 +371,13 @@ func (r *registry) push(tag string, image appImage) string {
 	if image.volume != "" {
 		config["Volumes"] = map[string]any{image.volume: map[string]any{}}
 	}
+	if image.healthCheck != nil {
+		config["Healthcheck"] = map[string]any{"Test": image.healthCheck, "Interval": time.Second, "Retries": 2}
+	}
+	kinds := struct{ manifest, config, layer string }{manifestType, "application/vnd.oci.image.config.v1+json", "application/vnd.oci.image.layer.v1.tar"}
+	if image.ofDocker {
+		kinds.manifest, kinds.config, kinds.layer = dockerType, "application/vnd.docker.container.image.v1+json", "application/vnd.docker.image.rootfs.diff.tar"
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	keep := func(kind string, content []byte) map[string]any {
@@ -340,8 +392,8 @@ func (r *registry) push(tag string, image appImage) string {
 		}
 		return content
 	}
-	layerEntry := keep("application/vnd.oci.image.layer.v1.tar", layer)
-	configEntry := keep("application/vnd.oci.image.config.v1+json", encode(map[string]any{
+	layerEntry := keep(kinds.layer, layer)
+	configEntry := keep(kinds.config, encode(map[string]any{
 		"architecture": image.architecture, "os": "linux", "config": config,
 		"rootfs": map[string]any{"type": "layers", "diff_ids": []any{layerEntry["digest"]}},
 	}))
@@ -352,18 +404,18 @@ func (r *registry) push(tag string, image appImage) string {
 		}
 		return digest
 	}
-	manifest := encode(map[string]any{"schemaVersion": 2, "mediaType": manifestType, "config": configEntry, "layers": []any{layerEntry}})
+	manifest := encode(map[string]any{"schemaVersion": 2, "mediaType": kinds.manifest, "config": configEntry, "layers": []any{layerEntry}})
 	name := r.m.name + "/app:" + tag
 	if r.login != nil {
 		name = r.host() + "/" + name
 	}
 	if !image.inIndex {
-		publish(manifestType, manifest, tag)
+		publish(kinds.manifest, manifest, tag)
 		return name
 	}
-	digest := publish(manifestType, manifest)
+	digest := publish(kinds.manifest, manifest)
 	publish(indexType, encode(map[string]any{"schemaVersion": 2, "mediaType": indexType, "manifests": []any{map[string]any{
-		"mediaType": manifestType, "digest": digest, "size": len(manifest),
+		"mediaType": kinds.manifest, "digest": digest, "size": len(manifest),
 		"platform": map[string]string{"architecture": image.architecture, "os": "linux"},
 	}}}), tag)
 	return name

@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -29,13 +30,29 @@ const askToDownload = "--events-backend none pull "
 
 // podmanForApps is the part of the stand-in for Podman that creates and removes apps. A test
 // changes what a download does with pull.sh, which has the file with the credentials
-// in $4 and the image in $5.
+// in $4 and the image in $5, and what deleting a volume does with rm-volume.sh. It
+// says with image-volumes in which folders the images keep data.
 const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	shift 2
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$(cat "$HOME/volumes.json" 2>/dev/null || echo null)"'}}]' ;;
+	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
+	cat "$HOME/image.json" 2>/dev/null ||
+	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}}]' ;;
+"volume ls --format json")
+	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
+	echo "[$list]" ;;
+"volume create --label "*)
+	labels=
+	while [ "$3" = --label ]; do
+		labels="$labels,\"${4%%=*}\":\"${4#*=}\""
+		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
+	done
+	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3" ;;
+"volume rm nori-volume-"*)
+	[ -e "$HOME/rm-volume.sh" ] && . "$HOME/rm-volume.sh"
+	rm "$HOME/volume-$3" ;;
 "secret create --replace --label "*)
 	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
 	shift 9
@@ -47,13 +64,32 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 "secret rm --ignore "*)
 	shift 3
 	for name; do rm -f "$HOME/secret-$name"; done ;;
-"volume ls --format json") echo "[]" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
 "network create --opt isolate=strict --label "*)
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
+"container inspect nori-app-"*)
+	unit="$HOME/.config/containers/systemd/$3.container" check=null
+	if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
+		check='{"Test":["CMD","/of-the-app"]}'
+	elif [ -e "$HOME/image-has-check" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
+		check='{"Test":["CMD-SHELL","/of-the-image"]}'
+	fi
+	echo "[{\"Config\":{\"Healthcheck\":$check}}]" ;;
+"healthcheck run nori-app-"*)
+	if ! (. "$HOME/check.sh"); then
+		echo unhealthy
+		exit 1
+	fi
+	echo healthy >"$HOME/health-of-$3" ;;
+"ps --filter label=nori.app --format json")
+	list=
+	for app in "$HOME"/health-of-*; do
+		[ ! -e "$app" ] || list="$list,{\"Names\":[\"${app##*/health-of-}\"],\"Labels\":{\"nori.app\":\"${app##*/health-of-nori-app-}\"},\"Status\":\"Up 3 seconds ($(cat "$app"))\"}"
+	done
+	echo "[${list#,}]" ;;
 "rm --force --ignore --volumes nori-app-"*) ;;`
 
 // appPrefix is how the names of what Nori creates for an app begin.
@@ -135,6 +171,17 @@ func (s systemd) keepAppState(unit string, state appState) error {
 	return os.WriteFile(s.state(unit), content, 0o600)
 }
 
+// failsToRun reports whether a test makes the app of a unit end at once: every one
+// whose service has a text.
+func (s systemd) failsToRun(unit string) bool {
+	text, err := os.ReadFile(s.state("apps-fail"))
+	if err != nil {
+		return false
+	}
+	service, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	return err == nil && bytes.Contains(service, text)
+}
+
 // countContainer remembers that the app of a unit has one more container.
 func (s systemd) countContainer(unit string) error {
 	file, err := os.OpenFile(s.state("containers-of-"+unit), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -191,7 +238,7 @@ func (s systemd) runForApp(command, unit string) error {
 		if err := s.countContainer(unit); err != nil {
 			return err
 		}
-		if _, err := os.Stat(s.state("apps-fail")); err == nil {
+		if s.failsToRun(unit) {
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
 		}
 		return s.keepAppState(unit, runningApp(0))
@@ -265,7 +312,17 @@ func (c *computer) makesSystemd(behavior string) (undo func()) {
 // failsToRunApps makes every app that starts from now on end at once.
 func (c *computer) failsToRunApps() {
 	c.t.Helper()
+	c.failsToRunAppsWith("")
+}
+
+// failsToRunAppsWith is failsToRunApps for the ones that have a text in their unit,
+// such as a variable.
+func (c *computer) failsToRunAppsWith(text string) {
+	c.t.Helper()
 	c.makesSystemd("apps-fail")
+	if err := os.WriteFile(c.systemd().state("apps-fail"), []byte(text), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // holdsStarts makes every start of an app wait until the test calls release.
@@ -279,16 +336,6 @@ func (c *computer) holdsStarts() (release func()) {
 func (c *computer) holdsChecks() (release func()) {
 	c.t.Helper()
 	return c.makesSystemd("checks-held")
-}
-
-// downloads returns how many times nori asked Podman to download an image.
-func (c *computer) downloads() int {
-	c.t.Helper()
-	asked, err := os.ReadFile(filepath.Join(c.home, "asked-of-podman"))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return strings.Count(string(asked), "\n"+askToDownload)
 }
 
 // runsAppsAgain undoes failsToRunApps, for the next time that an app starts.
@@ -334,10 +381,82 @@ func (c *computer) pullsWith(script string) {
 	}
 }
 
-// hasImagesWithVolume gives a volume to every image that Podman downloads.
-func (c *computer) hasImagesWithVolume(folder string) {
+// downloadsVersion makes every image that Podman downloads from now on have a digest
+// and an architecture.
+func (c *computer) downloadsVersion(digest, architecture string) {
 	c.t.Helper()
-	if err := os.WriteFile(filepath.Join(c.home, "volumes.json"), []byte(`{"`+folder+`":{}}`), 0o600); err != nil {
+	image := fmt.Sprintf(`[{"Digest":%q,"Os":"linux","Architecture":%q,"Config":{"Volumes":null}}]`, digest, architecture)
+	if err := os.WriteFile(filepath.Join(c.home, "image.json"), []byte(image), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// downloaded returns the images that nori asked Podman to download, in order.
+func (c *computer) downloaded() []string {
+	c.t.Helper()
+	var images []string
+	for _, asked := range c.askedOfPodman() {
+		if image, found := strings.CutPrefix(asked, askToDownload+"--quiet --authfile /proc/self/fd/3 "); found {
+			images = append(images, image)
+		}
+	}
+	return images
+}
+
+// downloads returns how many times nori asked Podman to download an image.
+func (c *computer) downloads() int {
+	c.t.Helper()
+	return len(c.downloaded())
+}
+
+// checksAppsWith runs a script for each health check of an app that nori asks for. The
+// check passes if the script ends well.
+func (c *computer) checksAppsWith(script string) {
+	c.t.Helper()
+	c.keepsFile("check.sh", script)
+}
+
+// findsApp makes Podman say from now on what its own checks found of the app with an ID:
+// healthy, unhealthy, or starting if none passed yet.
+func (c *computer) findsApp(id, health string) {
+	c.t.Helper()
+	c.keepsFile("health-of-"+appPrefix+id, health)
+}
+
+// hasImagesWithACheck gives a health check to every image.
+func (c *computer) hasImagesWithACheck() {
+	c.t.Helper()
+	c.keepsFile("image-has-check", "")
+}
+
+// checks returns how many times nori asked Podman to check an app.
+func (c *computer) checks() int {
+	c.t.Helper()
+	times := 0
+	for _, asked := range c.askedOfPodman() {
+		if strings.HasPrefix(asked, "healthcheck run ") {
+			times++
+		}
+	}
+	return times
+}
+
+// keepsFile gives the stand-ins of the computer a file, as a whole.
+func (c *computer) keepsFile(name, content string) {
+	c.t.Helper()
+	path := filepath.Join(c.home, name)
+	if err := os.WriteFile(path+".new", []byte(content), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// deletesVolumesWith runs a script each time that Podman deletes a volume.
+func (c *computer) deletesVolumesWith(script string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "rm-volume.sh"), []byte(script), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -346,6 +465,23 @@ func (c *computer) hasImagesWithVolume(folder string) {
 func (c *computer) keepsSecretsWith(script string) {
 	c.t.Helper()
 	if err := os.WriteFile(filepath.Join(c.home, "secret.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// keepsDataIn makes every image that Podman downloads declare a volume for these
+// folders.
+func (c *computer) keepsDataIn(folders ...string) {
+	c.t.Helper()
+	declared := map[string]struct{}{}
+	for _, folder := range folders {
+		declared[folder] = struct{}{}
+	}
+	content, err := json.Marshal(declared)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.home, "image-volumes"), content, 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -390,6 +526,15 @@ func (c *computer) hasPrivateImages(registry, user, password string) {
 *)
 	if grep -q '"auth":' "$4"; then echo "Error: a credential was given for another registry" >&2; exit 125; fi ;;
 esac`)
+}
+
+// leavesUnitUnfinished leaves what an agent leaves that is killed while it writes the
+// unit of the app with an ID.
+func (c *computer) leavesUnitUnfinished(id string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.systemd().quadlets(), appPrefix+id+".container-1662682173"), []byte("[Unit]\n"), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // traces returns what Nori created on the computer for its apps: units, networks

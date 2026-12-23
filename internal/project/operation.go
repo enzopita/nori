@@ -177,7 +177,7 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 	if err != nil {
 		return nil, wentOffline
 	}
-	err = agent.Accept(ctx, app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document})
+	err = agent.Accept(ctx, orderOf(operation))
 	if err == nil {
 		return agent, ""
 	}
@@ -188,6 +188,27 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 		return nil, wentOffline
 	}
 	return nil, "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"
+}
+
+// orderOf is what the machine of an operation is asked to do. The app is still as it
+// was when the operation was accepted, because it has only one at a time.
+func orderOf(operation Operation) app.Order {
+	order := app.Order{
+		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document,
+		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID,
+	}
+	switch operation.Action {
+	case app.Start, app.Restart, app.Change:
+		order.ReadyTimeout = operation.App.Document.ReadyTimeout
+	case app.Create, app.Stop, app.Remove, app.DeleteVolume: // no revision from before has to become ready
+	}
+	if operation.Action == app.Change {
+		order.Stopped = !operation.App.ShouldRun
+		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
+			order.Image = operation.App.Revision.Image
+		}
+	}
+	return order
 }
 
 // confidentialFor returns what the machine of an operation needs for it at this moment.
@@ -290,10 +311,16 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 // checkOutcome returns why an operation with an action cannot have ended like this, if it
 // cannot. Someone else can control the machine that says it.
 func checkOutcome(action app.Action, outcome *app.Outcome) error {
-	if action == app.Create && outcome != nil && outcome.Applied && outcome.Image == "" {
+	switch {
+	case outcome == nil:
+		return nil
+	case outcome.Result == app.Undone && action != app.Change:
+		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
+	default:
+		return nil
 	}
-	return nil
 }
 
 // insist asks something of an agent until it works, and reports whether it did before
@@ -365,26 +392,38 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 	return change.End(ctx, outcome.Result, outcome.Reason)
 }
 
-// settle changes what the server keeps of the app to what an operation left. Each
-// action decides here what its outcomes mean. Nobody knows what an abandoned
+// settle changes what the server keeps of the app or of the volume to what an operation
+// left. Each action decides here what its outcomes mean. Nobody knows what an abandoned
 // operation left, so its outcome says that it was applied, without an image. The server
-// then keeps what a person wanted, but it never forgets an app that a machine can still
-// have.
+// then keeps what a person wanted, but it never forgets an app or a volume that a machine
+// can still have.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
-		if !outcome.Applied {
-			return change.RemoveApp(ctx) // it never existed on the machine
+		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
+			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
-		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
+		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded))
+	case app.Change:
+		if outcome.Result == app.Abandoned {
+			return nil // only the revision from before is known
+		}
+		if !outcome.Applied && !outcome.KeepsVolumes {
+			return change.RemoveCreatedVolumes(ctx)
+		}
+		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
+			return err
+		}
+		tried := change.Operation.App.ShouldRun
+		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
 		}
-		if err := change.SetShouldRun(ctx, true); err != nil || outcome.Result != app.Succeeded {
+		if err := change.SetShouldRun(ctx, true); err != nil {
 			return err
 		}
-		return change.MarkReady(ctx)
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Stop:
 		if !outcome.Applied {
 			return nil
@@ -395,6 +434,11 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil // what is left of it, if anything, can be removed again
 		}
 		return change.RemoveApp(ctx)
+	case app.DeleteVolume:
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // it can be deleted again, also if the machine does not have it
+		}
+		return change.RemoveDeletedVolume(ctx)
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}

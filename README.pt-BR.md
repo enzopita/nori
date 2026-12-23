@@ -9,11 +9,13 @@
 
 O Nori está sendo feito para você rodar e cuidar dos seus apps em um lugar só, tenha uma ou várias máquinas Linux. Quando cada app fica em uma máquina diferente, você acaba entrando em cada uma só para descobrir o que está rodando. As plataformas que resolvem isso podem exigir acesso root em todas as máquinas, consumir boa parte da memória das menores e não deixar claro quem fez cada mudança.
 
-O Nori já cria apps a partir de imagens e também inicia, para e remove esses apps, mas ainda não configura nem atualiza nenhum deles, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os apps e containers delas, os acessos e as ações.
+O Nori já cria apps a partir de imagens e também altera, inicia, para e remove esses apps, mas ainda não dá armazenamento a eles, não abre as portas nem guarda os segredos deles, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os apps e containers delas, os acessos e as ações.
 
 ## O que já funciona
 
-Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
+Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os dados dos apps ficam em volumes, e um banco de dados ganha o seu mesmo que você não tenha pedido. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
+
+Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa e, se a nova versão não ficar pronta, volta sozinho para a anterior. Um app pode ter uma verificação de saúde, que diz se ele está mesmo funcionando. Quando duas pessoas alteram o mesmo app, uma não sobrescreve o que a outra fez. Você também lê o que seus apps escrevem sem precisar entrar nas máquinas.
 
 Mostre ao Nori um arquivo do Docker Compose e veja o projeto que ele criaria, antes de qualquer coisa existir: os apps, o que muda em relação ao Docker e tudo o que precisa ser corrigido antes. O Nori ainda não importa o arquivo.
 
@@ -29,7 +31,7 @@ O Nori foi pensado para deixar a memória livre para os apps, e os testes do pro
 
 ## O que vem pela frente
 
-O próximo passo é configurar e atualizar apps, e ler os logs deles, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
+O próximo passo é dar armazenamento, portas e segredos aos apps, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
 
 ## Saiba mais
 

@@ -373,7 +373,7 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	show("Variables", lines...)
 	lines = nil
 	for _, m := range app.Volumes {
-		lines = append(lines, m.Volume+" in "+m.Folder+readOnlyText(m.ReadOnly))
+		lines = append(lines, m.Volume+" in "+m.Folder)
 	}
 	show("Volumes", lines...)
 	lines = nil
@@ -441,13 +441,6 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	if app.GainNewPrivileges {
 		show("Privileges", "a program can gain new ones")
 	}
-}
-
-func readOnlyText(isReadOnly bool) string {
-	if isReadOnly {
-		return ", read-only"
-	}
-	return ""
 }
 
 func healthText(h *api.PlannedHealthCheck, hidden map[string]string) string {

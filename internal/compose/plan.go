@@ -203,9 +203,8 @@ type Variable struct {
 
 // Mount puts a volume in a folder of an app.
 type Mount struct {
-	Volume   string
-	Folder   Text
-	ReadOnly bool
+	Volume string
+	Folder Text
 }
 
 // File is a configuration file of an app.
