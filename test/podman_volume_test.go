@@ -1,6 +1,8 @@
 package test
 
 import (
+	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -100,5 +102,42 @@ func TestPodmanVolumesOfAnAppThatWasNotCreatedAreNotKept(t *testing.T) {
 	}
 	if volumes := admin.volumes(); len(volumes) != 0 {
 		t.Errorf("the server has the volumes %+v, want none", volumes)
+	}
+}
+
+func TestPodmanVolumeIsDeletedWithItsData(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}})
+	created := admin.createdApp("blog/db", "--image", image, "--volume", "data:/data")
+	name := volumePrefix + created.Volumes[0].ID
+	folder := strings.TrimSpace(m.run("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", name))
+
+	// No command removes an app yet.
+	m.run("systemctl", "--user", "stop", appPrefix+created.ID)
+	data := s.cmd.Args[slices.Index(s.cmd.Args, "--data")+1]
+	s.stop()
+	changeData(t, data, `UPDATE apps SET removed_at = 100 WHERE id = ?`, created.ID)
+	admin.startServer("--data", data, "--listen", s.address)
+	admin.waitForMachine("web", true)
+
+	m.run("podman", "create", "--name", m.name, "--volume", name+":/data", m.createImage(), "sleep", "infinity")
+	r := admin.deleteVolume("blog/data", "--yes")
+	if want := "is being used by the following container"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
+		t.Errorf("while another container has the volume, volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	}
+	if _, err := os.Stat(folder); err != nil {
+		t.Errorf("the data is gone: %v", err)
+	}
+	m.run("podman", "rm", m.name)
+	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
+		t.Fatalf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the machine still has %s: %v", folder, err)
+	}
+	if left := m.volumesOf(m.projects[0]); len(left) != 0 {
+		t.Errorf("the machine still has the volumes %v", left)
 	}
 }
