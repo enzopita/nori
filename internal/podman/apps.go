@@ -53,7 +53,8 @@ func (a *Apps) Create(ctx context.Context, order app.Order, confidential app.Con
 }
 
 // prepare does all that comes before the container, and returns the exact version of
-// the image. If it fails, the machine is as it was, except for the image.
+// the image. If it fails, the machine is as it was, except for the image and the
+// settings that all apps share.
 func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, begin func(app.Step) error) (image string, err error) {
 	if err := begin(app.Downloading); err != nil {
 		return "", err
