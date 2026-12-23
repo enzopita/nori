@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/enzopita/nori/internal/access"
@@ -100,8 +101,16 @@ type MachineContents struct {
 }
 
 // Operations are the IDs of the operations that the machine did not end, as people see
-// them.
-func (c MachineContents) Operations() []string { return namesOf(c.Unfinished, shownID) }
+// them. Several of its parts can be of the same one.
+func (c MachineContents) Operations() []string {
+	ids := make([]string, 0, len(c.Unfinished))
+	for i := range c.Unfinished {
+		if id := shownID(c.Unfinished[i]); !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
 
 // Seen changes whenever the machine gets or loses something, so that whoever confirms that
 // it is forgotten can say what they saw.
