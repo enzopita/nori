@@ -48,26 +48,38 @@ func (m *Manager) revisionOf(ctx context.Context, by access.Identity, appID stri
 	return found, nil
 }
 
+// Differences are what two revisions of an app do not have in the same way.
+type Differences struct {
+	Fields  []app.Difference   // the ones of the document by name, and then the image
+	Volumes []VolumeDifference // by folder
+}
+
+// VolumeDifference is a folder of the app where two revisions do not have the same volume.
+type VolumeDifference struct {
+	Folder        string
+	Before, After *store.PlacedVolume // nil in the revision that has none there
+}
+
 // CompareRevisions says what the revision to of an app has in another way than the
-// revision from, by field. A field of the document has document before its name. It fails
-// as Revision does.
-func (m *Manager) CompareRevisions(ctx context.Context, by access.Identity, project, name string, from, to int64) ([]app.Difference, error) {
+// revision from. A field of the document has document before its name. It fails as Revision
+// does.
+func (m *Manager) CompareRevisions(ctx context.Context, by access.Identity, project, name string, from, to int64) (Differences, error) {
 	found, err := m.find(ctx, by, access.ActionReadApp, project, name)
 	if err != nil {
-		return nil, err
+		return Differences{}, err
 	}
 	defer memory.GiveBackSoon() // each document can have megabytes, and the answer almost nothing
 	before, err := m.revisionOf(ctx, by, found.ID, from)
 	if err != nil {
-		return nil, err
+		return Differences{}, err
 	}
 	after, err := m.revisionOf(ctx, by, found.ID, to)
 	if err != nil {
-		return nil, err
+		return Differences{}, err
 	}
 	differences, err := before.Document.Compare(after.Document)
 	if err != nil {
-		return nil, err
+		return Differences{}, err
 	}
 	for i := range differences {
 		differences[i].Field = "document." + differences[i].Field
@@ -75,22 +87,21 @@ func (m *Manager) CompareRevisions(ctx context.Context, by access.Identity, proj
 	if before.Image != after.Image {
 		differences = append(differences, app.Difference{Field: "image", Before: before.Image, After: after.Image})
 	}
-	return append(differences, compareVolumes(before.Volumes, after.Volumes)...), nil
+	return Differences{Fields: differences, Volumes: compareVolumes(before.Volumes, after.Volumes)}, nil
 }
 
-// compareVolumes says in which folders two revisions do not have the same volume. Each
-// value is a store.PlacedVolume.
-func compareVolumes(before, after []store.RevisionVolume) []app.Difference {
-	byFolder := map[string]*app.Difference{}
-	at := func(folder string) *app.Difference {
+// compareVolumes says in which folders two revisions do not have the same volume.
+func compareVolumes(before, after []store.RevisionVolume) []VolumeDifference {
+	byFolder := map[string]*VolumeDifference{}
+	at := func(folder string) *VolumeDifference {
 		if byFolder[folder] == nil {
-			byFolder[folder] = &app.Difference{Field: "volumes." + folder}
+			byFolder[folder] = &VolumeDifference{Folder: folder}
 		}
 		return byFolder[folder]
 	}
 	ids := map[string]string{} // by folder
 	for _, v := range before {
-		at(v.Folder).Before = v.PlacedVolume
+		at(v.Folder).Before = &v.PlacedVolume
 		ids[v.Folder] = v.ID
 	}
 	for _, v := range after {
@@ -98,9 +109,9 @@ func compareVolumes(before, after []store.RevisionVolume) []app.Difference {
 			delete(byFolder, v.Folder)
 			continue
 		}
-		at(v.Folder).After = v.PlacedVolume
+		at(v.Folder).After = &v.PlacedVolume
 	}
-	differences := make([]app.Difference, 0, len(byFolder))
+	differences := make([]VolumeDifference, 0, len(byFolder))
 	for _, folder := range slices.Sorted(maps.Keys(byFolder)) {
 		differences = append(differences, *byFolder[folder])
 	}
