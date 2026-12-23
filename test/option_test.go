@@ -109,6 +109,7 @@ func TestOptionThatDoesNotMakeSenseIsRefused(t *testing.T) {
 		"a time without a unit":             {`"stop_timeout":"30"`, "stop_timeout", "such as 1m30s"},
 		"a time that is too short":          {`"stop_timeout":"500ms"`, "stop_timeout", "whole seconds"},
 		"a time that is too long":           {`"stop_timeout":"1h1s"`, "stop_timeout", "one hour"},
+		"one that Nori does not know":       {`"privileged":true`, "privileged", "does not know"},
 		"init that is a text":               {`"init":"yes"`, "init", "expected boolean"},
 	} {
 		t.Run(name, func(t *testing.T) {

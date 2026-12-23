@@ -1,10 +1,12 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
@@ -35,8 +37,12 @@ type Agents interface {
 type Agent interface {
 	Accept(ctx context.Context, order app.Order) error
 	Allow(ctx context.Context, operation string, confidential app.Confidential) error
+	Cancel(ctx context.Context, operation string) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
+	// UsedPorts returns which of these ports of app.Loopback something of the machine
+	// has now.
+	UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error)
 	States(ctx context.Context) (app.Statuses, error)
 	// Logs returns lines of the log of an app of the machine. It returns
 	// app.ErrLogsUnreadable if the machine cannot read them.
@@ -74,6 +80,92 @@ func (m *Manager) Operation(ctx context.Context, by access.Identity, id string) 
 		}
 	}
 	return found, nil
+}
+
+// ErrTooLate means that an operation cannot be cancelled anymore.
+var ErrTooLate = errors.New("it is too late to cancel the operation, and nothing changed")
+
+// Cancel cancels an operation, and returns it. It needs the permission that starting the
+// operation needs. An operation that its machine did not begin ends at once. Otherwise
+// the machine hears it, now or when it connects again, and the operation ends as
+// app.Cancelled unless it began to replace what runs before that.
+//
+// It returns ErrOperationNotFound if there is no such operation that the access token
+// covers, an access.DeniedError if the permission is not enough, and ErrTooLate if the
+// operation ended or began to replace what runs. It records in the audit log what it
+// accepted or denied.
+func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Operation, error) {
+	found, err := m.control.View(by).Operation(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return Operation{}, m.control.NotFound(ctx, by, access.ActionCancelOperation, id, ErrOperationNotFound)
+	}
+	if err != nil {
+		return Operation{}, err
+	}
+	project, tooLate := found.App.Project.Name, "it began to change the container of the app"
+	if found.Action == app.DeleteVolume {
+		tooLate = "it began to delete the data"
+	}
+	// What the operation is about is an app or a volume.
+	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name))
+	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
+		func(change *store.ProjectChange) (Operation, error) {
+			cancelled, err := change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
+				switch {
+				case replaces(change.Operation):
+					return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, tooLate)}
+				case !change.Operation.Allowed:
+					return end(ctx, change, app.Outcome{Result: app.Cancelled})
+				default:
+					return change.Cancel(ctx)
+				}
+			})
+			if errors.Is(err, store.ErrNotFound) {
+				return Operation{}, access.RefusedError{Reason: ErrTooLate} // it ended
+			}
+			return cancelled, err
+		})
+	if errors.Is(err, ErrTooLate) {
+		return Operation{}, m.whyTooLate(ctx, by, id, err)
+	}
+	if err != nil {
+		return Operation{}, err
+	}
+	if cancelled.EndedAt.IsZero() {
+		// If the server is stopping, the machine hears it when it connects again.
+		_ = m.work.Go(func(ctx context.Context) { m.tellCancelled(ctx, cancelled) }) //nolint:errcheck // see above
+	}
+	return cancelled, nil
+}
+
+// whyTooLate adds to ErrTooLate how the operation ended, if it did.
+func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string, refused error) error {
+	now, err := m.control.View(by).Operation(ctx, id)
+	if err != nil || now.EndedAt.IsZero() {
+		return refused
+	}
+	return fmt.Errorf("%w: it ended already, and its result is %s", ErrTooLate, now.Result)
+}
+
+// tellCancelled tells the machine of an operation that someone cancelled it, if the
+// machine is connected. A connection that comes later finds what was recorded.
+func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
+	agent, err := m.agents.Of(operation.App.Machine.Fingerprint)
+	if err == nil {
+		m.insist(ctx, agent, operation, func() error { return agent.Cancel(ctx, operation.ID) })
+	}
+}
+
+// permissions are the ones over its project that starting each action needs, and so does
+// canceling it. Nobody can cancel an action that is missing here.
+var permissions = map[app.Action]access.Permission{
+	app.Create:       access.PermissionAdmin,
+	app.Change:       access.PermissionAdmin,
+	app.Start:        access.PermissionOperate,
+	app.Stop:         access.PermissionOperate,
+	app.Restart:      access.PermissionOperate,
+	app.Remove:       access.PermissionAdmin,
+	app.DeleteVolume: access.PermissionAdmin,
 }
 
 // Resume ends the operations that no machine was let begin before the server stopped.
@@ -148,6 +240,9 @@ func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 			if _, err := confidentialFor(ctx, change); err != nil {
 				slog.Error("could not read what an operation needs", "operation", operation.ID, "error", err)
 				refused = "the server could not let the machine begin, and nothing changed. The log of the server says why"
+				if unreadable, ok := errors.AsType[unreadableError](err); ok {
+					refused = unreadable.what + ", so the machine did not begin, and nothing changed. Before you try again, " + unreadable.repair
+				}
 			}
 		}
 		if refused != "" {
@@ -192,11 +287,16 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 }
 
 // orderOf is what the machine of an operation is asked to do. The app is still as it
-// was when the operation was accepted, because it has only one at a time.
+// was when the operation was accepted, because it has only one at a time. The document
+// has the ports that Nori chose too, because the machine chooses none.
 func orderOf(operation Operation) app.Order {
 	order := app.Order{
-		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document,
-		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID,
+		Operation: operation.ID, Action: operation.Action, App: operation.App.App,
+		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID, Dependencies: operation.Awaited,
+	}
+	if operation.Document != nil {
+		document := operation.Document.WithPorts(operation.App.ChosenPorts)
+		order.Document = &document
 	}
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
@@ -212,37 +312,107 @@ func orderOf(operation Operation) app.Order {
 	return order
 }
 
-// confidentialFor returns what the machine of an operation needs for it at this moment.
-// It returns store.ErrNotFound if the operation ended.
-func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (confidential app.Confidential, err error) {
-	err = m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) (err error) {
-		confidential, err = confidentialFor(ctx, change)
-		return err
+// confidentialFor returns what the machine of an operation needs for it at this moment,
+// and whether someone cancelled the operation, which then needs nothing. If the server
+// cannot read what it needs, the operation says so from now on, until this works. It
+// returns store.ErrNotFound if the operation ended.
+func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (confidential app.Confidential, cancelled bool, err error) {
+	var unread error
+	err = m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) error {
+		if cancelled = change.Operation.CancelRequested; cancelled {
+			return change.Explain(ctx, "")
+		}
+		confidential, unread = confidentialFor(ctx, change)
+		if unread == nil {
+			return change.Explain(ctx, "")
+		}
+		unreadable, ok := errors.AsType[unreadableError](unread)
+		if !ok {
+			return unread
+		}
+		return change.Explain(ctx, unreadable.whyItWaits(operation.ID))
 	})
+	if err != nil {
+		return app.Confidential{}, false, err
+	}
+	return confidential, cancelled, unread
+}
+
+// unreadableError means that the server cannot read something that an operation needs,
+// and that a person can repair that. The texts are for whoever sees the operation, so
+// they have no part of what is confidential.
+type unreadableError struct {
+	what   string // that cannot be read, as a sentence
+	repair string // what to do, as an order
+	inUse  bool   // so that nobody can repair it before the operation ends
+	err    error
+}
+
+// whyItWaits is the reason of an operation that does not go on.
+func (e unreadableError) whyItWaits(operation string) string {
+	if e.inUse {
+		return e.what + ", so the machine waits, and cannot go on. Cancel the operation: nori operation cancel " + operation + ". Then " + e.repair
+	}
+	return e.what + ", so the machine waits. To go on, " + e.repair
+}
+
+func (e unreadableError) Error() string { return e.err.Error() }
+
+func (e unreadableError) Unwrap() error { return e.err }
+
+// confidentialFor returns what the machine of an operation needs for it, and nobody may
+// see. It is what the project has at this moment. It returns an unreadableError if the
+// server has that, and cannot read it.
+func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
+	operation := change.Operation
+	if replaces(operation) {
+		return app.Confidential{}, nil // the machine has all that it needs
+	}
+	secrets, err := change.Secrets(ctx)
+	if unreadable, ok := errors.AsType[store.UnreadableSecretError](err); ok {
+		name := app.FullName(operation.App.Project.Name, unreadable.Name)
+		return app.Confidential{}, unreadableError{
+			what:   fmt.Sprintf("the server cannot read the secret %s of the project %s", unreadable.Name, operation.App.Project.Name),
+			repair: "delete the secret: nori secret delete " + name + ", and store it again: nori secret create " + name,
+			inUse:  true,
+			err:    err,
+		}
+	}
 	if err != nil {
 		return app.Confidential{}, err
 	}
-	return confidential, nil
-}
-
-// confidentialFor returns what the machine of an operation needs for it, and nobody may
-// see. It is what the project has at this moment.
-func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
-	if !change.Operation.Action.Downloads() {
-		return app.Confidential{}, nil
+	confidential := app.Confidential{Secrets: secrets}
+	if !operation.Action.Downloads() {
+		return confidential, nil
 	}
-	registry, err := app.RegistryOf(change.Operation.Document.Image)
+	registry, err := app.RegistryOf(operation.Document.Image)
 	if err != nil {
 		return app.Confidential{}, err
 	}
 	credential, err := change.RegistryCredential(ctx, registry)
 	if errors.Is(err, store.ErrNotFound) {
-		return app.Confidential{}, nil // the image can be public
+		return confidential, nil // the image can be public
+	}
+	if errors.Is(err, store.ErrUnreadable) {
+		of := operation.App.Project.Name + " " + registry
+		return app.Confidential{}, unreadableError{
+			what:   fmt.Sprintf("the server cannot read the credential of the project %s for %s", operation.App.Project.Name, registry),
+			repair: "replace it: nori registry replace " + of + ", or delete it: nori registry remove " + of,
+			err:    err,
+		}
 	}
 	if err != nil {
 		return app.Confidential{}, err
 	}
-	return app.Confidential{Registry: &credential}, nil
+	confidential.Registry = &credential
+	return confidential, nil
+}
+
+// replaces reports whether an operation began a step that replaces what runs. Until then,
+// it can be cancelled, and a machine that was interrupted begins again, also with the
+// download. After that, the machine goes on with what it has.
+func replaces(operation Operation) bool {
+	return slices.ContainsFunc(operation.Steps, func(begun store.BegunStep) bool { return begun.Step.Replaces() })
 }
 
 const (
@@ -262,13 +432,18 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	defer memory.GiveBackSoon() // the document of an app can have megabytes
 	ended := false
 	allowed := m.insist(ctx, agent, operation, func() error {
-		confidential, err := m.confidentialFor(ctx, operation)
+		confidential, cancelled, err := m.confidentialFor(ctx, operation)
 		if errors.Is(err, store.ErrNotFound) {
 			ended = true // for the server, while the agent did not hear it
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("could not read what the operation needs: %w", err)
+		}
+		if cancelled { // the machine has to hear it first, or it would begin without what it needs
+			if err := agent.Cancel(ctx, operation.ID); err != nil {
+				return err
+			}
 		}
 		return agent.Allow(ctx, operation.ID, confidential)
 	})
@@ -299,6 +474,9 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 			}
 			if progress.Outcome == nil {
 				return nil
+			}
+			if progress.Outcome.Result == app.Cancelled && !change.Operation.CancelRequested {
+				return end(ctx, change, app.Outcome{Result: app.Failed, Reason: "the machine says that the operation was cancelled, and nobody asked for that"})
 			}
 			return end(ctx, change, *progress.Outcome)
 		})
@@ -405,10 +583,15 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
 			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
-		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded))
+		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), addRevision(ctx, change, outcome, true))
 	case app.Change:
 		if outcome.Result == app.Abandoned {
-			return nil // only the revision from before is known
+			return nil // only the revision from before is known, and the machine can have the ports of both
+		}
+		if !outcome.Applied {
+			if err := change.ReturnPorts(ctx); err != nil {
+				return err
+			}
 		}
 		if !outcome.Applied && !outcome.KeepsVolumes {
 			return change.RemoveCreatedVolumes(ctx)
@@ -416,8 +599,10 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
 			return err
 		}
-		tried := change.Operation.App.ShouldRun
-		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
+		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun); err != nil {
+			return err
+		}
+		return change.KeepPorts(ctx)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
@@ -444,4 +629,16 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}
+}
+
+// addRevision makes a revision of what an operation gave to its app, which was started
+// with it or not.
+func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
+	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+		return err
+	}
+	if outcome.Image == "" {
+		return nil // nobody knows what the image has
+	}
+	return change.SetImageHasCheck(ctx, outcome.ImageHasCheck)
 }

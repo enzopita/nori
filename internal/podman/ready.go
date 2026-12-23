@@ -89,9 +89,7 @@ func (c *appCheck) find(ctx context.Context) {
 	}
 	var found []struct {
 		Config struct {
-			Healthcheck *struct {
-				Test []string `json:"Test"`
-			} `json:"Healthcheck"`
+			Healthcheck *healthcheck `json:"Healthcheck"`
 		} `json:"Config"`
 	}
 	output, err := run(ctx, "container", "inspect", containerName(c.app))
@@ -105,10 +103,16 @@ func (c *appCheck) find(ctx context.Context) {
 		c.err = fmt.Errorf("cannot read whether the container has a health check: %w", err)
 		return
 	}
-	check := found[0].Config.Healthcheck
-	c.isKnown = true
-	c.exists = check != nil && len(check.Test) > 0 && check.Test[0] != "NONE"
+	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
 }
+
+// healthcheck is what Podman says of the health check of an image or of a container.
+type healthcheck struct {
+	Test []string `json:"Test"`
+}
+
+// exists reports whether there is a check. It is nil for something that never had one.
+func (h *healthcheck) exists() bool { return h != nil && len(h.Test) > 0 && h.Test[0] != "NONE" }
 
 // passes runs the health check if it is time for it, and reports whether it passed.
 //

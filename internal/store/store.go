@@ -203,6 +203,68 @@ var migrations = []string{
 	// A revision of an app that was stopped was not tried until the app starts.
 	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
 	UPDATE revisions SET tried_at = created_at;`,
+
+	// Whether the image of a revision has a health check, or NULL if nobody knows.
+	`ALTER TABLE revisions ADD COLUMN image_has_check INTEGER;`,
+
+	// A port of a machine belongs to one app, whether the app runs or not. One that
+	// Nori chose stays with the app until the app is removed, also while its current
+	// revision does not use it, so that going back finds it again. The operation is the
+	// one that gave the port to the app, and takes it away if it changes nothing.
+	`CREATE TABLE ports (
+		machine_id     INTEGER NOT NULL REFERENCES machines (id),
+		port           INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+		app_id         TEXT NOT NULL REFERENCES apps (id),
+		container_port INTEGER NOT NULL,
+		chosen_by_nori INTEGER NOT NULL,
+		operation_id   TEXT NOT NULL REFERENCES operations (id),
+		PRIMARY KEY (machine_id, port)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX ports_of_apps ON ports (app_id);
+	CREATE UNIQUE INDEX ports_that_nori_chose ON ports (app_id, container_port) WHERE chosen_by_nori;`,
+
+	// What a request with a key did, and what the server answered. The content and the
+	// intent are digests that need the key of the data, because they can have a secret
+	// that is easy to guess. The project is NULL if the change belongs to none, and the
+	// operation is empty if it started none.
+	`CREATE TABLE request_keys (
+		access_token_id INTEGER NOT NULL REFERENCES access_tokens (id),
+		key             TEXT NOT NULL,
+		content         BLOB NOT NULL,
+		intent          BLOB NOT NULL,
+		project_id      TEXT REFERENCES projects (id),
+		action          TEXT NOT NULL,
+		target          TEXT NOT NULL,
+		operation_id    TEXT NOT NULL,
+		answer          TEXT NOT NULL,
+		used_at         INTEGER NOT NULL,
+		PRIMARY KEY (access_token_id, key)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
+	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
+
+	// A secret that was deleted keeps its row without its value, so that an old
+	// revision never takes another one with the same name for it.
+	`CREATE TABLE secrets (
+		id           TEXT PRIMARY KEY,
+		project_id   TEXT NOT NULL REFERENCES projects (id),
+		name         TEXT NOT NULL,
+		version      INTEGER NOT NULL,
+		sealed_value BLOB,
+		changed_at   INTEGER NOT NULL,
+		removed_at   INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX secret_names ON secrets (project_id, name) WHERE removed_at IS NULL;
+
+	-- The secrets that the document of an operation uses, and which version of each one.
+	-- They belong to the revision that the operation makes, if it makes one.
+	CREATE TABLE operation_secrets (
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		secret_id    TEXT NOT NULL REFERENCES secrets (id),
+		version      INTEGER NOT NULL,
+		PRIMARY KEY (operation_id, secret_id)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
 }
 
 // Store is an open database.

@@ -219,11 +219,11 @@ func TestVariableThatNoAppCanReceiveIsRefused(t *testing.T) {
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
 	for name, test := range map[string]struct{ variables, location, reason string }{
-		"with a NUL":                        {`{"A":"x","B":"hunter2\u0000"}`, "body.document.variables.B", "NUL"},
-		"with a secret that does not exist": {`{"B":"hunter2${NAME}"}`, "body.document.variables.B", "kept for secrets"},
-		"with half of a secret":             {`{"B":"hunter2${"}`, "body.document.variables.B", "Write $${"},
-		"that is a number":                  {`{"B":2}`, "body.document.variables.B", "expected string"},
-		"that is missing":                   {`{"B":null}`, "body.document.variables.B", "expected string"},
+		"with a NUL":                 {`{"A":"x","B":"hunter2\u0000"}`, "body.document.variables.B", "NUL"},
+		"with half of a secret":      {`{"B":"hunter2${"}`, "body.document.variables.B", "Write $${"},
+		"with a default for another": {`{"B":"${A:-hunter2}"}`, "body.document.variables.B", "Write $${"},
+		"that is a number":           {`{"B":2}`, "body.document.variables.B", "expected string"},
+		"that is missing":            {`{"B":null}`, "body.document.variables.B", "expected string"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -17,9 +17,8 @@ func changesOf(t *testing.T) control {
 	t.Helper()
 	c := newControl(t)
 	for _, name := range []string{"blog", "shop"} {
-		if err := c.ChangeInstallation(t.Context(), c.first, access.ActionCreateProject, name, func(change *store.InstallationChange) error {
-			_, err := change.CreateProject(t.Context(), name)
-			return err
+		if _, err := c.ChangeInstallation(t.Context(), c.first, access.ActionCreateProject, name, func(change *store.InstallationChange) (store.Project, error) {
+			return change.CreateProject(t.Context(), name)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -30,11 +29,11 @@ func changesOf(t *testing.T) control {
 // identity creates an access token, and returns who has it.
 func (c control) identity(t *testing.T, name string, grant access.Grant) access.Identity {
 	t.Helper()
-	_, token, err := c.CreateToken(t.Context(), c.first, name, grant)
+	created, err := c.CreateToken(t.Context(), c.first, name, grant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity, err := c.Authenticate(t.Context(), token)
+	identity, err := c.Authenticate(t.Context(), created.Secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,10 +82,8 @@ func TestChangeToAProjectAsksForThePermissionOverIt(t *testing.T) {
 			client := c.identity(t, "client", test.grant)
 			_, before := c.lastEntry(t)
 
-			changed := ""
-			err := c.ChangeProject(t.Context(), client, test.needs, "change", test.project, test.project+"/web", func(change *store.ProjectChange) error {
-				changed = change.Project.Name
-				return nil
+			changed, err := c.ChangeProject(t.Context(), client, test.needs, "change", test.project, test.project+"/web", func(change *store.ProjectChange) (string, error) {
+				return change.Project.Name, nil
 			})
 			if !errors.Is(err, test.want) {
 				t.Errorf("it returned %v, want %v", err, test.want)
@@ -116,9 +113,9 @@ func TestChangeToAProjectIsRefusedOnceTheAccessTokenIsRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := c.ChangeProject(t.Context(), client, access.PermissionAdmin, "change", "blog", "blog/web", func(*store.ProjectChange) error {
+	_, err := c.ChangeProject(t.Context(), client, access.PermissionAdmin, "change", "blog", "blog/web", func(*store.ProjectChange) (access.Nothing, error) {
 		t.Error("the change was made")
-		return nil
+		return access.Nothing{}, nil
 	})
 	if !errors.Is(err, access.ErrUnauthenticated) {
 		t.Errorf("it returned %v, want %v", err, access.ErrUnauthenticated)
@@ -132,8 +129,8 @@ func TestChangeToAProjectThatAModuleRefusesIsRecordedAsDenied(t *testing.T) {
 	t.Parallel()
 	c := changesOf(t)
 	busy := errors.New("the app is busy")
-	err := c.ChangeProject(t.Context(), c.first, access.PermissionAdmin, "change", "blog", "blog/web", func(*store.ProjectChange) error {
-		return access.RefusedError{Reason: busy}
+	_, err := c.ChangeProject(t.Context(), c.first, access.PermissionAdmin, "change", "blog", "blog/web", func(*store.ProjectChange) (access.Nothing, error) {
+		return access.Nothing{}, access.RefusedError{Reason: busy}
 	})
 	if !errors.Is(err, busy) {
 		t.Errorf("it returned %v, want %v", err, busy)

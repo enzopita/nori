@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,9 @@ type listedApp struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 	Image string `json:"image"`
+	Ports []struct {
+		Machine int `json:"machine"`
+	} `json:"ports"`
 }
 
 // listedOperation is what "nori operation show" says about an operation.
@@ -36,15 +40,17 @@ type listedOperation struct {
 	EndedAt string `json:"ended_at"`
 }
 
-// How nori exits when an operation did not work, and when nobody knows how it goes.
+// How nori exits when an operation did not work, when something is in the way or it is
+// too late to cancel, and when nobody knows how an operation goes.
 const (
 	notDone  = 7
+	conflict = 8
 	notKnown = 10
 )
 
 // appsOf is what a test creates on one machine.
 type appsOf struct {
-	web, db   listedApp // of one project
+	web, db   listedApp // of one project, and web starts only after db and stopped
 	log       []logLine // of web
 	stopped   listedApp // someone stopped it
 	failing   listedApp // someone wants it to run, and it ends at once each time
@@ -93,9 +99,9 @@ func (m *machine) createApps(t *testing.T) appsOf {
 		return answerOf[startedOperation](t, m, strings.TrimPrefix(command, "nori ")+" --no-wait")
 	}
 	ended, failing := start(m.create("ended", endsAtOnce)), start(m.create("failing", endsAtOnce))
-	m.must(t, m.create("web", webImage))
 	m.must(t, m.create("db", webImage)+writtenVariables)
 	m.must(t, m.create("stopped", webImage))
+	m.must(t, fmt.Sprintf("%s --port 80 --depends-on %s-db --depends-on %[2]s-stopped", m.create("web", webImage), m.system))
 	m.must(t, "nori app stop blog/"+m.system+"-stopped")
 	m.fails(t, ended)
 	m.fails(t, failing)
@@ -120,6 +126,10 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 		return strings.Contains(r.stdout, "Welcome to nginx")
 	}
 	waitUntil(t, "the apps of "+m.system+" reach each other by name", reachable)
+	waitUntil(t, "the app of "+m.system+" answers at the port that it had when it was created", func() bool {
+		r := m.run(t, fmt.Sprintf("curl --silent --max-time 2 http://127.0.0.1:%d", apps.web.Ports[0].Machine))
+		return strings.Contains(r.stdout, "Welcome to nginx")
+	})
 	if got := m.must(t, "sudo -iu nori podman exec nori-app-"+apps.db.ID+" printenv IN_UNIT IN_SECRET"); got != receivedVariables {
 		t.Errorf("the app received the variables %q, want %q", got, receivedVariables)
 	}
@@ -140,6 +150,22 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 	}
 }
 
+// checkOrder checks that systemd started the apps after the ones that they depend on,
+// without Nori, when the machine started.
+func (m *machine) checkOrder(t *testing.T, apps appsOf) {
+	t.Helper()
+	moment := func(of listedApp, property string) int64 {
+		at, err := strconv.ParseInt(m.property(t, "nori-app-"+of.ID, property), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	if ready, began := moment(apps.db, "ActiveEnterTimestampMonotonic"), moment(apps.web, "InactiveExitTimestampMonotonic"); began < ready {
+		t.Errorf("the app web of %s began at %d µs, before the app db ran at %d µs", m.system, began, ready)
+	}
+}
+
 // checkIsolation checks that an app of another project does not reach one of these,
 // which answers on its own machine.
 func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
@@ -156,7 +182,15 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 	if r := fetch(apps.web, address); r.exitCode != 0 {
 		t.Errorf("an app does not reach another one of its project at %s: %s", address, r.stderr)
 	}
-	for _, host := range []string{m.system + "-db", address} {
+	hosts := []string{m.system + "-db", address}
+	gateway := strings.TrimSpace(m.must(t, "sudo -iu nori podman container inspect"+
+		" --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' nori-app-"+outsider.ID))
+	// The port of an app is open on the machine, which each version of Podman lets its
+	// containers reach in its own way.
+	for _, host := range []string{"127.0.0.1", "host.containers.internal", gateway, m.private} {
+		hosts = append(hosts, fmt.Sprintf("%s:%d", host, apps.web.Ports[0].Machine))
+	}
+	for _, host := range hosts {
 		if r := fetch(outsider, host); r.exitCode == 0 {
 			t.Errorf("an app reaches one of another project at %s", host)
 		}
@@ -230,6 +264,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 	step(t, "after a restart", func(t *testing.T, m *machine) {
 		m.restart(t)
 		m.checkApps(t, *apps[m])
+		m.checkOrder(t, *apps[m])
 	})
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
@@ -243,6 +278,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 		}
 		m.restart(t)
 		m.checkApps(t, *apps[m])
+		m.checkOrder(t, *apps[m])
 		if state := m.property(t, "nori-agent", "ActiveState"); state != "inactive" {
 			t.Errorf("the agent is %s, want it to be stopped", state)
 		}

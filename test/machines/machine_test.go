@@ -133,7 +133,29 @@ func (m *machine) prepareToTest() error {
 			return err
 		}
 	}
+	if err := m.useMirror(ctx); err != nil {
+		return err
+	}
 	return m.joinPrivateNetwork(ctx)
+}
+
+// useMirror makes Podman look for the images of Docker Hub in a public copy of it
+// first. Docker Hub allows an address 100 downloads per hour, for all the runs of
+// this computer together, and TestAppsComeBack alone makes 21.
+func (m *machine) useMirror(ctx context.Context) error {
+	const directory = "/etc/containers/registries.conf.d"
+	r, err := m.execute(ctx, "sudo mkdir -p "+directory+" && sudo tee "+directory+"/99-mirror.conf >/dev/null", strings.NewReader(`[[registry]]
+location = "docker.io"
+[[registry.mirror]]
+location = "mirror.gcr.io"
+`), nil)
+	if err != nil {
+		return fmt.Errorf("cannot use a mirror of Docker Hub: %w", err)
+	}
+	if r.exitCode != 0 {
+		return fmt.Errorf("cannot use a mirror of Docker Hub: exited with %d: %s", r.exitCode, r.stderr)
+	}
+	return nil
 }
 
 // surviveKernelPanics makes the machine start again when its kernel panics, which

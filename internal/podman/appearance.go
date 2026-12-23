@@ -113,6 +113,10 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 		}
 		seen.phase = waiting
 		seen.failures++
+	case "inactive":
+		if properties["Job"] != "" {
+			seen.phase = starting // once the ones that come before it did
+		}
 	case "failed":
 		seen.failed = true
 	}

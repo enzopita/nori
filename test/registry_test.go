@@ -129,6 +129,12 @@ func runAsApp(args []string) int {
 			return 1
 		}
 		return 0
+	case "file": // prints the numbers of the user and the group of a file, its mode, and what it has
+		if err := printFile(args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	case "write": // writes appOutput and appErrors, and appLastWords once something stops it
 		os.Stdout.WriteString(appOutput) //nolint:errcheck // the test finds that it is missing
 		os.Stderr.WriteString(appErrors) //nolint:errcheck // as above
@@ -171,6 +177,23 @@ func runAsApp(args []string) int {
 		fmt.Fprintln(os.Stderr, "the app of the tests does not know", args)
 		return 1
 	}
+}
+
+func printFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("nobody says who owns the file")
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Printf("%d %d %04o\n%s", owner.Uid, owner.Gid, info.Mode().Perm(), content)
+	return err
 }
 
 // fetch copies what an address answers, unless that takes more than 3 seconds.

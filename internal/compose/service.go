@@ -221,7 +221,7 @@ func (s *service) expandPlain(key, text string) (Text, bool) {
 	}
 	for _, p := range found.parts {
 		if p.kind == secretPart {
-			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", "--not-secret "+p.use.variable)
+			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", s.notSecret(p.use.variable)...)
 			return Text{}, false
 		}
 	}
@@ -548,6 +548,9 @@ func (s *service) restart(key, restart string) {
 	if restart == restartNo {
 		s.runsOnce[s.name] = key
 		return
+	}
+	if !strings.HasPrefix(restart, "on-failure") { // which says nothing about one that ends well
+		s.runsAlways[s.name] = true
 	}
 	s.differ(s.name, key, whenItRuns)
 }

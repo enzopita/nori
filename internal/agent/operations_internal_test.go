@@ -35,6 +35,8 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a line in the name of the app": func(o *app.Order) { o.App.Name = "web\nNetwork=host" },
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
+		"with a port that nobody chose":      func(o *app.Order) { o.Document = withPort(app.Port{Container: 80}) },
+		"with a port that root keeps":        func(o *app.Order) { o.Document = withPort(app.Port{Container: 80, Machine: 22}) },
 		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
 		"with a folder of the machine":       func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}} },
 		"with an option for a volume":        func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data:dev"}} },
@@ -70,6 +72,23 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a variable that has NUL": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A": "x\x00B=y"})
 		},
+		"that waits for an app with an ID for a flag": waitingFor(func(d *app.Awaited) { d.ID = "--all" }),
+		"that waits for an app with a line in it":     waitingFor(func(d *app.Awaited) { d.Name = "db\nWants=x" }),
+		"that waits for the app itself":               waitingFor(func(d *app.Awaited) { d.ID = validOrder.App.ID }),
+		"that waits until something unknown":          waitingFor(func(d *app.Awaited) { d.Until = "happy" }),
+		"that waits for too long": waitingFor(func(d *app.Awaited) {
+			d.ReadyTimeout = "9000h"
+		}),
+		"that waits for an operation that leaves the directory": waitingFor(func(d *app.Awaited) { d.Operation = "../../../x" }),
+		"that waits for an app that its document does not name": func(o *app.Order) {
+			o.Dependencies = []app.Awaited{awaitedApp}
+		},
+		"that does not say which app its document names": func(o *app.Order) {
+			o.Document = &app.Document{Image: "nginx:1.29", Dependencies: []app.Dependency{{App: "db", Until: app.UntilHealthy}}}
+		},
+		"that stops after another app": func(o *app.Order) {
+			o.Action, o.Document, o.Dependencies = app.Stop, nil, []app.Awaited{awaitedApp}
+		},
 		"with a variable that is too large": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A": strings.Repeat("x", 128<<10)})
 		},
@@ -89,15 +108,51 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 	}
 }
 
-// The server refuses these credentials when a person writes them.
-func TestAgentRefusesACredentialThatTheServerDoesNotSend(t *testing.T) {
+// awaitedApp is an app that another one can wait for.
+var awaitedApp = app.Awaited{ID: "bcdefghijklm", Name: "db", Until: app.UntilHealthy}
+
+// waitingFor makes an order wait for another app, with one thing about it that is not as
+// a server sends it.
+func waitingFor(change func(*app.Awaited)) func(*app.Order) {
+	awaited := awaitedApp
+	change(&awaited)
+	return func(o *app.Order) {
+		o.Document = &app.Document{Image: "nginx:1.29", Dependencies: []app.Dependency{{App: awaited.Name, Until: awaited.Until}}}
+		o.Dependencies = []app.Awaited{awaited}
+	}
+}
+
+func TestAgentAcceptsAnOrderThatWaitsForAnotherApp(t *testing.T) {
 	t.Parallel()
-	for name, credential := range map[string]app.RegistryCredential{
-		"without a user":                   {Password: "walrus"},
-		"with a colon in the user":         {User: "walrus:octocat", Password: "walrus"},
-		"with a line in the user":          {User: "octocat\nwalrus", Password: "walrus"},
-		"without a password":               {User: "octocat"},
-		"with a password that is too long": {User: "octocat", Password: app.Hidden(strings.Repeat("walrus", 2000))},
+	order := validOrder
+	waitingFor(func(d *app.Awaited) { d.ReadyTimeout, d.Operation = "5m", "cdefghijklmn" })(&order)
+	if err := check(order); err != nil {
+		t.Errorf("refuses an order that the server sends: %v", err)
+	}
+}
+
+func withPort(port app.Port) *app.Document {
+	return &app.Document{Image: "nginx:1.29", Ports: []app.Port{port}}
+}
+
+// The server refuses these values when a person writes them.
+func TestAgentRefusesAConfidentialValueThatTheServerDoesNotSend(t *testing.T) {
+	t.Parallel()
+	registry := func(user, password string) app.Confidential {
+		return app.Confidential{Registry: &app.RegistryCredential{User: user, Password: app.Hidden(password)}}
+	}
+	secret := func(value string) app.Confidential {
+		return app.Confidential{Secrets: map[string]app.Hidden{"PASSWORD": app.Hidden(value)}}
+	}
+	for name, confidential := range map[string]app.Confidential{
+		"a credential without a user":                   registry("", "walrus"),
+		"a credential with a colon in the user":         registry("walrus:octocat", "walrus"),
+		"a credential with a line in the user":          registry("octocat\nwalrus", "walrus"),
+		"a credential without a password":               registry("octocat", ""),
+		"a credential with a password that is too long": registry("octocat", strings.Repeat("walrus", 2000)),
+		"a secret without a value":                      secret(""),
+		"a secret that is too long":                     secret(strings.Repeat("walrus", 256<<10)),
+		"a secret that is not text":                     secret("walrus\x00"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -110,12 +165,12 @@ func TestAgentRefusesACredentialThatTheServerDoesNotSend(t *testing.T) {
 			if err := o.Accept(validOrder); err != nil {
 				t.Fatal(err)
 			}
-			err = o.Allow(validOrder.Operation, app.Confidential{Registry: &credential})
+			err = o.Allow(validOrder.Operation, confidential)
 			if err == nil || errors.Is(err, background.ErrStopped) {
-				t.Errorf("the answer to the credential is %v, want why the agent refuses it", err)
+				t.Errorf("the answer to the value is %v, want why the agent refuses it", err)
 			}
 			if strings.Contains(fmt.Sprint(err), "walrus") {
-				t.Errorf("the agent says %q, which has a part of the credential", err)
+				t.Errorf("the agent says %q, which has a part of the value", err)
 			}
 			kept, err := o.find(validOrder.Operation)
 			if err != nil {

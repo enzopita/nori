@@ -157,7 +157,7 @@ func TestHealthCheckThatIsNotValidIsRefused(t *testing.T) {
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
 	for name, test := range map[string]struct{ check, location, reason string }{
-		"with a secret that does not exist":    {`{"test":["CMD","hunter2${NAME}"]}`, ".test", "kept for secrets"},
+		"with ${ and no name of a secret":      {`{"test":["CMD","hunter2${NAME"]}`, ".test", "without the name of a secret"},
 		"with a NUL":                           {`{"test":["CMD-SHELL","hunter2\u0000"]}`, ".test", "NUL"},
 		"without a kind":                       {`{"test":["hunter2"]}`, ".test", "CMD-SHELL with one text"},
 		"without a program":                    {`{"test":["CMD"]}`, ".test", "CMD with a program"},

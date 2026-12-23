@@ -46,6 +46,8 @@ const (
 	ImportPlansPath = "/api/v1/import-plans"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
+	// RequestKeysPath is where a caller learns what a request with a key did.
+	RequestKeysPath = "/api/v1/request-keys"
 	// JoinTokensPath is where join tokens are created.
 	JoinTokensPath = "/api/v1/join-tokens" //nolint:gosec // G101: a path, not a credential
 	// JoinPath is where a machine joins, with a join token.
@@ -91,9 +93,11 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerFollowLogs()
 	r.registerVolumes()
 	r.registerRegistryCredentials()
+	r.registerSecrets()
 	r.registerOperations()
 	r.registerImports()
 	r.registerContainers()
+	r.registerRequestKeys()
 	r.registerCertificateAuthority()
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {

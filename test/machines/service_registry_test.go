@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -72,6 +74,12 @@ func startPrivateRegistry(t *testing.T, home *machine, on []*machine) *privateRe
 func (m *machine) findPassword(t *testing.T, password string) string {
 	t.Helper()
 	encoded := base64.StdEncoding.EncodeToString([]byte("octocat:" + password[:4]))
+	return m.findTexts(t, password[:12], encoded)
+}
+
+// findTexts lists where a machine has one of these texts, as findPassword says.
+func (m *machine) findTexts(t *testing.T, texts ...string) string {
+	t.Helper()
 	// In an argument, the search would find itself.
 	r := m.runWith(t, `cat >patterns && sudo sh -c '
 grep -rlsF --devices=skip --exclude-dir=overlay --exclude-dir=volumes -f patterns /home/nori /run/user /tmp /var/tmp /etc
@@ -82,9 +90,9 @@ for process in /proc/[0-9]*; do
 	done
 done
 journalctl --no-pager --output export | grep -qF -f patterns && echo the journal
-true'; rm patterns`, strings.NewReader(password[:12]+"\n"+encoded+"\n"), nil)
+true'; rm patterns`, strings.NewReader(strings.Join(texts, "\n")+"\n"), nil)
 	if r.exitCode != 0 {
-		t.Fatalf("looking for the password exited with %d: %s", r.exitCode, r.stderr)
+		t.Fatalf("looking for these texts exited with %d: %s", r.exitCode, r.stderr)
 	}
 	return r.stdout
 }
@@ -93,6 +101,29 @@ func (m *machine) checkKeepsNothing(t *testing.T, password string) {
 	t.Helper()
 	if found := m.findPassword(t, password); found != "" {
 		t.Errorf("%s has the password here:\n%s", m.system, found)
+	}
+}
+
+// checkOnlyNewHave checks that a machine has the password only in processes that
+// started with the agent that runs now, or after it. The credential comes again with
+// the permission to go on with an operation.
+func (m *machine) checkOnlyNewHave(t *testing.T, password string) {
+	t.Helper()
+	// When a process started, as Linux counts it: field 22, or nothing if it ended.
+	startOf := func(process string) int {
+		start, err := strconv.Atoi(strings.TrimSpace(m.run(t, "cut -d ' ' -f 22 /proc/"+process+"/stat").stdout))
+		if err != nil {
+			return math.MaxInt
+		}
+		return start
+	}
+	agent := startOf(m.property(t, "nori-agent", "MainPID"))
+	for place := range strings.Lines(m.findPassword(t, password)) {
+		path, ofProcess := strings.CutPrefix(place, "/proc/")
+		process, _, _ := strings.Cut(path, "/")
+		if !ofProcess || startOf(process) < agent {
+			t.Errorf("%s still has the password in %s", m.system, place)
+		}
 	}
 }
 
@@ -135,8 +166,12 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	})
 
 	home.must(t, "sudo -iu nori podman pause registry") // it takes connections, and answers nothing
+	late := map[*machine]*startedOperation{}
+	for _, m := range machines {
+		late[m] = &startedOperation{}
+	}
 	step(t, "when the agent is killed while it downloads", func(t *testing.T, m *machine) {
-		m.must(t, m.create("late", image)+" --no-wait")
+		*late[m] = answerOf[startedOperation](t, m, strings.TrimPrefix(m.create("late", image), "nori ")+" --no-wait")
 		waitUntil(t, "Podman of "+m.system+" has the credential", func() bool {
 			return strings.Contains(m.findPassword(t, registry.password), "/fd/")
 		})
@@ -145,7 +180,7 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 		waitUntil(t, "the agent of "+m.system+" starts again", func() bool {
 			return m.property(t, "nori-agent", "ActiveState") == "active" && m.property(t, "nori-agent", "MainPID") != before
 		})
-		m.checkKeepsNothing(t, registry.password)
+		m.checkOnlyNewHave(t, registry.password)
 	})
 
 	home.must(t, "sudo -iu nori podman unpause registry && sudo -iu nori podman rm --force --time 0 registry && nori registry remove blog "+registry.host)
@@ -158,6 +193,8 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 		if want := "the registry " + registry.host + " does not answer"; !strings.Contains(r.stderr, want) {
 			t.Errorf("printed %q, want it to say %q", r.stderr, want)
 		}
+		m.run(t, "nori operation watch "+late[m].ID) // the download can still have worked
+		m.checkKeepsNothing(t, registry.password)
 	})
 	site := map[*machine]string{}
 	for _, m := range machines {

@@ -29,8 +29,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err,
-				removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)), removeVolumesOf(ctx, order.Operation)))
+			return outcomeOf(ctx, false, errors.Join(err, clearChange(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -40,7 +39,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {
 			cleanBefore(ctx, order)
-			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, DataFolders: made.DataFolders}, nil
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck}, nil
 		}
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
@@ -54,7 +53,10 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	if made.Replaced && order.Document.StayAfterFailure {
 		cleanBefore(ctx, order)
-		return app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true, Image: made.Image, DataFolders: made.DataFolders}, nil
+		return app.Outcome{
+			Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true,
+			Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
+		}, nil
 	}
 	err = goBack(ctx, order, made, journal)
 	if err != nil && interrupted(ctx) {
@@ -89,19 +91,36 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
+	if !order.Stopped { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
+	}
 	unit, err := readUnit(order.App.ID)
 	if err != nil {
 		return err
 	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.Unit, m.Next = prepared.image, prepared.dataFolders, unit, string(next)
+		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
+		m.Unit, m.Next = unit, string(next)
 	})
+}
+
+// clearChange removes what prepareChange left of a change that will not happen, except
+// for the image. The app has its unit from before. It goes on after a failure, so that as
+// little as possible stays.
+func clearChange(ctx context.Context, order app.Order) error {
+	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)),
+		removeVolumesOf(ctx, order.Operation))
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
 // replaces the container, and returns why the app did not become ready, if it did not.
 func applyChange(ctx context.Context, order app.Order, made Made, journal Journal) error {
 	if order.Stopped {
+		if err := journal.Commit(); err != nil {
+			return err
+		}
 		return writeUnit(ctx, order.App.ID, []byte(made.Next))
 	}
 	if !made.Replaced {
