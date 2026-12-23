@@ -304,9 +304,14 @@ func (s systemd) createContainer(unit string) error {
 	if err != nil {
 		return err
 	}
-	var variables, command []string
+	var variables, command, arguments []string
 	started, _, _ := strings.Cut(string(service), "\n[Install]\n") // which is for systemd, and not for Podman
 	for line := range strings.Lines(started) {
+		if words, isExec := strings.CutPrefix(line, "Exec="); isExec { // each one is a word of the command
+			arguments = strings.Fields(words)
+			command = append(command, arguments...)
+			continue
+		}
 		command = append(command, line)
 		if quoted, isVariable := strings.CutPrefix(strings.TrimSpace(line), `Environment="`); isVariable {
 			variables = append(variables, strings.TrimSuffix(quoted, `"`))
@@ -315,7 +320,7 @@ func (s systemd) createContainer(unit string) error {
 	// Quadlet writes the same options in another order each time that it reads a unit.
 	rand.Shuffle(len(command), func(i, j int) { command[i], command[j] = command[j], command[i] })
 	config, err := json.Marshal(map[string]any{
-		"Env": variables, "CreateCommand": command, "Labels": map[string]string{"nori.app": strings.TrimPrefix(unit, appPrefix)},
+		"Env": variables, "Cmd": arguments, "CreateCommand": command, "Labels": map[string]string{"nori.app": strings.TrimPrefix(unit, appPrefix)},
 	})
 	if err != nil {
 		return err

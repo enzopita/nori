@@ -73,7 +73,8 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	web := admin.createdApp("blog/web", "--image", image, "--variable", "LEVEL=info", "--variable", "SECRET=a"+notInUnits)
+	web := admin.createdApp("blog/web", "--image", image, "--variable", "LEVEL=info", "--variable", "SECRET=a"+notInUnits,
+		"--", "serve", "hello", "primary", "replica")
 	service, unit := appPrefix+web.ID, m.unitOf(web.ID)
 	m.checkDrift(admin)
 
@@ -107,6 +108,18 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	}
 	m.repairs(admin, web)
 	m.checkEnvironment(admin.appNow(), map[string]string{"LEVEL": "info", "SECRET": "a" + notInUnits})
+
+	t.Log("the container starts with its arguments in another order, which someone then puts back")
+	m.edits(m.quadletOf(web), `"primary" "replica"`, `"replica" "primary"`)
+	m.run("systemctl", "--user", "daemon-reload")
+	m.run("systemctl", "--user", "restart", service)
+	m.edits(m.quadletOf(web), `"replica" "primary"`, `"primary" "replica"`)
+	m.run("systemctl", "--user", "daemon-reload")
+	drift = m.checkDrift(admin, "container-changed")
+	if want := []string{"Cmd"}; !slices.Equal(drift[0].Options, want) {
+		t.Errorf("the drift names %v, want %v", drift[0].Options, want)
+	}
+	m.repairs(admin, web)
 
 	t.Log("someone updates the container")
 	m.run("podman", "update", "--memory", "512m", service)

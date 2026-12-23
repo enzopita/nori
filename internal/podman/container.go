@@ -23,7 +23,11 @@ type madeContainer struct {
 // Everything that a container has when it starts is in the command that made it, and
 // podman update changes only these options after that. The list is explicit, because
 // Podman also says things that are of one container, or of the machine at that moment.
+//
+// The options of that command come in any order, and the words of the program do not: in
+// another order, they can make it do something else. So these are here too.
 var (
+	programConfig = []string{"Entrypoint", "Cmd"}
 	updatedConfig = []string{"Healthcheck", "HealthcheckOnFailureAction"}
 	updatedHost   = []string{
 		"Memory", "MemoryReservation", "MemorySwap", "MemorySwappiness", "NanoCpus", "CpuShares", "CpuPeriod", "CpuQuota", "CpusetCpus",
@@ -108,7 +112,7 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 				options = append(options, option{nameOf("Environment", variable), digestOf(variable)})
 			}
 		}
-		for _, name := range updatedConfig {
+		for _, name := range slices.Concat(programConfig, updatedConfig) {
 			options = append(options, option{name, digestOf(string(c.Config[name]))})
 		}
 		for _, name := range updatedHost {

@@ -236,11 +236,17 @@ func TestContainerThatIsNotAsItsRevisionIsDrift(t *testing.T) {
 			web.asksSystemd("start", id)
 			web.editsUnit(id, "LEVEL=hunter2", "LEVEL=info")
 		}, []string{"CreateCommand", "Environment LEVEL"}},
+		"because it started with its arguments in another order": {func(web *computer, id string) {
+			web.editsUnit(id, `"primary" "replica"`, `"replica" "primary"`)
+			web.asksSystemd("stop", id)
+			web.asksSystemd("start", id)
+			web.editsUnit(id, `"replica" "primary"`, `"primary" "replica"`)
+		}, []string{"Cmd"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			created := admin.createdApp("blog/web", "--variable", "LEVEL=info")
+			created := admin.createdApp("blog/web", "--variable", "LEVEL=info", "--", "copy", "primary", "replica")
 			admin.createdApp("blog/other")
 			test.happens(web, created.ID)
 
