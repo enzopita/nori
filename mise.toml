@@ -17,7 +17,9 @@ run = ["golangci-lint run", "go mod tidy -diff"]
 
 [tasks.test]
 description = "Drive the real nori command. Needs Linux"
-run = "go test -count=1 ./..." # Go's test cache does not see that the binary changed
+# Go's test cache does not see that the binary changed. The tests take most of the default
+# of 10 minutes on a computer that does nothing else.
+run = "go test -count=1 -timeout 20m ./..."
 
 [tasks."test:part"]
 description = "Run one part of the tests: for the first of two, mise run test:part 1 2"
