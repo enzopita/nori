@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,41 +90,59 @@ func TestFollowingHasNoTimeLimit(t *testing.T) {
 	}
 }
 
-// machineThatNeverStopsWriting connects a machine whose app blog/web writes as fast as
-// the server takes it.
-func machineThatNeverStopsWriting(t *testing.T) (*server, *computer) {
+// endlessLog is what an app writes that never stops, as fast as the server takes it.
+type endlessLog struct {
+	line      string
+	followers atomic.Int32
+	taken     atomic.Int64 // when the server last took a line, in nanoseconds
+}
+
+func (l *endlessLog) write(server io.Writer) {
+	l.taken.Store(time.Now().UnixNano())
+	l.followers.Add(1)
+	for {
+		if _, err := io.WriteString(server, l.line); err != nil {
+			return
+		}
+		l.taken.Store(time.Now().UnixNano())
+	}
+}
+
+// waits returns for how long the server took nothing, because every caller makes it wait.
+func (l *endlessLog) waits() time.Duration { return time.Since(time.Unix(0, l.taken.Load())) }
+
+// machineThatNeverStopsWriting connects a machine whose app blog/web has an endless log.
+func machineThatNeverStopsWriting(t *testing.T) (*server, *computer, *endlessLog) {
 	t.Helper()
 	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
-	line := fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
-		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))
+	log := &endlessLog{line: fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
+		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))}
 	t.Cleanup(connectHostile(t, s, &hostile.Machine{
 		Certificate: admin.joinByHand(s, "web"),
 		Answers:     map[string]string{hostile.Description: hostile.HonestMachine, hostile.Apps: "{}"},
 		Progress:    created,
-		WritesLog: func(server io.Writer) {
-			for {
-				if _, err := io.WriteString(server, line); err != nil {
-					return
-				}
-			}
-		},
+		WritesLog:   log.write,
 	}))
 	admin.waitForMachine("web", true)
 	admin.createdApp("blog/web")
-	return s, admin
+	return s, admin, log
 }
 
 func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // the server gives up on every caller at the same time
 	t.Parallel()
-	s, admin := machineThatNeverStopsWriting(t)
+	s, admin, log := machineThatNeverStopsWriting(t)
+	// The command takes the longest to begin, so the others wait for it.
+	command := admin.followsLogsUnread()
+	waitUntil(t, "the command follows the log", func() bool { return log.followers.Load() == 1 })
 	conn := s.visit("GET " + followPath + " HTTP/1.1\r\nHost: nori\r\nAuthorization: Bearer " + s.token() + "\r\n\r\n")
 	http2 := newTool(t, s).follow("HTTP/2", "Bearer "+s.token())
-	command := admin.followsLogsUnread()
+	waitUntil(t, "the others do too", func() bool { return log.followers.Load() == 3 })
 
 	// The callers read nothing until the server is about to hang up on them.
-	time.Sleep((slowLimit + answerLimit) / 2)
+	const slow = (slowLimit + answerLimit) / 2
+	waitAtMost(t, slow+patience, "the callers were slow for long enough", func() bool { return log.waits() >= slow })
 	for protocol, answer := range map[string]io.ReadCloser{"HTTP/1.1": conn, "HTTP/2": http2.Body} { //nolint:paralleltest // the server gives up on them at the same time
 		t.Run("over "+protocol, func(t *testing.T) {
 			last := lastRecord(t, answer)
@@ -209,7 +228,7 @@ func lastRecord(t *testing.T, answer io.ReadCloser) logRecord {
 
 func TestServerHangsUpOnAFollowerThatReadsNothing(t *testing.T) {
 	t.Parallel()
-	s, _ := machineThatNeverStopsWriting(t)
+	s, _, _ := machineThatNeverStopsWriting(t)
 	side := s.sideOf(s.visit("GET " + followPath + " HTTP/1.1\r\nHost: nori\r\nAuthorization: Bearer " + s.token() + "\r\n\r\n"))
 
 	// Before the server closes, TLS tries for 5 more seconds to say so. Although nobody
@@ -220,7 +239,7 @@ func TestServerHangsUpOnAFollowerThatReadsNothing(t *testing.T) {
 
 func TestCommandSaysThatNothingReadsItsOutput(t *testing.T) {
 	t.Parallel()
-	s, admin := machineThatNeverStopsWriting(t)
+	s, admin, _ := machineThatNeverStopsWriting(t)
 	command := admin.followsLogsUnread("--json")
 
 	// If someone reads before the server gives up, the command is only slow, and the server
@@ -242,7 +261,7 @@ const maxFollowers = 10
 
 func TestServerFollowsALimitedNumberOfLogs(t *testing.T) {
 	t.Parallel()
-	s, admin := machineThatNeverStopsWriting(t)
+	s, admin, _ := machineThatNeverStopsWriting(t)
 	tool := newTool(t, s)
 	tool.http.Transport = newHTTP2Transport()
 	tool.http.Timeout = 0
