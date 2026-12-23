@@ -348,14 +348,24 @@ func (tool *tool) postWhile(path, authorization, body string, meanwhile func()) 
 
 // openAPIDocument is what the server says about its API.
 type openAPIDocument struct {
-	OpenAPI string                          `json:"openapi"`
-	Paths   map[string]map[string]operation `json:"paths"` // by path and by method
+	OpenAPI    string                          `json:"openapi"`
+	Paths      map[string]map[string]operation `json:"paths"` // by path and by method
+	Components struct {
+		Schemas map[string]schema `json:"schemas"`
+	} `json:"components"`
 }
 
 // operation is what an OpenAPI document says about one method of a path.
 type operation struct {
-	Responses  map[string]any `json:"responses"` // by status
-	Parameters []parameter    `json:"parameters"`
+	Responses  map[string]*described `json:"responses"` // by status
+	Parameters []parameter           `json:"parameters"`
+}
+
+// described is what an OpenAPI document says about an answer.
+type described struct {
+	Content map[string]struct {
+		Schema schema `json:"schema"`
+	} `json:"content"` // by its type
 }
 
 // parameter is what a request has besides its body.
@@ -364,7 +374,7 @@ type parameter struct {
 	Name string `json:"name"`
 }
 
-func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
+func (tool *tool) openAPIDocument(authorization string) *openAPIDocument {
 	tool.t.Helper()
 	response := tool.call(http.MethodGet, "/api/openapi.json", authorization)
 	if response.StatusCode != http.StatusOK {
@@ -374,7 +384,7 @@ func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
 	if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
 		tool.t.Fatal(err)
 	}
-	return document
+	return &document
 }
 
 func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {

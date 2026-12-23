@@ -75,9 +75,9 @@ TARGET says which protections it relaxes.`,
 func resultOf(e api.AuditEntry) string {
 	switch e.Repeats {
 	case 0:
-		return e.Result
+		return string(e.Result)
 	case 1:
-		return e.Result + " 1 more time within an hour"
+		return string(e.Result) + " 1 more time within an hour"
 	default:
 		return fmt.Sprintf("%s %d more times within an hour", e.Result, e.Repeats)
 	}

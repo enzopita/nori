@@ -197,6 +197,8 @@ func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 			if status >= 300 {
 				t.Fatalf("the server answered %d: %s", status, first)
 			}
+			document := newTool(t, s).openAPIDocument(bearer)
+			document.checkDescribed(t, name, status, first)
 			againStatus, again := newTool(t, s).sendWithKey(request, bearer, "key-1")
 			if againStatus != status {
 				t.Errorf("the second time, the server answered %d, and %d the first time: %s", againStatus, status, again)

@@ -11,6 +11,14 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
+// AuditResult is what came of an action.
+type AuditResult string
+
+// Schema lists the results. The ones after accepted are how an operation ends.
+func (AuditResult) Schema(huma.Registry) *huma.Schema {
+	return enumOf("success", "denied", "accepted", app.Succeeded, app.Undone, app.Failed, app.Cancelled, app.Abandoned)
+}
+
 // AuditEntry says who did what, and when.
 type AuditEntry struct {
 	Time             time.Time    `json:"time" doc:"When it happened. In an entry with repeats, when they were counted, which is up to an hour after they happened"`
@@ -21,16 +29,16 @@ type AuditEntry struct {
 	Action           string       `json:"action" doc:"What was done, or attempted"`
 	Target           string       `json:"target,omitempty" doc:"What the action was about, if anything"`
 	GrantedScope     *Scope       `json:"granted_scope,omitempty" doc:"What the new access token covers, if the action created one"`
-	Operation        string       `json:"operation,omitempty" doc:"ID of the operation that the action started, if any. It has two entries: one when it was accepted, and one with its result"`
+	Operation        string       `json:"operation,omitempty" doc:"ID of the operation that the action started, if any. It has one entry for when it was accepted, and one with its result. An attempt to cancel it adds another one, of whoever made it"`
 	Relaxed          *app.Relaxed `json:"relaxed,omitempty" doc:"Which protections of an app the action relaxed, or would have if it was not denied, as the document of the app says it. It is missing if it relaxed none"`
-	Result           string       `json:"result" enum:"success,denied,accepted,succeeded,failed" doc:"Whether it was done, or denied. An operation is accepted first, and then succeeded or failed"`
+	Result           AuditResult  `json:"result" doc:"Whether it was done, which is success, or denied. An operation is accepted first, and its other entry has how it ended. With undone, an app went back by itself to the revision from before"`
 	Repeats          int64        `json:"repeats,omitempty" doc:"How many more times it was denied since the entry before that says the same. A caller that the server does not accept, and that keeps trying, leaves one of these entries per hour, and one when the server stops. An entry about a single time does not have it"`
 }
 
 func auditEntryOf(e access.AuditEntry) (AuditEntry, error) {
 	entry := AuditEntry{
 		Time: e.Time, User: e.User, AccessTokenName: e.AccessTokenName, AccessTokenID: e.AccessTokenID,
-		Action: e.Action, Target: e.Target, Operation: e.Operation, Result: e.Result, Repeats: e.Repeats,
+		Action: e.Action, Target: e.Target, Operation: e.Operation, Result: AuditResult(e.Result), Repeats: e.Repeats,
 	}
 	acting, err := e.AccessTokenScope.Read()
 	if err != nil {
