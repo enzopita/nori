@@ -102,8 +102,8 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 				Operation string `json:"operation"`
 			} `json:"revision"`
 		}](t, m, "app show blog/"+m.system+"-web").Revision.Operation
-		if r := m.run(t, "nori operation cancel "+created); r.exitCode != tooLate {
-			t.Errorf("canceling an operation that ended exited with %d, want %d: %s", r.exitCode, tooLate, r.stderr)
+		if r := m.run(t, "nori operation cancel "+created); r.exitCode != conflict {
+			t.Errorf("canceling an operation that ended exited with %d, want %d: %s", r.exitCode, conflict, r.stderr)
 		}
 	})
 

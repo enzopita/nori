@@ -5,8 +5,11 @@ package app
 // server sends it for one use, when it lets the agent begin, and keeps it encrypted.
 type Confidential struct {
 	// Registry is the credential of the project for the registry of the image, if it
-	// has one and the order downloads the image.
+	// has one and the machine still has to download the image.
 	Registry *RegistryCredential `json:"registry,omitempty"`
+	// Secrets are the values of the secrets that the document of the order uses, by
+	// name.
+	Secrets map[string]Hidden `json:"secrets,omitempty"`
 }
 
 // RegistryCredential is what a registry asks for before it gives a private image.

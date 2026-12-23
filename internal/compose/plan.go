@@ -106,15 +106,15 @@ type Plan struct {
 	Stops       []Finding // everything that keeps the file from being imported, besides Missing
 	Differences []Finding // everything that is not as in Docker
 	Warnings    []Finding
-	Choices     []Finding // everything that Nori decided, with the option that corrects it
+	Choices     []Finding // everything that Nori decided. One without Options says in Text what to change instead
 }
 
 // Finding says something about a Compose file.
 type Finding struct {
-	Service string // empty if it is about the whole file
-	Key     string // of the service or of the file, such as healthcheck.test. It can be empty
-	Text    string // for a person. It never has a value that the plan hides
-	Options []string
+	Service string   // empty if it is about the whole file
+	Key     string   // of the service or of the file, such as healthcheck.test. It can be empty
+	Text    string   // for a person. It never has a value that the plan hides
+	Options []string // each one corrects it, once a person fills in what is in <>
 }
 
 // Missing is a variable that the file uses, that has no value.

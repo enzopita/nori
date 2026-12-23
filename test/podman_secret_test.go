@@ -1,0 +1,245 @@
+package test
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fileOf returns the owner, the group and the mode of a file of an app, and its
+// content, as a program of the app finds them.
+func (m *podmanMachine) fileOf(of app, path string) (owner, content string) {
+	m.t.Helper()
+	printed := m.run("podman", "exec", appPrefix+of.ID, "/"+appProgram, "file", path)
+	owner, content, _ = strings.Cut(printed, "\n")
+	return owner, content
+}
+
+// checkShowsNoSecret fails the test if one of its secrets is where every program of the
+// user, or a copy of the configuration, shows it.
+func (m *podmanMachine) checkShowsNoSecret(of app) {
+	m.t.Helper()
+	name := appPrefix + of.ID
+	checkNoSecret(m.t, "the unit", []byte(m.unitOf(of.ID)))
+	checkNoSecret(m.t, "podman inspect", []byte(m.run("podman", "container", "inspect", name)))
+	for _, project := range m.projects {
+		inspected := m.run("podman", append([]string{"secret", "inspect"}, m.secretsOf(project)...)...)
+		checkNoSecret(m.t, "podman secret inspect", []byte(inspected))
+	}
+	checkNoSecret(m.t, "the service", []byte(m.run("systemctl", "--user", "show", name)))
+	checkNoSecret(m.t, "the arguments of programs", []byte(m.run("ps", "-ww", "-e", "-o", "args")))
+	checkNoSecret(m.t, "the events of Podman", []byte(m.run("podman", "events", "--stream=false", "--since", "10m")))
+	checkNoSecret(m.t, "the journal", []byte(m.journalWith(of)))
+}
+
+// journalWith returns all that the journal keeps of the last minutes, with what it says
+// about who wrote it. It has to know the app.
+func (m *podmanMachine) journalWith(of app) string {
+	m.t.Helper()
+	journal := m.run("journalctl", "--user", "--no-pager", "--output", "export", "--since", "-10min")
+	if !strings.Contains(journal, appPrefix+of.ID) {
+		m.t.Errorf("the journal says nothing about the app, in %d bytes", len(journal))
+	}
+	return journal
+}
+
+func TestPodmanAppReceivesItsSecretsExactly(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
+	arguments := []string{"--image", image}
+	variables, files := map[string]string{}, map[string]string{}
+	for name, value := range hostileValues {
+		if value == "" {
+			continue // no secret is empty
+		}
+		value += " walrus-7 " + value // long enough to look for it
+		tool.createSecretExactly(token, name, value)
+		arguments = append(arguments, "-e", "WHOLE_"+name+"="+asSecret(name), "-e", "PART_"+name+"=a "+asSecret(name)+asSecret(name)+" b",
+			"--secret-file", name+":/run/secrets/"+name)
+		variables["WHOLE_"+name], variables["PART_"+name] = value, "a "+value+value+" b"
+		files["/run/secrets/"+name] = value
+	}
+
+	created := admin.createdApp("blog/web", arguments...)
+	check := func() {
+		t.Helper()
+		m.checkEnvironment(created, variables)
+		for _, path := range slices.Sorted(maps.Keys(files)) {
+			if _, got := m.fileOf(created, path); got != files[path] {
+				t.Errorf("%s has %q, want %q", path, got, files[path])
+			}
+		}
+		m.checkShowsNoSecret(created)
+	}
+	check()
+	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+	check()
+}
+
+func TestPodmanSecretFileHasItsOwnerAndMode(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	largest := strings.Repeat("walrus-7", 32<<10)
+	admin.createSecret("blog/SMALLEST", "x")
+	admin.createSecret("blog/LARGEST", largest)
+
+	created := admin.createdApp("blog/web", "--image", image,
+		"--secret-file", "SMALLEST:/run/secrets/usual",
+		"--secret-file", "LARGEST:/run/secrets/key:user=999,group=1000,mode=0400",
+		"--secret-file", "LARGEST:/new/folder/of/the/app/key:user=65535,group=65535,mode=640",
+		"--secret-file", "SMALLEST:/etc/ends:group=7,mode=0000",
+		"--volume", "keys:/var/keys", "--secret-file", "LARGEST:/var/keys/inside/key:mode=0444")
+	for path, want := range map[string]struct{ owner, content string }{
+		"/run/secrets/usual":         {"0 0 0444", "x"},
+		"/run/secrets/key":           {"999 1000 0400", largest},
+		"/new/folder/of/the/app/key": {"65535 65535 0640", largest},
+		"/etc/ends":                  {"0 7 0000", "x"},
+		"/var/keys/inside/key":       {"0 0 0444", largest},
+	} {
+		owner, content := m.fileOf(created, path)
+		if owner != want.owner {
+			t.Errorf("%s is of %q, want %q", path, owner, want.owner)
+		}
+		if content != want.content {
+			t.Errorf("%s has %d bytes, and not the %d of its secret", path, len(content), len(want.content))
+		}
+	}
+	m.checkShowsNoSecret(created)
+}
+
+func TestPodmanAppReceivesAsManySecretsAsItCanHave(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
+	arguments := []string{"--image", image}
+	want := largeVariables(growsInJSON, 0)
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		tool.createSecretExactly(token, name, want[name])
+		arguments = append(arguments, "-e", name+"="+asSecret(name))
+	}
+	files := map[string]string{}
+	for i := range 4 {
+		name, path := fmt.Sprintf("FILE_%d", i), fmt.Sprintf("/run/secrets/%d", i)
+		files[path] = strings.Repeat(growsInJSON, 256<<10-1) + fmt.Sprint(i)
+		tool.createSecretExactly(token, name, files[path])
+		arguments = append(arguments, "--secret-file", name+":"+path)
+	}
+
+	created := admin.createdApp("blog/web", arguments...)
+	m.checkEnvironment(created, want)
+	for path, content := range files {
+		if _, got := m.fileOf(created, path); got != content {
+			t.Errorf("%s has %d bytes, and not the %d of its secret", path, len(got), len(content))
+		}
+	}
+}
+
+func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	mark := rand.Text()
+	hostile := mark
+	for _, name := range slices.Sorted(maps.Keys(hostileValues)) {
+		hostile += " " + hostileValues[name]
+	}
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
+	tool.createSecretExactly(token, "HOSTILE", hostile)
+	document, err := json.Marshal(map[string]any{
+		"image": image, "variables": map[string]string{"EXPECTED": asSecret("HOSTILE")},
+		"health_check": map[string]any{"test": []string{"CMD", "/" + appProgram, "same", asSecret("HOSTILE")}, "interval": "1s"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response := tool.send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+token,
+		strings.NewReader(`{"name":"web","document":`+string(document)+`}`))
+	answered := readAll(t, response)
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("the server answered %s: %s", response.Status, answered)
+	}
+	var started appOperation
+	if err := json.Unmarshal([]byte(answered), &started); err != nil {
+		t.Fatal(err)
+	}
+	exposesSecrets(t, started.AppID)
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		t.Fatalf("the operation has %s: %s", o.Result, o.Reason)
+	}
+	created := admin.appNow()
+	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+	admin.changed("change", "blog/web", "-e", "LEVEL=debug")
+	if got := admin.appNow().State; got != "healthy" {
+		t.Errorf("the app is %s, want healthy", got)
+	}
+	var test []string
+	inspected := m.run("podman", "container", "inspect", "--format", "{{json .Config.Healthcheck.Test}}", appPrefix+created.ID)
+	if err := json.Unmarshal([]byte(inspected), &test); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"CMD", "/" + appProgram, "same", hostile}; !slices.Equal(test, want) {
+		t.Errorf("Podman runs %q, want %q", test, want)
+	}
+	// It keeps the arguments of the programs that write to it.
+	if strings.Contains(m.journalWith(created), mark) {
+		t.Error("the journal has the secret")
+	}
+	waitUntilForgotten(t, m.data)
+}
+
+func TestPodmanAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	plain := registry.push("plain", appImage{command: []string{"serve", "hello"}})
+	db := admin.createdApp("blog/db", "--image", registry.push("db", appImage{
+		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
+	}))
+	admin.createSecret("blog/PASSWORD", secretValue)
+	waits := func() appOperation {
+		t.Helper()
+		m.run("podman", "exec", appPrefix+db.ID, "/"+appProgram, "break")
+		started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", plain, "--depends-on", "db=healthy",
+			"-e", "PASSWORD="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/secrets/password", "--no-wait")
+		admin.waitForStep(started.ID, "waiting")
+		if secrets := m.secretsOf(m.projects[0]); len(secrets) != 0 {
+			t.Errorf("while the app waits, Podman has the secrets %v, want none", secrets)
+		}
+		return started
+	}
+
+	if r := admin.cancel(waits().ID); r.exitCode != 0 {
+		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if secrets := m.secretsOf(m.projects[0]); len(secrets) != 0 {
+		t.Errorf("after the creation was cancelled, Podman has the secrets %v, want none", secrets)
+	}
+
+	started := waits()
+	m.run("podman", "exec", appPrefix+db.ID, "/"+appProgram, "mend")
+	if r := admin.operate("operation", "watch", started.ID); r.exitCode != 0 {
+		t.Fatalf("the operation exited with %d: %s", r.exitCode, r.stderr)
+	}
+	web := admin.appNow()
+	m.checkEnvironment(web, map[string]string{"PASSWORD": secretValue})
+	if _, got := m.fileOf(web, "/run/secrets/password"); got != secretValue {
+		t.Errorf("the app has the file %q, want %q", got, secretValue)
+	}
+	m.checkShowsNoSecret(web)
+}

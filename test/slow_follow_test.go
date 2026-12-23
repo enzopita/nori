@@ -89,22 +89,29 @@ func TestFollowingHasNoTimeLimit(t *testing.T) {
 // the server takes it.
 func machineThatNeverStopsWriting(t *testing.T) (*server, *computer) {
 	t.Helper()
+	line := fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
+		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))
+	return machineThatWritesLog(t, func(server io.Writer) {
+		for {
+			if _, err := io.WriteString(server, line); err != nil {
+				return
+			}
+		}
+	})
+}
+
+// machineThatWritesLog connects a machine that someone else controls, with the app
+// blog/web, which says this while the server follows the log of the app.
+func machineThatWritesLog(t *testing.T, writesLog func(server io.Writer)) (*server, *computer) {
+	t.Helper()
 	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
-	line := fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
-		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))
 	t.Cleanup(connectHostile(t, s, &hostile.Machine{
 		Certificate: admin.joinByHand(s, "web"),
 		Answers:     map[string]string{hostile.Description: hostile.HonestMachine, hostile.Apps: "{}"},
 		Progress:    created,
-		WritesLog: func(server io.Writer) {
-			for {
-				if _, err := io.WriteString(server, line); err != nil {
-					return
-				}
-			}
-		},
+		WritesLog:   writesLog,
 	}))
 	admin.waitForMachine("web", true)
 	admin.createdApp("blog/web")
