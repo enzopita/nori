@@ -166,6 +166,26 @@ func TestPodmanImportGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	}
 }
 
+func TestPodmanImportStartsAnAppOnceThatStillStartsWhenItsAgentIsBack(t *testing.T) {
+	t.Parallel()
+	i := preparesPodmanImport(t, 1)
+	releaseImage := i.registry.hold()
+	defer releaseImage()
+	i.starts()
+	db := i.app("db")
+	release := i.m.holdsStartOf(db.ID)
+	releaseImage()
+
+	i.m.restartAgentDuringStart(i.agent, db, release)
+	i.m.signalsJob(i.waitForJob(), "TERM")
+	if o := i.ended(); o.Result != "succeeded" {
+		t.Errorf("the import has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if got := i.m.counted(db); got != "1" {
+		t.Errorf("the database started %s times, want 1", got)
+	}
+}
+
 func TestPodmanImportIsCancelled(t *testing.T) {
 	t.Parallel()
 	i := preparesPodmanImport(t, 2)

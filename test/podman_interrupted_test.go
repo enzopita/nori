@@ -1,6 +1,7 @@
 package test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,6 +54,99 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			}
 			if !strings.Contains(m.unitOf(created.ID), "[Install]\n") {
 				t.Error("the app does not start with the machine")
+			}
+		})
+	}
+}
+
+// holdsStartOf makes systemd wait before it starts the container of the app with an ID,
+// until the test calls release. systemd knows it from when it next reads its units.
+func (m *podmanMachine) holdsStartOf(id string) (release func()) {
+	m.t.Helper()
+	config, err := os.UserConfigDir()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	held := filepath.Join(m.t.TempDir(), "held")
+	folder := filepath.Join(config, "systemd", "user", appPrefix+id+".service.d")
+	m.t.Cleanup(func() {
+		if err := os.RemoveAll(folder); err != nil {
+			m.t.Error(err)
+		}
+	})
+	if err := errors.Join(
+		os.WriteFile(held, nil, 0o600),
+		os.MkdirAll(folder, 0o700),
+		os.WriteFile(filepath.Join(folder, "held.conf"), []byte("[Service]\nExecStartPre=/bin/sh -c 'while [ -e "+held+" ]; do sleep 0.1; done'\n"), 0o600),
+	); err != nil {
+		m.t.Fatal(err)
+	}
+	return func() {
+		m.t.Helper()
+		if err := os.Remove(held); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+}
+
+// restartAgentDuringStart kills the agent while systemd starts an app, which release lets
+// go on. It calls that once the next agent asked for the same start too. The app then
+// comes from the start that the first agent asked for.
+func (m *podmanMachine) restartAgentDuringStart(agent *process, starting app, release func()) {
+	m.t.Helper()
+	waitAtMost(m.t, operationPatience, "systemd starts the app", func() bool { return m.property(starting, "SubState") == "start-pre" })
+	first := m.property(starting, "InvocationID")
+
+	next := m.restartAgent(agent)
+	waitAtMost(m.t, operationPatience, "the next agent asks for the app", func() bool {
+		_, err := m.try("pgrep", "--parent", strconv.Itoa(next.cmd.Process.Pid), "--full", "systemctl --user start "+appPrefix+starting.ID)
+		return err == nil
+	})
+	if state := m.property(starting, "SubState"); state != "start-pre" {
+		m.t.Errorf("the service is %s when the next agent asks for the app, want it to start still", state)
+	}
+	release()
+	waitAtMost(m.t, operationPatience, "the app runs", func() bool { return m.property(starting, "ActiveState") == "active" })
+	if now := m.property(starting, "InvocationID"); now != first {
+		m.t.Error("systemd started the app again, and the first start had not ended")
+	}
+}
+
+func TestPodmanAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
+	t.Parallel()
+	for action, starts := range map[string]string{"create": "1", "start": "2", "restart": "2"} { // with the one of its creation
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, agent := m.joinWithProjects("blog")
+			registry := m.startRegistry()
+			arguments := []string{"--image", registry.push("1", appImage{command: []string{"count", "/data"}}), "--volume", "data:/data"}
+			var release func()
+			var started appOperation
+			if action == "create" {
+				releaseImage := registry.hold()
+				defer releaseImage()
+				started = readJSON[appOperation](admin, append([]string{"app", "create", "blog/web", "--no-wait"}, arguments...)...)
+				release = m.holdsStartOf(started.AppID)
+				releaseImage()
+			} else {
+				created := admin.createdApp("blog/web", arguments...)
+				if action == "start" {
+					admin.changed("stop", "blog/web")
+				}
+				release = m.holdsStartOf(created.ID)
+				m.run("systemctl", "--user", "daemon-reload")
+				started = readJSON[appOperation](admin, "app", action, "blog/web", "--no-wait")
+			}
+
+			web := app{ID: started.AppID}
+			m.restartAgentDuringStart(agent, web, release)
+			waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			if o := admin.operation(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := m.counted(web); got != starts {
+				t.Errorf("the app started %s times in all, want %s", got, starts)
 			}
 		})
 	}
