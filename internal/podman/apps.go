@@ -61,9 +61,9 @@ var (
 // checkInterval is how often Nori looks at an app that has to become ready.
 const checkInterval = 500 * time.Millisecond
 
-// ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
-// an operation would have ended.
-var ErrInterrupted = errors.New("nori or the machine is stopping")
+// ErrInterrupted means that Nori or the machine is stopping, or that someone cancelled the
+// operation, so that nobody knows how it would have ended.
+var ErrInterrupted = errors.New("nori or the machine is stopping, or someone cancelled the operation")
 
 // operation is an order that this machine carries out, with what that needs besides it.
 type operation struct {
@@ -239,8 +239,9 @@ func outcomeOf(ctx context.Context, applied bool, err error) (app.Outcome, error
 	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(ctx, err)), Applied: applied}, nil
 }
 
-// interrupted reports whether Nori or the machine is stopping. systemd stops the apps
-// at the same time as Nori, so an app can end before Nori hears that it has to.
+// interrupted reports whether Nori or the machine is stopping, or someone cancelled the
+// operation. systemd stops the apps at the same time as Nori, so an app can end before Nori
+// hears that it has to.
 func interrupted(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return true
