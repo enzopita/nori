@@ -15,7 +15,7 @@ O Nori já cria apps a partir de imagens e também altera, inicia, para e remove
 
 Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
 
-Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa e, se a nova versão não ficar pronta, volta sozinho para a anterior. Um app pode ter uma verificação de saúde, que diz se ele está mesmo funcionando. Quando duas pessoas alteram o mesmo app, uma não sobrescreve o que a outra fez. Você também lê o que seus apps escrevem sem precisar entrar nas máquinas.
+Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa e, se a nova versão não ficar pronta, volta sozinho para a anterior. Um app pode ter uma verificação de saúde, que diz se ele está mesmo funcionando. Quando duas pessoas alteram o mesmo app, uma não sobrescreve o que a outra fez. Cada alteração fica guardada como uma revisão, com quem a fez e o que mudou, e um comando leva o app de volta a uma anterior. Você também lê o que seus apps escrevem sem precisar entrar nas máquinas.
 
 Mostre ao Nori um arquivo do Docker Compose e veja o projeto que ele criaria, antes de qualquer coisa existir: os apps, o que muda em relação ao Docker e tudo o que precisa ser corrigido antes. O Nori ainda não importa o arquivo.
 
