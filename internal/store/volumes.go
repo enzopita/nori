@@ -182,8 +182,10 @@ const (
 
 // PlaceVolumes gives an operation that this change started the volumes of its document,
 // and returns it with them. Its app uses them from now on. It creates the ones that the
-// project does not have. It returns a VolumeElsewhereError if one is on another machine
-// than the app, and a BusyVolumeError if another operation is creating or deleting one.
+// project does not have. In a folder where the document has none, the app keeps the
+// volume that it got there because of an image. It returns a VolumeElsewhereError if one
+// is on another machine than the app, and a BusyVolumeError if another operation is
+// creating or deleting one.
 func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (Operation, error) {
 	placed := make([]PlacedVolume, 0, len(operation.Document.Volumes))
 	created := map[string]bool{} // by ID, because an app can have the same one twice
@@ -212,12 +214,58 @@ func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (
 		volume.Created = created[volume.ID]
 		placed = append(placed, volume)
 	}
+	ofImages, err := c.volumesOfImages(ctx, operation.App.ID)
+	if err != nil {
+		return Operation{}, err
+	}
+	for _, volume := range ofImages {
+		if slices.ContainsFunc(operation.Document.Volumes, func(v app.UsedVolume) bool { return v.Folder == volume.Folder }) {
+			continue
+		}
+		if volume.deleter != "" {
+			return Operation{}, BusyVolumeError{Volume: volume.Name, Operation: volume.deleter}
+		}
+		placed = append(placed, volume.PlacedVolume)
+	}
 	for _, volume := range placed {
 		if err := useVolume(ctx, c.tx, operation.ID, volume); err != nil {
 			return Operation{}, err
 		}
 	}
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
+// volumeOfImage is a volume that an app got only because an image keeps data in the
+// folder.
+type volumeOfImage struct {
+	PlacedVolume
+	deleter string // ID of the operation that is deleting it, or empty
+}
+
+// volumesOfImages returns the ones of an app that still exist, whatever image it has
+// now: the last one of each folder, of any revision.
+func (c *ProjectChange) volumesOfImages(ctx context.Context, appID string) ([]volumeOfImage, error) {
+	rows, err := c.tx.QueryContext(ctx, `SELECT volumes.id, volumes.name, operation_volumes.folder, coalesce(`+volumeDeleter+`, ''), max(revisions.number)
+		FROM revisions
+		JOIN operation_volumes ON operation_volumes.operation_id = revisions.operation_id
+		JOIN volumes ON volumes.id = operation_volumes.volume_id
+		WHERE revisions.app_id = ? AND operation_volumes.from_image AND volumes.removed_at IS NULL
+		GROUP BY operation_volumes.folder`, appID) // SQLite takes the other columns from the row that has the max
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []volumeOfImage
+	for rows.Next() {
+		var volume volumeOfImage
+		volume.FromImage = true
+		var revision int64
+		if err := rows.Scan(&volume.ID, &volume.Name, &volume.Folder, &volume.deleter, &revision); err != nil {
+			return nil, err
+		}
+		found = append(found, volume)
+	}
+	return found, rows.Err()
 }
 
 // addVolume adds a volume to the project of an app, on the machine of that app.

@@ -76,3 +76,80 @@ func TestVolumeThatAnAppDoesNotHaveIsNotTaken(t *testing.T) {
 		t.Errorf("the app has the revision %d, want the first one", now.Revision.Number)
 	}
 }
+
+// Nobody mentioned the volume, so nobody can be expected to ask for it again.
+func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data")
+	first := admin.createdApp("blog/web", "--volume", "files:/files").Volumes
+	if got, want := placed(first), []string{"/data web-data", "/files files"}; !slices.Equal(got, want) {
+		t.Fatalf("the app has the volumes %q, want %q", got, want)
+	}
+	for _, step := range []struct {
+		name    string
+		folders []string // where the image keeps data from then on
+		args    []string
+		want    []string
+	}{
+		{"another variable", []string{"/data"}, []string{"--variable", "A=1"}, []string{"/data web-data", "/files files"}},
+		{"a new version of the image", []string{"/data"}, []string{"--image", "nginx:1.30"}, []string{"/data web-data", "/files files"}},
+		{"an image that keeps no data", nil, []string{"--image", "caddy"}, []string{"/data web-data", "/files files"}},
+		{"a volume in its place", nil, []string{"--volume", "mine:/data"}, []string{"/data mine", "/files files"}},
+		{"nothing in its place anymore", nil, []string{"--remove-volume", "/data"}, []string{"/data web-data", "/files files"}},
+	} {
+		web.keepsDataIn(step.folders...)
+		admin.changed("change", "blog/web", step.args...)
+		now := admin.appNow()
+		if got := placed(now.Volumes); !slices.Equal(got, step.want) {
+			t.Errorf("after %s, the app has the volumes %q, want %q", step.name, got, step.want)
+		}
+		if now.Volumes[0].Name == "web-data" && (now.Volumes[0].ID != first[0].ID || !now.Volumes[0].FromImage) {
+			t.Errorf("after %s, the app has %+v, want the volume from before, %+v", step.name, now.Volumes[0], first[0])
+		}
+		web.checkMounts(now)
+	}
+	if kept := web.keptVolumes(); len(kept) != 3 {
+		t.Errorf("the machine has the volumes %v, want only web-data, files and mine", kept)
+	}
+}
+
+func TestNewImageGetsAVolumeForEachFolderWhereItKeepsData(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web", "--volume", "data:/data")
+	web.keepsDataIn("/data", "/config")
+
+	r := admin.change("change", "blog/web", "--image", "caddy")
+	if r.exitCode != 0 {
+		t.Fatalf("app change exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "\nCreated the volume web-config for /config, where the image keeps data\n"; !strings.HasSuffix(r.stdout, "it is running"+want) {
+		t.Errorf("app change printed %q, want it to end with %q", r.stdout, want)
+	}
+	now := admin.appNow()
+	if got, want := placed(now.Volumes), []string{"/config web-config", "/data data"}; !slices.Equal(got, want) {
+		t.Errorf("the app has the volumes %q, want %q", got, want)
+	}
+	web.checkMounts(now)
+}
+
+func TestFolderWhoseVolumeWasDeletedGetsAnotherOne(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data")
+	first := admin.createdApp("blog/web").Volumes[0]
+	admin.changed("change", "blog/web", "--volume", "mine:/data")
+	if r := admin.deleteVolume("blog/web-data", "--yes"); r.exitCode != 0 {
+		t.Fatalf("volume delete exited with %d: %s", r.exitCode, r.stderr)
+	}
+	admin.changed("change", "blog/web", "--remove-volume", "/data")
+	now := admin.appNow()
+	if got, want := placed(now.Volumes), []string{"/data web-data"}; !slices.Equal(got, want) {
+		t.Fatalf("the app has the volumes %q, want %q", got, want)
+	}
+	if now.Volumes[0].ID == first.ID {
+		t.Error("the app has the volume that was deleted")
+	}
+	web.checkMounts(now)
+}
