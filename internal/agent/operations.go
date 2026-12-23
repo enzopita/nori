@@ -301,7 +301,7 @@ func check(order app.Order) error {
 		if !app.IsID(order.Volume) {
 			return errWrongID
 		}
-		return checkDependencies(order)
+		return nil
 	}
 	if order.Action == app.Download { // which is only about images
 		return nil
@@ -324,7 +324,7 @@ func check(order app.Order) error {
 	if !hasDocument {
 		switch order.Action {
 		case app.Start, app.Stop, app.Restart, app.Run, app.Remove:
-			return checkDependencies(order)
+			return nil
 		default:
 			return errors.New("the server sent an order for an action that this agent does not know")
 		}
@@ -335,7 +335,7 @@ func check(order app.Order) error {
 	if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
 		return errors.New("the server sent an order with a port that it did not choose")
 	}
-	return errors.Join(order.Document.Check(), order.CheckMounts(), checkDependencies(order))
+	return errors.Join(order.Document.Check(), order.CheckMounts())
 }
 
 // checkImport returns why what an order says of an import cannot be, if it cannot.
