@@ -1,0 +1,155 @@
+package podman
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/private"
+)
+
+// written is what the machine keeps of the unit that Nori last gave to an app. It is
+// enough to name what someone changed later. The unit can have a secret, so there is no
+// other copy of its values: only a digest of each line.
+type written struct {
+	Unit  app.Unit `json:"unit"`
+	Lines []option `json:"lines"`
+	// Container is the one that the app got with the unit, or nil if nobody saw it run.
+	Container *madeContainer `json:"container,omitempty"`
+}
+
+const writtenName = "written.json"
+
+// option is something of a unit or of a container, whose value is only a digest.
+type option struct {
+	Name   string `json:"name"` // what a person can read, or empty
+	Digest string `json:"digest"`
+}
+
+func digestOf(text string) string {
+	digest := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(digest[:])
+}
+
+// unitOf describes a unit with this content.
+func unitOf(content string) app.Unit {
+	rest, starts := strings.CutSuffix(content, installSection)
+	return app.Unit{Digest: digestOf(rest), Starts: starts}
+}
+
+// readWritten returns what the machine keeps of the unit that Nori last gave to an app.
+// It is empty if Nori gave it none.
+func readWritten(appID string) (written, error) {
+	folder, err := filesOf(appID)
+	if err != nil {
+		return written{}, err
+	}
+	content, err := os.ReadFile(filepath.Join(folder, writtenName))
+	if errors.Is(err, os.ErrNotExist) {
+		return written{}, nil
+	}
+	if err != nil {
+		return written{}, err
+	}
+	var kept written
+	if err := json.Unmarshal(content, &kept); err != nil {
+		return written{}, fmt.Errorf("what Nori keeps of the unit of the app %s is damaged: %w", appID, err)
+	}
+	return kept, nil
+}
+
+// keepWritten keeps what Nori gives to an app as its unit. If only whether the app starts
+// with the machine changes, its container is still the same.
+func keepWritten(appID, content string) error {
+	kept, err := readWritten(appID)
+	if err != nil {
+		return err
+	}
+	now := written{Unit: unitOf(content), Lines: linesOf(content)}
+	if kept.Unit.Digest == now.Unit.Digest {
+		now.Container = kept.Container
+	}
+	return keep(appID, now)
+}
+
+func keep(appID string, w written) error {
+	folder, err := filesOf(appID)
+	if err != nil {
+		return err
+	}
+	content, err := json.Marshal(w)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(folder, writtenName)
+	if err := private.RemoveUnfinished(path); err != nil {
+		return err
+	}
+	return replace(path, content)
+}
+
+var (
+	// optionPattern takes the options of systemd and Quadlet. Another text can be a part
+	// of a value, so nobody sees it.
+	optionPattern   = regexp.MustCompile("^[A-Z][A-Za-z0-9-]{0,63}$")
+	variablePattern = regexp.MustCompile(`^"?([A-Za-z_][A-Za-z0-9_]{0,127})=`)
+	// targetPattern takes the name of a variable or the path of a file.
+	targetPattern = regexp.MustCompile("(?:^|,)target=([A-Za-z_][A-Za-z0-9_]{0,127}|/[A-Za-z0-9_./-]{1,127})(?:,|$)")
+)
+
+// linesOf returns the options that a unit sets, in order.
+func linesOf(content string) []option {
+	var lines []option
+	for line := range strings.Lines(strings.ReplaceAll(content, "\\\n", " ")) { // a backslash joins two lines
+		line = strings.TrimSpace(line)
+		if line == "" || strings.ContainsAny(line[:1], "#;[") {
+			continue
+		}
+		name, value, _ := strings.Cut(line, "=")
+		lines = append(lines, option{nameOf(strings.TrimSpace(name), strings.TrimSpace(value)), digestOf(line)})
+	}
+	return lines
+}
+
+// nameOf returns what a person can read of an option of a unit: its name and, for what
+// the app receives as a variable or as a file with a secret, where it receives it.
+func nameOf(name, value string) string {
+	if !optionPattern.MatchString(name) {
+		return ""
+	}
+	pattern := map[string]*regexp.Regexp{"Environment": variablePattern, "Secret": targetPattern}[name]
+	if pattern == nil {
+		return name
+	}
+	if found := pattern.FindStringSubmatch(value); found != nil {
+		return name + " " + found[1]
+	}
+	return name
+}
+
+// changedOptions returns the names of what only one of two lists has, for a person.
+func changedOptions(before, after []option) []string {
+	left := map[option]int{}
+	for _, o := range before {
+		left[o]++
+	}
+	for _, o := range after {
+		left[o]--
+	}
+	var names []string
+	for o, count := range left {
+		if count != 0 && o.Name != "" {
+			names = append(names, o.Name)
+		}
+	}
+	slices.Sort(names)
+	return app.ShortOptions(slices.Compact(names))
+}

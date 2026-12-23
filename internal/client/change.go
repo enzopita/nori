@@ -151,6 +151,26 @@ func (c *Change) ChangeApp(ctx context.Context, project, name string, change api
 	return send[api.Operation](ctx, c, http.MethodPut, path, change)
 }
 
+// GoBack starts the operation that gives an app again what an older revision had. It
+// fails with the code revision-changed as ChangeApp does.
+func (c *Change) GoBack(ctx context.Context, project, name string, to api.BackToRevision) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return send[api.Operation](ctx, c, http.MethodPost, path+"/go-back", to)
+}
+
+// UpdateImage starts the operation that gives an app the newest version of its image. It
+// fails with the code revision-changed as ChangeApp does.
+func (c *Change) UpdateImage(ctx context.Context, project, name string, from api.SeenApp) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return send[api.Operation](ctx, c, http.MethodPost, path+"/update-image", from)
+}
+
 // StartApp starts the operation that starts an app.
 func (c *Change) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
 	return c.changeApp(ctx, project, name, "start")
@@ -164,6 +184,11 @@ func (c *Change) StopApp(ctx context.Context, project, name string) (api.Operati
 // RestartApp starts the operation that stops an app and starts it again.
 func (c *Change) RestartApp(ctx context.Context, project, name string) (api.Operation, error) {
 	return c.changeApp(ctx, project, name, "restart")
+}
+
+// ApplyApp starts the operation that makes an app as Nori recorded it again.
+func (c *Change) ApplyApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "apply")
 }
 
 func (c *Change) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {

@@ -35,6 +35,12 @@ const (
 	rangeLabel   = "nori.id-range" // number of the range of user IDs
 	// ID of the operation that created it
 	operationLabel = "nori.operation"
+	// imageLabel is the ID that Podman gives to the image of an app. Two digests can
+	// mean the same image, and two images never have the same ID.
+	imageLabel = "nori.image"
+	// previousImageLabel is the same of the revision from before, if there is one. Its
+	// image stays on the machine too, so that the app can go back without the registry.
+	previousImageLabel = "nori.previous-image"
 )
 
 // LastIDRange is the number of the last range of user IDs that a project can have
@@ -236,22 +242,27 @@ func (u *unit) content() ([]byte, error) {
 // configuration is all that the unit of an app says: what the document asks for, once
 // the machine has it.
 type configuration struct {
-	app       app.App
-	operation string // ID of the one that gives the app this configuration
-	document  app.Document
-	image     string // exact version
-	// imageHasCheck is for the server. The unit does not say it.
-	imageHasCheck bool
-	arguments     []app.Hidden // of the container, with its program first, or none for the ones of the image
-	check         []app.Hidden // what the health check of the document runs, if it has one
-	variables     []variable
-	files         []string // where the machine has each config file of the document
-	secretFiles   []secretFile
-	mounts        []app.Mount
+	app         app.App
+	operation   string // ID of the one that first gave the app this configuration
+	document    app.Document
+	image       image
+	previous    string       // ID of the image that the app had before, or empty if it is new
+	arguments   []app.Hidden // of the container, with its program first, or none for the ones of the image
+	check       []app.Hidden // what the health check of the document runs, if it has one
+	variables   []variable
+	files       []string // where the machine has each config file of the document
+	secretFiles []secretFile
+	mounts      []app.Mount
 	// dataFolders are the ones whose mounts are there only because of the image.
 	dataFolders []string
 	// dependencies are the apps for which this one waits.
 	dependencies []app.Awaited
+}
+
+// keepIn writes down what the operation that gives the app this configuration made.
+func (c configuration) keepIn(made *Made) {
+	made.Image, made.ImageID, made.ImageHasCheck = c.image.exact, c.image.id, c.image.hasCheck
+	made.DataFolders = c.dataFolders
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -274,10 +285,14 @@ func (c configuration) unit() ([]byte, error) {
 
 	u.section("Container")
 	u.set("ContainerName", name)
-	u.set("Image", c.image)
+	u.set("Image", c.image.exact)
 	u.set("Label", appLabel+"="+of.ID)
 	u.set("Label", projectLabel+"="+of.Project.ID)
 	u.set("Label", rangeLabel+"="+ids)
+	u.set("Label", imageLabel+"="+c.image.id)
+	if c.previous != "" {
+		u.set("Label", previousImageLabel+"="+c.previous)
+	}
 	u.set("Network", networkName(of.Project.ID))
 	u.set("NetworkAlias", of.Name) // the host name that the other apps of the project use
 	// The IDs of the project count from the second one that the user has. The first
@@ -307,6 +322,11 @@ func (c configuration) unit() ([]byte, error) {
 	}
 	u.setOptions(c.document)
 	for i, file := range c.document.Files {
+		left, err := leftOn(c.files[i], file).comment()
+		if err != nil {
+			return nil, err
+		}
+		u.text.WriteString(left)
 		u.setText("PodmanArgs", bindFile(c.files[i], file.Path))
 	}
 	stopTime, err := c.document.StopTime()
@@ -370,13 +390,18 @@ func (c configuration) writeHealthCheck(u *unit) error {
 		u.set("HealthCmd", "none")
 		return nil
 	}
-	// Podman reads a list in JSON as a program with its arguments, and gives any other
-	// text to a shell. Quadlet does not take a text with quotes in HealthCmd.
+	// Podman reads a list in JSON as a program with its arguments. It gives a list with
+	// only a program to a shell, as any other text that does not start with CMD.
 	list, err := json.Marshal(c.check)
 	if err != nil {
 		return err
 	}
-	u.setText("PodmanArgs", "--health-cmd="+escapeForUnit(list))
+	test := escapeForUnit(list)
+	if len(c.check) == 1 {
+		test = "CMD " + string(c.check[0])
+	}
+	// Quadlet does not take a text with quotes in HealthCmd.
+	u.setText("PodmanArgs", "--health-cmd="+test)
 	times, err := check.Times()
 	if err != nil {
 		return err
@@ -478,6 +503,11 @@ func readUnit(appID string) (string, error) {
 	return string(content), nil
 }
 
+// isOfOperation reports whether an operation gave an app the configuration in its unit.
+func isOfOperation(unit, operation string) bool {
+	return strings.Contains(unit, "\nLogOpt=tag="+operation+"\n")
+}
+
 // unitPath returns where Quadlet looks for the unit of an app.
 func unitPath(appID string) (string, error) {
 	directory, err := unitDirectory()
@@ -497,7 +527,13 @@ func unitDirectory() (string, error) {
 
 // writeUnit replaces the unit of an app as a whole, with the settings and the service
 // that it needs, and makes systemd read them. A container that runs goes on as it is.
+//
+// It refuses a unit without a container, with which the app would be gone the next time
+// that it stops. Whatever led to one, the unit that the app has is better.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
+	if !strings.Contains("\n"+string(content), "\n[Container]\n") {
+		return errors.New("the unit that Nori would write has no container, so the app keeps the one that it has")
+	}
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return err
@@ -511,6 +547,9 @@ func writeUnit(ctx context.Context, appID string, content []byte) error {
 	}
 	settings := filepath.Join(filepath.Dir(filepath.Dir(path)), firewallFile)
 	if err := replace(settings, []byte(firewallSettings)); err != nil {
+		return err
+	}
+	if err := keepWritten(appID, string(content)); err != nil {
 		return err
 	}
 	if err := removeUnfinishedUnit(appID); err != nil {
@@ -532,14 +571,36 @@ func replace(path string, content []byte) error {
 	return file.Replace(content)
 }
 
-// removeUnit undoes writeUnit, whether it worked or not. The container has to be
-// stopped already. The settings and the service stay, because the other apps need them.
+// dropAdditions removes the files that change how systemd runs an app and that Nori did
+// not write, which are the ones that make drift besides its unit. systemd has to read
+// the units after that.
+func dropAdditions(ctx context.Context, appID string) error {
+	path, err := unitPath(appID)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(path + ".d"); err != nil {
+		return err
+	}
+	_, err = systemd.Control(ctx, "revert", service(appID)) // it does nothing if there are none
+	return err
+}
+
+// removeUnit undoes writeUnit, whether it worked or not, and what someone else added to
+// the unit. The container has to be stopped already. The settings and the service stay,
+// because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
 	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path)); err != nil {
+		return err
+	}
+	if err := dropAdditions(ctx, appID); err != nil {
+		return err
+	}
+	if err := removeFiles(appID); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")

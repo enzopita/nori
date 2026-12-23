@@ -115,8 +115,7 @@ func TestSecretIsListedWithoutItsValue(t *testing.T) {
 
 func TestSecretWithANameThatIsTakenIsNotStored(t *testing.T) {
 	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	admin.createProject("blog")
+	_, admin, web := startServerWithMachine(t)
 	admin.createProject("shop")
 	admin.createSecret("blog/PASSWORD", secretValue)
 	before := admin.secrets("blog")
@@ -128,6 +127,10 @@ func TestSecretWithANameThatIsTakenIsNotStored(t *testing.T) {
 	if after := admin.secrets("blog"); len(after) != 1 || after[0].ID != before[0].ID {
 		t.Errorf("the project has the secrets %+v, want %+v", after, before)
 	}
+	created := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+	if got := web.variablesInSecrets(created.ID)["A"]; got != secretValue {
+		t.Errorf("an app receives %q, want the first value: %q", got, secretValue)
+	}
 	admin.createSecret("blog/password", secretValue) // another name
 	admin.createSecret("shop/PASSWORD", secretValue)
 	if got, want := admin.secretNames("shop"), []string{"PASSWORD"}; !slices.Equal(got, want) {
@@ -137,8 +140,7 @@ func TestSecretWithANameThatIsTakenIsNotStored(t *testing.T) {
 
 func TestSecretIsAskedForWithoutShowingIt(t *testing.T) {
 	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	admin.createProject("blog")
+	_, admin, web := startServerWithMachine(t)
 
 	term := admin.openTerminal("secret", "create", "blog/PASSWORD")
 	term.waitFor("Value of the secret PASSWORD: ")
@@ -155,6 +157,10 @@ func TestSecretIsAskedForWithoutShowingIt(t *testing.T) {
 	term.checkGivenBack()
 	if got, want := admin.secretNames("blog"), []string{"PASSWORD"}; !slices.Equal(got, want) {
 		t.Errorf("the project has the secrets %q, want %q", got, want)
+	}
+	created := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+	if got := web.variablesInSecrets(created.ID)["A"]; got != secretValue {
+		t.Errorf("an app receives %q, want what was typed: %q", got, secretValue)
 	}
 }
 

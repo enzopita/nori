@@ -58,9 +58,6 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 		return err
 	}
 	apps.apps.Unmanaged = m.Unmanaged
-	if err := apps.resume(); err != nil {
-		return err
-	}
 	forget := func(ctx context.Context) {
 		if err := podman.ForgetFailures(ctx); err != nil {
 			slog.Error("the apps that fail keep their longest wait", "error", err)
@@ -69,7 +66,17 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	if err := work.Go(forget); err != nil {
 		return err
 	}
-	return stayConnected(ctx, m.Server, func() error { return m.connect(ctx, apps, connected) })
+	refused := false
+	return stayConnected(ctx, m.Server, func() error {
+		err := m.connect(ctx, apps, connected)
+		refused = refused || errors.Is(err, ErrNotAccepted)
+		// The server says which operations still count. An agent that it refused can be a
+		// copy, so it does nothing alone after that, not even once the server is away.
+		if errors.Is(err, errAway) && !refused {
+			apps.resume(ctx)
+		}
+		return err
+	})
 }
 
 // CheckOrJoin finds out whether Run can work later: it joins the server if config
@@ -136,7 +143,7 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 	}
 	conn, err := m.dial(ctx, certificate)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errNotConnected, err)
+		return fmt.Errorf("%w: %w", errAway, err)
 	}
 	machine := link.Machine{
 		Describe: podman.Describe, Containers: podman.Containers, Number: m.number, KeepNumber: m.keepNumber, Apps: apps,
@@ -207,6 +214,9 @@ var (
 
 // errNotConnected means that the agent could not connect to its server.
 var errNotConnected = errors.New("cannot connect")
+
+// errAway is errNotConnected because the server did not answer at its address.
+var errAway = fmt.Errorf("%w", errNotConnected)
 
 // How long the agent waits before it tries to connect again. The wait doubles
 // with every attempt, up to the longest one.

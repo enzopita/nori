@@ -1,5 +1,8 @@
 version: "2"
 
+run:
+  allow-serial-runners: true # another checkout can be running the linter: wait for it
+
 linters:
   default: standard
   enable:

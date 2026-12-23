@@ -85,7 +85,7 @@ A container on a **Machine** that belongs to the `nori` user but that Nori does 
 _Avoid_: External container, orphan
 
 **Drift**:
-The state of an **App** that was changed outside Nori and no longer matches what Nori recorded. Nori reports it and never corrects it on its own.
+The state of an **App** that does not match what Nori recorded, because someone changed it outside Nori, or because an **Operation** ended as abandoned. Nori reports it and never corrects it on its own.
 _Avoid_: Out of sync, divergence
 
 ### Access
