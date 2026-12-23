@@ -493,15 +493,15 @@ func TestReasonWhyARegistryGivesNoImageHidesTheCredential(t *testing.T) {
 	admin.createProject("blog")
 	web := newMachine(t, "5.4.2")
 	agent := web.join(admin, "web")
-	const password = "zebra-7"
-	encoded := base64.StdEncoding.EncodeToString([]byte("octocat:" + password))
-	web.pullsWith("echo 'Error: the registry said: wrong password " + password + " in Basic " + encoded +
-		" for https://cdn.example.com/layer?X-Amz-Signature=giraffe' >&2; exit 125")
+	const password = `walrus "7" 50%/+`
+	const said = `Error: wrong password walrus "7" 50%/+, "walrus \"7\" 50%/+", walrus%20%227%22%2050%25%2F+ and walrus+%227%22+50%25%2F%2B, ` +
+		"in Basic b2N0b2NhdDp3YWxydXMgIjciIDUwJS8r for https://cdn.example.com/layer?X-Amz-Signature=giraffe"
+	web.pullsWith("cat >&2 <<'END'\n" + said + "\nEND\nexit 125")
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", password)
 
 	r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2", "--json")
 	failed := parseFailure(t, r.stderr)
-	if want := "wrong password [hidden] in Basic [hidden] for https://cdn.example.com/layer"; !strings.Contains(failed.Error, want) {
+	if want := `wrong password [hidden], "[hidden]", [hidden] and [hidden], in Basic [hidden] for https://cdn.example.com/layer`; !strings.Contains(failed.Error, want) {
 		t.Errorf("printed %q, want it to say %q", failed.Error, want)
 	}
 	shown := admin.nori("", "operation", "show", failed.Operation, "--json").stdout
@@ -511,9 +511,10 @@ func TestReasonWhyARegistryGivesNoImageHidesTheCredential(t *testing.T) {
 		"app create": r.stderr, "operation show": shown,
 		"the log of the server": s.stderr.String(), "the log of the agent": agent.stderr.String(),
 	} {
-		checkHides(t, where, text, password)
-		if strings.Contains(text, "giraffe") {
-			t.Errorf("%s has the signature of an address: %s", where, text)
+		for _, hidden := range []string{"walrus", "b2N0b2Nhd", "giraffe"} {
+			if strings.Contains(text, hidden) {
+				t.Errorf("%s has %s: %s", where, hidden, text)
+			}
 		}
 	}
 	checkFilesHide(t, filepath.Join(web.home, ".local"), password)
