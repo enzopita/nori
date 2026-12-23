@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -16,9 +15,7 @@ import (
 // SeenUses says which apps used a secret when someone looked at it.
 type SeenUses string
 
-var seenUsesRule = textRule{
-	"what someone saw of a secret", regexp.MustCompile("^[0-9a-f]{64}$"), "the one that the uses of a secret have", 64,
-}
+var seenUsesRule = seenRule("what someone saw of a secret", "the one that the uses of a secret have")
 
 // Schema describes the values that the API accepts.
 func (SeenUses) Schema(huma.Registry) *huma.Schema { return seenUsesRule.schema() }

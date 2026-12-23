@@ -54,6 +54,12 @@ func (r textRule) check(text string) error {
 	return nil
 }
 
+// seenRule is the rule for what stands for something that a person saw, which is a digest
+// in hexadecimal.
+func seenRule(what, description string) textRule {
+	return textRule{what, regexp.MustCompile("^[0-9a-f]{64}$"), description, 64}
+}
+
 // The names that a person chooses are also easy to type.
 var namePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
