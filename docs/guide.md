@@ -572,9 +572,9 @@ To add another one later, give all of them again, each with its own `--host`, be
 
 The server gives up on a tool that stalls. A request has 10 seconds to arrive as a whole, and the tool has 30 seconds, from when the header of the request arrived, to receive the whole answer. With HTTP/1.1, the connection ends then. With HTTP/2, the request ends, and the connection does after 2 minutes without another one.
 
-After connecting, the agent waits up to 30 seconds for the server to accept or refuse it. If the server does neither, the agent disconnects and tries again.
-
 Following a log has no such limit. `/api/v1/projects/blog/apps/web/logs/follow` sends one JSON object in each line, and the last one says why it ended, with a `code` such as `too-slow`. The server drops a tool that leaves what it sends unread for 20 seconds, instead of keeping the lines for it, and follows at most 10 logs at the same time. To go on without missing a line, read `/api/v1/projects/blog/apps/web/logs`, and follow again with its `newest` as `after`.
+
+After connecting, the agent waits up to 30 seconds for the server to accept or refuse it. If the server does neither, the agent disconnects and tries again.
 
 ## Keep it running
 
