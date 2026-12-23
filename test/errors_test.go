@@ -17,7 +17,7 @@ type failure struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
-	// Operation is the ID of the one that the error is about, only from nori.
+	// Operation is the ID of the one that the error is about.
 	Operation string `json:"operation"`
 	// RequestKey is the one of a change whose answer was lost, only from nori.
 	RequestKey string `json:"request_key"`

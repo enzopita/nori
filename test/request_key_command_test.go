@@ -30,7 +30,14 @@ var changingCommands = map[string]struct {
 	"app stop":       {args: []string{"app", "stop", "blog/web"}, prepare: createsWeb},
 	"app restart":    {args: []string{"app", "restart", "blog/web"}, prepare: createsWeb},
 	"app remove":     {args: []string{"app", "remove", "blog/web", "--yes"}, prepare: createsWeb},
-	"registry add":   {args: []string{"registry", "add", "blog", "ghcr.io", "--user", "octocat"}, stdin: registryPassword},
+	"volume delete": {
+		args: []string{"volume", "delete", "blog/data", "--yes"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.leavesVolume()
+			return nil
+		},
+	},
+	"registry add": {args: []string{"registry", "add", "blog", "ghcr.io", "--user", "octocat"}, stdin: registryPassword},
 	"registry replace": {
 		args: []string{"registry", "replace", "blog", "ghcr.io"}, stdin: registryPassword, prepare: addsCredential,
 	},

@@ -194,20 +194,14 @@ func (o *operations) Accept(order app.Order) error {
 // check returns why an order is not one that this machine carries out. The agent
 // trusts nothing that the server says.
 func check(order app.Order) error {
-	switch order.Action {
-	case app.Create, app.Change:
-		if order.Document == nil {
-			return errors.New("the server sent an order to create or change an app without its configuration")
-		}
-		if err := order.Document.Check(); err != nil {
-			return err
-		}
-	case app.Start, app.Stop, app.Restart, app.Remove:
-		if order.Document != nil {
-			return errors.New("the server sent an order with a configuration that its action does not use")
-		}
-	default:
-		return errors.New("the server sent an order for an action that this agent does not know")
+	if !app.IsID(order.Operation) || !app.IsID(order.App.Project.ID) {
+		return errWrongID
+	}
+	if order.App.Project.IDRange < 0 || order.App.Project.IDRange > podman.LastIDRange {
+		return errors.New("the server sent an order with a range of user IDs that does not exist")
+	}
+	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
+		return err
 	}
 	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
@@ -218,16 +212,35 @@ func check(order app.Order) error {
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
-	for _, id := range []string{order.Operation, order.App.ID, order.App.Project.ID} {
-		if !app.IsID(id) {
-			return errors.New("the server sent an order with an ID that it does not create")
+	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
+		return errors.New("the server sent an order with a configuration that its action does not use")
+	}
+	if order.Action == app.DeleteVolume { // which is about no app
+		if !app.IsID(order.Volume) {
+			return errWrongID
 		}
+		return nil
 	}
-	if order.App.Project.IDRange < 0 || order.App.Project.IDRange > podman.LastIDRange {
-		return errors.New("the server sent an order with a range of user IDs that does not exist")
+	if !app.IsID(order.App.ID) {
+		return errWrongID
 	}
-	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check())
+	if err := api.AppName(order.App.Name).Check(); err != nil {
+		return err
+	}
+	switch order.Action {
+	case app.Create, app.Change:
+		if order.Document == nil {
+			return errors.New("the server sent an order to create or change an app without its configuration")
+		}
+		return errors.Join(order.Document.Check(), order.CheckMounts())
+	case app.Start, app.Stop, app.Restart, app.Remove:
+		return nil
+	default:
+		return errors.New("the server sent an order for an action that this agent does not know")
+	}
 }
+
+var errWrongID = errors.New("the server sent an order with an ID that it does not create")
 
 // resume goes on with the operations that stopped the container of an app when the agent
 // ended, without waiting for the server: the app comes back only once they end, and it

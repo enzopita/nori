@@ -59,6 +59,7 @@ var namePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 const nameDescription = "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit"
 
+// Nori creates the IDs, so no person types them.
 var idPattern = regexp.MustCompile("^[a-z0-9]+$")
 
 const idDescription = "made of lowercase letters and digits"
@@ -68,8 +69,10 @@ var (
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
 	projectNameRule     = textRule{"the name of a project", app.NamePattern, app.NameDescription, projectMaxLength}
 	appNameRule         = textRule{"the name of an app", app.NamePattern, app.NameDescription, projectMaxLength}
+	volumeNameRule      = textRule{"the name of a volume", app.VolumeNames, nameDescription, app.VolumeNameMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
 	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
+	volumeIDRule        = textRule{"the ID of a volume", idPattern, idDescription, shortMaxLength}
 	logPositionRule     = textRule{"a position in a log", app.LogPositionPattern, "one that the answer to a request for a log has", 256}
 	registryNameRule    = textRule{
 		"a registry",

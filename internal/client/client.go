@@ -302,6 +302,30 @@ func appsOf(project string) (string, error) {
 	return api.ProjectsPath + "/" + url.PathEscape(project) + "/apps", nil
 }
 
+// Volumes lists the volumes of every project that the access token covers.
+func (c *Client) Volumes(ctx context.Context) (api.Volumes, error) {
+	return fetch[api.Volumes](ctx, c, api.VolumesPath)
+}
+
+// Volume returns the volume with a name of a project.
+func (c *Client) Volume(ctx context.Context, project, name string) (api.Volume, error) {
+	path, err := pathOfVolume(project, name)
+	if err != nil {
+		return api.Volume{}, err
+	}
+	return fetch[api.Volume](ctx, c, path)
+}
+
+func pathOfVolume(project, name string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.volume", api.VolumeName(name).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(project) + "/volumes/" + url.PathEscape(name), nil
+}
+
 // Operation returns the operation with an ID, as it is now.
 func (c *Client) Operation(ctx context.Context, id string) (api.Operation, error) {
 	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {

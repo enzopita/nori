@@ -166,6 +166,16 @@ func (c *Change) RemoveApp(ctx context.Context, project, name string, confirmed 
 	return send[api.Operation](ctx, c, http.MethodDelete, path+"?"+query.Encode(), nil)
 }
 
+// DeleteVolume starts the operation that deletes a volume with its data. It fails with
+// the code revision-changed if the volume with the name is not the one with this ID.
+func (c *Change) DeleteVolume(ctx context.Context, project, name, id string) (api.Operation, error) {
+	path, err := pathOfVolume(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return send[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+}
+
 // CancelOperation cancels the operation with an ID.
 func (c *Change) CancelOperation(ctx context.Context, id string) (api.Operation, error) {
 	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {
