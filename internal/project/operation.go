@@ -236,7 +236,7 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 			return nil
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("could not read what the operation needs: %w", err)
 		}
 		return agent.Allow(ctx, operation.ID, confidential)
 	})
