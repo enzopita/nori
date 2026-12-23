@@ -206,21 +206,33 @@ func checkRecorded(ctx context.Context, order app.Order, journal Journal) error 
 }
 
 // refuseDrift fails if the app of an order is not as the server recorded it at this
-// moment.
+// moment. It also fails if nobody can tell that of its container, because the order would
+// replace it, and with it what someone changed.
 func refuseDrift(ctx context.Context, order app.Order) error {
 	id := order.App.ID
 	now, err := look(ctx, id)
 	if err != nil {
 		return err
 	}
-	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now}, true)
+	recorded, seen := app.Recorded{id: *order.Recorded}, map[string]appearance{id: now}
+	var containers map[string]app.Drift
+	unchecked := inCheckLimit(ctx, func(ctx context.Context) (err error) {
+		containers, err = compareContainers(ctx, recorded, seen)
+		return err
+	})
+	drift, err := findDrift(ctx, recorded, seen, containers)
 	if err != nil {
 		return err
 	}
 	if len(drift) > 0 {
 		return app.DriftError{Drift: drift[id]}
 	}
-	return nil
+	// To start an app that runs replaces nothing, and an app has to stop whenever someone
+	// wants that.
+	if (order.Action == app.Start || order.Action == app.Stop) && !interrupted(ctx) {
+		return nil
+	}
+	return unchecked
 }
 
 func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
@@ -838,7 +850,8 @@ func wait(ctx context.Context, interval time.Duration) error {
 // failed. While Podman cannot list the containers, the ones that failed and the jobs that
 // ended are there too, and each one has the reason.
 //
-// It asks Podman for the containers once at most, and not at all if no app needs one.
+// It asks Podman for the containers only if an app needs one. It then asks how they are too,
+// and leaves out what is different in them if Podman does not say it in time.
 func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
@@ -848,7 +861,9 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	if err != nil {
 		return nil, err
 	}
-	found, err := healthOf(ctx, seen)
+	limited, cancel := context.WithTimeout(ctx, statesLimit)
+	defer cancel()
+	found, err := healthOf(limited, seen)
 	unlisted, isUnlisted := errors.AsType[ListingError](err)
 	if err != nil && !isUnlisted {
 		return nil, err
@@ -863,8 +878,16 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 			statuses[id] = now.status(ready, found[id])
 		}
 	}
-	// Podman would not say how the containers are either, and that is no drift.
-	drift, err := findDrift(ctx, recorded, seen, !isUnlisted)
+	var containers map[string]app.Drift
+	if !isUnlisted {
+		containers, err = compareContainers(limited, recorded, seen)
+	}
+	// That Podman does not say how the containers are is no drift, and hides no other one.
+	_, isUnchecked := errors.AsType[uncheckedContainerError](err)
+	if err != nil && !isUnlisted && !isUnchecked {
+		return nil, err
+	}
+	drift, err := findDrift(ctx, recorded, seen, containers)
 	if err != nil {
 		return nil, err
 	}

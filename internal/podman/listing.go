@@ -58,8 +58,8 @@ func inCheckLimit(ctx context.Context, ask func(context.Context) error) error {
 	return ask(ctx)
 }
 
-// statesLimit is how long Podman has to list the containers for the states of the apps. The
-// server waits for less than 2 seconds more.
+// statesLimit is how long Podman has for all that the states of the apps need. The server
+// waits for less than 2 seconds more.
 const statesLimit = 3 * time.Second
 
 func checkListingWithin(ctx context.Context, limit time.Duration) error {
