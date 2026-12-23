@@ -265,6 +265,44 @@ func (m *machine) losePower(t *testing.T) {
 	m.restartWith(t, "echo b | sudo tee /proc/sysrq-trigger")
 }
 
+// turnOff cuts the power of the machine until turnOn, or until the test ends.
+func (m *machine) turnOff(t *testing.T) {
+	t.Helper()
+	// Without a name, Multipass would stop the machine of a person.
+	if output, err := multipass(t.Context(), "stop", "--force", m.name).CombinedOutput(); err != nil {
+		t.Fatalf("cannot turn off %s: %v\n%s", m.name, err, output)
+	}
+	m.connection.Close()
+	m.isOff = true
+	t.Cleanup(func() {
+		if !m.isOff {
+			return
+		}
+		if err := m.start(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func (m *machine) turnOn(t *testing.T) {
+	t.Helper()
+	if err := m.start(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// start turns the machine on, and waits until it lets this run sign in. It works while a
+// test cleans up as well, when its context has ended.
+func (m *machine) start() error {
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	if output, err := multipass(ctx, "start", m.name).CombinedOutput(); err != nil {
+		return fmt.Errorf("cannot turn on %s: %w\n%s", m.name, err, output)
+	}
+	m.isOff = false
+	return m.connect(ctx)
+}
+
 func (m *machine) restartWith(t *testing.T, command string) {
 	t.Helper()
 	const boot = "cat /proc/sys/kernel/random/boot_id"
