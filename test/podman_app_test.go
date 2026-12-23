@@ -50,6 +50,13 @@ func (m *podmanMachine) unitOf(id string) string {
 	return string(content)
 }
 
+// container returns what tells the container of an app apart from the ones before it,
+// or nothing if the app has none.
+func (m *podmanMachine) container(of app) string {
+	m.t.Helper()
+	return m.run("podman", "ps", "--all", "--no-trunc", "--filter", "name=^"+appPrefix+of.ID+"$", "--format", "{{.ID}} {{.Pid}} {{.StartedAt}}")
+}
+
 // fetch returns what an app receives from an address.
 func (m *podmanMachine) fetch(from app, address string) (string, error) {
 	return m.try("podman", "exec", appPrefix+from.ID, "/"+appProgram, "fetch", address)
@@ -104,6 +111,31 @@ func idOnMachine(t *testing.T, ids string, id int) int {
 	}
 	t.Fatalf("Podman does not have the ID %d:\n%s", id, ids)
 	return 0
+}
+
+// Podman takes the network from all the containers of a user when the first one that
+// started ends, unless something holds it. This test is not parallel, so that its app is
+// the first one on a machine without other containers.
+func TestPodmanAppThatEndsLeavesTheNetworkOfTheOthers(t *testing.T) { //nolint:paralleltest // the comment says why
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	first := admin.createdApp("blog/first", "--image", image)
+	web := admin.createdApp("blog/web", "--image", image)
+
+	for range 2 { // the first container that Podman started, and then one that it started again
+		before := m.container(first)
+		m.run("podman", "kill", appPrefix+first.ID)
+		waitAtMost(t, 30*time.Second, "the app that ended has another container", func() bool {
+			now := m.container(first)
+			return now != "" && now != before
+		})
+		waitAtMost(t, 10*time.Second, "the apps reach each other", func() bool {
+			there, err := m.fetch(web, "http://first:8080")
+			back, backErr := m.fetch(first, "http://web:8080")
+			return err == nil && backErr == nil && there == "hello" && back == "hello"
+		})
+	}
 }
 
 func TestPodmanAppIsKeptApartFromTheMachine(t *testing.T) {

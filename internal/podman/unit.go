@@ -77,6 +77,8 @@ func appUnit(of app.App, image string) ([]byte, error) {
 	u.section("Unit")
 	fmt.Fprintf(&u.text, "Description=Nori app %s\n", of.FullName()) // the names were checked
 	u.set("StartLimitIntervalSec", "0")                              // systemd would give up on an app that keeps failing
+	u.set("Wants", sharedNetworkUnit)
+	u.set("After", sharedNetworkUnit)
 
 	u.section("Container")
 	u.set("ContainerName", name)
@@ -110,6 +112,36 @@ func appUnit(of app.App, image string) ([]byte, error) {
 // installSection is the end of the unit of an app that starts with the machine.
 // systemd then starts it without the help of Nori (ADR 0003).
 const installSection = "\n[Install]\nWantedBy=default.target\n"
+
+// sharedNetworkUnit is the service that holds the network that all the containers of
+// the user share, from before the first app starts until none runs.
+//
+// Podman creates that network for the first container, and removes it when it counts
+// none that uses it. After a container with user IDs of its own ends, Podman cleans up
+// with the mounts that there were when it started. The first container started before
+// the network was mounted, so Podman does not find it, creates another one in its place,
+// and every other container loses the network. An app that finds the network there when
+// it starts does not do that.
+const sharedNetworkUnit = "nori-shared-network.service"
+
+// systemd stops the service with a signal that ends sleep and that Podman ignores, so
+// Podman gives the network back. It then says that it failed on Ubuntu, where AppArmor
+// does not let it stop the program that connects the network, which ends by itself.
+const sharedNetwork = `# Written by nori, which replaces it.
+
+[Unit]
+Description=Network of the Nori apps
+Wants=podman-user-wait-network-online.service
+After=podman-user-wait-network-online.service
+StopWhenUnneeded=true
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=-podman unshare --rootless-netns sh -c "systemd-notify --ready; exec sleep infinity"
+KillSignal=SIGUSR1
+Restart=always
+`
 
 // startWithMachine makes an app start with the machine or not, and reports whether
 // that changed something. The rest of its unit stays as it is.
@@ -152,22 +184,34 @@ func unitDirectory() (string, error) {
 	return filepath.Join(config, "containers", "systemd"), nil
 }
 
-// writeUnit replaces the unit of an app as a whole, and makes systemd read it. A
-// container that runs goes on as it is.
+// writeUnit replaces the unit of an app as a whole, with the service that it needs, and
+// makes systemd read them. A container that runs goes on as it is.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(filepath.Join(config, "systemd", "user", sharedNetworkUnit), []byte(sharedNetwork)); err != nil {
+		return err
+	}
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
-	file, err := private.Create(path)
-	if err != nil {
-		return err
-	}
-	if err := file.Replace(content); err != nil {
+	if err := replaceFile(path, content); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")
 	return err
+}
+
+// replaceFile gives a file its content, as a whole.
+func replaceFile(path string, content []byte) error {
+	file, err := private.Create(path)
+	if err != nil {
+		return err
+	}
+	return file.Replace(content)
 }
 
 // removeUnit undoes writeUnit, whether it worked or not. The container has to be
