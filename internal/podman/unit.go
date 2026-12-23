@@ -270,12 +270,14 @@ type configuration struct {
 	dataFolders []string
 	// dependencies are the apps for which this one waits.
 	dependencies []app.Awaited
+	// unmet is for the journal, as Made.Unmet says.
+	unmet string
 }
 
 // keepIn writes down what the operation that gives the app this configuration made.
 func (c configuration) keepIn(made *Made) {
 	made.Image, made.ImageID, made.ImageHasCheck = c.image.exact, c.image.id, c.image.hasCheck
-	made.DataFolders = c.dataFolders
+	made.DataFolders, made.Unmet = c.dataFolders, c.unmet
 }
 
 // unit returns the unit of the app, which does not start with the machine.

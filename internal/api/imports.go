@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/compose"
 	"github.com/enzopita/nori/internal/project"
@@ -49,13 +51,21 @@ func (WaitCondition) Schema(huma.Registry) *huma.Schema {
 // server opens no file and no address that the Compose file names, so whoever asks sends
 // their content.
 type ImportSource struct {
-	Machine  MachineName      `json:"machine,omitempty" doc:"Name of the machine for the project. It can be missing if there is only one machine"`
-	File     string           `json:"file" doc:"Text of the Compose file"`
-	Folder   string           `json:"folder,omitempty" doc:"Name of the folder of the Compose file, which names the project if nothing else does"`
-	Beside   []BesideFile     `json:"beside,omitempty" doc:"What is at each path beside the Compose file that it names, and the .env"`
-	Values   []GivenValue     `json:"values,omitempty" doc:"Values for the variables that have none"`
-	Override string           `json:"override,omitempty" doc:"Name of the other file that Docker Compose would also read, such as compose.override.yaml. The plan only says that Nori does not"`
-	Choices  ImportCorrection `json:"choices,omitzero" doc:"What to change in the plan that Nori would make"`
+	Machine  MachineName  `json:"machine,omitempty" doc:"Name of the machine for the project. It can be missing if there is only one machine"`
+	File     string       `json:"file" doc:"Text of the Compose file"`
+	Folder   string       `json:"folder,omitempty" doc:"Name of the folder of the Compose file, which names the project if nothing else does"`
+	Beside   []BesideFile `json:"beside,omitempty" doc:"What is at each path beside the Compose file that it names, and the .env"`
+	Values   []GivenValue `json:"values,omitempty" doc:"Values for the variables that have none"`
+	Override string       `json:"override,omitempty" doc:"Name of the other file that Docker Compose would also read, such as compose.override.yaml. The plan only says that Nori does not"`
+	// Registries have a password, as a new registry credential does.
+	Registries []NewRegistryCredential `json:"registries,omitempty" maxItems:"100" doc:"Credentials for the private images, which the project keeps as its registry credentials"`
+	Choices    ImportCorrection        `json:"choices,omitzero" doc:"What to change in the plan that Nori would make"`
+}
+
+// NewImport is a Compose file that a caller imports, as the plan showed it.
+type NewImport struct {
+	ImportSource
+	Plan string `json:"plan" minLength:"1" maxLength:"64" doc:"Mark of the plan that a person saw. If the import would create anything else now, or is not possible anymore, it fails with plan-changed"`
 }
 
 // BesideFile is what is at a path beside a Compose file.
@@ -92,17 +102,19 @@ type FolderChoice struct {
 
 // ImportPlan is what importing a Compose file would create.
 type ImportPlan struct {
-	Project     string          `json:"project" doc:"Name that the project would have"`
-	Machine     MachineName     `json:"machine" doc:"Name of the machine where the project would be"`
-	Importable  bool            `json:"importable" doc:"Whether nothing stops the import, and no value is missing"`
-	Apps        []PlannedApp    `json:"apps" doc:"Apps and jobs, each one after the ones that it needs. A value in ${} is a secret, or comes from the .env, and is never here"`
-	Volumes     []PlannedVolume `json:"volumes" doc:"Volumes. Every one starts without the data that it has in Docker"`
-	Secrets     []PlannedSecret `json:"secrets" doc:"Secrets of the project, without their values"`
-	Missing     []MissingValue  `json:"missing" doc:"Variables that have no value. The import needs one for each"`
-	Stops       []Finding       `json:"stops" doc:"Everything that stops the import"`
-	Differences []Finding       `json:"differences" doc:"Everything that is different from Docker"`
-	Warnings    []Finding       `json:"warnings" doc:"What to know before the import"`
-	Choices     []Finding       `json:"choices" doc:"Everything that Nori decided. Each one has the options that change it or, if none does, a text that says what to change in the Compose file or in the .env"`
+	Project     string            `json:"project" doc:"Name that the project would have"`
+	Machine     MachineName       `json:"machine" doc:"Name of the machine where the project would be"`
+	Importable  bool              `json:"importable" doc:"Whether nothing stops the import, and no value is missing"`
+	Mark        string            `json:"mark,omitempty" doc:"Text that stands for the plan with all that it does not show, which the import needs. Only the server can make it. It is missing if the plan is not importable"`
+	Apps        []PlannedApp      `json:"apps" doc:"Apps and jobs, each one after the ones that it needs. A value in ${} is a secret, or comes from the .env, and is never here"`
+	Volumes     []PlannedVolume   `json:"volumes" doc:"Volumes. Every one starts without the data that it has in Docker"`
+	Secrets     []PlannedSecret   `json:"secrets" doc:"Secrets of the project, without their values"`
+	Registries  []PlannedRegistry `json:"registries" doc:"Registries that the project would have a credential for, without the passwords"`
+	Missing     []MissingValue    `json:"missing" doc:"Variables that have no value. The import needs one for each"`
+	Stops       []Finding         `json:"stops" doc:"Everything that stops the import"`
+	Differences []Finding         `json:"differences" doc:"Everything that is different from Docker"`
+	Warnings    []Finding         `json:"warnings" doc:"What to know before the import"`
+	Choices     []Finding         `json:"choices" doc:"Everything that Nori decided. Each one has the options that change it or, if none does, a text that says what to change in the Compose file or in the .env"`
 }
 
 // Finding is something that the plan says about a Compose file.
@@ -132,6 +144,13 @@ type PlannedSecret struct {
 	Name string      `json:"name" doc:"Name of the secret"`
 	From ValueOrigin `json:"from" doc:"Where its value comes from"`
 	Apps []string    `json:"apps" doc:"Names of the apps that use it"`
+}
+
+// PlannedRegistry is a registry that a project would have a credential for.
+type PlannedRegistry struct {
+	Registry RegistryName `json:"registry" doc:"Name of the registry"`
+	User     RegistryUser `json:"user" doc:"Name of the user of the registry"`
+	Apps     []string     `json:"apps" doc:"Names of the apps whose image is there"`
 }
 
 // PlannedApp is an app that a project would have, with only the options that the
@@ -257,6 +276,10 @@ func (r routes) registerImports() {
 	// leave it to the apps.
 	giveBack := time.AfterFunc(giveBackAfter, debug.FreeOSMemory)
 	giveBack.Stop() // until the first plan
+	afterwards := huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		defer giveBack.Reset(giveBackAfter)
+		next(ctx)
+	}}
 	type planResponse struct{ Body ImportPlan }
 	register(r.api, huma.Operation{
 		OperationID:   "plan-import",
@@ -266,21 +289,57 @@ func (r routes) registerImports() {
 		Description:   "It creates nothing, and keeps nothing of what it receives. The plan has everything that stops the import, at once.",
 		DefaultStatus: http.StatusOK,
 		MaxBodyBytes:  maxImport,
-		Middlewares: huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
-			defer giveBack.Reset(giveBackAfter)
-			next(ctx)
-		}},
+		Middlewares:   afterwards,
 	}, []failure{permissionDenied, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct{ Body ImportSource }) (*planResponse, error) {
-		source := sourceOf(request.Body)
-		if sizeOf(source) > compose.MaxSize {
-			return nil, InvalidField("body.beside", errors.New("the Compose file and the files beside it have more than 4 MiB together"))
+		wanted, err := importOf(request.Body)
+		if err != nil {
+			return nil, err
 		}
-		plan, err := r.projects.PlanImport(ctx, identityFrom(ctx), string(request.Body.Machine), source, choicesOf(request.Body.Choices))
+		plan, err := r.projects.PlanImport(ctx, identityFrom(ctx), wanted)
 		if err != nil {
 			return nil, err
 		}
 		return &planResponse{Body: importPlanOf(plan)}, nil
 	})
+
+	registerChange(r, huma.Operation{
+		OperationID:   "import-project",
+		Method:        http.MethodPost,
+		Path:          ImportsPath,
+		Summary:       "Create a project from a Compose file, as its plan showed it",
+		Description:   "The machine downloads every image first, and if one fails, nothing is created. Then it creates every app, and starts each one after the ones that it depends on. If one does not become ready, the others stay, and the ones that need it are created without being started.",
+		DefaultStatus: http.StatusAccepted,
+		MaxBodyBytes:  maxImport,
+		Middlewares:   afterwards,
+	}, []failure{permissionDenied, machineNotFound, machineRequired, machineOffline, planChanged, tooManyProjects}, operationOf, func(ctx context.Context, by access.Identity, request *struct{ Body NewImport }) (project.Operation, error) {
+		wanted, err := importOf(request.Body.ImportSource)
+		if err != nil {
+			return project.Operation{}, err
+		}
+		return r.projects.Import(ctx, by, wanted, request.Body.Plan)
+	})
+}
+
+// importOf returns what a caller sent as the server uses it.
+func importOf(sent ImportSource) (project.NewImport, error) {
+	wanted := project.NewImport{
+		Machine: string(sent.Machine), Source: sourceOf(sent), Choices: choicesOf(sent.Choices), Passwords: map[string]app.Hidden{},
+	}
+	if sizeOf(wanted.Source) > compose.MaxSize {
+		return project.NewImport{}, InvalidField("body.beside", errors.New("the Compose file and the files beside it have more than 4 MiB together"))
+	}
+	for i, credential := range sent.Registries {
+		at, registry := fmt.Sprintf("body.registries[%d].registry", i), string(credential.Registry)
+		if err := InvalidField(at, credential.Registry.Check()); err != nil {
+			return project.NewImport{}, err
+		}
+		if _, isThere := wanted.Passwords[registry]; isThere {
+			return project.NewImport{}, InvalidField(at, errors.New("the registry is there twice, and a project has only one credential for each"))
+		}
+		wanted.Choices.Registries[registry] = string(credential.User)
+		wanted.Passwords[registry] = credential.Password
+	}
+	return wanted, nil
 }
 
 func sizeOf(source compose.Source) int {
@@ -309,6 +368,7 @@ func choicesOf(sent ImportCorrection) compose.Choices {
 	choices := compose.Choices{
 		Project: string(sent.Project), Without: sent.Without, Secrets: sent.Secrets, NotSecrets: sent.NotSecrets,
 		Jobs: sent.Jobs, NotJobs: sent.NotJobs, Folders: map[string]compose.FolderUse{},
+		Registries: map[string]string{},
 	}
 	for _, folder := range sent.Folders {
 		choices.Folders[folder.Path] = compose.FolderUse(folder.Use)
@@ -320,13 +380,16 @@ func choicesOf(sent ImportCorrection) compose.Choices {
 // what Shown gives, and leaves out the numbers of the .env.
 func importPlanOf(p project.ImportPlan) ImportPlan {
 	plan := ImportPlan{
-		Project: p.Project, Machine: MachineName(p.Machine), Importable: len(p.Stops) == 0 && len(p.Missing) == 0,
+		Project: p.Project, Machine: MachineName(p.Machine), Importable: len(p.Stops) == 0 && len(p.Missing) == 0, Mark: p.Mark,
 		Apps: []PlannedApp{},
 		Volumes: each(p.Volumes, func(v compose.Volume) PlannedVolume {
 			return PlannedVolume{Name: v.Name, Folder: v.Folder.Shown(), Apps: v.Apps}
 		}),
 		Secrets: each(p.Secrets, func(s compose.Secret) PlannedSecret {
 			return PlannedSecret{Name: s.Name, From: ValueOrigin(s.From), Apps: s.Apps}
+		}),
+		Registries: each(p.Registries, func(r compose.Registry) PlannedRegistry {
+			return PlannedRegistry{Registry: RegistryName(r.Name), User: RegistryUser(r.User), Apps: r.Apps}
 		}),
 		Missing: each(p.Missing, func(m compose.Missing) MissingValue {
 			return MissingValue{Name: m.Name, Secret: m.Secret, Services: each(m.Services, func(s string) string { return s })}

@@ -113,6 +113,12 @@ func (c *Change) CreateProject(ctx context.Context, name string) (api.Project, e
 	return send[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})
 }
 
+// Import starts the operation that creates a project from a Compose file. It fails with
+// the code plan-changed if that would not create what the plan with the mark showed.
+func (c *Change) Import(ctx context.Context, wanted api.NewImport) (api.Operation, error) {
+	return send[api.Operation](ctx, c, http.MethodPost, api.ImportsPath, wanted)
+}
+
 // RemoveProject starts the operation that removes a project with all that it has. It
 // fails with the code revision-changed if the project does not have what was seen.
 func (c *Change) RemoveProject(ctx context.Context, name string, seen api.SeenContents, deleteVolumes bool) (api.Operation, error) {

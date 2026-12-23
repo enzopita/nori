@@ -26,12 +26,8 @@ type image struct {
 	hasCheck bool     // whether the image has a health check of its own
 }
 
-// download downloads the image of an order. It fails if an app cannot run it here. If
-// the order names an exact version, it downloads that one, except to find out whether
-// there is a newer one.
-//
-// It asks the registry even if the machine has the image already, because another
-// project can have downloaded it with a credential that this one does not have.
+// download downloads the image of an order. If the order names an exact version, it
+// downloads that one, except to find out whether there is a newer one.
 func (a *Apps) download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (image, error) {
 	keeps := order.Image
 	if order.Action == app.UpdateImage {
@@ -41,27 +37,64 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	if err != nil {
 		return image{}, err
 	}
+	from := source{image: full, project: order.App.Project.Name, credential: credential, importing: order.Import != ""}
+	return a.downloadFrom(ctx, from, keeps != "")
+}
+
+// downloadAll downloads the images of an import, and keeps them on the machine until its
+// apps have them. If one of them cannot be downloaded, it says why.
+func (a *Apps) downloadAll(ctx context.Context, order app.Order, credentials map[string]app.RegistryCredential, journal Journal) (app.Outcome, error) {
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	if err := journal.Begin(app.Downloading); err != nil {
+		return outcomeOf(ctx, false, err)
+	}
+	exact, ids := map[string]string{}, []string{}
+	for _, name := range order.Images {
+		from := source{image: name, project: order.App.Project.Name, importing: true}
+		if credential, found := credentials[from.registry()]; found {
+			from.credential = &credential
+		}
+		got, err := a.downloadFrom(ctx, from, false)
+		if err != nil {
+			return outcomeOf(ctx, false, err)
+		}
+		exact[name] = got.exact
+		ids = append(ids, got.id)
+	}
+	if err := a.images.hold(order.Import, ids); err != nil {
+		return outcomeOf(ctx, false, err)
+	}
+	return app.Outcome{Result: app.Succeeded, Applied: true, Images: exact}, nil
+}
+
+// downloadFrom downloads an image. It fails if an app cannot run it here. If the app keeps
+// the version that it has, that is the name of the image.
+//
+// It asks the registry even if the machine has the image already, because another
+// project can have downloaded it with a credential that this one does not have.
+func (a *Apps) downloadFrom(ctx context.Context, from source, keeps bool) (image, error) {
 	before, err := listImages(ctx)
 	if err != nil {
 		return image{}, err
 	}
-	id, err := pull(ctx, source{image: full, project: order.App.Project.Name, credential: credential})
+	id, err := pull(ctx, from)
 	if err != nil {
 		return image{}, err
 	}
 	had, existed := before[id]
-	if err := a.images.add(id, full, !existed); err != nil {
+	if err := a.images.add(id, from.image, !existed); err != nil {
 		return image{}, err
 	}
-	got, err := usable(ctx, id, full)
+	got, err := usable(ctx, id, from.image)
 	if err != nil {
 		return image{}, err
 	}
-	if keeps != "" { // which can have another digest
-		got.exact = keeps
+	if keeps { // the image can have another digest
+		got.exact = from.image
 		return got, nil
 	}
-	if got.exact == full || slices.Contains(had.Names, got.exact) {
+	if got.exact == from.image || slices.Contains(had.Names, got.exact) {
 		return got, nil
 	}
 	// Podman finds an image by its digest only while the image has a name, and the next
@@ -71,7 +104,8 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	if err := a.images.add(id, got.exact, false); err != nil {
 		return image{}, err
 	}
-	if _, err := pull(ctx, source{image: got.exact, project: order.App.Project.Name, credential: credential}); err != nil {
+	from.image = got.exact
+	if _, err := pull(ctx, from); err != nil {
 		return image{}, err
 	}
 	return got, nil
@@ -80,7 +114,8 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 // keptImage returns the image of an order, if it is on the machine and the project had it
 // for sure, so that nobody has to ask the registry again. Going back, that is one that the
 // app itself keeps, because it is the one of its current or of its previous revision.
-// Applying an app again, it is the one that the app has, whatever its unit says now.
+// Applying an app again, it is the one that the app has, whatever its unit says now. In an
+// import, it is the one that the import downloaded.
 func keptImage(ctx context.Context, order app.Order) (kept image, found bool, err error) {
 	if order.Image == "" {
 		return image{}, false, nil
@@ -268,8 +303,16 @@ func (s source) refusedWith(status int) error {
 	case status == http.StatusUnauthorized, status == http.StatusForbidden:
 		// Many registries say the same of an image that does not exist.
 		if s.credential == nil {
-			return fmt.Errorf("the image %s does not exist, or it is private, and the project %s has no credential for %s. To add one: %s",
-				s.image, s.project, s.registry(), s.howToAddCredential())
+			who := "the project " + s.project + " has"
+			if s.importing {
+				who = "the import has"
+			}
+			return fmt.Errorf("the image %s does not exist, or it is private, and %s no credential for %s. To add one: %s",
+				s.image, who, s.registry(), s.howToAddCredential())
+		}
+		if s.importing {
+			return fmt.Errorf("the registry %s refused the credential that the import has for the image %s: the password is wrong or no longer valid, or its user cannot see this image, or the image does not exist. To give another credential: %s",
+				s.registry(), s.image, s.howToAddCredential())
 		}
 		return fmt.Errorf("the registry %s refused the credential of the project %s for the image %s: the password is wrong or no longer valid, or its user cannot see this image, or the image does not exist. To give another credential: nori registry replace %s %s",
 			s.registry(), s.project, s.image, s.project, s.registry())
@@ -289,6 +332,9 @@ func (s source) refusedWith(status int) error {
 }
 
 func (s source) howToAddCredential() string {
+	if s.importing {
+		return "nori import --registry " + s.registry() + "=<user>"
+	}
 	return "nori registry add " + s.project + " " + s.registry() + " --user <user>"
 }
 

@@ -21,9 +21,7 @@ var takenRanges atomic.Int32
 // the machine, which joins it as web.
 func (m *podmanMachine) joinWithProjects(names ...string) (s *server, admin *computer, agent *process) {
 	m.t.Helper()
-	first := 256 - int(takenRanges.Add(int32(len(names))))
-	s, admin = startServerWithProjects(m.t, fmt.Sprintf(`WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers LIMIT %d)
-		INSERT INTO projects (id, name, id_range, removed_at) SELECT 'past-' || n, 'past-' || n, n, 100 FROM numbers`, first))
+	s, admin, first := m.startServerWithRanges(len(names))
 	for i, name := range names {
 		created := admin.createProject(name)
 		if created.IDRange != first+i {
@@ -32,6 +30,16 @@ func (m *podmanMachine) joinWithProjects(names ...string) (s *server, admin *com
 		m.projects = append(m.projects, created.ID)
 	}
 	return s, admin, m.join(admin)
+}
+
+// startServerWithRanges starts a server whose next projects have ranges of their own on
+// the machine, and returns the first of them.
+func (m *podmanMachine) startServerWithRanges(projects int) (s *server, admin *computer, first int) {
+	m.t.Helper()
+	first = 256 - int(takenRanges.Add(int32(projects)))
+	s, admin = startServerWithProjects(m.t, fmt.Sprintf(`WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers LIMIT %d)
+		INSERT INTO projects (id, name, id_range, removed_at) SELECT 'past-' || n, 'past-' || n, n, 100 FROM numbers`, first))
+	return s, admin, first
 }
 
 // inspect returns what Podman says of the container of an app, in a format.

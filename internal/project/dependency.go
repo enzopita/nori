@@ -56,7 +56,7 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 		document = &operation.App.Document
 	case app.Apply:
 		document, starts = &operation.App.Document, operation.App.ShouldRun
-	case app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject:
+	case app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject, app.Import, app.Download:
 		return nil, nil
 	}
 	awaited := make([]app.Awaited, 0, len(document.Dependencies))

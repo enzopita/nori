@@ -167,7 +167,8 @@ func (c *InstallationChange) RemoveMachine(ctx context.Context, name string, lea
 		return [sha256.Size]byte{}, err
 	}
 	for i := range unfinished {
-		if err := leave(&OperationChange{tx: c.tx, sealer: c.sealer, Operation: unfinished[i]}); err != nil {
+		err := changeOperation(ctx, c.tx, c.sealer, unfinished[i].ID, leave)
+		if err != nil && !errors.Is(err, ErrNotFound) { // it ended with another one, as the parts of an import do
 			return [sha256.Size]byte{}, err
 		}
 	}

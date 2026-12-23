@@ -122,6 +122,22 @@ func TestTheNameOfASecretIsOneThatADocumentCanWrite(t *testing.T) {
 	}
 }
 
+func TestTheNameOfASecretFitsInADocument(t *testing.T) {
+	t.Parallel()
+	name := strings.Repeat("A", 251) + "_KEY" // as long as the name of a variable can be
+	file := "services: {web: {image: x, environment: {" + name + ": one}}, api: {image: x, environment: {" + name + ": two}}}"
+	plan := planOf(t, source(file, nil), compose.Choices{})
+	names := secretsOf(plan)
+	if len(names) != 2 || names[0] == names[1] {
+		t.Fatalf("the secrets are %q, want two", names)
+	}
+	for _, secret := range names {
+		if len(secret) > 255 {
+			t.Errorf("a secret has a name of %d characters, want at most 255", len(secret))
+		}
+	}
+}
+
 func TestAnEmptyValueIsNoSecret(t *testing.T) {
 	t.Parallel()
 	plan := planOf(t, compose.Source{File: "services: {web: {image: x, environment: {A_KEY: '', B_KEY: '${B}'}}}", Found: env("B=")}, compose.Choices{})

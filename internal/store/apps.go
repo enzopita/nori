@@ -63,11 +63,16 @@ type Run struct {
 }
 
 // appColumns are what scanApp reads, of appTables. There is no app if they are of an
-// operation that is not about one, and no machine if it covers several.
+// operation that is not about one, and no machine if it covers several. The config files of
+// a document can have megabytes, and appWithoutFiles leaves them out.
 const (
-	appColumns = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range,
+	appColumns            = columnsBeforeDocument + documentOfApp + columnsAfterDocument
+	appWithoutFiles       = columnsBeforeDocument + `json_remove(` + documentOfApp + `, '$.files')` + columnsAfterDocument
+	documentOfApp         = `coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1), 'null')`
+	columnsBeforeDocument = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range,
 		coalesce(machines.name, ''), coalesce(machines.fingerprint, zeroblob(32)), coalesce(machines.architecture, ''), coalesce(apps.should_run, FALSE),
-		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1), 'null'),
+		`
+	columnsAfterDocument = `,
 		(SELECT json_group_object(container_port, port) FROM ports WHERE app_id = apps.id AND chosen_by_nori),
 		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.image_has_check IS FALSE, revisions.operation_id, revisions.created_at,

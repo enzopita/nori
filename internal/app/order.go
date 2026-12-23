@@ -27,6 +27,11 @@ const (
 	DeleteVolume Action = "delete-volume"
 	// RemoveProject removes all that a project has on the machine.
 	RemoveProject Action = "remove-project"
+	// Import creates a project with all of its apps. No machine gets it: its parts are a
+	// Download, and then a Create for each app.
+	Import Action = "import"
+	// Download downloads the images of an import, and changes nothing else.
+	Download Action = "download"
 )
 
 // Changes reports whether the action gives an app that exists another configuration.
@@ -34,8 +39,8 @@ const (
 // not become ready.
 func (a Action) Changes() bool { return a == Change || a == GoBack || a == UpdateImage }
 
-// Downloads reports whether the action can download the image of the app. Only then
-// does the machine need the credential of the registry.
+// Downloads reports whether the action can download the image of an app. Only then does
+// the machine need the credential of the registry.
 func (a Action) Downloads() bool { return a == Create || a.Changes() || a == Apply }
 
 // Project is what a machine needs to know of the project of an app.
@@ -62,7 +67,7 @@ func FullName(project, name string) string { return project + "/" + name }
 type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
-	App       App       `json:"app"`                // for DeleteVolume and RemoveProject, only its project
+	App       App       `json:"app"`                // for DeleteVolume, RemoveProject and Download, only its project
 	Document  *Document `json:"document,omitempty"` // only for Create, an action that Changes, and Apply
 	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
 	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
@@ -76,8 +81,15 @@ type Order struct {
 	// the app has, and only if the document names the same image as before. For GoBack, it
 	// is the one of the older revision. For UpdateImage, it is the one that the app has,
 	// and keeps only if there is no newer one. For Apply, it is the one that the app has,
-	// if the server knows it. No other action has it.
+	// if the server knows it. For a Create of an import, it is the one that the import
+	// downloaded. No other action has it.
 	Image string `json:"image,omitempty"`
+	// Images are the complete names of the ones that Download downloads.
+	Images []string `json:"images,omitempty"`
+	// Import is the ID of the import that a Download or a Create is a part of, or empty. Such
+	// an app is also created if one that it depends on does not get where the document says, or if
+	// someone cancels the import before the app starts. Then it is not started.
+	Import string `json:"import,omitempty"`
 	// Stopped says that nobody wants the app to run, or that the job does not run now. It
 	// is only for an action that Changes, and for Apply, which then start nothing.
 	Stopped bool `json:"stopped,omitempty"`
@@ -106,8 +118,11 @@ func (a Action) NeedsNoDrift() bool {
 	return a.Changes() || a == Start || a == Stop || a == Restart || a == Run
 }
 
-// KeepsApp reports whether there is an app, with its unit, once the action was applied.
-func (a Action) KeepsApp() bool { return a != Remove && a != DeleteVolume && a != RemoveProject }
+// KeepsApp reports whether the action is about an app that exists, with its unit, once the
+// action was applied.
+func (a Action) KeepsApp() bool {
+	return a != Remove && a != DeleteVolume && a != RemoveProject && a != Import && a != Download
+}
 
 // idLength is how many characters an ID has.
 const idLength = 12
@@ -182,6 +197,9 @@ type Outcome struct {
 	// ImageHasCheck says whether the image has a health check, if Create or an action that
 	// Changes was applied, or Apply without the Image of the order.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
+	// Images are the exact versions of the ones that Download downloaded, by the names
+	// that the order has.
+	Images map[string]string `json:"images,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.
@@ -246,6 +264,11 @@ func (p Progress) Check() error {
 	if p.Outcome.Unit != nil {
 		if err := p.Outcome.Unit.Check(); err != nil {
 			return err
+		}
+	}
+	for _, image := range p.Outcome.Images {
+		if !IsExact(image) {
+			return errors.New("the machine downloaded an image that is not an exact version")
 		}
 	}
 	if p.Outcome.Image == "" {

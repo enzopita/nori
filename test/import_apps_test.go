@@ -1,0 +1,450 @@
+package test
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// importOperation is what "nori operation show --json" prints of an import.
+type importOperation struct {
+	ID      string       `json:"id"`
+	Action  string       `json:"action"`
+	Project string       `json:"project"`
+	Result  string       `json:"result"`
+	Reason  string       `json:"reason"`
+	EndedAt string       `json:"ended_at"`
+	Parts   []importPart `json:"parts"`
+}
+
+// importPart is the download of an import, or the creation of one app.
+type importPart struct {
+	ID       string `json:"id"`
+	Action   string `json:"action"`
+	App      string `json:"app"`
+	Revision int    `json:"revision"`
+	Result   string `json:"result"`
+	Reason   string `json:"reason"`
+	Image    string `json:"image"`
+	Steps    []struct {
+		Step string `json:"step"`
+	} `json:"steps"`
+	Volumes []placedVolume `json:"volumes"`
+}
+
+// part returns the part that creates an app, or the download if the name is empty.
+func (o importOperation) part(app string) importPart {
+	for i := range o.Parts {
+		if o.Parts[i].App == app {
+			return o.Parts[i]
+		}
+	}
+	return importPart{}
+}
+
+// importNow returns an import as it is now.
+func (c *computer) importNow(id string) importOperation {
+	c.t.Helper()
+	return readJSON[importOperation](c, "operation", "show", id)
+}
+
+// endedImport waits until an import ends, and returns it.
+func (c *computer) endedImport(id string) importOperation {
+	c.t.Helper()
+	waitUntil(c.t, "the import ends", func() bool { return c.importNow(id).EndedAt != "" })
+	return c.importNow(id)
+}
+
+// startsImport starts to import a Compose file, and does not wait for it.
+func (c *computer) startsImport(text string, beside map[string]string) importOperation {
+	c.t.Helper()
+	return readJSON[importOperation](c, "import", c.writeCompose(text, beside), "--yes", "--no-wait")
+}
+
+// checkNothingImported fails the test if the server or a machine has something of the
+// project umami.
+func (c *computer) checkNothingImported(web *computer) {
+	c.t.Helper()
+	if projects := c.projects(); slices.ContainsFunc(projects, func(p project) bool { return p.Name == "umami" }) {
+		c.t.Errorf("the projects are %+v, want no umami", projects)
+	}
+	if traces := web.traces(); len(traces) != 0 {
+		c.t.Errorf("the machine has %q, want nothing", traces)
+	}
+	if volumes := web.keptVolumes(); len(volumes) != 0 {
+		c.t.Errorf("the machine has the volumes %q, want none", volumes)
+	}
+}
+
+// importsCompose imports a Compose file without asking.
+func (c *computer) importsCompose(text string, beside map[string]string, args ...string) result {
+	c.t.Helper()
+	return c.operate(append([]string{"import", c.writeCompose(text, beside), "--yes"}, args...)...)
+}
+
+func TestImportCreatesTheProjectOfItsPlan(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("true")
+	port := freePort(t)
+
+	r := admin.importsCompose(umamiOn(port), besideUmami)
+	if r.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	for _, name := range []string{"umami", "db"} {
+		if state := readJSON[app](admin, "app", "show", "umami/"+name).State; state != "running" && state != "healthy" {
+			t.Errorf("the app %s is %s, want it to run", name, state)
+		}
+	}
+	if data := admin.volumeNamed("umami/data"); !slices.Equal(data.Apps, []string{"db"}) {
+		t.Errorf("the volume data is %+v, want it of db", data)
+	}
+	unit := web.unitOfApp(readJSON[app](admin, "app", "show", "umami/db").ID)
+	for _, text := range []string{"POSTGRES_PASSWORD", "--health-cmd="} {
+		if !strings.Contains(unit, text) {
+			t.Errorf("the unit of db has no %s:\n%s", text, unit)
+		}
+	}
+	if traces := web.secretsOfPodman(); len(traces) == 0 {
+		t.Error("the machine has no secret, want the ones with the password")
+	}
+	if files := web.filesOfApps(); !slices.Equal(files, []string{besideUmami["conf/init.sql"]}) {
+		t.Errorf("the machine has config files with %q, want the one beside the Compose file", files)
+	}
+}
+
+func TestImportAsksInATerminal(t *testing.T) {
+	t.Parallel()
+	for answer, isCreated := range map[string]bool{"yes": true, "no": false, "": false} {
+		t.Run("and the answer is "+strconv.Quote(answer), func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.checksAppsWith("true")
+			term := admin.openTerminal("import", admin.writeCompose(umamiOn(freePort(t)), besideUmami))
+			term.waitFor("Create this project? [y/N] ")
+			admin.checkNothingImported(web)
+
+			term.typeKeys(answer + "\r")
+			if code := term.exitCode(); (code == 0) != isCreated {
+				t.Errorf("import exited with %d, want 0 only if it created the project (%t)", code, isCreated)
+			}
+			if !isCreated {
+				admin.checkNothingImported(web)
+				return
+			}
+			if state := readJSON[app](admin, "app", "show", "umami/umami").State; state != "running" {
+				t.Errorf("the app umami is %s, want running", state)
+			}
+		})
+	}
+}
+
+func TestImportCreatesNothingOutsideATerminalWithoutBeingTold(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	path := admin.writeCompose(umamiOn(freePort(t)), besideUmami)
+	for _, args := range [][]string{{"import", path}, {"import", path, "--json"}} {
+		if r := admin.nori("", args...); r.exitCode != 0 {
+			t.Errorf("%v exited with %d: %s", args, r.exitCode, r.stderr)
+		}
+		admin.checkNothingImported(web)
+	}
+}
+
+func TestImportOfTheMarkOfAPlan(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("true")
+	path := admin.writeCompose(umamiOn(freePort(t)), besideUmami)
+
+	r := admin.nori("", "import", path, "--plan", admin.planOf(path).Mark)
+	if r.exitCode != 0 {
+		t.Errorf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Created the project umami on web"; !strings.Contains(r.stdout, want) {
+		t.Errorf("import printed %q, want it to say %q", r.stdout, want)
+	}
+}
+
+func TestImportRefusesAPlanThatChanged(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(i *plannedImport){
+		"because of the Compose file": func(i *plannedImport) {
+			i.replaces("compose.yaml", "postgres:16-alpine", "postgres:17-alpine")
+		},
+		"because of a file that the plan does not show": func(i *plannedImport) {
+			i.replaces("conf/init.sql", ";", "; ")
+		},
+		"because of a value that the plan hides": func(i *plannedImport) {
+			i.replaces(".env", "DB_PASSWORD=", "DB_PASSWORD=x")
+		},
+		"because of a choice": func(i *plannedImport) { i.args = append(i.args, "--job", "db") },
+		"because something took a port": func(i *plannedImport) {
+			listener, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(i.port))
+			if err != nil {
+				i.t.Fatal(err)
+			}
+			i.t.Cleanup(func() { _ = listener.Close() })
+		},
+		"because another project has the name": func(i *plannedImport) { i.admin.createProject("umami") },
+		"because it never existed":             func(i *plannedImport) { i.mark = strings.Repeat("0", len(i.mark)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := plansImport(t)
+			change(i)
+			r := i.admin.nori("", append([]string{"import", i.path, "--plan", i.mark, "--json"}, i.args...)...)
+			if r.exitCode != exitConflict {
+				t.Errorf("import exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			checkFailureSays(t, r, "plan-changed", "Ask for a new plan")
+			if apps := i.admin.apps(); len(apps) != 0 {
+				t.Errorf("the server has the apps %+v, want none", apps)
+			}
+			if traces := i.web.traces(); len(traces) != 0 {
+				t.Errorf("the machine has %q, want nothing", traces)
+			}
+		})
+	}
+}
+
+// plannedImport is a plan of umami that was shown.
+type plannedImport struct {
+	t          *testing.T
+	admin, web *computer
+	port       int
+	path, mark string
+	args       []string // for the import, besides the ones of the plan
+}
+
+func plansImport(t *testing.T) *plannedImport {
+	t.Helper()
+	_, admin, web := startServerWithMachine(t)
+	i := &plannedImport{t: t, admin: admin, web: web, port: freePort(t)}
+	i.path = admin.writeCompose(umamiOn(i.port), besideUmami)
+	i.mark = admin.planOf(i.path).Mark
+	return i
+}
+
+// replaces changes a text of the Compose file or of a file beside it.
+func (i *plannedImport) replaces(name, before, after string) {
+	i.t.Helper()
+	path := filepath.Join(filepath.Dir(i.path), name)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	changed := strings.Replace(string(content), before, after, 1)
+	if changed == string(content) {
+		i.t.Fatalf("%s has no %q", name, before)
+	}
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+		i.t.Fatal(err)
+	}
+}
+
+func TestImportShowsThePlanAgainIfItChangedWhileThePersonRead(t *testing.T) {
+	t.Parallel()
+	i := plansImport(t)
+	term := i.admin.openTerminal("import", i.path)
+	term.waitFor("[y/N] ")
+	i.replaces("compose.yaml", "postgres:16-alpine", "postgres:17-alpine")
+
+	term.typeKeys("yes\r")
+	asks := regexp.MustCompile(`(?s)\[y/N\] .*Nothing was created.*postgres:17-alpine.*\[y/N\] $`)
+	waitUntil(t, "it asks again", func() bool { return asks.MatchString(term.screen.String()) })
+	term.typeKeys("no\r")
+	if code := term.exitCode(); code == 0 {
+		t.Error("import exited with 0, although the answer was no")
+	}
+	i.admin.checkNothingImported(i.web)
+}
+
+func TestOnlyTheServerCanMakeTheMarkOfAPlan(t *testing.T) {
+	t.Parallel()
+	first, second := plansImport(t), plansImport(t)
+	path := first.admin.writeCompose(umamiOn(first.port), besideUmami)
+	if again := first.admin.planOf(path).Mark; again != first.mark {
+		t.Errorf("the same plan has the marks %q and %q, want one", first.mark, again)
+	}
+	if other := second.admin.planOf(second.admin.writeCompose(umamiOn(first.port), besideUmami)).Mark; other == first.mark {
+		t.Errorf("two servers give the mark %q to the same plan, so whoever has it can try passwords", other)
+	}
+	if missing := first.admin.planOf(first.admin.writeCompose(incomplete, nil)).Mark; missing != "" {
+		t.Errorf("a plan that is not possible has the mark %q, want none", missing)
+	}
+}
+
+func TestImportCreatesNothingIfAnImageIsNotDownloaded(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.pullsWith(`case "$5" in ghcr.io/*) echo 'Error: reading manifest: manifest unknown' >&2; exit 125 ;; esac`)
+
+	started := admin.startsImport(umamiOn(freePort(t)), besideUmami)
+	o := admin.endedImport(started.ID)
+	if o.Result != "failed" {
+		t.Errorf("the import has %s, want failed", o.Result)
+	}
+	if want := "ghcr.io/umami-software/umami:postgresql-v2.19.0"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to name %s", o.Reason, want)
+	}
+	admin.checkNothingImported(web)
+	if apps := admin.apps(); len(apps) != 0 {
+		t.Errorf("the server has the apps %+v, want none", apps)
+	}
+	web.pullsWith("")
+	web.checksAppsWith("true")
+	if r := admin.importsCompose(umamiOn(freePort(t)), besideUmami); r.exitCode != 0 {
+		t.Errorf("importing it again exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+// privateSite is a Compose file with an image that only a user of ghcr.io can download.
+const privateSite = `
+name: umami
+services:
+  web:
+    image: ghcr.io/octocat/site:1
+  cache:
+    image: redis:8
+`
+
+func TestImportDownloadsPrivateImages(t *testing.T) {
+	t.Parallel()
+	const says = "nori import --registry ghcr.io=<user>"
+	for name, test := range map[string]struct {
+		password string // that the person gives, if any
+		result   string
+		reason   string
+	}{
+		"with the right credential": {registryPassword, "succeeded", ""},
+		"but not with a wrong one":  {"another-password", "failed", "the registry ghcr.io refused the credential"},
+		"but not without one":       {"", "failed", "the import has no credential for ghcr.io"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+			args := []string{"import", admin.writeCompose(privateSite, nil), "--yes", "--no-wait", "--json"}
+			if test.password != "" {
+				args = append(args, "--registry", "ghcr.io=octocat")
+			}
+			r := admin.nori(test.password, args...)
+			if r.exitCode != 0 {
+				t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+			}
+
+			o := admin.endedImport(parseJSON(t, r.stdout)["id"])
+			if o.Result != test.result || !strings.Contains(o.Reason, test.reason) {
+				t.Errorf("the import has %s (%s), want %s (%s)", o.Result, o.Reason, test.result, test.reason)
+			}
+			if test.result == "succeeded" {
+				if got, want := admin.registryCredentials("umami"), (registryCredential{Registry: "ghcr.io", User: "octocat"}); !slices.Equal(got, []registryCredential{want}) {
+					t.Errorf("the project has the credentials %+v, want %+v", got, want)
+				}
+				return
+			}
+			if !strings.Contains(o.Reason, says) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, says)
+			}
+			admin.checkNothingImported(web)
+		})
+	}
+}
+
+func TestPlanNamesTheRegistriesWithACredential(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(privateSite, nil)
+	args := []string{"import", path, "--registry", "ghcr.io=octocat"}
+
+	shown := admin.nori(registryPassword, args...)
+	if want := "\nRegistry credentials\n  ghcr.io, with the user octocat, of web\n"; !strings.Contains(shown.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have:%s", shown.stdout, want)
+	}
+	inJSON := admin.nori(registryPassword, append(args, "--json")...)
+	if want := `"registries":[{"registry":"ghcr.io","user":"octocat","apps":["web"]}]`; !strings.Contains(inJSON.stdout, want) {
+		t.Errorf("import printed %s, want it to have %s", inJSON.stdout, want)
+	}
+	if all := shown.stdout + shown.stderr + inJSON.stdout + inJSON.stderr; strings.Contains(all, registryPassword) {
+		t.Errorf("the plan has the password:\n%s", all)
+	}
+
+	other := admin.nori(registryPassword, "import", path, "--registry", "quay.io=octocat")
+	if want := "--registry quay.io=octocat: no image is of this registry"; other.exitCode != exitFailure || !strings.Contains(other.stdout, want) {
+		t.Errorf("import exited with %d and printed:\n%s\nwant %d and %q", other.exitCode, other.stdout, exitFailure, want)
+	}
+}
+
+func TestImportRefusesACredentialThatNoRegistryTakes(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(privateSite, nil)
+	for name, test := range map[string]struct {
+		args []string
+		says string
+	}{
+		"without a user":     {[]string{"--registry", "ghcr.io"}, "as in ghcr.io=octocat"},
+		"with an address":    {[]string{"--registry", "https://ghcr.io=octocat"}, "as in ghcr.io=octocat"},
+		"twice":              {[]string{"--registry", "ghcr.io=octocat", "--registry", "ghcr.io=hubot"}, "names ghcr.io twice"},
+		"with two passwords": {[]string{"--registry", "ghcr.io=octocat", "--registry", "docker.io=octocat"}, "standard input has only one password"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori(registryPassword, append([]string{"import", path, "--json"}, test.args...)...)
+			checkFailureSays(t, r, "invalid-command", test.says)
+		})
+	}
+}
+
+func TestImportRepeatedWithSomethingElseIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+	path := admin.writeCompose(privateSite, nil)
+	imports := func(password string) result {
+		return admin.nori(password, "import", path, "--yes", "--no-wait", "--json", "--registry", "ghcr.io=octocat", "--request-key", "key-1")
+	}
+	first := imports(registryPassword)
+	if first.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", first.exitCode, first.stderr)
+	}
+
+	checkFailureSays(t, imports("another-password"), "request-key-reused", "")
+	if again := imports(registryPassword); parseJSON(t, again.stdout)["id"] != parseJSON(t, first.stdout)["id"] {
+		t.Errorf("the same command printed %s, want the operation of the first time: %s", again.stdout, first.stdout)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(privateSite, "redis:8", "redis:7", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkFailureSays(t, imports(registryPassword), "request-key-reused", "")
+}
+
+func TestAuditLogShowsWhichProtectionsAnImportRelaxes(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("true")
+	start := len(admin.auditLog())
+	r := admin.importsCompose(`
+name: umami
+services:
+  db: {image: postgres:16, cap_add: [NET_ADMIN, SYS_TIME]}
+  web: {image: example/web:1, cap_add: [NET_ADMIN], security_opt: ["no-new-privileges:false"]}
+  cache: {image: redis:8}
+`, nil, "--json")
+	if r.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	id := parseJSON(t, r.stdout)["id"]
+	const relaxed = `{"add_capabilities":["NET_ADMIN","SYS_TIME"],"gain_new_privileges":true}`
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: id, Relaxed: relaxed, Result: "accepted"},
+		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: id, Relaxed: relaxed, Result: "succeeded"},
+	})
+}

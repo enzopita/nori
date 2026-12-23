@@ -59,8 +59,6 @@ func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential a
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
-	a.images.getting.RLock()
-	defer a.images.getting.RUnlock()
 	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err

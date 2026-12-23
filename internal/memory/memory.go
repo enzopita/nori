@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -16,6 +17,12 @@ const pause = 2 * time.Second
 var giveBack = stopped(time.AfterFunc(pause, func() {
 	runtime.GC() // what a sync.Pool keeps, such as the buffer of a request, only goes with the second one
 	debug.FreeOSMemory()
+	for range attempts {
+		if !takeHidden() {
+			break
+		}
+		debug.FreeOSMemory()
+	}
 	if give := outsideGo.Load(); give != nil {
 		(*give)()
 	}
@@ -27,6 +34,44 @@ var outsideGo atomic.Pointer[func()]
 // AlsoGiveBack sets what gives back the memory of a library that does not get it from Go,
 // each time that this package gives memory back.
 func AlsoGiveBack(give func()) { outsideGo.Store(&give) }
+
+const (
+	// worthTaking is how much free memory can stay before takeHidden looks for it.
+	worthTaking = 1 << 20
+	// attempts is how often it does, because Go can hide some again meanwhile.
+	attempts = 3
+	// taken is how much takeHidden asks for at a time. It is more than the 32 KiB from
+	// which on Go gives each request pages of its own.
+	taken = 40 << 10
+)
+
+// takeHidden uses free memory that FreeOSMemory did not give back, and frees it again. It
+// reports whether there was some.
+//
+// Go keeps its memory in pieces of 4 MB, and gives back what is free in them also by
+// itself. That marks a piece as done although something was freed there meanwhile, and
+// FreeOSMemory then skips it until something else in it is freed. A server that rests
+// frees nothing, so it kept up to 8 MB.
+func takeHidden() bool {
+	var now runtime.MemStats
+	runtime.ReadMemStats(&now)
+	hidden := func() bool { return now.HeapIdle-now.HeapReleased >= worthTaking }
+	if !hidden() {
+		return false
+	}
+	// Nothing writes to these, so what was given back already does not come back.
+	free := make([]strings.Builder, now.HeapIdle/taken)
+	for i := range free {
+		free[i].Grow(taken)
+		if i%25 == 0 { // about 1 MB
+			if runtime.ReadMemStats(&now); !hidden() {
+				break
+			}
+		}
+	}
+	runtime.KeepAlive(free)
+	return true
+}
 
 func stopped(timer *time.Timer) *time.Timer {
 	timer.Stop()

@@ -28,9 +28,12 @@ type Operation struct {
 	Removes []string
 	// DeletesVolumes says that a person confirmed that the volumes of the project go too.
 	DeletesVolumes bool
+	// Images are the ones that the operation downloads for an import, by their complete
+	// name. Each one has its exact version once the machine has it, and is empty before.
+	Images map[string]string
 	// PartOf is the ID of the operation that this is a part of, or empty. Parts are the
-	// ones of an operation that covers several machines, one for each thing that ends
-	// separately.
+	// ones of an operation that covers several machines or creates several apps, one for
+	// each thing that ends separately.
 	PartOf   string
 	Parts    []Operation
 	Revision int64 // number of the one that the operation made, or 0 if it made none
@@ -47,6 +50,9 @@ type Operation struct {
 	// are here only until the operation is given to the machine, right after it was
 	// accepted, because the machine has them from then on.
 	Awaited []app.Awaited
+	// Image is the exact version that the import of the operation downloaded for its app.
+	// Only the other parts of the import say it, so the store never has it here.
+	Image string
 	// CancelRequested says that someone cancelled it, and that it did not end since. It ends
 	// as app.Cancelled only if the machine hears that in time.
 	CancelRequested bool
@@ -72,7 +78,10 @@ type BegunStep struct {
 }
 
 const (
-	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
+	operationColumns = appColumns + `, operations.id, operations.action, operations.document` + columnsAfterOperation
+	partColumns      = appWithoutFiles + `, operations.id, operations.action, json_remove(operations.document, '$.files')` + columnsAfterOperation
+
+	columnsAfterOperation = `, operations.steps, operations.result,
 		operations.reason, operations.allowed_at IS NOT NULL,
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
@@ -80,8 +89,9 @@ const (
 		operations.ended_at IS NULL AND EXISTS (SELECT 1 FROM job_runs WHERE job_runs.operation_id = operations.id AND job_runs.stopped_at IS NOT NULL),
 		coalesce(deleted.id, ''), coalesce(deleted.name, ''),
 		(SELECT json_group_array(removed.id ORDER BY removed.id) FROM apps AS removed
-			WHERE removed.project_id = operations.project_id AND removed.machine_id = operations.machine_id AND removed.removed_at IS NULL),
-		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, ''),
+			WHERE operations.action = ` + removeProject + ` AND removed.project_id = operations.project_id
+				AND removed.machine_id = operations.machine_id AND removed.removed_at IS NULL),
+		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, ''), coalesce(operations.images, 'null'),
 		operations.back_to, older.image, older.image_has_check IS FALSE`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
@@ -92,9 +102,10 @@ const (
 		LEFT JOIN revisions AS older ON older.app_id = operations.app_id AND older.number = operations.back_to`
 )
 
-// operations returns the ones of a condition, the oldest first, each one with its parts.
+// operations returns the ones of a condition, the oldest first, each one with its parts. The
+// documents of the parts have no config files, because an import can have many large ones.
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
-	found, err := operationsWithoutParts(ctx, db, condition, args...)
+	found, err := operationsWithoutParts(ctx, db, operationColumns, condition, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -102,15 +113,15 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		if found[i].App.Machine != (Machine{}) { // only one machine carries it out
 			continue
 		}
-		if found[i].Parts, err = operationsWithoutParts(ctx, db, `operations.part_of = ?`, found[i].ID); err != nil {
+		if found[i].Parts, err = operationsWithoutParts(ctx, db, partColumns, `operations.part_of = ?`, found[i].ID); err != nil {
 			return nil, err
 		}
 	}
 	return found, nil
 }
 
-func operationsWithoutParts(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
+func operationsWithoutParts(ctx context.Context, db querier, columns, condition string, args ...any) ([]Operation, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+columns+` FROM `+operationTables+` WHERE `+condition+
 		` ORDER BY operations.created_at, machines.name, apps.name, operations.id`, args...)
 	if err != nil {
 		return nil, err
@@ -119,19 +130,20 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps, volumes, removes string
+		var document, steps, volumes, removes, images string
 		var createdAt int64
 		var endedAt, backTo sql.NullInt64
 		var oldImage sql.NullString
 		var oldLacksCheck bool
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf,
+			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &images,
 			&backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
-			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes)); err != nil {
+			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes),
+			json.Unmarshal([]byte(images), &o.Images)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -171,6 +183,12 @@ func (s *Store) UnfinishedOperations(ctx context.Context) ([]Operation, error) {
 	return operations(ctx, s.db, `operations.ended_at IS NULL`)
 }
 
+// UnfinishedOperation returns the operation with an ID, or ErrNotFound if there is none or
+// if it ended.
+func (s *Store) UnfinishedOperation(ctx context.Context, id string) (Operation, error) {
+	return findOperation(ctx, s.db, `operations.id = ? AND operations.ended_at IS NULL`, id)
+}
+
 // UnfinishedOperationsOf returns every operation that did not end on the machine whose
 // certificate has a fingerprint, the oldest first.
 func (s *Store) UnfinishedOperationsOf(ctx context.Context, fingerprint [sha256.Size]byte) ([]Operation, error) {
@@ -203,9 +221,9 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		return Operation{}, err
 	}
 	id := newID()
-	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
-		SELECT ?, id, ?, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
-		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, action, string(written), app.Running, appID, c.Project.ID)
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, part_of, app_id, action, document, steps, result, reason, created_at)
+		SELECT ?, nullif(?, ''), id, ?, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
+		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, c.partOf, action, string(written), app.Running, appID, c.Project.ID)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -217,7 +235,7 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		return Operation{}, BusyError{cmp.Or(busy.PartOf, busy.ID)}
 	}
 	if document != nil && document.Relaxed().Any() { // one that relaxes nothing hides no other
-		c.relax(document.Relaxed())
+		c.relax(c.relaxed.With(document.Relaxed())) // an import starts one for each app
 	}
 	return c.accept(ctx, id)
 }
@@ -320,11 +338,23 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 // another project. The entry of the change in the audit log then names the operation, and
 // says that it was accepted. It returns the operation as it is after that.
 func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
-	c.entry.Operation, c.entry.Result = id, accepted
-	err := changeOperation(ctx, c.tx, c.sealer, id, func(change *OperationChange) error {
+	return c.changeOperation(ctx, id, func(change *OperationChange) error {
 		if change.Operation.App.Project.ID != c.Project.ID {
 			return ErrNotFound
 		}
+		return do(change)
+	})
+}
+
+// ChangeOperation changes an operation of any project, as the one of ProjectChange does.
+func (c *InstallationChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
+	return c.changeOperation(ctx, id, do)
+}
+
+func (c *change) changeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
+	err := changeOperation(ctx, c.tx, c.sealer, id, func(change *OperationChange) error {
+		// The audit log has only the whole operation.
+		c.entry.Operation, c.entry.Result = cmp.Or(change.Operation.PartOf, id), accepted
 		return do(change)
 	})
 	if err != nil {
@@ -333,9 +363,11 @@ func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(
 	return findOperation(ctx, c.tx, `operations.id = ?`, id)
 }
 
-// Cancel records that someone cancelled the operation, for the machine to hear.
+// Cancel records that someone cancelled the operation, and each part of it that did not
+// end, for the machine to hear.
 func (c *OperationChange) Cancel(ctx context.Context) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET cancelled_at = coalesce(cancelled_at, unixepoch()) WHERE id = ?`, c.Operation.ID)
+	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET cancelled_at = coalesce(cancelled_at, unixepoch())
+		WHERE (id = ?1 OR part_of = ?1) AND ended_at IS NULL`, c.Operation.ID)
 	return err
 }
 
@@ -373,6 +405,7 @@ func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 	if err != nil {
 		return err
 	}
+	c.Operation.Steps = all
 	_, err = c.tx.ExecContext(ctx, `UPDATE operations SET steps = ? WHERE id = ?`, string(written), c.Operation.ID)
 	return err
 }

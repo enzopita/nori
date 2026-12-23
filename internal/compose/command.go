@@ -349,6 +349,9 @@ func (s *service) healthTest(value any) ([]Text, bool) {
 			s.stopAt(key, "it has to start with CMD, CMD-SHELL or NONE")
 			return nil, false
 		}
+		if test[0].Value() == "CMD-SHELL" && len(test) > 2 { // the document of an app has only one text for the shell
+			test = append([]Text{literal("CMD"), literal("/bin/sh"), literal("-c")}, test[1:]...)
+		}
 		return test, true
 	default:
 		s.stopAt(key, notCompose)

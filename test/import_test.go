@@ -60,6 +60,7 @@ type importPlan struct {
 	Project    string `json:"project"`
 	Machine    string `json:"machine"`
 	Importable bool   `json:"importable"`
+	Mark       string `json:"mark"`
 	Apps       []struct {
 		Name  string `json:"name"`
 		Job   bool   `json:"job"`
@@ -183,6 +184,7 @@ func TestImportShowsAPlanToAPerson(t *testing.T) {
 	if r.exitCode != 0 {
 		t.Errorf("import exited with %d: %s", r.exitCode, r.stderr)
 	}
+	shown, afterwards, _ := strings.Cut(r.stdout, "\nNothing was created.\n")
 	want := fmt.Sprintf(`Project: umami
 Machine: web
 
@@ -223,11 +225,12 @@ Different from Docker
 Before you import
   volumes: every volume starts without the data that you have in Docker. It can start with files of the image, as there
   volumes: an image can declare more folders with data. Nori finds out when it downloads the image, and creates a volume for each of them
-
-Nothing was created.
 `, port)
-	if r.stdout != want {
-		t.Errorf("import printed:\n%s\nwant:\n%s", r.stdout, want)
+	if shown != want {
+		t.Errorf("import printed:\n%s\nwant:\n%s", shown, want)
+	}
+	if want := "To create this project, repeat the command with --plan "; !strings.HasPrefix(afterwards, want) {
+		t.Errorf("import ended with %q, want it to say that nothing was created, and then %q", afterwards, want)
 	}
 }
 
@@ -687,8 +690,10 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 		t.Parallel()
 		term := askedForSite(t, "correct-horse")
 		term.typeKeys("My site\r")
-		if code := term.exitCode(); code != 0 {
-			t.Errorf("import exited with %d", code)
+		term.waitFor("[y/N] ")
+		term.typeKeys("no\r")
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
 		}
 		screen := term.screen.String()
 		if strings.Contains(screen, "correct-horse") {
@@ -702,8 +707,10 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 		t.Parallel()
 		term := askedForSite(t, "")
 		term.typeKeys("My site\r")
-		if code := term.exitCode(); code != 0 {
-			t.Errorf("import exited with %d", code)
+		term.waitFor("[y/N] ")
+		term.typeKeys("no\r")
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
 		}
 		if screen, want := term.screen.String(), "ADMIN_PASSWORD, of web, a new password"; !strings.Contains(screen, want) {
 			t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)

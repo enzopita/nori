@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // secret is a secret of the plan while it is being made. The texts that have it point
@@ -353,13 +355,16 @@ func (c *converter) withoutSecrets(text string) string {
 
 var notInSecretName = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
+// maxSecretName leaves space for the number that tells two secrets apart.
+const maxSecretName = app.SecretNameMaxLength - len("_1000")
+
 // secretName turns a text into the name of a secret, which ${} can have.
 func secretName(text string) string {
 	name := notInSecretName.ReplaceAllString(text, "_")
 	if name == "" || isDigit(rune(name[0])) {
 		name = "_" + name
 	}
-	return name
+	return name[:min(len(name), maxSecretName)]
 }
 
 // nameSecrets names the secrets that the apps use, puts them in the plan, and says what
@@ -393,20 +398,20 @@ func (c *converter) nameSecrets() {
 	})
 	taken := map[string]bool{}
 	for _, s := range c.secrets {
-		wanted := secretName(s.variable)
-		s.name = wanted
-		if taken[wanted] {
-			s.name = strings.ToUpper(secretName(users[s][0])) + "_" + wanted
+		s.name = secretName(s.variable)
+		ofApp := secretName(strings.ToUpper(users[s][0]) + "_" + s.variable)
+		if taken[s.name] {
+			s.name = ofApp
 		}
 		for i := 2; taken[s.name]; i++ {
-			s.name = fmt.Sprintf("%s_%s_%d", strings.ToUpper(secretName(users[s][0])), wanted, i)
+			s.name = fmt.Sprintf("%s_%d", ofApp, i)
 		}
 		taken[s.name] = true
 	}
 	slices.SortFunc(c.secrets, func(a, b *secret) int { return cmp.Compare(a.name, b.name) })
 	for _, s := range c.secrets {
-		if len(s.value) > maxSecret {
-			c.stop(users[s][0], "", fmt.Sprintf("%s is a secret, and it has more than 256 KiB", s.name))
+		if err := app.CheckSecret(app.Hidden(s.value)); err != nil {
+			c.stop(users[s][0], "", fmt.Sprintf("%s is a secret, and %s", s.name, err))
 		}
 		text := fmt.Sprintf("%s is a secret, because %s", s.name, s.why)
 		if s.name != s.variable {
@@ -434,7 +439,6 @@ func (c *converter) nameSecrets() {
 	}
 	c.checkArguments()
 	c.checkVariables()
-	c.checkOptions()
 }
 
 // hasOpenValues reports whether an app has the value of a variable as text, and nobody

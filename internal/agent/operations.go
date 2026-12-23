@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,7 +43,7 @@ type attempt struct {
 	// cancel stops what the operation does, once its record is cancelled. It is nil until
 	// the operation reads its record for the first time.
 	cancel context.CancelFunc
-	// stopped is closed once someone stops the job that the operation runs.
+	// stopped is closed once the operation has to start nothing else, as podman.Journal says.
 	stopped chan struct{}
 }
 
@@ -54,7 +55,7 @@ type record struct {
 	// written only before a step that replaces what runs, and no such step comes after.
 	Cancelled bool         `json:"cancelled,omitempty"`
 	Committed bool         `json:"committed,omitempty"` // as podman.Journal says
-	Stopped   bool         `json:"stopped,omitempty"`   // whether someone stopped the job that the operation runs
+	Stopped   bool         `json:"stopped,omitempty"`   // as podman.Journal says
 	Steps     []app.Step   `json:"steps"`
 	Made      podman.Made  `json:"made"`
 	Outcome   *app.Outcome `json:"outcome,omitempty"`
@@ -210,7 +211,7 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if !order.Action.Changes() && order.Action != app.Apply && (order.Image != "" || order.Stopped) {
+	if !order.Action.Changes() && order.Action != app.Apply && (order.Image != "" && order.Import == "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses, or applying it again")
 	}
 	if (order.Action == app.Apply) != (order.Revision != "") {
@@ -229,6 +230,9 @@ func check(order app.Order) error {
 	}
 	if (order.Action == app.GoBack || order.Action == app.UpdateImage) && order.Image == "" {
 		return errors.New("the server sent an order to go back or to update an image without the version of one")
+	}
+	if err := checkImport(order); err != nil {
+		return err
 	}
 	runs := order.Action == app.Run || order.Document != nil && order.Document.Job && !order.Stopped
 	if runs != (order.Run > 0) || order.Run < 0 {
@@ -256,6 +260,9 @@ func check(order app.Order) error {
 		}
 		return checkDependencies(order)
 	}
+	if order.Action == app.Download { // which is only about images
+		return nil
+	}
 	if order.Action == app.RemoveProject { // which is about all of them
 		if slices.ContainsFunc(order.Apps, func(id string) bool { return !app.IsID(id) }) {
 			return errWrongID
@@ -282,6 +289,24 @@ func check(order app.Order) error {
 	default:
 		return errors.New("the server sent an order for an action that this agent does not know")
 	}
+}
+
+// checkImport returns why what an order says of an import cannot be, if it cannot.
+func checkImport(order app.Order) error {
+	switch {
+	case order.Import != "" && (order.Action != app.Create && order.Action != app.Download || !app.IsID(order.Import)),
+		order.Import == "" && order.Action == app.Download,
+		order.Import != "" && (order.Action == app.Create) != (order.Image != ""):
+		return errors.New("the server sent an order that does not say clearly whether it is one of an import")
+	case (order.Action == app.Download) != (len(order.Images) > 0):
+		return errors.New("the server sent an order that does not say clearly which images it downloads")
+	}
+	for _, image := range order.Images {
+		if full, err := app.FullImage(image); err != nil || full != image {
+			return errors.New("the server sent an order for an image without its complete name")
+		}
+	}
+	return nil
 }
 
 var errWrongID = errors.New("the server sent an order with an ID that it does not create")
@@ -364,7 +389,11 @@ func (o *operations) carriesOut(id string) bool {
 // checkConfidential does what check does, for what is confidential. The error has no
 // part of it.
 func checkConfidential(confidential app.Confidential) error {
-	if credential := confidential.Registry; credential != nil {
+	credentials := slices.Collect(maps.Values(confidential.Registries))
+	if confidential.Registry != nil {
+		credentials = append(credentials, *confidential.Registry)
+	}
+	for _, credential := range credentials {
 		if err := errors.Join(api.RegistryUser(credential.User).Check(), api.CheckRegistryPassword(credential.Password)); err != nil {
 			return fmt.Errorf("the server sent a credential that no registry has: %w", err)
 		}
@@ -450,8 +479,9 @@ func (o *operations) Cancel(id string) error {
 	switch {
 	case err != nil:
 		return err
-	case tooLate && kept.Order.Action == app.Run: // which does nothing else
-		return o.stopJob(kept)
+	case tooLate && kept.Order.Action == app.Run, // which does nothing else
+		kept.Order.Import != "" && kept.Order.Action == app.Create: // whose app is created anyway
+		return o.startNothingElse(kept)
 	case tooLate || kept.Outcome != nil || kept.Cancelled:
 		return nil
 	case kept.Closed:
@@ -469,16 +499,17 @@ func (o *operations) StopJob(id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(id)
-	if err != nil {
+	if err != nil || kept.Order.Run == 0 {
 		return err
 	}
-	return o.stopJob(kept)
+	return o.startNothingElse(kept)
 }
 
-// stopJob makes the job of an operation end, if it runs one and did not end. The caller
-// holds the lock.
-func (o *operations) stopJob(kept record) error {
-	if kept.Order.Run == 0 || kept.Closed || kept.Outcome != nil || kept.Stopped {
+// startNothingElse makes the job of an operation that did not end be stopped, or never
+// started. In an import, that goes for any app that did not start yet. The caller holds
+// the lock.
+func (o *operations) startNothingElse(kept record) error {
+	if kept.Closed || kept.Outcome != nil || kept.Stopped {
 		return nil
 	}
 	kept.Stopped = true
@@ -814,8 +845,8 @@ func (j journal) LastRun(job string, after int64) (*app.Outcome, error) {
 	}
 	var last *app.Outcome
 	for _, r := range records {
-		// Until the job began, the operation applied nothing.
-		if r.Order.App.ID == job && r.Order.Run > after && r.Outcome != nil && r.Outcome.Applied {
+		// Until the job began, the operation applied nothing, or only created the job.
+		if r.Order.App.ID == job && r.Order.Run > after && r.Outcome != nil && r.Outcome.Applied && slices.ContainsFunc(r.Steps, app.Step.Replaces) {
 			last, after = r.Outcome, r.Order.Run
 		}
 	}

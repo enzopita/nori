@@ -91,11 +91,12 @@ func (c *converter) convert() {
 	}
 	c.checkChoices()
 	c.findJobs()
+	c.fitJobs()
 	c.checkDependencies()
 	c.choosePorts()
-	c.checkPorts()
 	c.protectCopies()
 	c.nameSecrets()
+	c.createDocuments()
 	c.finish()
 }
 

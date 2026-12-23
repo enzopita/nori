@@ -9,9 +9,9 @@ import (
 	"github.com/enzopita/nori/internal/store"
 )
 
-// An operation that covers several machines has parts, which are operations too. Each one
-// goes on, ends and is abandoned as any other does, and nothing but this file knows that
-// it is not alone. The operation that they belong to is never sent to a machine. It ends
+// An operation that covers several machines has parts, which are operations too, and so
+// has an import, which importing.go is about. Each one goes on, ends and is abandoned as
+// any other does. The operation that they belong to is never sent to a machine. It ends
 // together with the last part.
 
 // beginParts makes the machine of each part carry it out.
@@ -27,6 +27,11 @@ func endWhole(ctx context.Context, part *store.OperationChange) error {
 	if err != nil {
 		return err
 	}
+	if whole.Operation.Action == app.Import {
+		err := endImport(ctx, whole)
+		part.RemovedApps = append(part.RemovedApps, whole.RemovedApps...)
+		return err
+	}
 	outcome := combined(whole.Operation.Parts)
 	if outcome.Result == app.Running {
 		return nil
@@ -38,18 +43,26 @@ func endWhole(ctx context.Context, part *store.OperationChange) error {
 // always the one that the server keeps: nobody knows how a part goes whose machine the
 // server cannot ask.
 func (m *Manager) now(operation Operation) Operation {
-	operation.Parts = slices.Clone(operation.Parts)
+	if operation.Action == app.Import {
+		operation.Parts = withImages(inImportOrder(operation.Parts))
+	} else {
+		operation.Parts = slices.Clone(operation.Parts)
+	}
 	for i := range operation.Parts {
 		operation.Parts[i] = m.now(operation.Parts[i])
 	}
 	if !operation.EndedAt.IsZero() {
 		return operation
 	}
+	if operation.Action == app.Import {
+		operation.Result = outcomeOfImport(operation).Result
+		return operation
+	}
 	if len(operation.Parts) > 0 {
 		operation.Result = combined(operation.Parts).Result
 		return operation
 	}
-	if _, err := m.agents.Of(operation.App.Machine.Fingerprint); err != nil && operation.Allowed {
+	if _, err := m.agents.Of(operation.App.Machine.Fingerprint); err != nil && (operation.Allowed || isOfImport(operation)) {
 		operation.Result = app.Unknown
 	}
 	return operation

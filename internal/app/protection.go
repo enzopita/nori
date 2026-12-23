@@ -29,6 +29,17 @@ type Relaxed struct {
 // Any reports whether there is any.
 func (r Relaxed) Any() bool { return len(r.AddCapabilities) > 0 || r.GainNewPrivileges }
 
+// With returns what one of the two takes away, or both.
+func (r Relaxed) With(other Relaxed) Relaxed {
+	capabilities := slices.Clone(r.AddCapabilities)
+	for _, capability := range other.AddCapabilities {
+		if !slices.Contains(capabilities, capability) {
+			capabilities = append(capabilities, capability)
+		}
+	}
+	return Relaxed{AddCapabilities: capabilities, GainNewPrivileges: r.GainNewPrivileges || other.GainNewPrivileges}
+}
+
 // String names the options with what they take away, for a person.
 func (r Relaxed) String() string {
 	var options []string
