@@ -413,7 +413,7 @@ func (s *service) configs(key string, value any) {
 		if one.text.has(secretPart) {
 			names := one.text.names(secretPart)
 			s.stopAt(key+"."+one.Source, refusesIt+": a configuration file is text that everyone who reads the app sees. It has "+strings.Join(names, ", "),
-				"--not-secret "+names[0])
+				s.notSecret(names[0])...)
 			continue
 		}
 		target := one.Target
@@ -454,6 +454,7 @@ func (s *service) secretFilesOf(key string, value any) {
 			made.Mode = number(one.loaded, int64(*one.Mode))
 		}
 		use := s.keep(one.Source, one.text.Value(), one.origin, becauseOfFile)
+		use.why = becauseOfFile // also if a variable has it, because no option takes the file away
 		s.secretFiles = append(s.secretFiles, secretFile{s.name, len(s.document.SecretFiles), use})
 		s.document.SecretFiles = append(s.document.SecretFiles, made)
 	}

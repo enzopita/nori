@@ -223,7 +223,7 @@ func (s *service) expandPlain(key, text string) (Text, bool) {
 	}
 	for _, p := range found.parts {
 		if p.kind == secretPart {
-			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", "--not-secret "+p.use.variable)
+			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", s.notSecret(p.use.variable)...)
 			return Text{}, false
 		}
 	}

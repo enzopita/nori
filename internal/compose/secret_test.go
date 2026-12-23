@@ -435,6 +435,68 @@ func TestVariablesOfDockerComposeInTheEnvAreADifference(t *testing.T) {
 	}
 }
 
+func TestTheChoiceOfASecretNamesNoOptionThatDoesNothing(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		file, env string
+		choices   compose.Choices
+		want      string
+	}{
+		"that a person chose": {
+			file: "services: {web: {image: nginx, environment: {PIN: '1234'}}}", choices: compose.Choices{Secrets: []string{"PIN"}},
+			want: "PIN is a secret, because --secret says so",
+		},
+		"that is a file of an app, and a variable of it": {
+			file: "{services: {web: {image: nginx, environment: {KEY: '${KEY}'}, secrets: [KEY]}}, secrets: {KEY: {environment: KEY}}}", env: "KEY=abc",
+			want: "KEY is a secret, because the Compose file has it as one. If it is not, put it in configs of the Compose file",
+		},
+		"that no app can have as text": {
+			file: "services: {web: {image: nginx, environment: {A: '$$${PASSWORD}'}}}", env: "PASSWORD=x",
+			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret",
+		},
+		"that no app can have as text once a copy is not in it": {
+			file: "services: {web: {image: nginx, environment: {A: '$$hunter2hunter2', PASSWORD: hunter2hunter2}}}",
+			want: "A is a secret, because it has a $ right before another one, and an app of Nori can have that only in a secret",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, compose.Source{File: test.file, Found: env(test.env)}, test.choices)
+			at := slices.IndexFunc(plan.Choices, func(choice compose.Finding) bool { return choice.Text == test.want })
+			if at < 0 {
+				t.Fatalf("the choices are %+v, want %q", plan.Choices, test.want)
+			}
+			if options := plan.Choices[at].Options; len(options) != 0 {
+				t.Errorf("the plan names %q, which would do nothing", options)
+			}
+		})
+	}
+}
+
+// The document would have $${PASSWORD}, which is other text.
+func TestASecretAfterADollarCannotBeText(t *testing.T) {
+	t.Parallel()
+	source := compose.Source{File: "services: {web: {image: x, environment: {A: '$$${PASSWORD}'}}}", Found: env("PASSWORD=x")}
+	plan := convert(t, source, compose.Choices{NotSecrets: []string{"A"}})
+	if want := (finding{"web", "environment.A", "right before a secret", "--secret A"}); !want.isIn(plan.Stops) {
+		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+	}
+	if got := variable(t, planOf(t, source, compose.Choices{NotSecrets: []string{"A"}, Secrets: []string{"A"}}), "web", "A"); got.Value() != "$x" {
+		t.Errorf("with the option that the plan names, the app gets %q, want $x", got.Value())
+	}
+}
+
+func TestAnAddressThatAPersonAcceptsAsTextStaysText(t *testing.T) {
+	t.Parallel()
+	source := compose.Source{File: "services: {web: {image: x, environment: {URL: '${DB_URL}'}}}", Found: env("DB_URL=postgres://blog:hunter2@db/blog")}
+	if want := (finding{"", "secrets", "DB_URL is a secret, because it has an address", "--not-secret DB_URL"}); !want.isIn(planOf(t, source, compose.Choices{}).Choices) {
+		t.Fatalf("the plan does not name %q", want.option)
+	}
+	if got := secretsOf(planOf(t, source, compose.Choices{NotSecrets: []string{"DB_URL"}})); len(got) != 0 {
+		t.Errorf("with that option, the secrets are %q, want none", got)
+	}
+}
+
 func TestThePlanNamesTheOptionThatMakesASecret(t *testing.T) {
 	t.Parallel()
 	const others, all = "the other variables are not secrets", "no variable is a secret"
