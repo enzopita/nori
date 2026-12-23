@@ -42,7 +42,7 @@ func (m *podmanMachine) findPassword(password string) string {
 	storage := strings.TrimSpace(m.run("podman", "info", "--format", "{{.Store.GraphRoot}}"))
 	// What disappears meanwhile, because other tests use the machine, is no failure.
 	// The files of images and volumes are not what Podman writes about them.
-	return m.run("podman", "unshare", "sh", "-c", `
+	found := m.run("podman", "unshare", "sh", "-c", `
 grep -rlsF --devices=skip --exclude-dir=overlay --exclude-dir=volumes -f "$0" "$@"
 for process in /proc/[0-9]*; do
 	grep -lsF -f "$0" "$process/environ" "$process/cmdline"
@@ -50,8 +50,11 @@ for process in /proc/[0-9]*; do
 		case "$(readlink "$file")" in /memfd:*) grep -lsF -f "$0" "$file" ;; esac
 	done
 done
-journalctl --user --no-pager --output export --since -10min | grep -qF -f "$0" && echo the journal
 true`, patterns, m.data, filepath.Join(config, "containers"), os.Getenv("XDG_RUNTIME_DIR"), storage)
+	// In the namespace of podman unshare, the user is root, who has another journal.
+	return found + m.run("sh", "-c", `
+journalctl --user --no-pager --output export --since -10min | grep -qF -f "$0" && echo the journal
+true`, patterns)
 }
 
 // checkKeepsNothing checks that the machine has the password of octocat nowhere.
