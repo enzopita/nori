@@ -85,7 +85,8 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 				}
 				starts := i.web.holdsStarts()
 				started := readJSON[appOperation](i.admin, args...)
-				i.admin.waitForStep(started.ID, "starting")
+				// The operation is starting a little before it asks for the container.
+				waitUntil(t, "nori asks systemd to start the container", func() bool { return i.web.systemd().makesWait("starts-held") })
 				release := starts
 				if test.step == "checking" {
 					release = i.web.holdsChecks()
