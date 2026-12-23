@@ -108,6 +108,15 @@ func (c *Change) RemoveMachine(ctx context.Context, name string) error {
 	return c.send(ctx, http.MethodDelete, api.MachinesPath+"/"+url.PathEscape(name), nil, nil)
 }
 
+// ForgetMachine forgets a machine with what projects have on it. It fails with the code
+// revision-changed if that is not what was seen.
+func (c *Change) ForgetMachine(ctx context.Context, name string, seen api.SeenContents) (api.ForgottenMachine, error) {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
+		return api.ForgottenMachine{}, err
+	}
+	return send[api.ForgottenMachine](ctx, c, http.MethodPost, api.MachinesPath+"/"+url.PathEscape(name)+"/forget", api.Forgetting{Seen: seen})
+}
+
 // CreateProject creates a project.
 func (c *Change) CreateProject(ctx context.Context, name string) (api.Project, error) {
 	return send[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})

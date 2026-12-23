@@ -15,7 +15,7 @@ The central Nori process that people and tools talk to, and that every **Agent**
 _Avoid_: Control plane, master, panel, dashboard
 
 **Machine**:
-A Linux host, physical or virtual, whose containers are managed by Nori.
+A Linux host, physical or virtual, whose containers are managed by Nori. One that will not come back can be forgotten: its **Apps** and **Volumes** leave their **Projects**, and nothing changes on it.
 _Avoid_: Server, node, host, VPS
 
 **Agent**:
@@ -81,7 +81,7 @@ Data that outlives the containers that use it. It belongs to a **Project**, is o
 _Avoid_: Disk, storage, mount
 
 **Unmanaged Container**:
-A container on a **Machine** that belongs to the `nori` user but was not created by Nori. It is visible but never changed by Nori. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
+A container on a **Machine** that belongs to the `nori` user but that Nori does not manage, because Nori did not create it, or because the **Machine** was forgotten and joined again. It is visible but never changed by Nori. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
 _Avoid_: External container, orphan
 
 **Drift**:

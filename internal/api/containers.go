@@ -42,7 +42,7 @@ func checkAppID(id string) error {
 type Container struct {
 	Machine MachineName `json:"machine" doc:"Name of the machine where the container is"`
 	ContainerDescription
-	Kind    ContainerKind `json:"kind" doc:"With app, the container belongs to an app. With unmanaged, Nori did not create it, and never changes it"`
+	Kind    ContainerKind `json:"kind" doc:"With app, the container belongs to an app. With unmanaged, Nori did not create it, or forgot its machine since, and never changes it"`
 	Project ProjectName   `json:"project,omitempty" doc:"Name of the project of that app"`
 	App     AppName       `json:"app,omitempty" doc:"Name of that app"`
 }

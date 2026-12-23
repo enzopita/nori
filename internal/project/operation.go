@@ -30,6 +30,8 @@ type Agents interface {
 	// returns ErrMachineOffline if the machine is not connected. The agent is another
 	// one after each connection, and one whose connection ended answers nothing.
 	Of(machine trust.Fingerprint) (Agent, error)
+	// Disconnect ends every connection of a machine that was removed.
+	Disconnect(machine trust.Fingerprint)
 }
 
 // Agent is the agent of a machine during one connection. The type link.Apps says how

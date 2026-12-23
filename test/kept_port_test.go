@@ -218,13 +218,11 @@ func TestAppKeepsItsPortsAfterAnOperationWasAbandoned(t *testing.T) {
 	}
 }
 
-func TestPortsOfARemovedMachineAreFreeOnTheNextOneWithItsName(t *testing.T) {
+func TestPortsOfAForgottenMachineAreFreeOnTheNextOneWithItsName(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
 	created := i.admin.createdApp("blog/web", "--port", "80")
-	if r := i.admin.nori("", "machine", "remove", "web"); r.exitCode != 0 {
-		t.Fatalf("machine remove exited with %d: %s", r.exitCode, r.stderr)
-	}
+	i.admin.forgetMachine("web")
 	newMachine(t, "5.4.2").join(i.admin, "web")
 	i.admin.checkFree(created.Ports)
 }

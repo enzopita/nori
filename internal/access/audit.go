@@ -17,9 +17,10 @@ const (
 	actionJoinMachine    = "join-machine"
 	actionConnectMachine = "connect-machine"
 	actionAcceptMachine  = "accept-machine"
-	actionRemoveMachine  = "remove-machine"
 
 	// These are for the module that decides about projects and what they have.
+	ActionRemoveMachine   = "remove-machine"
+	ActionForgetMachine   = "forget-machine"
 	ActionCreateProject   = "create-project"
 	ActionReadProject     = "read-project"
 	ActionRemoveProject   = "remove-project"

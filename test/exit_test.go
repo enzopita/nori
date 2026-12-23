@@ -63,6 +63,12 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 		"an access token without a name": {admin, []string{"token", "revoke", secret}, "DELETE", tokens + "/" + unclear, "", exitFailure},
 		"an unknown machine":             {admin, []string{"machine", "remove", "nothing"}, "DELETE", machines + "/nothing", "", exitFailure},
 		"a machine without a name":       {admin, []string{"machine", "remove", secret}, "DELETE", machines + "/" + unclear, "", exitFailure},
+		"forgetting an unknown machine": {
+			admin, []string{"machine", "forget", "nothing", "--yes"}, "POST", machines + "/nothing/forget", `{"seen":"` + strings.Repeat("0", 64) + `"}`, exitFailure,
+		},
+		"forgetting a machine without a name": {
+			admin, []string{"machine", "forget", secret, "--yes"}, "GET", machines + "/" + unclear + "/contents", "", exitFailure,
+		},
 		"containers of an unknown machine": {
 			admin, []string{"container", "list", "--machine", "nothing"}, "GET", "/api/v1/containers?machine=nothing", "", exitFailure,
 		},
@@ -320,6 +326,7 @@ func TestCommandDoesNotRepeatAValueThatItRefuses(t *testing.T) {
 		"in a permission":                   {"token", "create", "x", "--permission", secret},
 		"in the name of a new project":      {"project", "create", secret},
 		"in the name of a machine":          {"machine", "remove", secret},
+		"in the name of a forgotten one":    {"machine", "forget", secret, "--yes"},
 		"in the machine of containers":      {"container", "list", "--machine", secret},
 		"in a number":                       {"audit", "list", "--limit", secret},
 		"in the number of processes":        {"app", "create", "blog/web", "--image", "nginx", "--processes", secret},

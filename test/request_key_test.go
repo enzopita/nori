@@ -91,6 +91,10 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"delete /api/v1/machines/{name}": func(*testing.T, *computer, *computer) change {
 		return change{"DELETE", "/api/v1/machines/web", ""}
 	},
+	"post /api/v1/machines/{name}/forget": func(_ *testing.T, admin, _ *computer) change {
+		admin.createdApp("blog/web")
+		return change{"POST", "/api/v1/machines/web/forget", admin.forgetsMachine("web")}
+	},
 	"post /api/v1/machines/{name}/accept": func(t *testing.T, admin, _ *computer) change {
 		t.Helper()
 		newMachine(t, "5.4.2").refuseRestoredAs(admin, "db")
