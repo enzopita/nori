@@ -195,7 +195,7 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 func orderOf(operation Operation) app.Order {
 	order := app.Order{
 		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document,
-		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID,
+		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID, Dependencies: operation.Awaited,
 	}
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
@@ -403,7 +403,7 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
 			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
-		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded))
+		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), addRevision(ctx, change, outcome, true))
 	case app.Change:
 		if outcome.Result == app.Abandoned {
 			return nil // only the revision from before is known
@@ -414,8 +414,7 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
 			return err
 		}
-		tried := change.Operation.App.ShouldRun
-		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
+		return addRevision(ctx, change, outcome, change.Operation.App.ShouldRun)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
@@ -442,4 +441,16 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}
+}
+
+// addRevision makes a revision of what an operation gave to its app, which was started
+// with it or not.
+func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
+	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+		return err
+	}
+	if outcome.Image == "" {
+		return nil // nobody knows what the image has
+	}
+	return change.SetImageHasCheck(ctx, outcome.ImageHasCheck)
 }

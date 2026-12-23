@@ -239,9 +239,11 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 				return access.RefusedError{Reason: ErrAppNameTaken}
 			case errors.Is(err, store.ErrNotFound):
 				return access.ErrMachineNotFound
-			default:
+			case err != nil:
 				return volumeRefusal(err)
 			}
+			started.Awaited, err = awaitedBy(ctx, change, started)
+			return err
 		})
 	if err != nil {
 		return Operation{}, err
@@ -287,6 +289,9 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != confirmed {
 				return Operation{}, OtherRevisionError{confirmed, current}
+			}
+			if err := checkNotNeeded(ctx, change, name); err != nil {
+				return Operation{}, err
 			}
 			return change.StartOperation(ctx, found.ID, app.Remove, nil)
 		})
@@ -361,6 +366,9 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 		}
 		if !started.EndedAt.IsZero() {
 			return nil
+		}
+		if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
+			return err
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation

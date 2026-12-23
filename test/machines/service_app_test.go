@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ const (
 
 // appsOf is what a test creates on one machine.
 type appsOf struct {
-	web, db   listedApp // of one project
+	web, db   listedApp // of one project, and web starts only after db and stopped
 	log       []logLine // of web
 	stopped   listedApp // someone stopped it
 	failing   listedApp // someone wants it to run, and it ends at once each time
@@ -93,9 +94,9 @@ func (m *machine) createApps(t *testing.T) appsOf {
 		return answerOf[startedOperation](t, m, strings.TrimPrefix(command, "nori ")+" --no-wait")
 	}
 	ended, failing := start(m.create("ended", endsAtOnce)), start(m.create("failing", endsAtOnce))
-	m.must(t, m.create("web", webImage))
 	m.must(t, m.create("db", webImage)+writtenVariables)
 	m.must(t, m.create("stopped", webImage))
+	m.must(t, fmt.Sprintf("%s --depends-on %s-db --depends-on %[2]s-stopped", m.create("web", webImage), m.system))
 	m.must(t, "nori app stop blog/"+m.system+"-stopped")
 	m.fails(t, ended)
 	m.fails(t, failing)
@@ -137,6 +138,22 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 	}
 	if now := m.unmanaged(t); now != apps.unmanaged {
 		t.Errorf("the container that Nori does not manage was %s, and is now %s", apps.unmanaged, now)
+	}
+}
+
+// checkOrder checks that systemd started the apps after the ones that they depend on,
+// without Nori, when the machine started.
+func (m *machine) checkOrder(t *testing.T, apps appsOf) {
+	t.Helper()
+	moment := func(of listedApp, property string) int64 {
+		at, err := strconv.ParseInt(m.property(t, "nori-app-"+of.ID, property), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	if ready, began := moment(apps.db, "ActiveEnterTimestampMonotonic"), moment(apps.web, "InactiveExitTimestampMonotonic"); began < ready {
+		t.Errorf("the app web of %s began at %d µs, before the app db ran at %d µs", m.system, began, ready)
 	}
 }
 
@@ -230,6 +247,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 	step(t, "after a restart", func(t *testing.T, m *machine) {
 		m.restart(t)
 		m.checkApps(t, *apps[m])
+		m.checkOrder(t, *apps[m])
 	})
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
@@ -243,6 +261,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 		}
 		m.restart(t)
 		m.checkApps(t, *apps[m])
+		m.checkOrder(t, *apps[m])
 		if state := m.property(t, "nori-agent", "ActiveState"); state != "inactive" {
 			t.Errorf("the agent is %s, want it to be stopped", state)
 		}

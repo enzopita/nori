@@ -29,8 +29,10 @@ type Document struct {
 	// HealthCheck is nil if nobody chose anything about it.
 	HealthCheck *HealthCheck `json:"health_check,omitempty" doc:"How the machine finds out whether the app works. Without it, the app has the health check of its image, if Podman finds one there"`
 	// ReadyTimeout is as a person wrote it. ReadyTime reads it.
-	ReadyTimeout     string `json:"ready_timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long the app has to become ready, such as 5m, from 10 seconds to 1 day. It counts from the first attempt to start the container, with the attempts that fail. Without it, 2 minutes"`
-	StayAfterFailure bool   `json:"stay_after_failure,omitempty" doc:"Whether the app stays at a new revision that does not become ready, and its machine goes on trying it. Otherwise, Nori goes back to the revision from before by itself"`
+	ReadyTimeout string `json:"ready_timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long the app has to become ready, such as 5m, from 10 seconds to 1 day. It counts from the first attempt to start the container, with the attempts that fail. Without it, 2 minutes"`
+	// Dependencies are the apps for which this one waits before it starts.
+	Dependencies     []Dependency `json:"dependencies,omitempty" maxItems:"100" doc:"Other apps of the project, on the same machine, for which this one waits each time that Nori starts it. They cannot depend on this one, not even through others. When the machine starts, it starts them first, and does not wait for more than that"`
+	StayAfterFailure bool         `json:"stay_after_failure,omitempty" doc:"Whether the app stays at a new revision that does not become ready, and its machine goes on trying it. Otherwise, Nori goes back to the revision from before by itself"`
 }
 
 // InvalidError says what is wrong with an option of a document. It never has the
@@ -62,7 +64,10 @@ func (d Document) Check() error {
 	if _, err := ReadyTime(d.ReadyTimeout); err != nil {
 		return InvalidError{"ready_timeout", err}
 	}
-	return CheckVolumes(d.Volumes)
+	if err := CheckVolumes(d.Volumes); err != nil {
+		return err
+	}
+	return checkDependencies(d.Dependencies)
 }
 
 // Is reports whether two documents say the same, however they were written.

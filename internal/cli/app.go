@@ -38,6 +38,10 @@ row.
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
 
+With --depends-on, it first waits for other apps of the project on the same machine,
+each one for as long as that one has to become ready. It never starts them. If one of
+them does not get there, the app is not created.
+
 If the app does not become ready within 2 minutes, or within its --ready-timeout, it
 stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
@@ -82,6 +86,7 @@ type documentFlags struct {
 	variables []string
 	volumes   []string
 	health    healthFlags
+	needs     []string
 	timeout   string
 	stays     bool
 }
@@ -92,6 +97,7 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	f.flags.StringArrayVar(&f.volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data (repeat it for each one)")
 	f.health.addTo(command)
+	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy (repeat it for each one)")
 	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
 	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
 }
@@ -113,6 +119,11 @@ func (f *documentFlags) change(document *app.Document) error {
 		return err
 	}
 	document.Volumes = withVolumes(document.Volumes, volumes)
+	dependencies, err := readDependencies(f.needs)
+	if err != nil {
+		return err
+	}
+	addDependencies(document, dependencies)
 	if f.flags.Changed("ready-timeout") {
 		document.ReadyTimeout = f.timeout
 	}
@@ -124,7 +135,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed, emptied []string
+	var removed, emptied, unneeded []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -132,11 +143,12 @@ func newAppChangeCommand() *cobra.Command {
 		Long: `Change the options of an app that you name, all at once, and wait until the app is
 ready. The others stay as they are.
 
-The machine downloads the image before it stops anything. If that fails, the app goes
-on as it was. If the app does not become ready, Nori goes back to the revision that it
-had, and the command exits with 7. Going back restores the configuration and the
-image, never data. With --stay-after-failure, the app stays at the new revision, and
-the machine goes on starting it.
+The machine downloads the image, and waits for the apps that this one depends on,
+before it stops anything. If one of the two fails, the app goes on as it was. If the
+app does not become ready, Nori goes back to the revision that it had, and the command
+exits with 7. Going back restores the configuration and the image, never data. With
+--stay-after-failure, the app stays at the new revision, and the machine goes on
+starting it.
 
 If someone else changes the app at the same time, nothing changes, and the command
 exits with 8.
@@ -162,6 +174,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
 				return err
 			}
+			if err := removeDependencies(&change.Document, unneeded); err != nil {
+				return err
+			}
 			if err := options.change(&change.Document); err != nil {
 				return err
 			}
@@ -175,6 +190,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
+	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	following.addTo(command)
 	return command
 }
@@ -235,7 +251,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownReadiness(found.Document)+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownReadiness(found.Document)+shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables))
 		}),
 	}
 }
@@ -247,6 +263,9 @@ the app also starts with its machine.
 
 An app that is running goes on as it is. One that is waiting for its next attempt
 after it failed starts at once.
+
+If the app depends on others, it first waits for them, and never starts them. If one
+of them does not get there, the app stays as it was.
 
 An app has 2 minutes to become ready, unless it has a --ready-timeout of its own. If
 it does not, the command exits with 7, and the machine goes on starting it. To end
@@ -263,7 +282,8 @@ Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StopAp
 
 func newAppRestartCommand() *cobra.Command {
 	return newAppActionCommand("restart", "Stop an app and start it again, and wait until it is ready", `Stop an app and start it again, and wait until it is ready. An app that was stopped
-starts. It ends as nori app start does.
+starts. It goes on running while it waits for the apps that it depends on. It ends as
+nori app start does.
 
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).RestartApp)
 }
@@ -277,7 +297,7 @@ func newAppRemoveCommand() *cobra.Command {
 		Long: `Remove an app from its machine: its container, and what Nori created for it. Its
 volumes stay with their data, and nori volume delete deletes them. The image stays on
 the machine, and the containers that Nori did not create stay as they are. Another app
-can then have the name.
+can then have the name. An app that others depend on cannot be removed.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
 gets the name, it removes nothing, and asks again.

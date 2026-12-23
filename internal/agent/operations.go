@@ -204,6 +204,9 @@ func check(order app.Order) error {
 	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
+	if err := checkDependencies(order); err != nil {
+		return err
+	}
 	if order.Action == app.DeleteVolume { // which is about no app
 		if !app.IsID(order.Volume) {
 			return errWrongID
@@ -230,6 +233,35 @@ func check(order app.Order) error {
 }
 
 var errWrongID = errors.New("the server sent an order with an ID that it does not create")
+
+// checkDependencies returns why the apps for which an order waits are not ones that this
+// machine can wait for.
+func checkDependencies(order app.Order) error {
+	starts := order.Action == app.Start || order.Action == app.Restart
+	if len(order.Dependencies) > 0 && order.Document == nil && !starts {
+		return errors.New("the server sent an order that waits for other apps with an action that starts none")
+	}
+	named := make([]app.Dependency, 0, len(order.Dependencies))
+	for _, d := range order.Dependencies {
+		if !app.IsID(d.ID) || d.Operation != "" && !app.IsID(d.Operation) {
+			return errors.New("the server sent an order that waits for an app with an ID that it does not create")
+		}
+		if d.ID == order.App.ID {
+			return errors.New("the server sent an order for an app that waits for itself")
+		}
+		if err := errors.Join(api.AppName(d.Name).Check(), d.Until.Check()); err != nil {
+			return err
+		}
+		if _, err := app.ReadyTime(d.ReadyTimeout); err != nil {
+			return fmt.Errorf("the server sent an order that waits for an app with a time to become ready that no app has: %w", err)
+		}
+		named = append(named, app.Dependency{App: d.Name, Until: d.Until})
+	}
+	if order.Document != nil && !slices.Equal(named, order.Document.Dependencies) {
+		return errors.New("the server sent an order that waits for other apps than its configuration")
+	}
+	return nil
+}
 
 // resume goes on with the operations that stopped the container of an app when the agent
 // ended, without waiting for the server: the app comes back only once they end, and it
@@ -500,6 +532,28 @@ func (j journal) Made() (podman.Made, error) {
 
 func (j journal) Keep(change func(*podman.Made)) error {
 	return j.operations.update(j.operation, func(r *record) { change(&r.Made) })
+}
+
+func (j journal) Others() (map[string][]app.Step, error) {
+	records, err := j.operations.all()
+	if err != nil {
+		return nil, err
+	}
+	others := map[string][]app.Step{}
+	for id, r := range records {
+		if id != j.operation && r.Allowed && !r.Closed && r.Outcome == nil && !r.Order.Stopped {
+			others[r.Order.App.ID] = r.Steps
+		}
+	}
+	return others, nil
+}
+
+func (j journal) Arrived(operation string) (bool, error) {
+	kept, err := j.operations.find(operation)
+	if errors.Is(err, app.ErrUnknownOperation) {
+		return false, nil
+	}
+	return kept.Allowed || kept.Closed, err
 }
 
 // onlyKept are the operations of an agent that connects only to find out whether the

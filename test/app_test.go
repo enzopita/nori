@@ -22,8 +22,9 @@ type app struct {
 	State    string `json:"state"`
 	Failures int    `json:"failures"`
 	Document struct {
-		Image     string            `json:"image"`
-		Variables map[string]string `json:"variables"`
+		Image        string            `json:"image"`
+		Variables    map[string]string `json:"variables"`
+		Dependencies []dependency      `json:"dependencies"`
 	} `json:"document"`
 	Image    string         `json:"image"`
 	Volumes  []placedVolume `json:"volumes"`
@@ -717,5 +718,16 @@ func TestContainersOfAppsAreSeenByWhoeverSeesTheApps(t *testing.T) {
 	}
 	if text, want := client.nori("", "container", "list").stdout, regexp.MustCompile(`(?m) app shop/db$`); !want.MatchString(text) {
 		t.Errorf("container list printed %q, want it to match %s", text, want)
+	}
+}
+
+// It is so while the machine starts.
+func TestAppThatSystemdStartsAfterAnotherOneIsStarting(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.queuesApp(created.ID)
+	if state := admin.appNow().State; state != "starting" {
+		t.Errorf("the app is %s, want starting", state)
 	}
 }

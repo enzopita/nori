@@ -202,6 +202,9 @@ var migrations = []string{
 	// A revision of an app that was stopped was not tried until the app starts.
 	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
 	UPDATE revisions SET tried_at = created_at;`,
+
+	// Whether the image of a revision has a health check, or NULL if nobody knows.
+	`ALTER TABLE revisions ADD COLUMN image_has_check INTEGER;`,
 }
 
 // Store is an open database.

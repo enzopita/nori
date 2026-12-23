@@ -1,12 +1,15 @@
 package compose
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 func (s *service) dependsOn(key string, value any) {
@@ -27,17 +30,17 @@ func (s *service) dependsOn(key string, value any) {
 			s.stopAt(key, fmt.Sprintf("it needs %s, and the file has no such service", name))
 			continue
 		}
-		until := UntilStarted
+		until := app.UntilStarted
 		switch dependency.Condition {
 		case types.ServiceConditionHealthy:
-			until = UntilHealthy
+			until = app.UntilHealthy
 		case types.ServiceConditionCompletedSuccessfully:
 			until = UntilEndedWell
 		}
 		if dependency.Restart {
 			s.differ(s.name, key, fmt.Sprintf("a restart of %s does not restart this one", name))
 		}
-		s.document.Dependencies = append(s.document.Dependencies, Dependency{name, until})
+		s.document.Dependencies = append(s.document.Dependencies, app.Dependency{App: name, Until: until})
 	}
 }
 
@@ -77,18 +80,22 @@ func (c *converter) findJobs() {
 func (c *converter) checkDependencies() {
 	const key = "depends_on"
 	for _, name := range c.names {
+		if len(c.apps[name].Document.Dependencies) > app.MaxDependencies {
+			c.stop(name, key, fmt.Sprintf("it needs too many other services: an app can depend on at most %d others", app.MaxDependencies))
+		}
 		for _, dependency := range c.apps[name].Document.Dependencies {
 			other := c.apps[dependency.App].Document
 			switch {
 			case dependency.Until == UntilEndedWell && !other.Job:
 				c.stop(name, key, fmt.Sprintf("it waits for %s to end well, and only a job ends", dependency.App), "--job "+dependency.App)
-			case dependency.Until == UntilHealthy && (other.HealthCheck == nil || other.HealthCheck.Disabled) && !c.isIncomplete(dependency.App, "healthcheck"):
+			case dependency.Until == app.UntilHealthy && (other.HealthCheck == nil || other.HealthCheck.Disabled) && !c.isIncomplete(dependency.App, "healthcheck"):
 				c.stop(name, key, fmt.Sprintf("it waits for %s to be healthy, and that service has no healthcheck", dependency.App))
 			}
 		}
 	}
-	if circle := c.circle(); len(circle) != 0 {
-		c.stop(circle[0], key, "these services wait for each other: "+strings.Join(append(circle, circle[0]), ", "))
+	_, err := c.inOrder()
+	if circle, ok := errors.AsType[app.CircleError](err); ok {
+		c.stop(circle.Apps[0], key, "these services wait for each other: "+strings.Join(circle.Apps, ", "))
 	}
 }
 
@@ -98,51 +105,17 @@ func (c *converter) isIncomplete(service, key string) bool {
 	return c.services[service][key] != nil && c.apps[service].Document.HealthCheck == nil
 }
 
-// circle returns services that wait for each other, if there are any.
-func (c *converter) circle() []string {
-	done := map[string]bool{}
-	var trail, found []string
-	var visit func(name string)
-	visit = func(name string) {
-		if len(found) != 0 || done[name] {
-			return
-		}
-		if at := slices.Index(trail, name); at >= 0 {
-			found = slices.Clone(trail[at:])
-			return
-		}
-		trail = append(trail, name)
-		for _, dependency := range c.apps[name].Document.Dependencies {
-			visit(dependency.App)
-		}
-		trail = trail[:len(trail)-1]
-		done[name] = true
-	}
+// inOrder returns the services, each one after the ones that it needs, or an
+// app.CircleError.
+func (c *converter) inOrder() ([]string, error) {
+	needs := map[string][]string{}
 	for _, name := range c.names {
-		visit(name)
-	}
-	return found
-}
-
-// inOrder returns the services, each one after the ones that it needs.
-func (c *converter) inOrder() []string {
-	var order []string
-	seen := map[string]bool{}
-	var visit func(name string)
-	visit = func(name string) {
-		if seen[name] {
-			return
-		}
-		seen[name] = true
+		needs[name] = nil
 		for _, dependency := range c.apps[name].Document.Dependencies {
-			visit(dependency.App)
+			needs[name] = append(needs[name], dependency.App)
 		}
-		order = append(order, name)
 	}
-	for _, name := range c.names {
-		visit(name)
-	}
-	return order
+	return app.InOrder(needs)
 }
 
 // checkChoices stops the import if an option of a person changes nothing, because it is

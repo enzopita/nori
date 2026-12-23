@@ -38,8 +38,10 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
 	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
+	check=
+	[ -e "$HOME/image-has-check" ] && check=',"Healthcheck":{"Test":["CMD-SHELL","/of-the-image"]}'
 	cat "$HOME/image.json" 2>/dev/null ||
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}}]' ;;
+	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}'"$check"'}]' ;;
 "volume ls --format json")
 	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -133,6 +135,7 @@ type appState struct {
 	Sub      string `json:"sub"`
 	Restarts int    `json:"restarts"`
 	Since    int64  `json:"since"` // when it became active, in microseconds of the monotonic clock
+	Job      string `json:"job"`   // number of what systemd still has to do with it, if anything
 	ExitCode int    `json:"exit_code"`
 }
 
@@ -269,13 +272,13 @@ func (s systemd) showApps(properties []string, unit string) error {
 	var shown []string
 	for _, file := range files {
 		state := s.appState(filepath.Base(file))
-		if isPattern && state.Active == "inactive" {
+		if isPattern && state.Active == "inactive" && state.Job == "" {
 			continue
 		}
 		var text strings.Builder
 		for _, property := range properties {
 			value, known := map[string]string{
-				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": "",
+				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
 				"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
 				"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
 			}[property]
@@ -369,6 +372,17 @@ func (c *computer) startsAppAgain(id string, times int) {
 func (c *computer) losesApp(id string) {
 	c.t.Helper()
 	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// queuesApp leaves the app with an ID as it is while its machine starts, and systemd
+// first starts the ones that come before it.
+func (c *computer) queuesApp(id string) {
+	c.t.Helper()
+	state := stoppedApp
+	state.Job = "42"
+	if err := c.systemd().keepAppState(appPrefix+id, state); err != nil {
 		c.t.Fatal(err)
 	}
 }
