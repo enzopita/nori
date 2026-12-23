@@ -13,7 +13,7 @@ const (
 	// garbagePercent is how much garbage piles up, compared with the memory in use. Go lets
 	// it reach 100 by itself, and 4 MB in any case, which is more than an agent uses. Then
 	// the garbage of many callers exceeds the budget of memory.
-	garbagePercent = 30
+	garbagePercent = 20
 	// maxProcessors is how many processors a process uses at the same time. Go keeps free
 	// memory for each one, which it does not always give back, so an idle process would need
 	// more on a larger machine.
