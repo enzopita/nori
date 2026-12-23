@@ -131,14 +131,7 @@ func (c *ProjectChange) Volume(ctx context.Context, name string) (Volume, error)
 }
 
 func findVolume(ctx context.Context, db querier, condition string, args ...any) (Volume, error) {
-	found, err := volumes(ctx, db, condition, args...)
-	if err != nil {
-		return Volume{}, err
-	}
-	if len(found) == 0 {
-		return Volume{}, ErrNotFound
-	}
-	return found[0], nil
+	return first(volumes(ctx, db, condition, args...))
 }
 
 // volumes returns the ones that were not deleted, among those of a condition.
