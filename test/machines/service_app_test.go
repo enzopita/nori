@@ -36,9 +36,11 @@ type listedOperation struct {
 	EndedAt string `json:"ended_at"`
 }
 
-// How nori exits when an operation did not work, and when nobody knows how it goes.
+// How nori exits when an operation did not work, when something is in the way, and when
+// nobody knows how an operation goes.
 const (
 	notDone  = 7
+	conflict = 8
 	notKnown = 10
 )
 
