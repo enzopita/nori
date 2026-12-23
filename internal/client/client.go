@@ -226,21 +226,32 @@ func (c *Client) Revisions(ctx context.Context, project, name string) (api.Revis
 
 // Revision returns all of a revision of an app.
 func (c *Client) Revision(ctx context.Context, project, name string, number int64) (api.WholeRevision, error) {
-	path, err := pathOfApp(project, name)
+	path, err := pathOfRevision(project, name, number)
 	if err != nil {
 		return api.WholeRevision{}, err
 	}
-	return fetch[api.WholeRevision](ctx, c, fmt.Sprintf("%s/revisions/%d", path, number))
+	return fetch[api.WholeRevision](ctx, c, path)
+}
+
+func pathOfRevision(project, name string, number int64) (string, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return "", err
+	}
+	if number < 1 {
+		return "", api.InvalidField("path.revision", errors.New("the first revision has the number 1"))
+	}
+	return path + "/revisions/" + strconv.FormatInt(number, 10), nil
 }
 
 // CompareRevisions says what the revision to of an app has in another way than the
 // revision from.
 func (c *Client) CompareRevisions(ctx context.Context, project, name string, from, to int64) (api.RevisionDifferences, error) {
-	path, err := pathOfApp(project, name)
+	path, err := pathOfRevision(project, name, to)
 	if err != nil {
 		return api.RevisionDifferences{}, err
 	}
-	return fetch[api.RevisionDifferences](ctx, c, fmt.Sprintf("%s/revisions/%d/differences?from=%d", path, to, from))
+	return fetch[api.RevisionDifferences](ctx, c, fmt.Sprintf("%s/differences?from=%d", path, from))
 }
 
 // Logs returns the newest lines that the app with a name of a project wrote, among
