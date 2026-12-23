@@ -114,7 +114,7 @@ func TestAgentComesBackAfterAServerThatGotStuckWhileTheNumberChanged(t *testing.
 
 	i.getsBetter(server)
 	i.admin.waitLongerForMachine(admissionLimit+patience, "web", true)
-	if said := i.agent.stderr.String(); strings.Contains(said, "refused") {
+	if said := i.agent.stderr.String(); strings.Contains(said, "refused this machine") || strings.Contains(said, saysOldNumber) {
 		t.Errorf("the agent printed %q, want no refusal", said)
 	}
 }
