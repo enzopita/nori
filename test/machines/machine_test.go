@@ -325,11 +325,23 @@ func (m *machine) prepare(t *testing.T) result {
 // restart starts the machine again, and waits until it lets this run sign in.
 func (m *machine) restart(t *testing.T) {
 	t.Helper()
+	m.restartWith(t, "sudo systemctl reboot")
+}
+
+// losePower starts the machine again as after a loss of power: nothing stops, and
+// what is not on the disk yet is lost.
+func (m *machine) losePower(t *testing.T) {
+	t.Helper()
+	m.restartWith(t, "echo b | sudo tee /proc/sysrq-trigger")
+}
+
+func (m *machine) restartWith(t *testing.T, command string) {
+	t.Helper()
 	const boot = "cat /proc/sys/kernel/random/boot_id"
 	before := m.must(t, boot)
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
-	m.execute(ctx, "sudo systemctl reboot", nil, nil) //nolint:errcheck // the machine can end the connection before it answers
+	m.execute(ctx, command, nil, nil) //nolint:errcheck // the machine can end the connection before it answers
 	for {
 		m.connection.Close()
 		if err := m.connect(ctx); err != nil {
