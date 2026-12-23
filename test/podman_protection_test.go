@@ -80,7 +80,7 @@ func TestPodmanAppWithRelaxedProtectionsStaysInItsProject(t *testing.T) {
 	}
 }
 
-func TestPodmanAppGoesBackToItsRelaxedProtections(t *testing.T) {
+func TestPodmanAppGoesBackToItsRelaxedProtections(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	s, admin, _ := m.joinWithProjects("blog")
@@ -88,25 +88,32 @@ func TestPodmanAppGoesBackToItsRelaxedProtections(t *testing.T) {
 	created := admin.createdApp("blog/web", "--image", image, "--add-capability", "NET_ADMIN", "--gain-new-privileges")
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 
-	r := client.change("change", "blog/web", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false",
-		"--ready-timeout", "15s", "--json", "--", "end", "3", "0s")
-	checkFailure(t, r, "undone", "went back to the revision that it had, and it runs")
-	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
-
-	client.changed("restart", "blog/web")
-	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
-
-	client.changed("change", "blog/web", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false")
-	m.checkProtections(created, usualCapabilities, usualCapabilities, "1")
-	admin.changed("go-back", "blog/web", "1")
-	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
-	m.checkDrift(admin)
-
-	t.Log("someone changes the unit, and it is applied again")
-	m.edits(m.quadletOf(created), "AddCapability=NET_ADMIN", "AddCapability=SYS_TIME")
-	m.run("systemctl", "--user", "daemon-reload")
-	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
-	client.changed("apply", "blog/web")
-	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
-	m.checkDrift(admin)
+	t.Run("after a change that does not work", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		r := client.in(t).change("change", "blog/web", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false",
+			"--ready-timeout", "15s", "--json", "--", "end", "3", "0s")
+		checkFailure(t, r, "undone", "went back to the revision that it had, and it runs")
+		m.in(t).checkProtections(created, withNetAdmin, withNetAdmin, "0")
+	})
+	t.Run("after a restart", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		client.in(t).changed("restart", "blog/web")
+		m.in(t).checkProtections(created, withNetAdmin, withNetAdmin, "0")
+	})
+	t.Run("from a revision without them", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		client.in(t).changed("change", "blog/web", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false")
+		m.checkProtections(created, usualCapabilities, usualCapabilities, "1")
+		admin := admin.in(t)
+		admin.changed("go-back", "blog/web", "1")
+		m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
+		m.checkDrift(admin)
+	})
+	t.Run("after someone changed the unit", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		m.edits(m.quadletOf(created), "AddCapability=NET_ADMIN", "AddCapability=SYS_TIME")
+		m.run("systemctl", "--user", "daemon-reload")
+		m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+		client.in(t).changed("apply", "blog/web")
+		m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
+		m.checkDrift(admin.in(t))
+	})
 }

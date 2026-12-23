@@ -72,7 +72,7 @@ func (m *podmanMachine) endsContainer(of app, command ...string) {
 	waitAtMost(m.t, 30*time.Second, "the container of the app is gone", func() bool { return !strings.HasPrefix(m.container(of), id) })
 }
 
-func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
+func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -81,65 +81,78 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	service, unit := appPrefix+web.ID, m.unitOf(web.ID)
 	m.checkDrift(admin)
 
-	t.Log("systemd and Podman start other containers of the app by themselves")
-	m.run("systemctl", "--user", "restart", service)
-	m.checkDrift(admin)
-	m.endsContainer(web, "stop")
-	waitAtMost(t, 30*time.Second, "systemd starts the app again", func() bool {
-		return m.container(web) != "" && admin.appNow().State == "running"
+	t.Run("systemd and Podman start other containers of the app by themselves", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		admin := admin.in(t)
+		m.run("systemctl", "--user", "restart", service)
+		m.checkDrift(admin)
+		m.endsContainer(web, "stop")
+		waitAtMost(t, 30*time.Second, "systemd starts the app again", func() bool {
+			return m.container(web) != "" && admin.appNow().State == "running"
+		})
+		m.checkDrift(admin)
 	})
-	m.checkDrift(admin)
-
-	t.Log("someone changes the unit")
-	m.edits(m.quadletOf(web), "LEVEL=info", "LEVEL=hunter2")
-	m.run("systemctl", "--user", "daemon-reload")
-	drift := m.checkDrift(admin, "unit-changed")
-	if want := []string{"Environment LEVEL"}; !slices.Equal(drift[0].Options, want) {
-		t.Errorf("the drift names %v, want %v", drift[0].Options, want)
-	}
-	r := admin.change("restart", "blog/web")
-	if r.exitCode != exitConflict {
-		t.Errorf("app restart exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
-	}
-	if want := "hunter2"; strings.Contains(r.stderr, want) {
-		t.Errorf("app restart printed %q, want it not to say %q", r.stderr, want)
-	}
-
-	t.Log("the container starts from that unit, which someone then puts back")
-	m.run("systemctl", "--user", "restart", service)
-	m.edits(m.quadletOf(web), "LEVEL=hunter2", "LEVEL=info")
-	m.run("systemctl", "--user", "daemon-reload")
-	drift = m.checkDrift(admin, "container-changed")
-	if want := "Environment LEVEL"; !slices.Contains(drift[0].Options, want) {
-		t.Errorf("the drift names %v, want %s too", drift[0].Options, want)
-	}
-	m.repairs(admin, web)
-	m.checkEnvironment(admin.appNow(), map[string]string{"LEVEL": "info", "SECRET": "a" + notInUnits})
-
-	t.Log("someone updates the container")
-	m.run("podman", "update", "--memory", "512m", service)
-	m.checkDrift(admin, "container-changed")
-	m.repairs(admin, web)
-
-	t.Log("someone stops the app through systemd")
-	m.run("systemctl", "--user", "stop", service)
-	m.checkDrift(admin, "stopped")
-	m.repairs(admin, web)
-
-	t.Log("someone deletes the unit")
-	if err := os.Remove(m.quadletOf(web)); err != nil {
-		t.Fatal(err)
-	}
-	m.run("systemctl", "--user", "daemon-reload")
-	m.checkDrift(admin, "unit-missing")
-	m.repairs(admin, web)
-	got := m.unitOf(web.ID)
-	if withoutSecrets(got) != withoutSecrets(unit) {
-		t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
-	}
-	if secrets := m.secretsOf(m.projects[0]); len(secrets) != 1 || !strings.Contains(got, "Secret="+secrets[0]+",") {
-		t.Errorf("the machine has the secrets %v, want only the one that the unit uses:\n%s", secrets, got)
-	}
+	t.Run("someone changes the unit", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		admin := admin.in(t)
+		m.edits(m.quadletOf(web), "LEVEL=info", "LEVEL=hunter2")
+		m.run("systemctl", "--user", "daemon-reload")
+		drift := m.checkDrift(admin, "unit-changed")
+		if want := []string{"Environment LEVEL"}; !slices.Equal(drift[0].Options, want) {
+			t.Errorf("the drift names %v, want %v", drift[0].Options, want)
+		}
+		r := admin.change("restart", "blog/web")
+		if r.exitCode != exitConflict {
+			t.Errorf("app restart exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+		}
+		if want := "hunter2"; strings.Contains(r.stderr, want) {
+			t.Errorf("app restart printed %q, want it not to say %q", r.stderr, want)
+		}
+	})
+	t.Run("the container starts from that unit, which someone then puts back", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		admin := admin.in(t)
+		m.run("systemctl", "--user", "restart", service)
+		m.edits(m.quadletOf(web), "LEVEL=hunter2", "LEVEL=info")
+		m.run("systemctl", "--user", "daemon-reload")
+		drift := m.checkDrift(admin, "container-changed")
+		if want := "Environment LEVEL"; !slices.Contains(drift[0].Options, want) {
+			t.Errorf("the drift names %v, want %s too", drift[0].Options, want)
+		}
+		m.repairs(admin, web)
+		m.checkEnvironment(admin.appNow(), map[string]string{"LEVEL": "info", "SECRET": "a" + notInUnits})
+	})
+	t.Run("someone updates the container", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		admin := admin.in(t)
+		m.run("podman", "update", "--memory", "512m", service)
+		m.checkDrift(admin, "container-changed")
+		m.repairs(admin, web)
+	})
+	t.Run("someone stops the app through systemd", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		admin := admin.in(t)
+		m.run("systemctl", "--user", "stop", service)
+		m.checkDrift(admin, "stopped")
+		m.repairs(admin, web)
+	})
+	t.Run("someone deletes the unit", func(t *testing.T) { //nolint:paralleltest // each step begins where the one before ended
+		m := m.in(t)
+		admin := admin.in(t)
+		if err := os.Remove(m.quadletOf(web)); err != nil {
+			t.Fatal(err)
+		}
+		m.run("systemctl", "--user", "daemon-reload")
+		m.checkDrift(admin, "unit-missing")
+		m.repairs(admin, web)
+		got := m.unitOf(web.ID)
+		if withoutSecrets(got) != withoutSecrets(unit) {
+			t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
+		}
+		if secrets := m.secretsOf(m.projects[0]); len(secrets) != 1 || !strings.Contains(got, "Secret="+secrets[0]+",") {
+			t.Errorf("the machine has the secrets %v, want only the one that the unit uses:\n%s", secrets, got)
+		}
+	})
 }
 
 func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) { //nolint:tparallel // as below
@@ -189,7 +202,7 @@ func withoutSecrets(unit string) string {
 }
 
 // Someone can change how systemd runs an app without its unit.
-func TestPodmanFilesOfSomeoneElseForAnAppAreDrift(t *testing.T) {
+func TestPodmanFilesOfSomeoneElseForAnAppAreDrift(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -197,14 +210,19 @@ func TestPodmanFilesOfSomeoneElseForAnAppAreDrift(t *testing.T) {
 	service := appPrefix + web.ID + ".service"
 	m.changedServices = []string{appPrefix + web.ID}
 
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		name    string
-		changes func()
+		changes func(*testing.T, *podmanMachine)
 	}{
-		{"systemctl set-property", func() { m.run("systemctl", "--user", "set-property", service, "MemoryMax=512M") }},
-		{"systemctl set-property --runtime", func() { m.run("systemctl", "--user", "set-property", "--runtime", service, "MemoryMax=512M") }},
-		{"systemctl mask", func() { m.run("systemctl", "--user", "mask", service) }},
-		{"a folder of Quadlet", func() {
+		{"systemctl set-property", func(_ *testing.T, m *podmanMachine) {
+			m.run("systemctl", "--user", "set-property", service, "MemoryMax=512M")
+		}},
+		{"systemctl set-property --runtime", func(_ *testing.T, m *podmanMachine) {
+			m.run("systemctl", "--user", "set-property", "--runtime", service, "MemoryMax=512M")
+		}},
+		{"systemctl mask", func(_ *testing.T, m *podmanMachine) { m.run("systemctl", "--user", "mask", service) }},
+		{"a folder of Quadlet", func(t *testing.T, m *podmanMachine) {
+			t.Helper()
 			if err := os.MkdirAll(m.quadletOf(web)+".d", 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -214,10 +232,13 @@ func TestPodmanFilesOfSomeoneElseForAnAppAreDrift(t *testing.T) {
 			m.run("systemctl", "--user", "daemon-reload")
 		}},
 	} {
-		t.Log(step.name)
-		step.changes()
-		m.checkDrift(admin, "unit-changed")
-		m.repairs(admin, web)
+		t.Run(step.name, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			step.changes(t, m)
+			m.checkDrift(admin, "unit-changed")
+			m.repairs(admin, web)
+		})
 	}
 
 	m.run("systemctl", "--user", "set-property", service, "MemoryMax=512M")

@@ -94,7 +94,7 @@ func TestPodmanAppReceivesItsSecretsExactly(t *testing.T) {
 	}
 }
 
-func TestPodmanSecretFileHasItsOwnerAndMode(t *testing.T) {
+func TestPodmanSecretFileHasItsOwnerAndMode(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -109,20 +109,23 @@ func TestPodmanSecretFileHasItsOwnerAndMode(t *testing.T) {
 		"--secret-file", "LARGEST:/new/folder/of/the/app/key:user=65535,group=65535,mode=640",
 		"--secret-file", "SMALLEST:/etc/ends:group=7,mode=0000",
 		"--volume", "keys:/var/keys", "--secret-file", "LARGEST:/var/keys/inside/key:mode=0444")
-	for path, want := range map[string]struct{ owner, content string }{
+	for path, want := range map[string]struct{ owner, content string }{ //nolint:paralleltest // the cases share an app
 		"/run/secrets/usual":         {"0 0 0444", "x"},
 		"/run/secrets/key":           {"999 1000 0400", largest},
 		"/new/folder/of/the/app/key": {"65535 65535 0640", largest},
 		"/etc/ends":                  {"0 7 0000", "x"},
 		"/var/keys/inside/key":       {"0 0 0444", largest},
 	} {
-		owner, content := m.fileOf(created, path)
-		if owner != want.owner {
-			t.Errorf("%s is of %q, want %q", path, owner, want.owner)
-		}
-		if content != want.content {
-			t.Errorf("%s has %d bytes, and not the %d of its secret", path, len(content), len(want.content))
-		}
+		t.Run(path, func(t *testing.T) {
+			m := m.in(t)
+			owner, content := m.fileOf(created, path)
+			if owner != want.owner {
+				t.Errorf("it is of %q, want %q", owner, want.owner)
+			}
+			if content != want.content {
+				t.Errorf("it has %d bytes, and not the %d of its secret", len(content), len(want.content))
+			}
+		})
 	}
 	m.checkShowsNoSecret(created)
 }
