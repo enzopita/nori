@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"regexp"
+	"log/slog"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -89,22 +89,20 @@ func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential a
 	})
 }
 
-// previousImage returns the ID of the image of the revision from before, as the unit of an
-// app says it, so that the app can still go back to it without the registry. It is empty if
-// the unit does not say one, for example because someone removed the unit.
+// previousImage returns the ID of the image of the revision from before, so that the app can
+// still go back to it without the registry. What the machine keeps of the unit says it, also
+// if someone removed the unit or changed it. It is empty if nothing says one.
 func previousImage(appID string) (string, error) {
+	kept, err := readWritten(appID)
+	if err != nil || kept.Images.Previous != "" {
+		return kept.Images.Previous, err
+	}
 	unit, err := readUnit(appID)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	previous := labelsIn(unit)[previousImageLabel]
-	if !imageID.MatchString(previous) { // someone can have changed it too
-		return "", nil
-	}
-	return previous, nil
+	return imagesOf(unit).Previous, nil
 }
-
-var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 // clearAgain removes what prepareAgain left of an order that will not happen, except for
 // the image and the volumes.
@@ -112,7 +110,8 @@ func clearAgain(ctx context.Context, order app.Order) error {
 	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)))
 }
 
-// replaceAll gives a prepared app its unit again, and ends the container that it has.
+// replaceAll gives a prepared app its unit again, and ends the container that it has. Once
+// systemd stopped the app, nothing that Podman cannot do keeps it from starting again.
 func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journal Journal) error {
 	content := []byte(made.Next)
 	if !order.Stopped {
@@ -124,8 +123,12 @@ func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journ
 	if err := stopUnit(ctx, order.App.ID); err != nil {
 		return err
 	}
-	if err := removeContainers(ctx, order.App.ID); err != nil {
-		return err
+	err := inCheckLimit(ctx, func(ctx context.Context) error { return removeContainers(ctx, order.App.ID) })
+	if err != nil {
+		if interrupted(ctx) {
+			return err
+		}
+		slog.Warn("could not remove what is left of the containers of an app, which its next start does", "app", order.App.ID, "error", err)
 	}
 	return journal.Keep(func(m *Made) { m.Replaced = true })
 }

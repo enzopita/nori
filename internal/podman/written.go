@@ -22,8 +22,42 @@ import (
 type written struct {
 	Unit  app.Unit `json:"unit"`
 	Lines []option `json:"lines"`
+	// Images are the ones that the unit names, of the current and of the previous revision.
+	// The app needs them also while someone deleted its unit.
+	Images unitImages `json:"images"`
 	// Container is the one that the app got with the unit, or nil if nobody saw it run.
 	Container *madeContainer `json:"container,omitempty"`
+	// Before is the container that the app had with another unit before this one. If a change
+	// gives the app that unit again, its container has to be like this one.
+	Before *containerBefore `json:"before,omitempty"`
+}
+
+// unitImages are the IDs that Podman gives to the images of an app. Each one is empty if the
+// unit does not say it.
+type unitImages struct {
+	Current  string `json:"current,omitempty"`
+	Previous string `json:"previous,omitempty"`
+}
+
+// imagesOf returns the images that a unit names. Someone can have written anything there,
+// so only an ID counts.
+func imagesOf(unit string) unitImages {
+	labels := labelsIn(unit)
+	named := func(label string) string {
+		if id := labels[label]; imageID.MatchString(id) {
+			return id
+		}
+		return ""
+	}
+	return unitImages{Current: named(imageLabel), Previous: named(previousImageLabel)}
+}
+
+var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
+
+// containerBefore is a container that an app got with the unit that has a digest.
+type containerBefore struct {
+	Unit      string        `json:"unit"`
+	Container madeContainer `json:"container"`
 }
 
 const writtenName = "written.json"
@@ -66,16 +100,50 @@ func readWritten(appID string) (written, error) {
 	return kept, nil
 }
 
+// imagesOfApps returns the images that the machine keeps of the unit of each app.
+func imagesOfApps() ([]unitImages, error) {
+	folder, err := filesOf("")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	images := make([]unitImages, 0, len(entries))
+	for _, entry := range entries {
+		if !app.IsID(entry.Name()) {
+			continue
+		}
+		kept, err := readWritten(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, kept.Images)
+	}
+	return images, nil
+}
+
 // keepWritten keeps what Nori gives to an app as its unit. If only whether the app starts
-// with the machine changes, its container is still the same.
+// with the machine changes, its container is still the same. If the app gets its unit from
+// before again, the container that it had with that one counts again.
 func keepWritten(appID, content string) error {
 	kept, err := readWritten(appID)
 	if err != nil {
 		return err
 	}
-	now := written{Unit: unitOf(content), Lines: linesOf(content)}
-	if kept.Unit.Digest == now.Unit.Digest {
-		now.Container = kept.Container
+	now := written{Unit: unitOf(content), Lines: linesOf(content), Images: imagesOf(content), Container: kept.Container, Before: kept.Before}
+	if kept.Unit.Digest != now.Unit.Digest {
+		now.Container, now.Before = nil, nil
+		if kept.Before != nil && kept.Before.Unit == now.Unit.Digest {
+			now.Container = &kept.Before.Container
+		}
+		if kept.Container != nil {
+			now.Before = &containerBefore{kept.Unit.Digest, *kept.Container}
+		}
 	}
 	return keep(appID, now)
 }

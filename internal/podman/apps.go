@@ -123,7 +123,8 @@ type Made struct {
 	// Failure is why a change goes back, or why a job did not end well. It is empty if
 	// that is not so.
 	Failure string `json:"failure,omitempty"`
-	// Restored says that the change stopped its own container for good.
+	// Restored says that the app has its unit from before a change again, and that the change
+	// stopped its own container for good.
 	Restored bool `json:"restored,omitempty"`
 	// Began is right before the operation asked systemd to start the container for the first
 	// time, and Boot is the ID that Linux gave to that start of the machine. Nothing starts a
@@ -164,17 +165,28 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 		}
 	}
 	outcome, err := a.carryOut(ctx, order, confidential, journal)
-	// One that was not applied and began from what the server recorded can still have gone
-	// back to it, which is the only time that this unit is not the one of the order.
 	if err != nil || !order.Action.KeepsApp() || !outcome.Applied && order.Recorded == nil {
 		return outcome, err
 	}
-	keepContainer(ctx, order.App.ID)
+	made, err := journal.Made()
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	// What runs after a change that could not go back can be the container of the change.
+	if outcome.Applied || made.Failure == "" || made.Restored {
+		keepContainer(ctx, order.App.ID)
+	}
 	kept, err := readWritten(order.App.ID)
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	outcome.Unit = &kept.Unit
+	// Without having been applied, the operation changed at most whether the app starts with
+	// the machine. Any other unit is one that it could not take back. The server must not
+	// record that one, so that the app shows what is different. But a job whose run someone
+	// cancelled before it began keeps the unit that the run gave it.
+	if outcome.Applied || outcome.Result == app.Cancelled || kept.Unit.Digest == order.Recorded.Digest {
+		outcome.Unit = &kept.Unit
+	}
 	return outcome, nil
 }
 
@@ -209,21 +221,33 @@ func checkRecorded(ctx context.Context, order app.Order, journal Journal) error 
 }
 
 // refuseDrift fails if the app of an order is not as the server recorded it at this
-// moment.
+// moment. It also fails if nobody can tell that of its container, because the order would
+// replace it, and with it what someone changed.
 func refuseDrift(ctx context.Context, order app.Order) error {
 	id := order.App.ID
 	now, err := look(ctx, id)
 	if err != nil {
 		return err
 	}
-	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now}, true)
+	recorded, seen := app.Recorded{id: *order.Recorded}, map[string]appearance{id: now}
+	var containers map[string]app.Drift
+	unchecked := inCheckLimit(ctx, func(ctx context.Context) (err error) {
+		containers, err = compareContainers(ctx, recorded, seen)
+		return err
+	})
+	drift, err := findDrift(ctx, recorded, seen, containers)
 	if err != nil {
 		return err
 	}
 	if len(drift) > 0 {
 		return app.DriftError{Drift: drift[id]}
 	}
-	return nil
+	// To start an app that runs replaces nothing, and an app has to stop whenever someone
+	// wants that.
+	if (order.Action == app.Start || order.Action == app.Stop) && !interrupted(ctx) {
+		return nil
+	}
+	return unchecked
 }
 
 func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
@@ -535,7 +559,16 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 // goes on trying.
 func start(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	appID := order.App.ID
-	if err := refuseContainerOfOthers(ctx, appID); err != nil {
+	made, err := journal.Made()
+	if err != nil {
+		return false, err
+	}
+	if made.Replaced {
+		err = refuseFoundContainerOfOthers(ctx, appID)
+	} else {
+		err = refuseContainerOfOthers(ctx, appID)
+	}
+	if err != nil {
 		return false, err
 	}
 	now, err := look(ctx, appID)
@@ -567,10 +600,6 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 	}
 	if now.phase == running {
 		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, journal)
-	}
-	made, err := journal.Made()
-	if err != nil {
-		return true, err
 	}
 	if now.phase == waiting && made.Tried.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
@@ -701,8 +730,9 @@ func removeContainers(ctx context.Context, appID string) error {
 	return nil
 }
 
-// refuseContainerOfOthers fails if the machine has a container with the name of the
-// one of an app, and Nori did not create it. Starting the unit would remove it.
+// refuseContainerOfOthers returns a foreignContainerError if the machine has a container
+// with the name of the one of an app, and Nori did not create it. Starting the unit would
+// remove it.
 func refuseContainerOfOthers(ctx context.Context, appID string) error {
 	listed, err := listContainers(ctx)
 	if err != nil {
@@ -710,10 +740,30 @@ func refuseContainerOfOthers(ctx context.Context, appID string) error {
 	}
 	for _, c := range listed {
 		if c.name() == containerName(appID) && c.appID() == "" {
-			return fmt.Errorf("the machine has the container %s, which Nori did not create and does not replace", c.name())
+			return foreignContainerError{c.name()}
 		}
 	}
 	return nil
+}
+
+// refuseFoundContainerOfOthers is refuseContainerOfOthers for an app that its operation
+// stopped. Such an app has to start again, so only a container that is there keeps it from
+// that: while Podman cannot list them, systemd goes on trying.
+func refuseFoundContainerOfOthers(ctx context.Context, appID string) error {
+	err := inCheckLimit(ctx, func(ctx context.Context) error { return refuseContainerOfOthers(ctx, appID) })
+	if _, isThere := errors.AsType[foreignContainerError](err); isThere || interrupted(ctx) {
+		return err
+	}
+	if err != nil {
+		slog.Warn("could not check whether a container of someone else has the name of the one of an app, which starts anyway", "app", appID, "error", err)
+	}
+	return nil
+}
+
+type foreignContainerError struct{ name string }
+
+func (e foreignContainerError) Error() string {
+	return fmt.Sprintf("the machine has the container %s, which Nori did not create and does not replace", e.name)
 }
 
 // forgetFailures makes systemd forget that an app failed. One that runs goes on as it
@@ -838,7 +888,8 @@ func wait(ctx context.Context, interval time.Duration) error {
 // failed. While Podman cannot list the containers, the ones that failed and the jobs that
 // ended are there too, and each one has the reason.
 //
-// It asks Podman for the containers once at most, and not at all if no app needs one.
+// It asks Podman for the containers only if an app needs one. It then asks how they are too,
+// and leaves out what is different in them if Podman does not say it in time.
 func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
@@ -848,10 +899,15 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	if err != nil {
 		return nil, err
 	}
-	found, err := healthOf(ctx, seen)
+	limited, cancel := context.WithTimeout(ctx, statesLimit)
+	defer cancel()
+	found, err := healthOf(limited, seen)
 	unlisted, isUnlisted := errors.AsType[ListingError](err)
 	if err != nil && !isUnlisted {
 		return nil, err
+	}
+	if isUnlisted {
+		slog.Error("could not find out how the apps are", "error", err)
 	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
@@ -863,8 +919,16 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 			statuses[id] = now.status(ready, found[id])
 		}
 	}
-	// Podman would not say how the containers are either, and that is no drift.
-	drift, err := findDrift(ctx, recorded, seen, !isUnlisted)
+	var containers map[string]app.Drift
+	if !isUnlisted {
+		containers, err = compareContainers(limited, recorded, seen)
+	}
+	// That Podman does not say how the containers are is no drift, and hides no other one.
+	_, isUnchecked := errors.AsType[uncheckedContainerError](err)
+	if err != nil && !isUnlisted && !isUnchecked {
+		return nil, err
+	}
+	drift, err := findDrift(ctx, recorded, seen, containers)
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package test
 import (
 	"context"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -222,9 +223,8 @@ func TestVolumeThatTheMachineDoesNotHaveIsDeleted(t *testing.T) {
 func TestVolumeOfSomeoneElseIsNotDeleted(t *testing.T) {
 	t.Parallel()
 	_, admin, web, _ := startServerWithUnusedVolume(t)
-	id := admin.volumeNamed("blog/data").ID
-	name := volumePrefix + id
-	web.bringsBackVolume(id)
+	name := volumePrefix + admin.volumeNamed("blog/data").ID
+	web.hasVolumeOfAnother(name)
 	r := admin.deleteVolume("blog/data", "--yes")
 	if want := name + ", which Nori did not create"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
 		t.Errorf("volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
@@ -379,5 +379,27 @@ func (c *computer) deletesAndUses(web *computer, name string, use []string) {
 	}
 	if !used && !refusals.MatchString(using.stderr.String()) {
 		c.t.Errorf("using it was refused with %s", using.stderr.String())
+	}
+}
+
+// Nori works on several apps at once, so a unit can go between the moment in which another
+// operation lists it and the one in which it reads it. A link to nothing always does that.
+func TestUnitThatGoesMeanwhileKeepsNothingFromEnding(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"to delete a volume":  {"volume", "delete", "blog/data", "--yes"},
+		"to remove a project": {"project", "remove", "blog", "--yes", "--delete-volumes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web, _ := startServerWithUnusedVolume(t)
+			if err := os.Symlink("nothing", web.unitPath("gone")); err != nil {
+				t.Fatal(err)
+			}
+
+			if r := admin.operate(args...); r.exitCode != 0 {
+				t.Errorf("nori %v exited with %d, want 0: %s", args, r.exitCode, r.stderr)
+			}
+		})
 	}
 }

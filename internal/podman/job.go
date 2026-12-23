@@ -70,9 +70,6 @@ func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.C
 	if made.Began.IsZero() && !made.Stays {
 		if order.GivesAgain() {
 			err = a.prepareRunAnew(ctx, order, confidential, journal)
-			if err != nil && !interrupted(ctx) {
-				err = withCleanup(err, clearAgain(ctx, order))
-			}
 		} else {
 			err = prepareRun(ctx, order, journal)
 		}
@@ -113,36 +110,21 @@ func prepareRun(ctx context.Context, order app.Order, journal Journal) error {
 }
 
 // prepareRunAnew does what prepareRun does, and gives the job its secrets and the rest of
-// its revision again. If it fails, the job has its unit from before, unless something
-// interrupted that too, and what this prepared is left.
+// its revision again. If it fails, the job is as it was, unless something interrupted that
+// too.
 func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
-	made, err := journal.Made()
+	content, err := a.contentOfRunAnew(ctx, order, confidential, journal)
+	var before string
+	if err == nil {
+		before, err = unitBefore(order.App.ID, journal)
+	}
 	if err != nil {
-		return err
-	}
-	if made.Image == "" {
-		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
-			return err
-		}
-		if made, err = journal.Made(); err != nil {
-			return err
-		}
-	}
-	if err := journal.Commit(); err != nil {
-		return err
-	}
-	before, err := unitBefore(order.App.ID, journal)
-	if err != nil {
-		return err
-	}
-	content, err := marked(made.Next, order.Operation)
-	if err != nil {
-		return err
-	}
-	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		if !interrupted(ctx) {
-			err = withCleanup(err, writeUnit(ctx, order.App.ID, []byte(before)))
+			err = withCleanup(err, clearAgain(ctx, order))
 		}
+		return err
+	}
+	if _, err := replaceUnitOfJob(ctx, order, before, content, clearAgain); err != nil {
 		return err
 	}
 	return staysFromNowOn(journal)
@@ -162,12 +144,52 @@ func unitBefore(appID string, journal Journal) (string, error) {
 	return unit, journal.Keep(func(m *Made) { m.Unit = unit })
 }
 
+// contentOfRunAnew returns the unit that prepareRunAnew gives to a job, once the machine
+// has all that it needs.
+func (a *Apps) contentOfRunAnew(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) ([]byte, error) {
+	made, err := journal.Made()
+	if err != nil {
+		return nil, err
+	}
+	if made.Image == "" {
+		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
+			return nil, err
+		}
+		if made, err = journal.Made(); err != nil {
+			return nil, err
+		}
+	}
+	if err := journal.Commit(); err != nil {
+		return nil, err
+	}
+	return marked(made.Next, order.Operation)
+}
+
+// replaceUnitOfJob gives a job that does not run another unit. If it fails, the job gets the
+// one from before again, and clean removes what the new one needs. If the job still has the
+// new one then, all of that stays. Whatever interrupts this leaves everything as it is.
+func replaceUnitOfJob(ctx context.Context, order app.Order, before string, content []byte, clean func(context.Context, app.Order) error) (isAsBefore bool, err error) {
+	err = writeUnit(ctx, order.App.ID, content)
+	if err == nil || interrupted(ctx) {
+		return false, err
+	}
+	err = withCleanup(err, writeUnit(ctx, order.App.ID, []byte(before)))
+	if !hasUnit(order.App.ID, before) {
+		return false, err
+	}
+	return true, withCleanup(err, clean(ctx, order))
+}
+
 // changeJob gives a job that is prepared its new unit, and runs it if the order says so.
 // Whatever the job then does, the change stays.
 func changeJob(ctx context.Context, order app.Order, made Made, journal Journal) (app.Outcome, error) {
 	if !made.Stays {
-		if err := configureJob(ctx, order, made, journal); err != nil {
-			return outcomeOf(ctx, false, err)
+		if isAsBefore, err := configureJob(ctx, order, made, journal); err != nil {
+			outcome, interruption := outcomeOf(ctx, false, err)
+			if interruption == nil && !isAsBefore {
+				outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+			}
+			return outcome, interruption
 		}
 	}
 	if made.Began.IsZero() {
@@ -185,19 +207,16 @@ func changeJob(ctx context.Context, order app.Order, made Made, journal Journal)
 	return outcome, nil
 }
 
-// configureJob gives a job that does not run its new unit. If it fails, the job has the
-// one from before, unless something interrupted that too.
-func configureJob(ctx context.Context, order app.Order, made Made, journal Journal) error {
+// configureJob gives a job that does not run its new unit. If it fails, it says whether the
+// job is as it was.
+func configureJob(ctx context.Context, order app.Order, made Made, journal Journal) (isAsBefore bool, err error) {
 	if err := journal.Commit(); err != nil {
-		return err
+		return false, err
 	}
-	if err := writeUnit(ctx, order.App.ID, []byte(made.Next)); err != nil {
-		if !interrupted(ctx) {
-			err = withCleanup(err, errors.Join(writeUnit(ctx, order.App.ID, []byte(made.Unit)), clearChange(ctx, order)))
-		}
-		return err
+	if isAsBefore, err := replaceUnitOfJob(ctx, order, made.Unit, []byte(made.Next), clearChange); err != nil {
+		return isAsBefore, err
 	}
-	return staysFromNowOn(journal)
+	return false, staysFromNowOn(journal)
 }
 
 // startJob starts the container of a job, unless the operation did that before. If something

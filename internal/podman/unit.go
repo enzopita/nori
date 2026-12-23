@@ -565,6 +565,12 @@ func readUnit(appID string) (string, error) {
 	return string(content), nil
 }
 
+// hasUnit reports whether an app has a unit, whether it starts with the machine or not.
+func hasUnit(appID, content string) bool {
+	now, err := readUnit(appID)
+	return err == nil && unitOf(now).Digest == unitOf(content).Digest
+}
+
 // imageIn returns the image that a unit gives to its container.
 func imageIn(unit string) string {
 	for line := range strings.Lines(unit) {
