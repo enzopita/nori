@@ -32,6 +32,8 @@ const (
 	appLabel     = "nori.app"      // ID of the app
 	projectLabel = "nori.project"  // ID of the project
 	rangeLabel   = "nori.id-range" // number of the range of user IDs
+	// ID of the operation that created it
+	operationLabel = "nori.operation"
 )
 
 // LastIDRange is the number of the last range of user IDs that a project can have
@@ -248,6 +250,9 @@ type configuration struct {
 	arguments []string // of the container, with its program first, or none for the ones of the image
 	variables []variable
 	files     []string // where the machine has each one of the document
+	mounts    []app.Mount
+	// dataFolders are the ones whose mounts are there only because of the image.
+	dataFolders []string
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -275,6 +280,9 @@ func (c configuration) unit() ([]byte, error) {
 	mapping := fmt.Sprintf("0:%d:%d", 1+of.Project.IDRange*idsPerRange, idsPerRange)
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
+	for _, mount := range c.mounts {
+		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
+	}
 	for _, v := range c.variables {
 		if v.secret != "" {
 			u.set("Secret", v.secret+",type=env,target="+v.name)

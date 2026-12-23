@@ -30,14 +30,30 @@ const askToDownload = "--events-backend none pull "
 
 // podmanForApps is the part of the stand-in for Podman that creates and removes apps. A test
 // changes what a download does with pull.sh, which has the file with the credentials
-// in $4 and the image in $5. Every image has the program of nginx.
+// in $4 and the image in $5, and what deleting a volume does with rm-volume.sh. It
+// says with image-volumes in which folders the images keep data.
+// Every image has the program of nginx.
 const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	shift 2
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
+	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
 	cat "$HOME/image.json" 2>/dev/null ||
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Entrypoint":["/docker-entrypoint.sh"],"Cmd":["nginx","-g","daemon off;"],"Volumes":'"$(cat "$HOME/volumes.json" 2>/dev/null || echo null)"'}}]' ;;
+	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Entrypoint":["/docker-entrypoint.sh"],"Cmd":["nginx","-g","daemon off;"],"Volumes":'"$folders"'}}]' ;;
+"volume ls --format json")
+	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
+	echo "[$list]" ;;
+"volume create --label "*)
+	labels=
+	while [ "$3" = --label ]; do
+		labels="$labels,\"${4%%=*}\":\"${4#*=}\""
+		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
+	done
+	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3" ;;
+"volume rm nori-volume-"*)
+	[ -e "$HOME/rm-volume.sh" ] && . "$HOME/rm-volume.sh"
+	rm "$HOME/volume-$3" ;;
 "secret create --replace --label "*)
 	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
 	shift 9
@@ -51,7 +67,6 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	for name; do rm -f "$HOME/secret-$name"; done ;;
 "info --format json")
 	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
-"volume ls --format json") echo "[]" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -441,10 +456,10 @@ func (c *computer) keepsFile(name, content string) {
 	}
 }
 
-// hasImagesWithVolume gives a volume to every image that Podman downloads.
-func (c *computer) hasImagesWithVolume(folder string) {
+// deletesVolumesWith runs a script each time that Podman deletes a volume.
+func (c *computer) deletesVolumesWith(script string) {
 	c.t.Helper()
-	if err := os.WriteFile(filepath.Join(c.home, "volumes.json"), []byte(`{"`+folder+`":{}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(c.home, "rm-volume.sh"), []byte(script), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -453,6 +468,23 @@ func (c *computer) hasImagesWithVolume(folder string) {
 func (c *computer) keepsSecretsWith(script string) {
 	c.t.Helper()
 	if err := os.WriteFile(filepath.Join(c.home, "secret.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// keepsDataIn makes every image that Podman downloads declare a volume for these
+// folders.
+func (c *computer) keepsDataIn(folders ...string) {
+	c.t.Helper()
+	declared := map[string]struct{}{}
+	for _, folder := range folders {
+		declared[folder] = struct{}{}
+	}
+	content, err := json.Marshal(declared)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.home, "image-volumes"), content, 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }

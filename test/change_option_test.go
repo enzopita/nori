@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +91,117 @@ func TestFileThatAnAgentLeftUnfinishedGoesAway(t *testing.T) {
 	}
 	if got, want := i.web.filesOfApps(), []string{"whole"}; !slices.Equal(got, want) {
 		t.Errorf("the machine has files with %q, want %q", got, want)
+	}
+}
+
+func TestChangeGivesTheOptionsThatItNames(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web", "--memory", "256m", "--cpus", "1.5", "--init", "--read-only",
+		"--tmpfs", "/tmp:size=64m,mode=1777", "--tmpfs", "/cache", "--ulimit", "nofile=1024:2048", "--ulimit", "core=0",
+		"--extra-host", "db:10.0.0.1", "--extra-host", "db:fd00::1", "--extra-host", "host:host-gateway",
+		"--file", admin.personFile("a", "a", 0o600)+":/etc/a", "--file", admin.personFile("b", "b", 0o600)+":/etc/b",
+		"--entrypoint", "/program", "--", "one", "two")
+
+	admin.changed("change", "blog/web", "--memory", "1g", "--init=false", "--user", "1000",
+		"--tmpfs", "/tmp:size=1m", "--tmpfs", "/new", "--ulimit", "nofile=1:2", "--extra-host", "db:10.0.0.2",
+		"--file", admin.personFile("new", "c", 0o700)+":/etc/a", "--", "three")
+	want := `{"image":"nginx:1.29","entrypoint":["/program"],"command":["three"],"user":"1000","memory":1073741824,"cpus":1.5,` +
+		`"tmpfs":[{"folder":"/tmp","size":1048576},{"folder":"/cache"},{"folder":"/new"}],` +
+		`"ulimits":[{"name":"nofile","soft":1,"hard":2},{"name":"core","soft":0,"hard":0}],"read_only":true,` +
+		`"extra_hosts":[{"name":"db","address":"10.0.0.2"},{"name":"host","address":"host-gateway"}],` +
+		`"files":[{"path":"/etc/a","content":"c","executable":true},{"path":"/etc/b","content":"b"}]}`
+	if got := newTool(t, s).document("web"); got != want {
+		t.Errorf("the API shows the document %s, want %s", got, want)
+	}
+}
+
+func TestSameOptionsAgainChangeNothing(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	file := []string{"--file", admin.personFile("a", "a", 0o600) + ":/etc/a"}
+	created := admin.createdApp("blog/web", append(file, runtimeArguments...)...)
+
+	// These are first in their lists, which have more.
+	admin.changed("change", "blog/web", append(file, "--tmpfs", "/tmp:size=64m,mode=1777", "--ulimit", "nofile=1024:2048",
+		"--extra-host", "db.example:10.0.0.1", "--memory", "256m")...)
+	if now := admin.appNow(); now.Revision.Number != 1 {
+		t.Errorf("the app has the revision %d, want the first one", now.Revision.Number)
+	}
+	if got := web.containersOf(created.ID); got != 1 {
+		t.Errorf("the app had %d containers, want the one from before", got)
+	}
+}
+
+func TestChangeTakesOptionsOut(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	arguments := append([]string{"--file", admin.personFile("a", "a", 0o600) + ":/etc/a", "--entrypoint", "/program"}, runtimeArguments...)
+	admin.createdApp("blog/web", append(arguments, "--", "one")...)
+
+	admin.changed("change", "blog/web", "--user", "", "--working-directory", "", "--memory", "", "--cpus", "", "--processes", "", "--shm-size", "",
+		"--stop-signal", "", "--stop-timeout", "", "--init=false", "--read-only=false", "--remove-entrypoint", "--remove-command",
+		"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/cache", "--remove-ulimit", "nofile", "--remove-ulimit", "core", "--remove-file", "/etc/a",
+		"--remove-extra-host", "db.example", "--remove-extra-host", "six", "--remove-extra-host", "host.docker.internal")
+	if got, want := newTool(t, s).document("web"), `{"image":"nginx:1.29"}`; got != want {
+		t.Errorf("the API shows the document %s, want %s", got, want)
+	}
+	if got := web.filesOfApps(); len(got) != 0 {
+		t.Errorf("the machine has files with %q, want none", got)
+	}
+}
+
+func TestOptionThatAnAppDoesNotHaveCannotBeTakenOut(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--tmpfs", "/tmp")
+	for name, test := range map[string]struct {
+		arguments    []string
+		code, reason string
+	}{
+		"a user":          {[]string{"--user", ""}, "invalid-request", "has none to take out"},
+		"memory":          {[]string{"--memory", ""}, "invalid-request", "has none to take out"},
+		"an entrypoint":   {[]string{"--remove-entrypoint"}, "invalid-command", "no entrypoint of its own"},
+		"a command":       {[]string{"--remove-command"}, "invalid-command", "no command of its own"},
+		"a tmpfs":         {[]string{"--remove-tmpfs", "/tmp/"}, "invalid-command", `no tmpfs "/tmp/"`},
+		"a tmpfs twice":   {[]string{"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/tmp"}, "invalid-command", `no tmpfs "/tmp"`},
+		"a config file":   {[]string{"--remove-file", "/x"}, "invalid-command", `no config file "/x"`},
+		"a limit":         {[]string{"--remove-ulimit", "core"}, "invalid-command", `no ulimit "core"`},
+		"a capability":    {[]string{"--remove-capability", "NET_ADMIN"}, "invalid-command", `no capability "NET_ADMIN"`},
+		"a host":          {[]string{"--remove-extra-host", "db"}, "invalid-command", `no extra host "db"`},
+		"with more names": {[]string{"nginx"}, "invalid-command", "goes after --"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			refused := parseFailure(t, admin.in(t).change("change", "blog/web", append(test.arguments, "--json")...).stderr)
+			if refused.Code != test.code {
+				t.Errorf("the code is %q, want %q", refused.Code, test.code)
+			}
+			if !strings.Contains(refused.Error, test.reason) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, test.reason)
+			}
+			if got := web.in(t).containersOf(created.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+		})
+	}
+}
+
+func TestLimitThatTheMachineCannotApplyLeavesTheAppAsItWas(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	unit := web.unitOfApp(created.ID)
+
+	r := admin.change("change", "blog/web", "--ulimit", "nofile=1024:524289", "--json")
+	checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", "nofile above 524288")
+	if got := web.unitOfApp(created.ID); got != unit {
+		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+	if got := web.containersOf(created.ID); got != 1 {
+		t.Errorf("the app had %d containers, want the one from before", got)
+	}
+	if got := web.downloads(); got != 1 {
+		t.Errorf("Podman was asked for %d images, want the one of the creation", got)
 	}
 }

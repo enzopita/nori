@@ -137,7 +137,7 @@ func TestEveryRevisionThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *tes
 		"a change that puts back only one of two": {
 			[]string{"--add-capability", "NET_ADMIN", "--gain-new-privileges"},
 			"change",
-			[]string{"--add-capability", ""},
+			[]string{"--remove-capability", "NET_ADMIN"},
 			"change-app",
 			`{"gain_new_privileges":true}`, "gain_new_privileges",
 		},
@@ -198,7 +198,7 @@ func TestAdminOverTheProjectPutsTheProtectionsBack(t *testing.T) {
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 	start := len(admin.auditLog())
 
-	client.changed("change", "blog/web", "--image", "nginx:1.30", "--add-capability", "", "--gain-new-privileges=false")
+	client.changed("change", "blog/web", "--image", "nginx:1.30", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false")
 	if got, want := web.protectionsOf(created.ID), []string{"NoNewPrivileges=true"}; !slices.Equal(got, want) {
 		t.Errorf("the machine has the unit with %q, want %q", got, want)
 	}
@@ -234,7 +234,7 @@ func TestAuditLogShowsWhichProtectionsWereRelaxed(t *testing.T) {
 	_, admin, _ := startServerWithMachine(t)
 	start := len(admin.auditLog())
 	first := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN")
-	admin.changed("change", "blog/web", "--gain-new-privileges", "--add-capability", "SYS_TIME", "--add-capability", "SYS_NICE")
+	admin.changed("change", "blog/web", "--gain-new-privileges", "--remove-capability", "NET_ADMIN", "--add-capability", "SYS_TIME", "--add-capability", "SYS_NICE")
 	second := admin.appNow().Revision.Operation
 	admin.changed("restart", "blog/web")
 
@@ -292,12 +292,42 @@ func TestAppGoesBackByItselfToARevisionThatRelaxesAProtection(t *testing.T) {
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 	web.failsToRunAppsWith("BAD=1")
 
-	r := client.change("change", "blog/web", "--variable", "BAD=1", "--add-capability", "", "--gain-new-privileges=false", "--json")
+	r := client.change("change", "blog/web", "--variable", "BAD=1", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false", "--json")
 	checkFailure(t, r, "undone", "Nori went back to the revision that it had, and it runs")
 	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
 		t.Errorf("the app is %+v, want %+v", now, before)
 	}
 	if got := web.unitOfApp(before.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+}
+
+func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web", "--drop-capability", "CHOWN", "--drop-capability", "KILL", "--add-capability", "NET_ADMIN")
+	tool := newTool(t, s)
+	for _, step := range []struct {
+		arguments []string
+		document  string
+	}{
+		{
+			[]string{"--add-capability", "net_admin", "--add-capability", "SYS_TIME", "--drop-capability", "SETUID"},
+			`,"add_capabilities":["NET_ADMIN","SYS_TIME"],"drop_capabilities":["CHOWN","KILL","SETUID"]`,
+		},
+		{
+			[]string{"--remove-capability", "CAP_NET_ADMIN", "--remove-capability", "kill"},
+			`,"add_capabilities":["SYS_TIME"],"drop_capabilities":["CHOWN","SETUID"]`,
+		},
+		{ // from one list to the other, in one change
+			[]string{"--remove-capability", "CHOWN", "--add-capability", "CHOWN", "--remove-capability", "SETUID"},
+			`,"add_capabilities":["SYS_TIME","CHOWN"]`,
+		},
+		{[]string{"--remove-capability", "CHOWN", "--remove-capability", "SYS_TIME"}, ""},
+	} {
+		admin.changed("change", "blog/web", step.arguments...)
+		if got, want := tool.document("web"), `{"image":"nginx:1.29"`+step.document+`}`; got != want {
+			t.Errorf("after %q the API shows the document %s, want %s", step.arguments, got, want)
+		}
 	}
 }

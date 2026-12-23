@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 )
 
 // Tmpfs is a folder of an app that is in memory, and that is empty each time that the
@@ -57,8 +55,6 @@ const (
 	// lastID is the last user ID that an app has. Each project has this many (ADR 0013).
 	lastID = 65535
 
-	// maxFolder is how many bytes a path can have.
-	maxFolder = 1024
 	// maxInList is how many things a list of options can have, which is far more than
 	// any app needs.
 	maxInList = 100
@@ -112,7 +108,7 @@ func (d Document) checkOptions() error {
 		reason error
 	}{
 		{"user", d.User != "" && !isUser(d.User), errUser},
-		{"working_directory", d.WorkingDirectory != "" && d.WorkingDirectory != "/" && !isPath(d.WorkingDirectory), errPath},
+		{"working_directory", d.WorkingDirectory != "" && d.WorkingDirectory != "/" && !isFolder(d.WorkingDirectory), errPath},
 		{"memory", d.Memory != 0 && (d.Memory < minMemory || d.Memory > maxBytes), errMemory},
 		{"cpus", d.CPUs != 0 && !isCPUs(d.CPUs), errCPUs},
 		{"processes", d.Processes < 0 || d.Processes > maxProcesses, errProcesses},
@@ -151,16 +147,6 @@ func isUser(text string) bool {
 		}
 	}
 	return true
-}
-
-// isPath reports whether a text is the path of something in an app that is not its
-// whole system of files. Two different ones are never the same, and a unit can have
-// each as it is.
-func isPath(text string) bool {
-	unsafe := strings.ContainsFunc(text, func(r rune) bool {
-		return unicode.IsSpace(r) || !unicode.IsPrint(r) || strings.ContainsRune(`"'\%$:`, r)
-	})
-	return !unsafe && len(text) <= maxFolder && path.IsAbs(text) && path.Clean(text) == text && text != "/"
 }
 
 func isCPUs(cpus float64) bool {
@@ -244,7 +230,7 @@ type places map[string]bool
 // add adds a path, or returns why nothing can be there. A folder can be in another one,
 // and a file in any folder.
 func (p places) add(place string, isFile bool) error {
-	if !isPath(place) {
+	if !isFolder(place) {
 		return errPath
 	}
 	if place == "/dev" || isIn(place, "/proc") || isIn(place, "/sys") {

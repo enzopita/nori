@@ -45,6 +45,8 @@ type Document struct {
 	DropCapabilities  []string          `json:"drop_capabilities,omitempty" doc:"Capabilities of Linux that the app does not have, by their names, such as CHOWN. ALL leaves only the ones that it adds"`
 	GainNewPrivileges bool              `json:"gain_new_privileges,omitempty" doc:"Whether a program of the app can gain more privileges than the app started with, as sudo does. It relaxes a protection, no-new-privileges, so each change that has it needs admin permission over the whole installation"`
 	Files             []File            `json:"files,omitempty" doc:"Config files of the app, which can read them and not change them. Each one can have 256 KiB, and all of them 1 MiB together, as the app reads them"`
+	// Volumes can be more than one in different folders, also the same one twice.
+	Volumes []UsedVolume `json:"volumes,omitempty" doc:"Volumes of the project that the app uses, each one in a folder of its own. A volume outlives the app, and other apps of the project on the same machine can use it too"`
 	// HealthCheck is nil if nobody chose anything about it.
 	HealthCheck *HealthCheck `json:"health_check,omitempty" doc:"How the machine finds out whether the app works. Without it, the app has the health check of its image, if Podman finds one there"`
 	// ReadyTimeout is as a person wrote it. ReadyTime reads it.
@@ -92,7 +94,7 @@ func (d Document) Check() error {
 	if _, err := ReadyTime(d.ReadyTimeout); err != nil {
 		return InvalidError{"ready_timeout", err}
 	}
-	return nil
+	return CheckVolumes(d.Volumes)
 }
 
 // Is reports whether two documents say the same, however they were written.
