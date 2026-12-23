@@ -204,3 +204,46 @@ func TestLimitThatTheMachineCannotApplyLeavesTheAppAsItWas(t *testing.T) {
 		t.Errorf("Podman was asked for %d images, want the one of the creation", got)
 	}
 }
+
+func TestChangeOfFilesGoesOnAfterItsAgentWasKilled(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		step         string
+		hold         func(*computer) (release func())
+		fails        bool
+		result, want string // how the change ends, and the content of the only file
+	}{
+		"while downloading":             {"downloading", (*computer).holdsDownloads, false, "succeeded", "new"},
+		"while checking":                {"checking", (*computer).holdsChecks, false, "succeeded", "new"},
+		"while checking, and goes back": {"checking", (*computer).holdsChecks, true, "undone", "old"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web", "--file", i.admin.personFile("x.conf", "old", 0o600)+":/x")
+			if test.fails {
+				i.web.failsToRunAppsWith("BAD=1")
+			}
+			release := test.hold(i.web)
+			started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--file", i.admin.personFile("x.conf", "new", 0o600)+":/x",
+				"--variable", "BAD=1", "--no-wait")
+			i.admin.waitForStep(started.ID, test.step)
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.web.startAgent("agent")
+
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			if o := i.admin.operation(started.ID); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if got, want := i.web.filesOfApps(), []string{test.want}; !slices.Equal(got, want) {
+				t.Errorf("the machine has files with %q, want %q", got, want)
+			}
+			file := filepath.Join("nori-apps", created.ID, i.admin.appNow().Revision.Operation, "1")
+			if unit := i.web.unitOfApp(created.ID); !strings.Contains(unit, file) {
+				t.Errorf("the machine has the unit\n%s\nwant it to have the file %s", unit, file)
+			}
+		})
+	}
+}
