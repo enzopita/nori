@@ -27,14 +27,21 @@ func (d data) change(t *testing.T, do func(*store.ProjectChange) error) error {
 	return d.ChangeProject(t.Context(), d.by, "blog", store.AuditEntry{Action: "change", Result: "success"}, do)
 }
 
-// createApp starts the operation that creates an app of the project blog.
-func (d data) createApp(t *testing.T, name string, document app.Document) store.Operation {
+// startApp starts the operation that creates an app of the project blog.
+func (d data) startApp(t *testing.T, name string, document app.Document) (started store.Operation, err error) {
 	t.Helper()
-	var started store.Operation
-	if err := d.change(t, func(change *store.ProjectChange) (err error) {
+	err = d.change(t, func(change *store.ProjectChange) error {
 		started, err = change.CreateApp(t.Context(), name, d.machine, document, nil)
 		return err
-	}); err != nil {
+	})
+	return started, err
+}
+
+// createApp is startApp for an app that the test needs.
+func (d data) createApp(t *testing.T, name string, document app.Document) store.Operation {
+	t.Helper()
+	started, err := d.startApp(t, name, document)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return started
