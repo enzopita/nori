@@ -63,14 +63,23 @@ func writeFiles(order app.Order) ([]string, error) {
 	return paths, nil
 }
 
-// removeFiles removes the config files that operations with a doomed name gave to an app.
-// The name of an operation is how the ones of its secrets begin.
-func removeFiles(appID string, doomed func(name string) bool) error {
+// removeFiles removes the config files that an app has on the machine, if any.
+func removeFiles(appID string) error {
 	folder, err := filesOf(appID)
 	if err != nil {
 		return err
 	}
-	operations, err := os.ReadDir(folder)
+	return os.RemoveAll(folder)
+}
+
+// removeFilesOf removes the config files that an app got from the operations whose
+// secrets are doomed.
+func removeFilesOf(appID string, doomed func(name string) bool) error {
+	folder, err := filesOf(appID)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(folder)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -78,12 +87,13 @@ func removeFiles(appID string, doomed func(name string) bool) error {
 		return err
 	}
 	kept := false
-	for _, operation := range operations {
-		if !doomed(secretsOf(appID) + operation.Name() + "-") {
+	for _, entry := range entries {
+		// Each operation has a folder with its ID.
+		if !entry.IsDir() || !doomed(secretsOf(appID)+entry.Name()+"-") {
 			kept = true
 			continue
 		}
-		err = errors.Join(err, os.RemoveAll(filepath.Join(folder, operation.Name())))
+		err = errors.Join(err, os.RemoveAll(filepath.Join(folder, entry.Name())))
 	}
 	if kept || err != nil {
 		return err
