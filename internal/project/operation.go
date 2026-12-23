@@ -103,7 +103,7 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 			cancelled, err := change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
 				switch {
 				case slices.ContainsFunc(change.Operation.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() }):
-					return access.RefusedError{Reason: fmt.Errorf("%w: the container of the app started already", ErrTooLate)}
+					return access.RefusedError{Reason: fmt.Errorf("%w: it began to change the container of the app", ErrTooLate)}
 				case !change.Operation.Allowed:
 					return end(ctx, change, app.Outcome{Result: app.Cancelled})
 				default:

@@ -128,7 +128,7 @@ While the image is still downloading, you can cancel the operation, with the per
 nori operation cancel <id>
 ```
 
-Nothing of the app stays, and its name is free again. Once the container starts, it is too late: the command exits with 8, and the operation goes on. Starting, stopping, restarting and removing an app download nothing, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with the download.
+Nothing of a new app stays, and its name is free again. An app that you were changing goes on as it was, without an interruption. Once Nori begins to change the container, or a stopped app, it is too late: the command exits with 8, and the operation goes on. Starting, stopping, restarting and removing an app download nothing, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with the download.
 
 The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address. Nothing outside the machine reaches an app yet.
 

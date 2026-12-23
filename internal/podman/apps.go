@@ -40,8 +40,12 @@ const checkInterval = 500 * time.Millisecond
 // Journal is where an operation writes down how far it is, before it goes on. If Nori
 // stops in the middle, the operation goes on from there when it begins again.
 type Journal interface {
-	// Begin writes down that a step begins. It does nothing if the step began before.
+	// Begin writes down that a step begins. It does nothing if the step began before. If
+	// someone cancelled the operation, it fails, and the step must not happen.
 	Begin(step app.Step) error
+	// Commit does what Begin does for a step that replaces what runs, for an operation
+	// that changes an app without any such step: from here on, it is too late to cancel.
+	Commit() error
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
 	// Keep changes what Made returns.
@@ -107,6 +111,8 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 	switch order.Action {
 	case app.Create:
 		return a.clear(ctx, order.App)
+	case app.Change:
+		return removeSecrets(ctx, ofOperation(order)) // the app has its unit from before
 	case app.Start, app.Stop, app.Restart, app.Remove:
 		return nil // they change nothing before a step that is too late to cancel
 	default:

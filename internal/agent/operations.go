@@ -50,6 +50,7 @@ type record struct {
 	// Cancelled says that the operation is never carried out, and only undone. It is
 	// written only before a step that replaces what runs, and no such step comes after.
 	Cancelled bool         `json:"cancelled,omitempty"`
+	Committed bool         `json:"committed,omitempty"` // as podman.Journal says
 	Steps     []app.Step   `json:"steps"`
 	Made      podman.Made  `json:"made"`
 	Outcome   *app.Outcome `json:"outcome,omitempty"`
@@ -332,7 +333,7 @@ func (o *operations) Cancel(id string) error {
 	switch {
 	case err != nil:
 		return err
-	case kept.Outcome != nil || kept.Cancelled || slices.ContainsFunc(kept.Steps, app.Step.Replaces):
+	case kept.Outcome != nil || kept.Cancelled || kept.Committed || slices.ContainsFunc(kept.Steps, app.Step.Replaces):
 		return nil
 	case kept.Closed:
 		return app.ErrUnknownOperation
@@ -431,10 +432,10 @@ func (o *operations) carryOut(ctx context.Context, order app.Order, confidential
 // errCancelled means that an operation cannot go on, because it was cancelled.
 var errCancelled = errors.New("the operation was cancelled")
 
-// beginStep writes down that an operation that this process carries out begins a step.
-// Of a cancellation and a step that replaces what runs, whichever is written first
-// keeps the other one from happening.
-func (o *operations) beginStep(id string, step app.Step) error {
+// goOn changes the record of an operation that this process carries out, before the
+// operation does what the change says. Of a cancellation and a change after which it is
+// too late for one, whichever is written first keeps the other one from happening.
+func (o *operations) goOn(id string, change func(*record)) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(id)
@@ -444,7 +445,7 @@ func (o *operations) beginStep(id string, step app.Step) error {
 	if kept.Cancelled {
 		return errCancelled
 	}
-	kept.Steps = append(kept.Steps, step)
+	change(&kept)
 	return o.write(kept)
 }
 
@@ -572,7 +573,11 @@ func (j journal) Begin(step app.Step) error {
 	if slices.Contains(kept.Steps, step) {
 		return nil
 	}
-	return j.operations.beginStep(j.operation, step)
+	return j.operations.goOn(j.operation, func(r *record) { r.Steps = append(r.Steps, step) })
+}
+
+func (j journal) Commit() error {
+	return j.operations.goOn(j.operation, func(r *record) { r.Committed = true })
 }
 
 func (j journal) Made() (podman.Made, error) {

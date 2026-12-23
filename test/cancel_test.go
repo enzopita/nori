@@ -90,7 +90,7 @@ func TestOperationIsNotCancelledOnceItsContainerStarts(t *testing.T) {
 		if r.exitCode != exitConflict {
 			t.Errorf("%s, operation cancel exited with %d, want %d", name, r.exitCode, exitConflict)
 		}
-		if want := "the container of the app started already"; !strings.Contains(r.stderr, want) {
+		if want := "it began to change the container of the app"; !strings.Contains(r.stderr, want) {
 			t.Errorf("%s, it printed %q, want it to say %q", name, r.stderr, want)
 		}
 		if inJSON {
@@ -278,6 +278,110 @@ func TestMachineCannotCancelAnOperationByItself(t *testing.T) {
 	}
 }
 
+// Until Nori replaces the container, a change that is cancelled leaves the app as it was.
+func TestChangeOfAnAppIsCancelled(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		stopped bool
+		holds   func(web *computer)
+		held    func(web *computer) bool
+	}{
+		"while it downloads": {
+			false, func(web *computer) { web.holdsDownloads() }, func(web *computer) bool { return web.downloads() == 2 },
+		},
+		"while it downloads for a stopped app": {
+			true, func(web *computer) { web.holdsDownloads() }, func(web *computer) bool { return web.downloads() == 2 },
+		},
+		"while Podman keeps its variables": {
+			false,
+			func(web *computer) {
+				web.keepsSecretsWith(`case "${10}" in *-2) while [ -e "$HOME/secret.sh" ]; do sleep 0.02; done; exit 1 ;; esac`)
+			},
+			func(web *computer) bool { return len(web.secretsOfPodman()) == 3 },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			before := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff")
+			if test.stopped {
+				admin.changed("stop", "blog/web")
+				before = admin.appNow()
+			}
+			traces, unit := web.traces(), web.unitOfApp(before.ID)
+			test.holds(web)
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--no-wait")
+			waitUntil(t, "the change waits", func() bool { return test.held(web) })
+
+			r := admin.cancel(started.ID)
+			if r.exitCode != 0 {
+				t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not changed, and is as it was\n"; r.stdout != want {
+				t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
+			}
+			if o := admin.operation(started.ID); o.Result != "cancelled" || o.Made != 0 || !slices.Equal(o.steps(), []string{"downloading"}) {
+				t.Errorf("the operation is %+v, want it cancelled while it was downloading, without a revision", o)
+			}
+			if now := admin.appNow(); now.State != before.State || now.Image != before.Image || *now.Revision != *before.Revision {
+				t.Errorf("the app is %+v, want %+v", now, before)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if got := web.unitOfApp(before.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+			if got := web.containersOf(before.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+		})
+	}
+}
+
+// Once a change gives an app its new unit, a cancellation could not say that the app is
+// as it was. A stopped app has no container to replace, and so no step that says it.
+func TestChangeIsTooLateToCancelOnceItChangesTheApp(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		stopped bool
+		holds   func(web *computer) (release func())
+	}{
+		"while the new container starts":            {false, (*computer).holdsStarts},
+		"while systemd reads the unit of a stopped": {true, func(web *computer) func() { return web.makesSystemd("reloads-held") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			if test.stopped {
+				admin.changed("stop", "blog/web")
+			}
+			release := test.holds(web)
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--variable", "A=1", "--no-wait")
+			waitUntil(t, "the unit of the app changes", func() bool { return strings.Contains(web.unitOfApp(created.ID), `"A=1"`) })
+
+			canceling := make(chan result, 1)
+			go func() { canceling <- admin.cancel(started.ID, "--json") }()
+			waitUntil(t, "someone asks to cancel it", func() bool {
+				return len(canceling) > 0 || admin.operation(started.ID).CancelRequested
+			})
+			release()
+			r := <-canceling
+			if r.exitCode != exitConflict {
+				t.Errorf("operation cancel exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+			}
+			if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
+				t.Errorf("the code is %q, want %q", got, want)
+			}
+			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			if o := admin.operation(started.ID); o.Result != "succeeded" || o.Made != 2 {
+				t.Errorf("the operation is %+v, want it to succeed with the revision 2", o)
+			}
+		})
+	}
+}
+
 // A start changes nothing until its first step, so a person can still take it back.
 func TestChangeOfAnAppThatIsCancelledInTimeChangesNothing(t *testing.T) {
 	t.Parallel()
@@ -336,12 +440,12 @@ func TestStartIsTooLateToCancelOnceItChangesTheMachine(t *testing.T) {
 
 func TestCancelNeedsWhatStartingTheActionNeeds(t *testing.T) {
 	t.Parallel()
-	for action, wantExitCode := range map[string]int{"stop": exitConflict, "restart": exitConflict, "remove": exitDenied} {
+	for action, wantExitCode := range map[string]int{"change": exitDenied, "stop": exitConflict, "restart": exitConflict, "remove": exitDenied} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			s, admin, _ := startServerWithMachine(t)
 			created := admin.createdApp("blog/web")
-			args := []string{"app", action, "blog/web"}
+			args := append([]string{"app", action, "blog/web"}, argumentsOf[action]...)
 			if action == "remove" {
 				args = append(args, "--yes")
 			}

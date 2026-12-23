@@ -71,6 +71,50 @@ func TestPodmanChangeInterruptsTheAppOnce(t *testing.T) {
 	}
 }
 
+func TestPodmanAppGoesOnThroughAChangeThatIsCancelled(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	before := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "first"}}), "--variable", "SECRET=a\x01")
+	container, unit := m.container(before), m.unitOf(before.ID)
+	second := registry.push("2", appImage{command: []string{"serve", "second"}})
+	release := registry.hold()
+	defer release()
+	args := []string{"app", "change", "blog/web", "--image", second, "--variable", "SECRET=b\x01"}
+	started := readJSON[appOperation](admin, append(args, "--no-wait")...)
+	waitUntil(t, "Podman waits for the image", registry.makesWait)
+
+	if r := admin.cancel(started.ID); r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if o := admin.operation(started.ID); o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	now := admin.appNow()
+	if now.State != "running" || *now.Revision != *before.Revision || now.Image != before.Image {
+		t.Errorf("the app is %+v, want %+v", now, before)
+	}
+	if got := m.container(now); got != container {
+		t.Errorf("the app has the container %q, want still %q", got, container)
+	}
+	if got := m.answer(now); got != "first" {
+		t.Errorf("the app answers %q, want first", got)
+	}
+	m.checkSecrets(before)
+	if got := m.unitOf(before.ID); got != unit {
+		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+
+	release()
+	if r := admin.operate(args...); r.exitCode != 0 {
+		t.Fatalf("the change exited with %d after the one that was cancelled: %s", r.exitCode, r.stderr)
+	}
+	if got := m.answer(admin.appNow()); got != "second" {
+		t.Errorf("the app answers %q, want second", got)
+	}
+}
+
 func TestPodmanAppKeepsTheExactVersionOfItsImage(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)

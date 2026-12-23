@@ -95,6 +95,9 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 		return err
 	}
 	if order.Stopped {
+		if err := journal.Commit(); err != nil {
+			return err
+		}
 		return writeUnit(ctx, order.App.ID, content)
 	}
 	if !made.Replaced {
