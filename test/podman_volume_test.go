@@ -217,7 +217,9 @@ func TestPodmanVolumesOfAnAppThatWasNotCreatedAreNotKept(t *testing.T) {
 	release := registry.hold()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--volume", "mine:/a", "--volume", "taken:/b", "--no-wait")
 	taken := volumePrefix + started.Volumes[1].ID
-	m.run("podman", "volume", "create", taken)
+	// Without the label, nobody could tell of which project it is, and the other tests on the
+	// machine could create no app meanwhile.
+	m.run("podman", "volume", "create", "--label", "nori.project=another", taken)
 	t.Cleanup(func() {
 		if _, err := m.try("podman", "volume", "rm", taken); err != nil {
 			t.Errorf("the volume of someone else is gone: %v", err)
