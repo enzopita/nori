@@ -91,6 +91,15 @@ const podmanForApps = `"volume ls --format json")
 		[ ! -e "$app" ] || list="$list,{\"Names\":[\"${app##*/health-of-}\"],\"Labels\":{\"nori.app\":\"${app##*/health-of-nori-app-}\"},\"Status\":\"Up 3 seconds ($(cat "$app"))\"}"
 	done
 	echo "[${list#,}]" ;;
+"ps --all --filter name=^nori-app-"*)
+	name=${4#name=^} name=${name%$}
+	if [ ! -e "$HOME/unit-in-container-$name" ]; then
+		echo "[]"
+	elif code=$(cat "$HOME/exit-code-of-$name" 2>/dev/null); then
+		echo "[{\"Names\":[\"$name\"],\"State\":\"exited\",\"Exited\":true,\"ExitCode\":$code}]"
+	else
+		echo "[{\"Names\":[\"$name\"],\"State\":\"running\",\"Exited\":false,\"ExitCode\":0}]"
+	fi ;;
 "rm --force --ignore --volumes nori-app-"*) ;;`
 
 // appPrefix is how the names of what Nori creates for an app begin.
@@ -163,19 +172,33 @@ func (s systemd) isJob(unit string) bool {
 	return err == nil && strings.Contains(string(content), "\nRestart=no\n")
 }
 
-// endedJob is a job that ended by itself, whose service says whether systemd remembers
-// that it ended well.
-func (s systemd) endedJob(unit string, exitCode int) appState {
+// endJob ends the container of a job by itself. Podman keeps the container only if its
+// unit says so, and systemd remembers that the job ended well only if its unit says so.
+func (s systemd) endJob(unit string, exitCode int) error {
 	content, err := s.loadedUnit(unit)
-	if exitCode != 0 || err != nil {
-		return appState{Active: "failed", Sub: "failed", ExitCode: exitCode}
+	if err != nil {
+		return err
+	}
+	if strings.Contains(string(content), "\nPodmanArgs=--rm=false\n") {
+		err = os.WriteFile(filepath.Join(s.home, "exit-code-of-"+unit), []byte(strconv.Itoa(exitCode)), 0o600)
+	} else {
+		err = s.removeContainer(unit)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(s.state("ends-unseen")); err == nil {
+		exitCode = 0
+	}
+	if exitCode != 0 {
+		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, appState{Active: "failed", Sub: "failed", ExitCode: exitCode}))
 	}
 	if !strings.Contains(string(content), "\nRemainAfterExit=yes\n") {
-		return stoppedApp
+		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, stoppedApp))
 	}
 	state := runningApp(0)
 	state.Sub = "exited"
-	return state
+	return s.keepAppState(unit, state)
 }
 
 func (s systemd) appState(unit string) appState {
@@ -266,6 +289,7 @@ func (s systemd) removeContainer(unit string) error {
 		os.RemoveAll(filepath.Join(s.home, "config-of-"+unit)),
 		os.RemoveAll(filepath.Join(s.home, "image-check-in-"+unit)),
 		os.RemoveAll(filepath.Join(s.home, "memory-of-"+unit)),
+		os.RemoveAll(filepath.Join(s.home, "exit-code-of-"+unit)),
 	)
 }
 
@@ -326,10 +350,13 @@ func (s systemd) runForApp(command, unit string) error {
 			return err
 		}
 		if s.failsToRun(unit) || !s.hasImageOf(unit) {
+			if s.isJob(unit) {
+				return s.endJob(unit, 3)
+			}
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
 		}
 		if _, err := os.Stat(s.state("jobs-held")); err != nil && s.isJob(unit) {
-			return s.keepAppState(unit, s.endedJob(unit, 0))
+			return s.endJob(unit, 0)
 		}
 		return s.keepAppState(unit, runningApp(0))
 	case "stop":
@@ -464,10 +491,27 @@ func (c *computer) holdsJobs() (release func()) {
 // endsJob makes the job with an ID end by itself.
 func (c *computer) endsJob(id string, exitCode int) {
 	c.t.Helper()
-	s := c.systemd()
-	if err := s.keepAppState(appPrefix+id, s.endedJob(appPrefix+id, exitCode)); err != nil {
+	if err := c.systemd().endJob(appPrefix+id, exitCode); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// endsJobWithoutContainer is endsJob for one that ends well while something removes its
+// container.
+func (c *computer) endsJobWithoutContainer(id string) {
+	c.t.Helper()
+	s := c.systemd()
+	if err := errors.Join(s.removeContainer(appPrefix+id), s.keepAppState(appPrefix+id, appState{Active: "active", Sub: "exited"})); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// endsJobsUnseen makes systemd say that every job ended well, whatever its exit code is. The
+// real one does that if the container ends before systemd hears which program stands for it:
+// it has only the exit code of the podman that started the container.
+func (c *computer) endsJobsUnseen() {
+	c.t.Helper()
+	c.makesSystemd("ends-unseen")
 }
 
 // holdsStarts makes every start of an app wait until the test calls release.

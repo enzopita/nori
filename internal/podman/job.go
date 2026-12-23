@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,10 +162,14 @@ func waitForJob(ctx context.Context, appID string, made Made, stop <-chan struct
 		default:
 		}
 		now, err := look(ctx, appID)
+		end := jobEnd{}
+		if err == nil && now.phase == endedWell {
+			end, err = readJobEnd(ctx, appID)
+		}
 		switch {
 		case err != nil: // the job goes on without anyone who looks at it
-		case now.phase == endedWell:
-			return false, "", nil
+		case end.ended:
+			return false, end.failure, nil
 		case now.phase == ended && interrupted(ctx):
 			return false, "", ErrInterrupted
 		case now.phase == ended && stopped:
@@ -191,10 +196,42 @@ func waitForJob(ctx context.Context, appID string, made Made, stop <-chan struct
 	}
 }
 
+// jobEnd is whether the container of a job ended, and why it did not end well, if it did
+// not.
+type jobEnd struct {
+	ended   bool
+	failure string
+}
+
+// readJobEnd returns how a job ended of which systemd says that it ended well. That can be
+// wrong: if the container ends before systemd hears which program stands for it, systemd has
+// only the exit code of the podman that started it, which is 0.
+func readJobEnd(ctx context.Context, appID string) (jobEnd, error) {
+	var listed []struct {
+		Exited   bool `json:"Exited"`
+		ExitCode int  `json:"ExitCode"`
+	}
+	if err := list(ctx, &listed, "ps", "--all", "--filter", "name=^"+containerName(appID)+"$", "--format", "json"); err != nil {
+		return jobEnd{}, fmt.Errorf("cannot read how the container of the job ended: %w", err)
+	}
+	switch {
+	case len(listed) == 0:
+		return jobEnd{true, "something removed its container before Nori saw how it ended, so nobody knows whether it ended well. " + whereToLook(appID)}, nil
+	case listed[0].Exited && listed[0].ExitCode != 0:
+		return jobEnd{true, endedWith(strconv.Itoa(listed[0].ExitCode), appID)}, nil
+	default:
+		return jobEnd{ended: listed[0].Exited}, nil
+	}
+}
+
+func endedWith(exitCode, appID string) string {
+	return fmt.Sprintf("it ended with the exit code %s. %s", exitCode, whereToLook(appID))
+}
+
 // whyNotWell says why a job did not end well that began in a start of the machine.
 func whyNotWell(appID string, now appearance, boot string) string {
 	if now.failed {
-		return fmt.Sprintf("it ended with the exit code %s. %s", now.exitCode, whereToLook(appID))
+		return endedWith(now.exitCode, appID)
 	}
 	if current, err := bootID(); err == nil && current != boot {
 		return "it was interrupted, because its machine started again while it ran, so nobody knows how far it got"

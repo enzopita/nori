@@ -352,6 +352,11 @@ func (c configuration) unit() ([]byte, error) {
 	// container and this mark in each line. Podman may have another default.
 	u.set("LogDriver", "journald")
 	u.set(logMark, c.operation)
+	if c.document.Job {
+		// Quadlet asks Podman to remove the container once it ends, and the last word counts.
+		// Nori removes the one of a job after it read there how the job ended.
+		u.set("PodmanArgs", "--rm=false")
+	}
 
 	u.section("Service")
 	if exposes {

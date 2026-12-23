@@ -1,9 +1,17 @@
 package test
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // checkGone checks that a job that ended left no container, and nothing that systemd would
@@ -236,4 +244,77 @@ func TestPodmanJobIsStopped(t *testing.T) {
 		admin.waitForJob(started.ID)
 		admin.changed("stop", full)
 	}
+}
+
+// If a container ends before systemd hears which program stands for it, systemd says that the
+// job ended well. This makes it happen: systemd stands still while the container runs. Every
+// other test needs systemd too, so this one runs alone.
+func TestPodmanJobDoesNotEndWellOnlyBecauseSystemdSaysSo(t *testing.T) { //nolint:paralleltest // see above
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	// With an app that runs, Podman has its DNS server already, for which it asks systemd.
+	admin.createdApp("blog/web", "--image", registry.push("web", appImage{command: []string{"serve", "hello"}}))
+	job := admin.createdApp("blog/migrate", "--job", "--image", registry.push("well", appImage{command: []string{"end", "0", "0s"}}))
+	admin.changed("change", "blog/migrate", "--image", registry.push("broken", appImage{command: []string{"end", "3", "0s"}}))
+
+	const code = "status=3" // which systemd writes in its journal once it hears of it
+	for range 5 {
+		heard := strings.Count(m.journal(appPrefix+job.ID), code)
+		started := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
+		waitAtMost(t, operationPatience, "systemd starts the container", func() bool { return isStarting(t, appPrefix+job.ID) })
+		m.withoutSystemd(func() {
+			waitAtMost(t, 20*time.Second, "the container ends", func() bool {
+				return strings.TrimSpace(m.run("podman", "ps", "--all", "--filter", "name=^"+appPrefix+job.ID+"$", "--format", "{{.Exited}}")) == "true"
+			})
+		})
+		waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		if o := admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, "it ended with the exit code 3") {
+			t.Errorf("the job has %s (%s), want failed with the exit code 3", o.Result, o.Reason)
+		}
+		m.checkGone("migrate", job)
+		if strings.Count(m.journal(appPrefix+job.ID), code) == heard {
+			return
+		}
+	}
+	t.Error("systemd heard every time how the job ended, so the test shows nothing")
+}
+
+// withoutSystemd does something while the systemd of the user stands still.
+func (m *podmanMachine) withoutSystemd(do func()) {
+	m.t.Helper()
+	manager, err := strconv.Atoi(strings.TrimSpace(m.run("systemctl", "show", "--value", "--property=MainPID", fmt.Sprintf("user@%d.service", os.Getuid()))))
+	if err != nil || manager < 2 {
+		m.t.Fatalf("cannot find the systemd of the user: %d, %v", manager, err)
+	}
+	// If the test is killed, something else makes systemd go on.
+	rescue := exec.Command("sh", "-c", fmt.Sprintf("sleep 30; kill -CONT %d", manager))
+	rescue.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := errors.Join(rescue.Start(), syscall.Kill(manager, syscall.SIGSTOP)); err != nil {
+		m.t.Fatal(err)
+	}
+	defer func() {
+		if err := syscall.Kill(manager, syscall.SIGCONT); err != nil {
+			m.t.Error(err)
+		}
+		syscall.Kill(-rescue.Process.Pid, syscall.SIGKILL) //nolint:errcheck // it can only have ended
+		rescue.Wait()                                      //nolint:errcheck // it was killed
+	}()
+	do()
+}
+
+// isStarting reports whether a podman run creates or starts the container with a name.
+func isStarting(t *testing.T, container string) bool {
+	t.Helper()
+	commands, err := filepath.Glob("/proc/[0-9]*/cmdline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(commands, func(file string) bool {
+		content, err := os.ReadFile(file)
+		words := strings.Split(string(content), "\x00")
+		return err == nil && filepath.Base(words[0]) == "podman" && slices.Contains(words, "run") && slices.ContainsFunc(words, func(word string) bool {
+			return strings.TrimPrefix(word, "--name=") == container
+		})
+	})
 }
