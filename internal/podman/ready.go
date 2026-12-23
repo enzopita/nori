@@ -152,7 +152,7 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	case c.isKnown || c.err == nil || failures > 0: // its container was only gone between two attempts
 		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, c.timeout)
 	default:
-		fmt.Fprintf(&reason, "%s.", c.err)
+		return fmt.Errorf("%w. %s", c.err, whereToLook(c.app))
 	}
 	if exitCode != "" {
 		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), exitCode)

@@ -55,7 +55,8 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
 		}
-		if err := journal.Keep(func(m *Made) { m.Failure = reasonOf(err) }); err != nil {
+		failure := reasonOf(ctx, err)
+		if err := journal.Keep(func(m *Made) { m.Failure = failure }); err != nil {
 			return app.Outcome{}, err
 		}
 		if made, err = journal.Made(); err != nil {
@@ -77,7 +78,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
 		var interruption error
-		outcome, interruption = outcomeOf(ctx, false, whyNeither(made.Failure, err))
+		outcome, interruption = outcomeOf(ctx, false, whyNeither(ctx, made.Failure, err))
 		if interruption != nil {
 			return app.Outcome{}, interruption
 		}
@@ -88,9 +89,9 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 
 // whyNeither says why an app did not become ready with a change, and then not with what it
 // had before it either.
-func whyNeither(failure string, back error) error {
+func whyNeither(ctx context.Context, failure string, back error) error {
 	const neither = "Going back did not work either"
-	if why := reasonOf(back); why != failure {
+	if why := reasonOf(ctx, back); why != failure {
 		return errors.New(sentences(failure, neither+": "+why))
 	}
 	return errors.New(sentences(failure, neither+"."))

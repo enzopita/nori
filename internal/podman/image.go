@@ -242,6 +242,9 @@ func usable(ctx context.Context, id, full string) (image, error) {
 		return image{}, err
 	}
 	if err != nil {
+		if err := CheckListing(ctx); err != nil { // Podman itself fails, and not only with the image
+			return image{}, err
+		}
 		return image{}, damagedError{id, full, "Podman cannot read it: " + err.Error()}
 	}
 	// Podman downloads an image that has only one version whatever that one is for.

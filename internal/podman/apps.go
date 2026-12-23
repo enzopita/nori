@@ -277,7 +277,7 @@ func outcomeOf(ctx context.Context, applied bool, err error) (app.Outcome, error
 	if interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
-	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(err)), Applied: applied}, nil
+	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(ctx, err)), Applied: applied}, nil
 }
 
 // interrupted reports whether Nori or the machine is stopping. systemd stops the apps
@@ -441,7 +441,7 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 		if order.Import == "" || interrupted(ctx) {
 			return configuration{}, err
 		}
-		c.unmet = err.Error()
+		c.unmet = reasonOf(ctx, err)
 	}
 	// The secrets come after the wait, which can take minutes and end without the app.
 	if err := c.createSecrets(ctx); err != nil {

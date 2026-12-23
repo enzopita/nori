@@ -176,6 +176,10 @@ func TestCreationSaysOnceWhyPodmanFailed(t *testing.T) {
 		"once the machine started again": {
 			func(web *computer) { web.breaksPodman(saysDamagedLater) }, endsDamaged + " " + endsUnclean,
 		},
+		"because a file is not readable": {func(web *computer) { web.breaksPodman(saysDenied) }, endsUnlisted + " " + endsUnclean},
+		"because a folder is not there":  {func(web *computer) { web.breaksPodman(saysNoFolder) }, endsUnlisted + " " + endsUnclean},
+		"because of its configuration":   {func(web *computer) { web.breaksPodman(saysBadStorage) }, endsUnlisted + " " + endsUnclean},
+		"because of something else":      {func(web *computer) { web.breaksPodman(saysPrivate) }, endsUnlisted + " " + endsUnclean},
 		"during the download": {
 			func(web *computer) { web.breaksPodmanFor(`*\ pull\ *|ps\ *`, failsWith(saysDamaged, 125)) }, endsDamaged,
 		},
@@ -300,5 +304,84 @@ func TestRegistryThatSpeaksOfDamageIsNotBelieved(t *testing.T) {
 	refused := checkFailure(t, admin.createApp("blog/web", "--image", "nginx:1.29", "--json"), "failed", "Nori does not know why")
 	if strings.Contains(refused.Error, "database") {
 		t.Errorf("printed %q, which says that something is damaged", refused.Error)
+	}
+}
+
+// Any command can be the first one that fails, also one that only this operation needs.
+func TestNoFirstCommandOfACreationRepeatsWhatPodmanSays(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]string{
+		"to read what the machine can limit":  `info\ --format\ json`,
+		"to list the images":                  `image\ ls\ *`,
+		"to read the image":                   `image\ inspect\ *`,
+		"to create a secret":                  `secret\ create\ *`,
+		"to list the networks":                `network\ ls\ *`,
+		"to create the network":               `network\ create\ *`,
+		"to find out where the volumes are":   `info\ --format\ \{\{.Store.VolumePath\}\}`,
+		"to list the volumes":                 `volume\ ls\ *`,
+		"to create a volume":                  `volume\ create\ *`,
+		"to read the check of the container":  `container\ inspect\ *`,
+		"to list the containers of this user": `ps\ --all\ --format\ json`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.breaksPodmanFor(first+`|ps\ --all\ --quiet`, failsWith(saysPrivate, 125))
+
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--variable", "A=x\uffff", "--volume", "data:/data", "--memory", "64m", "--ready-timeout", "10s", "--json")
+			if refused := checkFailure(t, r, "failed", ": "+endsUnlisted); strings.Contains(refused.Error, privateName) || strings.Contains(refused.Error, "exit status") {
+				t.Errorf("printed %q, which has what Podman said", refused.Error)
+			}
+		})
+	}
+}
+
+func TestWaitDoesNotRepeatWhatPodmanSays(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("true")
+	admin.createdApp("blog/db", "--health-cmd", "true")
+	web.breaksPodmanFor(`container\ inspect\ *|ps\ --all\ --quiet`, failsWith(saysPrivate, 125))
+
+	r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", "db=healthy", "--json")
+	refused := checkFailure(t, r, "failed")
+	if want := "the app blog/web was not created: " + endsUnlisted; refused.Error != want {
+		t.Errorf("printed %q, want %q", refused.Error, want)
+	}
+}
+
+func TestNoOperationRepeatsWhatPodmanSays(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	admin.createdApp("blog/web", "--variable", "A="+asSecret("PASSWORD"))
+	admin.changed("change", "blog/web", "--variable", "B=1")
+	admin.createdApp("blog/old")
+	admin.changed("stop", "blog/old")
+	admin.createdApp("blog/migrate", "--job")
+	admin.createdApp("blog/db", "--volume", "data:/data")
+	admin.changed("remove", "blog/db")
+	web.breaksPodman(saysPrivate)
+	for _, args := range [][]string{
+		{"app", "restart", "blog/web"},
+		{"app", "change", "blog/web", "--variable", "C=1"},
+		{"app", "update-image", "blog/web"},
+		{"app", "go-back", "blog/web", "1"},
+		{"app", "apply", "blog/web"},
+		{"app", "start", "blog/old"},
+		{"app", "run", "blog/migrate"},
+		{"app", "change", "blog/migrate", "--variable", "A=1", "--run"},
+		{"volume", "delete", "blog/data", "--yes"},
+		{"secret", "replace", "blog/PASSWORD", "--yes"},
+		{"app", "remove", "blog/old", "--yes"},
+		{"project", "remove", "blog", "--yes", "--delete-volumes"},
+	} {
+		r := admin.operateWith(newSecretValue, args...)
+		if r.exitCode != exitNotDone || !strings.Contains(r.stdout+r.stderr, endsUnlisted) {
+			t.Errorf("nori %v exited with %d, want %d because %q: %s%s", args, r.exitCode, exitNotDone, endsUnlisted, r.stdout, r.stderr)
+		}
+		if strings.Contains(r.stdout+r.stderr, privateName) {
+			t.Errorf("nori %v printed what Podman said: %s%s", args, r.stdout, r.stderr)
+		}
 	}
 }

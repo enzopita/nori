@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -16,7 +17,7 @@ const (
 // uncleanError is why an operation failed that could not remove what it left either.
 type uncleanError struct{ cause, left error }
 
-func (e *uncleanError) Error() string { return reasonOf(e) }
+func (e *uncleanError) Error() string { return errors.Join(e.cause, e.left).Error() }
 
 func (e *uncleanError) Unwrap() []error { return []error{e.cause, e.left} }
 
@@ -30,24 +31,24 @@ func withCleanup(cause, cleanup error) error {
 
 // reasonOf returns why something failed, for whoever asked for it. One failure of Podman
 // can make many of its commands fail, also the ones of the cleanup, and is there once.
-func reasonOf(err error) string {
+//
+// What a command of Podman said can name anything that the machine has. So if one failed,
+// this asks whether Podman can list the containers, and says only that if it cannot.
+func reasonOf(ctx context.Context, err error) string {
 	causes, isUnclean := causesOf(err)
-	unlisted := map[string]bool{} // what Podman said when it could not list the containers
-	for _, cause := range causes {
-		if failed, ok := errors.AsType[ListingError](cause); ok {
-			unlisted[saidIn(failed)] = true
-		}
-	}
+	unlisted := whyUnlisted(ctx, causes)
 	var reasons []string
 	told := map[string]bool{} // what Podman said that is in the reasons
 	for _, cause := range causes {
 		reason, said := cause.Error(), saidIn(cause)
 		failed, isUnlisted := errors.AsType[ListingError](cause)
 		switch {
-		case isUnlisted && failed.Cause == Damaged, !isUnlisted && causeIn(cause) == Damaged:
+		case isUnlisted:
+			reason = failed.Cause.reason()
+		case causeIn(cause) == Damaged:
 			reason = damagedReason
-		case isUnlisted, said != "" && unlisted[said]:
-			reason = unlistedReason
+		case said != "" && unlisted != nil:
+			reason = unlisted.Cause.reason()
 		case said != "" && told[said]:
 			continue
 		}
@@ -60,6 +61,34 @@ func reasonOf(err error) string {
 		reasons = append(reasons, uncleanReason)
 	}
 	return sentences(reasons...)
+}
+
+// whyUnlisted returns why Podman cannot list the containers, or nil if it can. It asks
+// Podman only if a command failed for some errors and none of them says it.
+func whyUnlisted(ctx context.Context, causes []error) *ListingError {
+	isUnexplained := false
+	for _, cause := range causes {
+		if failed, ok := errors.AsType[ListingError](cause); ok {
+			return &failed
+		}
+		isUnexplained = isUnexplained || saidIn(cause) != "" && causeIn(cause) != Damaged
+	}
+	if !isUnexplained {
+		return nil
+	}
+	failed, isUnlisted := errors.AsType[ListingError](CheckListing(ctx))
+	if isUnlisted && ctx.Err() == nil { // otherwise something interrupted the check, and it says nothing
+		return &failed
+	}
+	return nil
+}
+
+// reason is what whoever asked for an operation reads.
+func (c ListingCause) reason() string {
+	if c == Damaged {
+		return damagedReason
+	}
+	return unlistedReason
 }
 
 // causesOf returns the errors that were put together in one, and whether some of them are
