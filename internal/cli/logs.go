@@ -58,10 +58,14 @@ What could control your terminal is replaced, and colors are left out. With
 }
 
 func printLog(out *bufio.Writer, lines []api.LogLine) error {
+	printer := logPrinter{out: out}
 	for i := range lines {
-		if _, err := out.WriteString(lines[i].Text + "\n"); err != nil {
+		if err := printer.print(lines[i]); err != nil {
 			return err
 		}
+	}
+	if err := printer.end(); err != nil {
+		return err
 	}
 	return out.Flush()
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -306,5 +307,128 @@ func TestLogsThatTheMachineCannotReadSaySo(t *testing.T) {
 	}
 	if want := "nori doctor"; !strings.Contains(failed.Error, want) {
 		t.Errorf("app logs said %q, want it to lead to %q", failed.Error, want)
+	}
+}
+
+func TestLogsCannotControlTheTerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	shown := map[string]string{
+		"\x1b[31mred\x1b[0m and \x1b[1;38;5;12mblue\x1b[m": "red and blue",
+		"\x1b[2J\x1b[Hnothing before":                      "\uFFFD[2J\uFFFD[Hnothing before",
+		"\x1b]0;title\x07":                                 "\uFFFD]0;title\uFFFD",
+		"\x1b]52;c;cm0gLXJm\x1b\\":                         "\uFFFD]52;c;cm0gLXJm\uFFFD\\",
+		"\u009b31mred":                                     "\uFFFD31mred",
+		"10%\r20%":                                         "10%\uFFFD20%",
+		"a line of Windows\r":                              "a line of Windows",
+		"a\tb":                                             "a\tb",
+		"gone\b\b\b\b":                                     "gone\uFFFD\uFFFD\uFFFD\uFFFD",
+		"nul\x00 and delete\x7f":                           "nul\uFFFD and delete\uFFFD",
+		"\u202etxt.exe":                                    "\uFFFDtxt.exe",
+		"two\u2028lines":                                   "two\uFFFDlines",
+		"bytes \xff\xfe":                                   "bytes \uFFFD\uFFFD",
+		"não há 日本語 e\u0301 👩\u200d🚀":                      "não há 日本語 e\u0301 👩\u200d🚀",
+	}
+	var lines []written
+	var want strings.Builder
+	for text, line := range shown {
+		lines = append(lines, written{text: text})
+		fmt.Fprintln(&want, line)
+	}
+	web.appWrites(created.ID, lines...)
+
+	if got := admin.logsOf("blog/web").stdout; got != want.String() {
+		t.Errorf("app logs printed %q, want %q", got, want.String())
+	}
+}
+
+func TestLogsInJSONAreExactlyWhatTheAppWrote(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	texts := []string{
+		"", " ", "hello", "\x1b[31mred\x1b[0m\r", "nul\x00\x7f\b", "\u202etxt.exe\u2028", `"quotes" and \ and <tags> & more`,
+		"bytes \xff\xfe in the middle", "\xe6\x97", "a = b", "não há 日本語",
+	}
+	var lines []written
+	for _, text := range texts {
+		lines = append(lines, written{text: text})
+	}
+	web.appWrites(created.ID, lines...)
+
+	got := readJSON[logs](admin, "app", "logs", "blog/web").Lines
+	if len(got) != len(texts) {
+		t.Fatalf("app logs answered %d lines, want %d", len(got), len(texts))
+	}
+	for i, line := range got {
+		exact := line.Text
+		if line.Base64 != nil {
+			exact = string(line.Base64)
+		}
+		if exact != texts[i] {
+			t.Errorf("line %d is %q, want %q", i+1, exact, texts[i])
+		}
+	}
+}
+
+func TestLogsInJSONSayWhereEachLineComesFrom(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	const first, second = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	web.appWrites(created.ID, written{text: "started", container: first, age: time.Hour}, written{text: "failed", stderr: true, unfinished: true, container: first},
+		written{text: "started again", container: second})
+
+	got := readJSON[logs](admin, "app", "logs", "blog/web").Lines
+	if len(got) != 3 {
+		t.Fatalf("app logs answered %+v, want 3 lines", got)
+	}
+	if age := time.Since(got[0].At); age < time.Hour || age > time.Hour+patience {
+		t.Errorf("the first line is %s old, want an hour", age)
+	}
+	for i := range got {
+		got[i].At = time.Time{}
+	}
+	operation := created.Revision.Operation
+	want := []logLine{
+		{Stream: "stdout", Text: "started", Operation: operation, Container: first},
+		{Stream: "stderr", Text: "failed", Operation: operation, Container: first, Continues: true},
+		{Stream: "stdout", Text: "started again", Operation: operation, Container: second},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("app logs answered %+v, want %+v", got, want)
+	}
+}
+
+// A machine divides a long line, anywhere in it.
+func TestLogsShowALongLineAsOne(t *testing.T) {
+	t.Parallel()
+	const first, second = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	for name, test := range map[string]struct {
+		written []written
+		want    string
+	}{
+		"in parts": {
+			[]written{{text: "one, ", unfinished: true}, {text: "two, ", unfinished: true}, {text: "three"}, {text: "next"}}, "one, two, three\nnext\n",
+		},
+		"in the middle of a character": {
+			[]written{{text: "a\xe6\x97", unfinished: true}, {text: "\xa5b"}}, "a日b\n",
+		},
+		"that an app never ended": {
+			[]written{{text: "out of memo\xe6\x97", unfinished: true, container: first}, {text: "hello", container: second}}, "out of memo\uFFFD\uFFFD\nhello\n",
+		},
+		"that a line of the other stream divides": {
+			[]written{{text: "1, ", unfinished: true}, {text: "error", stderr: true}, {text: "2"}}, "1, \nerror\n2\n",
+		},
+		"that is the last one": {
+			[]written{{text: "Password: ", unfinished: true}}, "Password: \n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web, created := startServerWithApp(t)
+			web.appWrites(created.ID, test.written...)
+			if got := admin.logsOf("blog/web").stdout; got != test.want {
+				t.Errorf("app logs printed %q, want %q", got, test.want)
+			}
+		})
 	}
 }
