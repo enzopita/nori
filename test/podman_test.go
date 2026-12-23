@@ -45,6 +45,7 @@ type podmanMachine struct {
 	*computer
 	name     string
 	projects []string // the IDs of the ones whose apps the machine has
+	data     string   // directory of the agent, once it joined
 }
 
 // newPodmanMachine returns the computer that runs the tests, for one of them.
@@ -289,7 +290,8 @@ func (m *podmanMachine) clean() {
 // join runs an agent on the machine that joins the server of admin, as web.
 func (m *podmanMachine) join(admin *computer) *process {
 	m.t.Helper()
-	return m.startAgent(append(admin.addMachine().arguments(m.t), "--name", "web", "--data", m.t.TempDir())...)
+	m.data = m.t.TempDir()
+	return m.startAgent(append(admin.addMachine().arguments(m.t), "--name", "web", "--data", m.data)...)
 }
 
 // containerNamed returns what "nori container list" says of a container, or

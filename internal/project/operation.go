@@ -33,7 +33,7 @@ type Agents interface {
 // an operation goes, and what the agent does at each call.
 type Agent interface {
 	Accept(ctx context.Context, order app.Order) error
-	Allow(ctx context.Context, operation string) error
+	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
 	States(ctx context.Context) (app.States, error)
@@ -127,6 +127,12 @@ func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 		if refused == "" && !m.isConnected(machine, agent) {
 			refused = wentOffline
 		}
+		if refused == "" {
+			if _, err := confidentialFor(ctx, change); err != nil {
+				slog.Error("could not read what an operation needs", "machine", machine.Name, "operation", operation.ID, "error", err)
+				refused = "the server could not let the machine begin, and nothing changed. The log of the server says why"
+			}
+		}
 		if refused != "" {
 			return end(ctx, change, notBegun(refused))
 		}
@@ -168,6 +174,26 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 	return nil, "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"
 }
 
+// confidentialFor returns what the machine of an operation needs for it, and nobody may
+// see. It is what the project has at this moment.
+func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
+	if !change.Operation.Action.Downloads() {
+		return app.Confidential{}, nil
+	}
+	registry, err := app.RegistryOf(change.Operation.Document.Image)
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	credential, err := change.RegistryCredential(ctx, registry)
+	if errors.Is(err, store.ErrNotFound) {
+		return app.Confidential{}, nil // the image can be public
+	}
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	return app.Confidential{Registry: &credential}, nil
+}
+
 const (
 	// retryInterval is how long the server waits before it does again what did not
 	// work.
@@ -182,7 +208,7 @@ const (
 // operation goes, and the next connection follows it. Two can follow the same one at
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
-	if !m.insist(ctx, agent, operation, func() error { return agent.Allow(ctx, operation.ID) }) {
+	if !m.insist(ctx, agent, operation, func() error { return m.allow(ctx, agent, operation) }) {
 		return
 	}
 	for seen := len(operation.Steps); ; {
@@ -215,8 +241,24 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	}
 }
 
+// allow tells an agent that an operation still counts, with what is confidential for
+// it. The agent forgets that when it stops, so it gets it on every connection. If the
+// server cannot read it, the agent hears nothing, or it would go on as if the project
+// had none.
+func (m *Manager) allow(ctx context.Context, agent Agent, operation Operation) error {
+	var confidential app.Confidential
+	err := m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) (err error) {
+		confidential, err = confidentialFor(ctx, change)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("could not read what the operation needs: %w", err)
+	}
+	return agent.Allow(ctx, operation.ID, confidential)
+}
+
 // insist asks something of an agent until it works, and reports whether it did before
-// the connection ended.
+// the connection or the operation ended.
 func (m *Manager) insist(ctx context.Context, agent Agent, operation Operation, ask func() error) bool {
 	machine := operation.App.Machine
 	for complained := false; ; wait(ctx, retryInterval) {
@@ -228,6 +270,9 @@ func (m *Manager) insist(ctx context.Context, agent Agent, operation Operation, 
 			return false
 		case errors.Is(err, app.ErrUnknownOperation):
 			agent.CheckAgain(err)
+			return false
+		case errors.Is(err, store.ErrNotFound): // it ended
+			m.close(ctx, agent, operation)
 			return false
 		case !complained:
 			slog.Error("a machine does not say how an operation goes", "machine", machine.Name, "operation", operation.ID, "error", err)

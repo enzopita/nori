@@ -200,7 +200,9 @@ func check(order app.Order) error {
 	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check(), order.Document.Check())
 }
 
-func (o *operations) Allow(id string) error {
+// Allow begins an operation. What is confidential stays in memory, and only while the
+// operation needs it: the record never has it.
+func (o *operations) Allow(id string, confidential app.Confidential) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if _, works := o.working[id]; works {
@@ -213,7 +215,7 @@ func (o *operations) Allow(id string) error {
 	if err != nil {
 		return err
 	}
-	begins, err := o.begin(id, release)
+	begins, err := o.begin(id, confidential, release)
 	if !begins {
 		err = errors.Join(err, release())
 	}
@@ -222,7 +224,7 @@ func (o *operations) Allow(id string) error {
 
 // begin carries an operation out at the same time as the rest, if there is still
 // something to do. It releases the operation after that. The caller holds the lock.
-func (o *operations) begin(id string, release func() error) (begins bool, err error) {
+func (o *operations) begin(id string, confidential app.Confidential, release func() error) (begins bool, err error) {
 	// Another agent could change the record until this one took the operation.
 	kept, err := o.find(id)
 	switch {
@@ -240,7 +242,7 @@ func (o *operations) begin(id string, release func() error) (begins bool, err er
 		}
 	}
 	err = o.work.Go(func(ctx context.Context) {
-		o.finish(ctx, kept.Order)
+		o.finish(ctx, kept.Order, confidential)
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		close(o.working[id])
@@ -258,10 +260,10 @@ func (o *operations) begin(id string, release func() error) (begins bool, err er
 
 // finish carries an order out, and keeps how it ends. If the agent stops first, the
 // operation goes on when the server allows it again.
-func (o *operations) finish(ctx context.Context, order app.Order) {
+func (o *operations) finish(ctx context.Context, order app.Order, confidential app.Confidential) {
 	var outcome app.Outcome
 	ended := insist(ctx, order.Operation, func() (err error) {
-		outcome, err = o.carryOut(ctx, order)
+		outcome, err = o.carryOut(ctx, order, confidential)
 		return err
 	})
 	if ended {
@@ -293,10 +295,10 @@ func insist(ctx context.Context, id string, do func() error) bool {
 
 // carryOut does what an order says, from where it stopped if it began before. An
 // error means that something interrupted it, and that it can go on later.
-func (o *operations) carryOut(ctx context.Context, order app.Order) (app.Outcome, error) {
+func (o *operations) carryOut(ctx context.Context, order app.Order, confidential app.Confidential) (app.Outcome, error) {
 	switch order.Action {
 	case app.Create:
-		return o.apps.Create(ctx, order, journal{o, order.Operation})
+		return o.apps.Create(ctx, order, confidential, journal{o, order.Operation})
 	default:
 		return app.Outcome{}, fmt.Errorf("this version of Nori does not know the action %q", order.Action)
 	}
@@ -441,10 +443,10 @@ type onlyKept struct{ operations *operations }
 
 var errOnlyChecks = errors.New("this agent connected only to find out whether the server accepts it")
 
-func (o onlyKept) Kept() (app.Kept, error) { return o.operations.Kept() }
-func (o onlyKept) Accept(app.Order) error  { return errOnlyChecks }
-func (o onlyKept) Allow(string) error      { return errOnlyChecks }
-func (o onlyKept) Close(string) error      { return errOnlyChecks }
+func (o onlyKept) Kept() (app.Kept, error)              { return o.operations.Kept() }
+func (o onlyKept) Accept(app.Order) error               { return errOnlyChecks }
+func (o onlyKept) Allow(string, app.Confidential) error { return errOnlyChecks }
+func (o onlyKept) Close(string) error                   { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks
 }

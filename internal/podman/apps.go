@@ -45,17 +45,19 @@ var ErrInterrupted = errors.New("nori or the machine is stopping")
 
 // Create creates the app of an order, which was checked, and waits until the app is
 // ready. It goes on from what the journal says, and fails only if it was interrupted.
+// It uses the credential in confidential only for the download, and leaves nothing of
+// it.
 //
 // Until the app exists, a failure leaves nothing of it. The app exists from just
 // before its container starts for the first time: if it does not become ready then, it
 // stays stopped, also when the machine starts again.
-func (a *Apps) Create(ctx context.Context, order app.Order, journal Journal) (app.Outcome, error) {
+func (a *Apps) Create(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	image, err := journal.Image()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if image == "" {
-		if image, err = a.prepare(ctx, order, journal); err != nil {
+		if image, err = a.prepare(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -91,11 +93,11 @@ func interrupted(ctx context.Context) bool {
 // prepare does all that comes before the container, and returns the exact version of
 // the image. It can run again after an interruption. If it fails, what is left goes
 // with clear, except for the image and the settings that all apps share.
-func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (image string, err error) {
+func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image string, err error) {
 	if err := journal.Begin(app.Downloading); err != nil {
 		return "", err
 	}
-	image, err = download(ctx, order.Document.Image)
+	image, err = download(ctx, order, confidential.Registry)
 	if err != nil {
 		return "", err
 	}
