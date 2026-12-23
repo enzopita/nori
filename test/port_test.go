@@ -326,7 +326,7 @@ func TestPortOfAnotherProgramIsRefused(t *testing.T) {
 			if test.covers != "" {
 				person = signedInWith(t, admin.createProjectToken("client", "admin", test.covers), s)
 			}
-			asked := []string{"blog/web", "--image", "nginx:1.29", "--port", fmt.Sprintf("%d:80", port)}
+			asked := []string{"blog/web", "--image", "nginx:1.29", "--volume", "data:/data", "--port", fmt.Sprintf("%d:80", port)}
 
 			r := person.createApp(append(asked, "--json")...)
 			if r.exitCode != exitConflict {
@@ -335,6 +335,9 @@ func TestPortOfAnotherProgramIsRefused(t *testing.T) {
 			refused := parseFailure(t, r.stderr)
 			if want := "in-use"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if volumes := admin.volumes(); len(volumes) != 0 {
+				t.Errorf("the project has the volumes %+v, want none", volumes)
 			}
 			if !strings.Contains(refused.Error, test.says) {
 				t.Errorf("it printed %q, want it to say %q", refused.Error, test.says)

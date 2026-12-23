@@ -194,7 +194,7 @@ func TestPortThatWasTakenDuringAChangeLeavesTheAppAsItWas(t *testing.T) {
 	created := admin.createdApp("blog/web", "--port", "80")
 	unit, port := web.unitOfApp(created.ID), freePort(t)
 	release := web.holdsDownloads()
-	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--port", fmt.Sprintf("%d:80", port), "--no-wait")
+	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--port", fmt.Sprintf("%d:80", port), "--volume", "files:/files", "--no-wait")
 	stop := takePort(t, "127.0.0.1", port)
 	release()
 
@@ -209,6 +209,9 @@ func TestPortThatWasTakenDuringAChangeLeavesTheAppAsItWas(t *testing.T) {
 	stop()
 	admin.checkPorts(web, created.Ports, "the change that failed")
 	admin.checkFree([]appPort{openPort(port, 80)})
+	if volumes, kept := admin.volumes(), web.keptVolumes(); len(volumes) != 0 || len(kept) != 0 {
+		t.Errorf("the server has the volumes %+v and the machine has %v, want none of the change", volumes, kept)
+	}
 }
 
 func TestStoppedAppChangesItsPorts(t *testing.T) {
