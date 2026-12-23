@@ -2,6 +2,7 @@ package test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,10 @@ import (
 	"testing"
 	"time"
 )
+
+// notInUnits is a character that a unit cannot have, so a variable with it is a secret
+// of Podman.
+const notInUnits = "\uffff"
 
 // starts returns how many times systemd started an app.
 func (m *podmanMachine) starts(of app) int {
@@ -42,18 +47,17 @@ func TestPodmanChangeInterruptsTheAppOnce(t *testing.T) {
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	registry := m.startRegistry()
-	// A unit cannot have the character, so the variable is a secret of Podman.
 	first := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "first"}}),
-		"--variable", "KEPT=1", "--variable", "SECRET=a\x01")
+		"--variable", "KEPT=1", "--variable", "SECRET=a"+notInUnits)
 	container := m.container(first)
 
 	admin.changed("change", "blog/web", "--image", registry.push("2", appImage{command: []string{"serve", "second"}}),
-		"--variable", "ADDED=2", "--variable", "SECRET=b\x01")
+		"--variable", "ADDED=2", "--variable", "SECRET=b"+notInUnits)
 	second := admin.appNow()
 	if got := m.answer(second); got != "second" {
 		t.Errorf("the app answers %q, want second", got)
 	}
-	m.checkEnvironment(second, map[string]string{"KEPT": "1", "ADDED": "2", "SECRET": "b\x01"})
+	m.checkEnvironment(second, map[string]string{"KEPT": "1", "ADDED": "2", "SECRET": "b" + notInUnits})
 	m.checkSecrets(second)
 	if now := m.container(second); now == container {
 		t.Errorf("the app still has the container %q", now)
@@ -114,11 +118,11 @@ func TestPodmanChangeThatDoesNotWorkGoesBack(t *testing.T) {
 			m := newPodmanMachine(t)
 			_, admin, agent := m.joinWithProjects("blog")
 			registry := m.startRegistry()
-			before := admin.createdApp("blog/web", "--image", registry.push("1", test.before), "--variable", "SECRET=a\x01")
+			before := admin.createdApp("blog/web", "--image", registry.push("1", test.before), "--variable", "SECRET=a"+notInUnits)
 			unit := m.unitOf(before.ID)
 
 			r := admin.change("change", "blog/web", "--image", registry.push("2", test.after), "--ready-timeout", "15s",
-				"--variable", "BROKEN=1", "--variable", "SECRET=b\x01", "--json")
+				"--variable", "BROKEN=1", "--variable", "SECRET=b"+notInUnits, "--json")
 			checkFailure(t, r, "undone", "went back to the revision that it had, and it runs", test.reason)
 			now := admin.appNow()
 			if now.State != test.state || *now.Revision != *before.Revision || now.Image != before.Image {
@@ -127,7 +131,7 @@ func TestPodmanChangeThatDoesNotWorkGoesBack(t *testing.T) {
 			if got := m.answer(now); got != "before" {
 				t.Errorf("the app answers %q, want before", got)
 			}
-			m.checkEnvironment(now, map[string]string{"SECRET": "a\x01"})
+			m.checkEnvironment(now, map[string]string{"SECRET": "a" + notInUnits})
 			m.checkSecrets(before)
 			if got := m.unitOf(before.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
@@ -171,7 +175,7 @@ func TestPodmanStoppedAppStaysStoppedThroughAChange(t *testing.T) {
 	created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "first"}}))
 	admin.changed("stop", "blog/web")
 
-	admin.changed("change", "blog/web", "--image", registry.push("2", appImage{command: []string{"serve", "second"}}), "--variable", "SECRET=a\x01")
+	admin.changed("change", "blog/web", "--image", registry.push("2", appImage{command: []string{"serve", "second"}}), "--variable", "SECRET=a"+notInUnits)
 	if now := m.container(created); now != "" {
 		t.Errorf("the app that is stopped has the container %q", now)
 	}
@@ -255,7 +259,8 @@ func TestPodmanHealthCheckReceivesItsArgumentsExactly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := newTool(t, s).replace(created, string(document))
+	response := newTool(t, s).send(http.MethodPut, "/api/v1/projects/blog/apps/web", "Bearer "+admin.createToken("tool", "admin"),
+		strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":%d,"document":%s}`, created.ID, created.Revision.Number, document)))
 	answered := readAll(t, response)
 	if response.StatusCode != http.StatusAccepted {
 		t.Fatalf("the server answered %s: %s", response.Status, answered)
