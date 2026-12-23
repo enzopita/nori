@@ -251,6 +251,8 @@ func TestASecretWhereNoriTakesNoneStopsTheImport(t *testing.T) {
 		"ports":       "image: nginx, ports: ['${KEY}:80']",
 		"working_dir": "image: nginx, working_dir: '/${KEY}'",
 		"env_file":    "image: nginx, env_file: '${KEY}'",
+		"entrypoint":  "image: nginx, entrypoint: ['/${KEY}', run]",
+		"command":     "image: nginx, entrypoint: [], command: ['${KEY}', run]",
 	} {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()

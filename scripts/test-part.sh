@@ -21,4 +21,5 @@ listed=$(go test -list '^(Test|Fuzz|Example)' ./...) || fail "go cannot list the
 chosen=$(printf '%s\n' "$listed" | grep -E '^(Test|Fuzz|Example)' | LC_ALL=C sort -u |
   awk -v part="$part" -v parts="$parts" 'NR % parts == part % parts' | paste -sd '|' -)
 [ -n "$chosen" ] || fail "part $part of $parts has no tests"
-exec go test -count=1 -run "^($chosen)\$" ./...
+# With the race detector, a part takes almost the default of 10 minutes in CI.
+exec go test -count=1 -timeout 20m -run "^($chosen)\$" ./...

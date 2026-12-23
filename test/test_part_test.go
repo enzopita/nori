@@ -30,7 +30,7 @@ func newGoWithTests(t *testing.T, names ...string) *goWithTests {
 cd "$(dirname "$0")" || exit
 case "$*" in
 "test -list "*" ./...") cat listed; exit "$(cat code)" ;;
-"test -count=1 -run "*" ./...") echo "$4" >ran ;;
+"test -count=1 -timeout 20m -run "*" ./...") echo "$6" >ran ;;
 *) echo "the stand-in for go does not know: $*" >&2; exit 64 ;;
 esac
 `
