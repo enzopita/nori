@@ -86,6 +86,21 @@ jobs:
           grep '^| server ' "$GITHUB_STEP_SUMMARY" # fails if the check did not measure
           grep '^| agent ' "$GITHUB_STEP_SUMMARY"
 
+  # Everything that creates or changes an app is tested here.
+  podman:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04 # a system that Nori supports, with the Podman that comes with it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - name: Let the user of the tests run Nori
+        run: |
+          sudo usermod --add-subuids 1000000-17777215 --add-subgids 1000000-17777215 "$USER"
+          podman system migrate
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+      - run: mise run test:podman
+
   build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -114,7 +129,7 @@ jobs:
   # a merge. GitHub takes a skipped check for one that passed, so this one runs
   # even when the others fail or are canceled.
   ci:
-    needs: [changes, lint, test, race, memory, build]
+    needs: [changes, lint, test, race, memory, podman, build]
     if: always()
     runs-on: ubuntu-latest
     steps:

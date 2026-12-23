@@ -60,6 +60,12 @@ func run(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if usesPodman() {
+		if err := checkPodman(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
 
 	code := m.Run()
 	// A test can pass although its nori had a data race, so the reports decide.
@@ -120,6 +126,7 @@ type computer struct {
 	path    string   // where it finds programs
 	network *network // the one that it is in, or nil for the one of the tests
 	openSSL string   // file with the settings of OpenSSL, or empty for the ones of the tests
+	real    bool     // whether it is the one that runs the tests, as it is
 }
 
 func newComputer(t *testing.T) *computer {
@@ -145,8 +152,12 @@ func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 		command = c.network.inside(append(asOrdinaryUser(), command...)...)
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	// GORACE is for a nori built to detect data races: it reports them there.
-	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path, "GORACE=log_path=" + raceReports}
+	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path}
+	if c.real {
+		cmd.Env = os.Environ()
+	}
+	// This is for a nori built to detect data races: it reports them there.
+	cmd.Env = append(cmd.Env, "GORACE=log_path="+raceReports)
 	return cmd
 }
 

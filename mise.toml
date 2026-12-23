@@ -32,6 +32,15 @@ run = [
   "go test -count=1 -v -run '^TestIdleNoriStaysWithinTheMemoryBudget$' ./test",
 ]
 
+[tasks."test:podman"]
+description = "Use the real Podman and systemd of this computer. Needs Linux, and what nori doctor asks for"
+env = { NORI_TEST_PODMAN = "1" }
+run = "go test -count=1 -v -run '^TestPodman' ./test"
+
+[tasks."test:podman:machine"]
+description = "Run test:podman on a new virtual machine, and delete it. Needs Multipass"
+run = "go run ./test/machines podman"
+
 [tasks."test:machines"]
 description = "Use Nori on new virtual machines, and delete them. Needs Multipass"
 run = "go run ./test/machines"

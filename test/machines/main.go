@@ -3,6 +3,9 @@
 //
 //	go run ./test/machines [flags of go test]
 //
+// With podman before the flags, it runs instead, on one new machine, the tests
+// that use the real Podman and systemd.
+//
 // It needs Multipass, and runs on every system that Multipass does. In WSL, it
 // uses the Multipass of Windows.
 package main
@@ -19,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,7 +55,11 @@ func main() {
 func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := testOnNewMachines(ctx, os.Args[1:]); err != nil {
+	test, flags := testOnNewMachines, os.Args[1:]
+	if len(flags) > 0 && flags[0] == "podman" {
+		test, flags = testPodman, flags[1:]
+	}
+	if err := test(ctx, flags); err != nil {
 		fmt.Fprintln(os.Stderr, "machines:", err)
 		return 1
 	}
@@ -157,7 +165,7 @@ func createMachines(ctx context.Context, id, publicKey string) ([]string, error)
 	for system, image := range images {
 		go func() {
 			name := machineName(id, system)
-			created, err := createMachine(ctx, name, image, publicKey)
+			created, err := createMachine(ctx, name, image, publicKey, 1)
 			creations <- creation{name, created, err}
 		}()
 	}
@@ -174,11 +182,12 @@ func createMachines(ctx context.Context, id, publicKey string) ([]string, error)
 }
 
 // createMachine reports whether Multipass may have created the machine, which
-// it also does before it fails.
-func createMachine(ctx context.Context, name, image, publicKey string) (bool, error) {
+// it also does before it fails. The machine has this many processors, and as
+// many GB of memory.
+func createMachine(ctx context.Context, name, image, publicKey string, size int) (bool, error) {
 	fmt.Printf("Creating %s. If this run is killed, delete it with: multipass delete --purge %[1]s\n", name)
 	launch := multipass(ctx, "launch", image, "--name", name,
-		"--cpus", "1", "--memory", "1G", "--disk", "8G", "--timeout", "600", "--cloud-init", "-")
+		"--cpus", strconv.Itoa(size), "--memory", strconv.Itoa(size)+"G", "--disk", "8G", "--timeout", "600", "--cloud-init", "-")
 	launch.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + publicKey)
 	output, err := launch.CombinedOutput()
 	if err != nil {
