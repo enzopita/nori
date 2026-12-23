@@ -26,6 +26,8 @@ type optionFlags struct {
 	memory, cpus, shmSize                         string
 	processes                                     int64
 	init, readOnly                                bool
+	addCapabilities, dropCapabilities             []string
+	gainNewPrivileges                             bool
 	stopSignal, stopTimeout                       string
 }
 
@@ -43,6 +45,9 @@ func (o *optionFlags) addTo(command *cobra.Command) {
 	flags.StringArrayVar(&o.ulimits, "ulimit", nil, "limit of each process, as name=soft:hard, such as nofile=1024:2048 or core=0, where -1 is no limit (repeat it for each one)")
 	flags.BoolVar(&o.init, "init", false, "run a small program first, which passes signals to the app and collects the processes that end")
 	flags.BoolVar(&o.readOnly, "read-only", false, "let the app write only to its volumes and in memory")
+	flags.StringArrayVar(&o.addCapabilities, "add-capability", nil, "capability of Linux that the app has besides the ones of every app, such as NET_ADMIN, or ALL (repeat it for each one, or give \"\" for none)")
+	flags.StringArrayVar(&o.dropCapabilities, "drop-capability", nil, "capability of Linux that the app does not have, such as CHOWN, or ALL (repeat it for each one, or give \"\" for none)")
+	flags.BoolVar(&o.gainNewPrivileges, "gain-new-privileges", false, "let the programs of the app gain privileges, as sudo does")
 	flags.StringArrayVar(&o.extraHosts, "extra-host", nil, "host that the app reaches by a name, as name:address, where the address "+app.HostGateway+" is the machine (repeat it for each one)")
 	flags.StringVar(&o.stopSignal, "stop-signal", "", "signal that asks the app to stop, such as SIGINT")
 	flags.StringVar(&o.stopTimeout, "stop-timeout", "", "how long the app has to stop, such as 1m30s (10s without this)")
@@ -81,6 +86,9 @@ func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words 
 		{"ulimit", func() error { return readAllInto(&document.Ulimits, "ulimits", o.ulimits, readUlimit) }},
 		{"init", func() error { document.Init = o.init; return nil }},
 		{"read-only", func() error { document.ReadOnly = o.readOnly; return nil }},
+		{"add-capability", func() error { document.AddCapabilities = namesOf(o.addCapabilities); return nil }},
+		{"drop-capability", func() error { document.DropCapabilities = namesOf(o.dropCapabilities); return nil }},
+		{"gain-new-privileges", func() error { document.GainNewPrivileges = o.gainNewPrivileges; return nil }},
 		{"extra-host", func() error { return readAllInto(&document.ExtraHosts, "extra_hosts", o.extraHosts, readExtraHost) }},
 		{"stop-signal", func() error { return readInto(&document.StopSignal, "stop_signal", o.stopSignal, readFilled) }},
 		{"stop-timeout", func() error { return readInto(&document.StopTimeout, "stop_timeout", o.stopTimeout, readFilled) }},
@@ -136,6 +144,19 @@ func readCPUs(text string) (float64, error) {
 		return 0, errors.New("it is not a number of CPUs, such as 1.5, from 0.01")
 	}
 	return cpus, nil
+}
+
+// namesOf returns capabilities by the names that a document has. A single empty one is
+// none, as for the entrypoint.
+func namesOf(capabilities []string) []string {
+	if slices.Equal(capabilities, []string{""}) {
+		return nil
+	}
+	names := make([]string, 0, len(capabilities))
+	for _, capability := range capabilities {
+		names = append(names, app.CapabilityName(capability))
+	}
+	return names
 }
 
 func readTmpfs(text string) (app.Tmpfs, error) {
@@ -269,6 +290,13 @@ func shownOptions(d app.Document) string {
 	}
 	show("init", "true", d.Init)
 	show("read_only", "true", d.ReadOnly)
+	for _, name := range d.AddCapabilities {
+		show("add_capabilities", name, true)
+	}
+	for _, name := range d.DropCapabilities {
+		show("drop_capabilities", name, true)
+	}
+	show("gain_new_privileges", "true", d.GainNewPrivileges)
 	for _, host := range d.ExtraHosts {
 		show("extra_hosts", host.Name+":"+host.Address, true)
 	}

@@ -124,6 +124,15 @@ func (u *unit) setArguments(arguments []string) error {
 // setOptions writes the options about how an app runs, which were checked. Podman has a
 // value of its own for each one that the document does not have.
 func (u *unit) setOptions(d app.Document) {
+	if !d.GainNewPrivileges {
+		u.set("NoNewPrivileges", "true")
+	}
+	for _, name := range d.DropCapabilities {
+		u.set("DropCapability", name)
+	}
+	for _, name := range d.AddCapabilities {
+		u.set("AddCapability", name)
+	}
 	if d.User != "" {
 		u.set("User", d.User)
 	}
@@ -266,7 +275,6 @@ func (c configuration) unit() ([]byte, error) {
 	mapping := fmt.Sprintf("0:%d:%d", 1+of.Project.IDRange*idsPerRange, idsPerRange)
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
-	u.set("NoNewPrivileges", "true")
 	for _, v := range c.variables {
 		if v.secret != "" {
 			u.set("Secret", v.secret+",type=env,target="+v.name)

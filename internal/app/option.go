@@ -129,6 +129,9 @@ func (d Document) checkOptions() error {
 	if err := d.checkUlimits(); err != nil {
 		return err
 	}
+	if err := d.checkCapabilities(); err != nil {
+		return err
+	}
 	if err := d.checkExtraHosts(); err != nil {
 		return err
 	}
