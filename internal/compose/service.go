@@ -1,0 +1,565 @@
+package compose
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/compose-spec/compose-go/v2/loader"
+	"github.com/compose-spec/compose-go/v2/types"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// service converts one service of the Compose file.
+type service struct {
+	*converter
+	name     string
+	document *Document
+	targets  map[string]string // what is at each path of the app, by the key that puts it there
+}
+
+// keyRule says what Nori does with a key of a service.
+type keyRule struct {
+	convert      func(s *service, key string, value any)
+	takesSecrets bool   // a secret in it stays one in the app
+	differs      string // why Nori ignores it
+	stops        string // why it stops the import
+}
+
+const (
+	noDevices   = "an app has no device of the machine"
+	noNamespace = "an app does not share this with the machine"
+	oneOfEach   = "Nori runs one container of each app"
+	refusesIt   = "Nori accepts no secret here"
+	notCompose  = "it is not something that Compose accepts here"
+	whenItRuns  = "Nori decides when an app starts again: always, unless someone stops it"
+	noLabels    = "Nori reads no labels, such as the ones of Traefik. The ports of an app open only on 127.0.0.1"
+)
+
+// serviceKeys has every key that Nori knows. Any other one stops the import.
+var serviceKeys = map[string]keyRule{
+	"image":             {convert: (*service).image},
+	"command":           {convert: (*service).command, takesSecrets: true},
+	"entrypoint":        {convert: (*service).command, takesSecrets: true},
+	"environment":       {convert: (*service).environment, takesSecrets: true},
+	"env_file":          {convert: (*service).envFiles},
+	"healthcheck":       {convert: (*service).healthCheck, takesSecrets: true},
+	"depends_on":        {convert: (*service).dependsOn},
+	"ports":             {convert: (*service).portsOf},
+	"volumes":           {convert: (*service).mounts},
+	"configs":           {convert: (*service).configs},
+	"secrets":           {convert: (*service).secretFilesOf},
+	"tmpfs":             {convert: (*service).tmpfs},
+	"user":              {convert: (*service).options},
+	"working_dir":       {convert: (*service).options},
+	"stop_signal":       {convert: (*service).options},
+	"stop_grace_period": {convert: (*service).options},
+	"init":              {convert: (*service).options},
+	"read_only":         {convert: (*service).options},
+	"mem_limit":         {convert: (*service).options},
+	"cpus":              {convert: (*service).options},
+	"pids_limit":        {convert: (*service).options},
+	"shm_size":          {convert: (*service).options},
+	"ulimits":           {convert: (*service).options},
+	"extra_hosts":       {convert: (*service).options},
+	"cap_add":           {convert: (*service).options},
+	"cap_drop":          {convert: (*service).options},
+	"security_opt":      {convert: (*service).options},
+	"privileged":        {convert: (*service).options},
+	"scale":             {convert: (*service).options},
+	"deploy":            {convert: (*service).options},
+	"restart":           {convert: (*service).options},
+	"network_mode":      {convert: (*service).options},
+	"networks":          {convert: (*service).networks},
+	"build":             {convert: (*service).build},
+	"container_name":    {differs: "Nori names the containers. The other apps of the project reach this one by the name of the service"},
+	"labels":            {differs: noLabels},
+	"label_file":        {differs: noLabels},
+	"logging":           {differs: "the logs of an app go to the journal of the machine"},
+	"expose":            {differs: "the apps of a project reach every port of each other"},
+	"devices":           {stops: noDevices},
+	"gpus":              {stops: noDevices},
+	"pid":               {stops: noNamespace},
+	"ipc":               {stops: noNamespace},
+	"uts":               {stops: noNamespace},
+	"userns_mode":       {stops: noNamespace},
+}
+
+// nestedKeys has the keys that Nori knows inside of the ones of a service. A list does
+// not count as a level, and * is any name.
+var nestedKeys = map[string][]string{
+	"healthcheck":             {"test", "interval", "timeout", "retries", "start_period", "disable"},
+	"depends_on.*":            {"condition", "restart", "required"},
+	"ports":                   {"target", "published", "protocol", "host_ip", "mode", "name", "app_protocol"},
+	"volumes":                 {"type", "source", "target", "read_only", "consistency", "bind", "tmpfs", "volume"},
+	"volumes.bind":            {"create_host_path", "selinux"},
+	"volumes.volume":          {"nocopy", "subpath"},
+	"volumes.tmpfs":           {"size", "mode"},
+	"configs":                 {"source", "target", "uid", "gid", "mode"},
+	"secrets":                 {"source", "target", "uid", "gid", "mode"},
+	"env_file":                {"path", "required"},
+	"ulimits.*":               {"soft", "hard"},
+	"deploy":                  {"mode", "replicas", "labels", "restart_policy", "resources"},
+	"deploy.restart_policy":   {"condition", "delay", "max_attempts", "window"},
+	"deploy.resources":        {"limits"},
+	"deploy.resources.limits": {"cpus", "memory", "pids"},
+}
+
+// anyName are the keys of a service whose values have names that a person chose.
+var anyName = []string{"depends_on", "ulimits"}
+
+// unknownIn returns the keys inside a value that Nori does not know.
+func unknownIn(key string, value any) []string {
+	switch value := value.(type) {
+	case []any:
+		var unknown []string
+		for _, item := range value {
+			unknown = append(unknown, unknownIn(key, item)...)
+		}
+		return unknown
+	case map[string]any:
+		var unknown []string
+		for _, name := range slices.Sorted(maps.Keys(value)) {
+			inside := key + "." + name
+			known, isClosed := nestedKeys[key]
+			switch {
+			case strings.HasPrefix(name, "x-"):
+				continue
+			case slices.Contains(anyName, key):
+				inside = key + ".*"
+			case isClosed && !slices.Contains(known, name):
+				unknown = append(unknown, inside)
+				continue
+			}
+			unknown = append(unknown, unknownIn(inside, value[name])...)
+		}
+		return unknown
+	default:
+		return nil
+	}
+}
+
+// convertService puts an app in the plan with what a service has.
+func (c *converter) convertService(name string) {
+	c.apps[name] = &App{Name: name}
+	s := &service{converter: c, name: name, document: &c.apps[name].Document, targets: map[string]string{}}
+	if err := app.CheckName(name); err != nil {
+		c.stop(name, "", err.Error()+". Give the service another name in the file")
+	}
+	configuration := c.services[name]
+	if configuration["image"] == nil && configuration["build"] == nil {
+		c.stop(name, "image", "the service has no image")
+	}
+	// The environment goes over what the files of env_file say.
+	keys := slices.SortedFunc(maps.Keys(configuration), func(a, b string) int {
+		if a == "env_file" || b == "env_file" {
+			return strings.Compare(boolText(b == "env_file"), boolText(a == "env_file"))
+		}
+		return strings.Compare(a, b)
+	})
+	for _, key := range keys {
+		value := configuration[key]
+		if value == nil || strings.HasPrefix(key, "x-") {
+			continue
+		}
+		rule, isKnown := serviceKeys[key]
+		switch {
+		case !isKnown:
+			c.stop(name, key, unknownKey)
+		case rule.stops != "":
+			c.stop(name, key, rule.stops)
+		case rule.differs != "":
+			c.differ(name, key, rule.differs)
+		default:
+			unknown := unknownIn(key, value)
+			for _, inside := range slices.Compact(unknown) {
+				reason := unknownKey
+				if inside == "deploy.resources.reservations" && strings.Contains(fmt.Sprint(value), "devices:") {
+					reason = noDevices
+				}
+				c.stop(name, inside, reason)
+			}
+			if len(unknown) == 0 {
+				rule.convert(s, key, value)
+			}
+		}
+	}
+	slices.SortFunc(s.document.Variables, func(a, b Variable) int { return strings.Compare(a.Name, b.Name) })
+	s.checkFiles()
+}
+
+func boolText(value bool) string {
+	if value {
+		return "1"
+	}
+	return "0"
+}
+
+// stopAt stops the import because of a key of the service.
+func (s *service) stopAt(key, text string, options ...string) { s.stop(s.name, key, text, options...) }
+
+// expand replaces the variables of a text of the service. It reports whether the text
+// is whole: Compose understands it, and every variable has a value.
+func (s *service) expand(key, text string) (Text, bool) {
+	found, err := s.variables().expand(text)
+	if err != nil {
+		s.stopAt(key, err.Error())
+		return Text{}, false
+	}
+	s.note(s.name, found)
+	return found, !found.has(missingPart)
+}
+
+// expandPlain is expand for an option where Nori accepts no secret.
+func (s *service) expandPlain(key, text string) (Text, bool) {
+	found, isWhole := s.expand(key, text)
+	if !isWhole {
+		return Text{}, false
+	}
+	for _, p := range found.parts {
+		if p.kind == secretPart {
+			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", "--not-secret "+p.use.variable)
+			return Text{}, false
+		}
+	}
+	return found, true
+}
+
+// option is what the library of Compose makes of an option of a service.
+type option struct {
+	*types.ServiceConfig
+	texts []Text // every text of the option, with its variables replaced
+}
+
+// load gives an option to the library of Compose. It reports whether the option can be
+// converted: if not, the plan says why.
+func (s *service) load(key string, value any) (option, bool) {
+	var loaded option
+	isWhole := true
+	var replace func(value any) any
+	replace = func(value any) any {
+		switch value := value.(type) {
+		case string:
+			text, ok := s.expandPlain(key, value)
+			if !ok {
+				isWhole = false
+				return ""
+			}
+			loaded.texts = append(loaded.texts, text)
+			// The library replaces variables again, and gives the text the type of the option.
+			return strings.ReplaceAll(text.Value(), "$", "$$")
+		case map[string]any:
+			replaced := make(map[string]any, len(value))
+			for _, name := range slices.Sorted(maps.Keys(value)) {
+				replaced[name] = replace(value[name])
+			}
+			return replaced
+		case []any:
+			replaced := make([]any, 0, len(value))
+			for _, item := range value {
+				replaced = append(replaced, replace(item))
+			}
+			return replaced
+		default:
+			return value
+		}
+	}
+	replaced := replace(value)
+	if !isWhole {
+		return option{}, false
+	}
+	const only = "service"
+	project, err := loader.LoadWithContext(context.Background(), types.ConfigDetails{
+		// Without a Config, the library would read a file with this name.
+		ConfigFiles: []types.ConfigFile{{Filename: "compose.yaml", Config: map[string]any{
+			"services": map[string]any{only: map[string]any{key: replaced}},
+		}}},
+		// Without a mapping, it would use the environment of the server.
+		Environment: types.Mapping{},
+	}, func(o *loader.Options) {
+		o.SetProjectName("nori", true)
+		// Each of these opens files that the Compose file names.
+		o.SkipInclude, o.SkipExtends, o.SkipResolveEnvironment, o.SkipResolveLabels = true, true, true, true
+		o.ResolvePaths = false // it uses the HOME of the server
+		o.SkipNormalization, o.SkipConsistencyCheck = true, true
+	})
+	if err != nil {
+		s.stopAt(key, notCompose) // the error can have the value
+		return option{}, false
+	}
+	service := project.Services[only]
+	loaded.ServiceConfig = &service
+	return loaded, true
+}
+
+// given returns the names of the variables of the .env that an option has.
+func (o option) given() []string {
+	var names []string
+	for _, text := range o.texts {
+		for _, name := range text.Hidden() {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// text finds where a text of an option came from. If that is not clear, the plan hides
+// the text when anything in the option has to be hidden.
+func (o option) text(value string) Text {
+	if value == "" {
+		return Text{}
+	}
+	var found Text
+	isFound := false
+	for _, text := range o.texts {
+		whole := text.Value()
+		for at := 0; ; at++ {
+			next := strings.Index(whole[at:], value)
+			if next < 0 {
+				break
+			}
+			at += next
+			if part := text.slice(at, at+len(value)); !isFound || part.has(givenPart) {
+				found, isFound = part, true
+			}
+		}
+	}
+	if !isFound {
+		return o.changed(value)
+	}
+	return found
+}
+
+// changed is a text that the library wrote in its own way, so what it has cannot be
+// found in the option.
+func (o option) changed(value string) Text {
+	if names := o.given(); len(names) != 0 {
+		return hidden(names[0], value)
+	}
+	return literal(value)
+}
+
+func (o option) textsOf(values []string) []Text {
+	var texts []Text
+	for _, value := range values {
+		texts = append(texts, o.text(value))
+	}
+	return texts
+}
+
+func number[T any](o option, value T) Number[T] { return Number[T]{value, o.given()} }
+
+func (s *service) image(key string, value any) {
+	text, isText := value.(string)
+	if !isText {
+		s.stopAt(key, notCompose)
+		return
+	}
+	image, isWhole := s.expandPlain(key, text)
+	if !isWhole {
+		return
+	}
+	if _, err := app.FullImage(image.Value()); err != nil {
+		s.stopAt(key, err.Error())
+		return
+	}
+	s.document.Image = image
+}
+
+func (s *service) build(key string, _ any) {
+	if s.services[s.name]["image"] == nil {
+		s.stopAt(key, "Nori does not build images. Publish the image and give its name in image, or leave the service out", "--without "+s.name)
+		return
+	}
+	s.differ(s.name, key, "Nori builds nothing, and uses the image that the service names")
+}
+
+func (s *service) networks(key string, value any) {
+	text := "the apps of the project share one private network, and the service joins no other"
+	var aliases []string
+	if networks, isMapping := value.(map[string]any); isMapping {
+		for _, name := range slices.Sorted(maps.Keys(networks)) {
+			network, _ := networks[name].(map[string]any)
+			aliases = append(aliases, textsIn(network["aliases"])...)
+		}
+	}
+	aliases = slices.DeleteFunc(aliases, func(alias string) bool { return alias == s.name })
+	if len(aliases) != 0 {
+		text += ". The other apps reach it only as " + s.name + ", and not as " + strings.Join(aliases, ", ")
+	}
+	s.differ(s.name, key, text)
+}
+
+// options converts the options that the library reads whole.
+func (s *service) options(key string, value any) {
+	loaded, ok := s.load(key, value)
+	if !ok {
+		return
+	}
+	d := s.document
+	switch key {
+	case "user":
+		d.User = loaded.text(loaded.User)
+	case "working_dir":
+		d.WorkingDirectory = loaded.text(loaded.WorkingDir)
+		if !path.IsAbs(loaded.WorkingDir) {
+			s.stopAt(key, "it is not a path from the root of the app, such as /app")
+		}
+	case "stop_signal":
+		d.StopSignal = loaded.text(loaded.StopSignal)
+	case "stop_grace_period":
+		if loaded.StopGracePeriod != nil {
+			d.StopTimeout = number(loaded, time.Duration(*loaded.StopGracePeriod))
+		}
+	case "init":
+		d.Init = loaded.Init != nil && *loaded.Init
+	case "read_only":
+		d.ReadOnly = loaded.ReadOnly
+	case "mem_limit":
+		d.Memory = number(loaded, int64(loaded.MemLimit))
+	case "cpus":
+		d.CPUs = number(loaded, decimal(loaded.CPUS))
+	case "pids_limit":
+		d.Processes = number(loaded, max(loaded.PidsLimit, 0)) // -1 is for no limit
+	case "shm_size":
+		d.ShmSize = number(loaded, int64(loaded.ShmSize))
+	case "ulimits":
+		s.ulimits(loaded)
+	case "extra_hosts":
+		s.extraHosts(loaded)
+	case "cap_add", "cap_drop", "security_opt", "privileged":
+		s.protections(key, loaded)
+	case "scale":
+		if loaded.Scale != nil && *loaded.Scale != 1 {
+			s.stopAt(key, oneOfEach)
+		}
+	case "deploy":
+		s.deploy(loaded)
+	case "restart":
+		s.restart(key, loaded.Restart)
+	case "network_mode":
+		s.networkMode(key, loaded.NetworkMode)
+	}
+}
+
+// decimal keeps the digits of a number that the library reads with less precision:
+// 0.1 stays 0.1.
+func decimal(value float32) float64 {
+	var exact float64
+	if _, err := fmt.Sscan(fmt.Sprint(value), &exact); err != nil {
+		return float64(value)
+	}
+	return exact
+}
+
+func (s *service) ulimits(loaded option) {
+	for _, name := range slices.Sorted(maps.Keys(loaded.Ulimits)) {
+		limit := loaded.Ulimits[name]
+		if limit.Single != 0 {
+			limit.Soft, limit.Hard = limit.Single, limit.Single
+		}
+		s.document.Ulimits = append(s.document.Ulimits, Ulimit{
+			Name: name, Soft: number(loaded, limit.Soft), Hard: number(loaded, limit.Hard),
+		})
+	}
+}
+
+func (s *service) extraHosts(loaded option) {
+	for _, name := range slices.Sorted(maps.Keys(loaded.ExtraHosts)) {
+		for _, address := range loaded.ExtraHosts[name] {
+			s.document.ExtraHosts = append(s.document.ExtraHosts, ExtraHost{loaded.text(name), loaded.text(address)})
+		}
+	}
+}
+
+// protections converts what gives a service more, or less, than others have.
+func (s *service) protections(key string, loaded option) {
+	const relaxes = "it relaxes a protection that Nori gives to every app"
+	switch key {
+	case "cap_add":
+		s.document.AddCapabilities = loaded.textsOf(loaded.CapAdd)
+		s.warn(s.name, key, relaxes)
+	case "cap_drop":
+		s.document.DropCapabilities = loaded.textsOf(loaded.CapDrop)
+	case "privileged":
+		if loaded.Privileged {
+			s.stopAt(key, "no app of Nori has control of the machine")
+		}
+	case "security_opt":
+		for _, setting := range loaded.SecurityOpt {
+			switch strings.Replace(setting, "=", ":", 1) {
+			case "no-new-privileges", "no-new-privileges:true": // as every app of Nori
+			case "no-new-privileges:false":
+				s.document.GainNewPrivileges = true
+				s.warn(s.name, key, relaxes)
+			default:
+				s.stopAt(key, "Nori only knows no-new-privileges here")
+			}
+		}
+	}
+}
+
+func (s *service) deploy(loaded option) {
+	deploy := loaded.Deploy
+	if deploy == nil {
+		return
+	}
+	if len(deploy.Labels) != 0 {
+		s.differ(s.name, "deploy.labels", noLabels)
+	}
+	if deploy.Replicas != nil && *deploy.Replicas != 1 {
+		s.stopAt("deploy.replicas", oneOfEach)
+	}
+	if deploy.Mode != "" && deploy.Mode != "replicated" {
+		s.stopAt("deploy.mode", oneOfEach)
+	}
+	if policy := deploy.RestartPolicy; policy != nil {
+		condition := policy.Condition
+		if condition == "none" {
+			condition = restartNo
+		}
+		s.restart("deploy.restart_policy", condition)
+	}
+	limits := deploy.Resources.Limits
+	if limits == nil {
+		return
+	}
+	if limits.NanoCPUs != 0 {
+		s.document.CPUs = number(loaded, decimal(limits.NanoCPUs.Value()))
+	}
+	if limits.MemoryBytes != 0 {
+		s.document.Memory = number(loaded, int64(limits.MemoryBytes))
+	}
+	if limits.Pids > 0 {
+		s.document.Processes = number(loaded, limits.Pids)
+	}
+}
+
+// restartNo is the restart of a service that Docker never starts again.
+const restartNo = "no"
+
+func (s *service) restart(key, restart string) {
+	if restart == restartNo {
+		s.runsOnce[s.name] = key
+		return
+	}
+	s.differ(s.name, key, whenItRuns)
+}
+
+func (s *service) networkMode(key, mode string) {
+	switch mode {
+	case "host":
+		s.stopAt(key, "no app of Nori is in the network of the machine")
+	case "bridge", "default":
+		s.differ(s.name, key, "the apps of the project share one private network")
+	default:
+		s.stopAt(key, "Nori gives every app the private network of its project")
+	}
+}

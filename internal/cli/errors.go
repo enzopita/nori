@@ -59,6 +59,8 @@ func codeOf(err error) api.Code {
 		{errNothingToAccept, "machine-not-refused"},
 		{errNeedsYes, "confirmation-needed"},
 		{errNotConfirmed, "not-confirmed"},
+		{errImportStopped, "import-stopped"},
+		{errMissingValues, "missing-values"},
 		{trust.ErrUntrustedServer, "server-untrusted"},
 		{errNotReady, "machine-not-ready"},
 		{errOutputNotRead, "too-slow"}, // as the server says it if it still can
