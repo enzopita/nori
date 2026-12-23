@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -723,4 +724,25 @@ func TestImagesThatOnlyARemovedProjectNeedsAreDeleted(t *testing.T) {
 		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
 	}
 	web.waitForImages(version2)
+}
+
+func TestProjectWhoseAppHasDriftIsRemoved(t *testing.T) {
+	t.Parallel()
+	for name, happens := range driftOfApp {
+		t.Run("after "+name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			happens(web, admin.createdApp("blog/web", "--variable", "LEVEL=info").ID)
+
+			if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+				t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if !admin.removedAll(web) {
+				t.Error("the project was not removed")
+			}
+			if left, err := filepath.Glob(filepath.Join(web.systemd().units(), appPrefix+"*")); err != nil || len(left) != 0 {
+				t.Errorf("systemd still has %v (%v), want nothing of the app", left, err)
+			}
+		})
+	}
 }
