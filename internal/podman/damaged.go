@@ -77,7 +77,7 @@ func (a *Apps) deleteNewImages(ctx context.Context, by unfinished) (stay []strin
 		for _, name := range now.Names {
 			// The machine can have stopped before this was in the file.
 			if slices.Contains(by.Names, name) && !slices.Contains(image.Names, name) {
-				image = downloaded{New: true, Names: append(image.Names, name)}
+				image.New, image.Names = true, append(image.Names, name)
 				kept[id] = image
 			}
 		}
