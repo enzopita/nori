@@ -69,8 +69,8 @@ var ErrInterrupted = errors.New("nori or the machine is stopping")
 
 // CarryOut does what an order says, which was checked. It fails only if something
 // interrupted it. Doing the same order again then goes on from what the journal says,
-// or from the beginning if that changes nothing. It uses the credential in confidential
-// only for the download, and leaves nothing of it.
+// or from the beginning if that changes nothing. It leaves nothing of what is
+// confidential, which the order needs only to begin.
 func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	switch order.Action {
 	case app.Create:

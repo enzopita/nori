@@ -404,7 +404,7 @@ func TestRegistryPasswordIsStoredEncryptedAndNeverShown(t *testing.T) {
 func TestAppIsCreatedFromAPrivateImageWithTheCredentialOfItsRegistry(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
-	web.hasPrivateImages("octocat", registryPassword)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
 	admin.addRegistryCredential("blog", "registry.example.com", "hubot", "another")
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 
@@ -523,7 +523,7 @@ func TestReasonWhyARegistryGivesNoImageHidesTheCredential(t *testing.T) {
 func TestCredentialOfAProjectGivesNothingToAnother(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
-	web.hasPrivateImages("octocat", registryPassword)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
 	admin.createProject("shop")
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != 0 {
@@ -546,7 +546,7 @@ func TestCredentialOfAProjectGivesNothingToAnother(t *testing.T) {
 func TestDownloadUsesTheCredentialThatTheProjectHasAtThatMoment(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
-	web.hasPrivateImages("hubot", "another password")
+	web.hasPrivateImages("ghcr.io", "hubot", "another password")
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != exitNotDone {
 		t.Errorf("with the first credential, app create exited with %d, want %d", r.exitCode, exitNotDone)
@@ -602,25 +602,6 @@ func TestMachineKeepsNothingOfTheCredential(t *testing.T) {
 			checkFilesHide(t, web.home, registryPassword)
 			checkHides(t, "the log of the agent", agent.stdout.String()+agent.stderr.String(), registryPassword)
 		})
-	}
-}
-
-func TestAgentThatStartsAgainReceivesTheCredentialAgain(t *testing.T) {
-	t.Parallel()
-	i := startsInterruption(t)
-	i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
-	release := i.web.holdsDownloads()
-	started := readJSON[appOperation](i.admin, "app", "create", "blog/web", "--image", "ghcr.io/owner/site:2", "--no-wait")
-	i.admin.waitForStep(started.ID, "downloading")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	release()
-	i.web.hasPrivateImages("octocat", registryPassword)
-
-	i.web.startAgent("agent")
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	if o := i.admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 }
 

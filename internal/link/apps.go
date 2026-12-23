@@ -42,8 +42,8 @@ type Apps interface {
 	Accept(order app.Order) error
 	// Allow begins an order that was accepted, once the permission is written down. If
 	// the agent has the permission already, it goes on with the operation if it had
-	// stopped in the middle, and otherwise does nothing. What is confidential is for this
-	// order alone. The agent never writes it down, so it receives it again each time.
+	// stopped in the middle, and otherwise does nothing. What is confidential is for
+	// this order alone, and the agent never writes it down.
 	Allow(operation string, confidential app.Confidential) error
 	// Progress returns how far an operation is. If it has nothing after the first
 	// steps that were seen already, it waits a while for something new.

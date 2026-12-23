@@ -215,8 +215,9 @@ func check(order app.Order) error {
 	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check())
 }
 
-// Allow begins an operation. What is confidential stays in memory, and only while the
-// operation needs it: the record never has it.
+// Allow begins an operation, or goes on with it. What is confidential stays in memory,
+// and only while the operation needs it: the record never has it. The server sends it
+// again each time.
 func (o *operations) Allow(id string, confidential app.Confidential) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -230,7 +231,7 @@ func (o *operations) Allow(id string, confidential app.Confidential) error {
 	if err != nil {
 		return err
 	}
-	begins, err := o.begin(id, release, confidential)
+	begins, err := o.begin(id, confidential, release)
 	if !begins {
 		err = errors.Join(err, release())
 	}
@@ -239,7 +240,7 @@ func (o *operations) Allow(id string, confidential app.Confidential) error {
 
 // begin carries an operation out at the same time as the rest, if there is still
 // something to do. It releases the operation after that. The caller holds the lock.
-func (o *operations) begin(id string, release func() error, confidential app.Confidential) (begins bool, err error) {
+func (o *operations) begin(id string, confidential app.Confidential, release func() error) (begins bool, err error) {
 	// Another agent could change the record until this one took the operation.
 	kept, err := o.find(id)
 	switch {
@@ -453,12 +454,10 @@ type onlyKept struct{ operations *operations }
 
 var errOnlyChecks = errors.New("this agent connected only to find out whether the server accepts it")
 
-func (o onlyKept) Kept() (app.Kept, error) { return o.operations.Kept() }
-func (o onlyKept) Accept(app.Order) error  { return errOnlyChecks }
-func (o onlyKept) Allow(string, app.Confidential) error {
-	return errOnlyChecks
-}
-func (o onlyKept) Close(string) error { return errOnlyChecks }
+func (o onlyKept) Kept() (app.Kept, error)              { return o.operations.Kept() }
+func (o onlyKept) Accept(app.Order) error               { return errOnlyChecks }
+func (o onlyKept) Allow(string, app.Confidential) error { return errOnlyChecks }
+func (o onlyKept) Close(string) error                   { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks
 }

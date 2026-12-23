@@ -400,7 +400,7 @@ func TestSameDocumentAgainChangesNothing(t *testing.T) {
 func TestEveryChangeAsksTheRegistryWhetherTheProjectCanHaveTheImage(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
-	web.hasPrivateImages("octocat", registryPassword)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != 0 {
 		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)

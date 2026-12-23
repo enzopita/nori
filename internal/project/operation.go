@@ -128,8 +128,9 @@ func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 			refused = wentOffline
 		}
 		if refused == "" {
+			// Without this, the machine could begin what it can never finish.
 			if _, err := confidentialFor(ctx, change); err != nil {
-				slog.Error("could not let a machine begin an operation", "machine", machine.Name, "operation", operation.ID, "error", err)
+				slog.Error("could not read what an operation needs", "operation", operation.ID, "error", err)
 				refused = "the server could not let the machine begin, and nothing changed. The log of the server says why"
 			}
 		}
@@ -187,6 +188,19 @@ func orderOf(operation Operation) app.Order {
 	return order
 }
 
+// confidentialFor returns what the machine of an operation needs for it at this moment.
+// It returns store.ErrNotFound if the operation ended.
+func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (confidential app.Confidential, err error) {
+	err = m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) (err error) {
+		confidential, err = confidentialFor(ctx, change)
+		return err
+	})
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	return confidential, nil
+}
+
 // confidentialFor returns what the machine of an operation needs for it, and nobody may
 // see. It is what the project has at this moment.
 func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
@@ -221,7 +235,22 @@ const (
 // operation goes, and the next connection follows it. Two can follow the same one at
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
-	if !m.allow(ctx, agent, operation) {
+	ended := false
+	allowed := m.insist(ctx, agent, operation, func() error {
+		confidential, err := m.confidentialFor(ctx, operation)
+		if errors.Is(err, store.ErrNotFound) {
+			ended = true // for the server, while the agent did not hear it
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("could not read what the operation needs: %w", err)
+		}
+		return agent.Allow(ctx, operation.ID, confidential)
+	})
+	if ended {
+		m.close(ctx, agent, operation)
+	}
+	if ended || !allowed {
 		return
 	}
 	for seen := len(operation.Steps); ; {
@@ -252,22 +281,6 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 		}
 		seen = max(seen, len(progress.Steps))
 	}
-}
-
-// allow lets an agent begin an operation or go on with it, and reports whether it
-// heard that. The agent forgets what is confidential when it stops, so it receives what
-// the project has now each time.
-func (m *Manager) allow(ctx context.Context, agent Agent, operation Operation) bool {
-	var confidential app.Confidential
-	read := m.record(ctx, operation, func(change *store.OperationChange) (err error) {
-		confidential, err = confidentialFor(ctx, change)
-		return err
-	})
-	if !read {
-		m.close(ctx, agent, operation) // it ended meanwhile
-		return false
-	}
-	return m.insist(ctx, agent, operation, func() error { return agent.Allow(ctx, operation.ID, confidential) })
 }
 
 // insist asks something of an agent until it works, and reports whether it did before
