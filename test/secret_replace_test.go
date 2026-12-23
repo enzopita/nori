@@ -606,3 +606,59 @@ func TestAppsOfAnOfflineMachineAreOutdatedOnlyIfSomeoneSaysSo(t *testing.T) {
 		t.Errorf("once it is applied again, api has the outdated secrets %v", got.Outdated)
 	}
 }
+
+// A revision names its secrets, and never has their values.
+func TestAppThatGoesBackHasTheNewValue(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	created := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+	admin.changed("change", "blog/web", "--remove-variable", "A")
+	if r := admin.replaceSecret("PASSWORD", newSecretValue); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if got := web.containersOf(created.ID); got != 2 {
+		t.Errorf("the app that does not use the secret now had %d containers in all, want still 2", got)
+	}
+
+	if r := admin.operate("app", "go-back", "blog/web", "1"); r.exitCode != 0 {
+		t.Fatalf("app go-back exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if got := web.variablesInSecrets(created.ID)["A"]; got != newSecretValue {
+		t.Errorf("the app receives %q, want the new value", got)
+	}
+	if got := readJSON[outdatedApp](admin, "app", "show", "blog/web").Outdated; len(got) != 0 {
+		t.Errorf("the app has the outdated secrets %v, want none", got)
+	}
+}
+
+// The revision that did not work had the new value, and the one from before keeps its own.
+func TestAppStaysOutdatedIfItsChangeIsUndone(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.admin.createSecret("blog/PASSWORD", secretValue)
+	created := i.admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+	i.agent.stop()
+	i.admin.waitForMachine("web", false)
+	if r := i.admin.replaceSecret("PASSWORD", newSecretValue, "--skip-offline"); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.startAgent("agent")
+	i.admin.waitForMachine("web", true)
+	outdated := func() []string {
+		t.Helper()
+		return readJSON[outdatedApp](i.admin, "app", "show", "blog/web").Outdated
+	}
+
+	i.web.failsToRunAppsWith("BROKEN=1")
+	if r := i.admin.change("change", "blog/web", "-e", "BROKEN=1"); r.exitCode != exitNotDone {
+		t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if got := i.web.variablesInSecrets(created.ID)["A"]; got != secretValue || !slices.Equal(outdated(), []string{"PASSWORD"}) {
+		t.Errorf("after the change was undone, the app receives %q and has the outdated secrets %v, want the value from before to be outdated", got, outdated())
+	}
+	i.admin.changed("change", "blog/web", "-e", "B=2")
+	if got := i.web.variablesInSecrets(created.ID)["A"]; got != newSecretValue || len(outdated()) != 0 {
+		t.Errorf("after a change that worked, the app receives %q and has the outdated secrets %v, want the new value", got, outdated())
+	}
+}

@@ -71,6 +71,10 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"that applies an app again with a folder of the machine": func(o *app.Order) {
 			o.Action, o.Revision, o.Volumes = app.Apply, o.Operation, []app.Mount{{Volume: "/etc", Folder: "/data"}}
 		},
+		"that replaces a secret of an app without its configuration": func(o *app.Order) {
+			o.Action, o.Document, o.Revision = app.ReplaceSecret, nil, o.Operation
+		},
+		"that replaces a secret of an app and does not say its revision": func(o *app.Order) { o.Action = app.ReplaceSecret },
 		"with a line in the name of a variable": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A=\nNetwork": "host"})
 		},
