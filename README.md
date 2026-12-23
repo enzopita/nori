@@ -17,11 +17,11 @@ Create an app from an image with one command, on the machine that you choose. No
 
 Change an app without fear. Nori downloads the new image before it stops anything, and if the new version does not become ready, it goes back to the previous one by itself. An app can have a health check that says whether it really works, or be a job, such as the migration of a database, which runs once and never again by itself. When two people change the same app, neither overwrites the other. Each change is kept as a revision, with who made it and what is different, and one command takes the app back to an older one. If someone changes an app by hand on its machine, Nori shows what is different, and undoes it only when you ask. You also read what your apps write without connecting to their machines. When you do not need a project anymore, one command removes it from every machine, and asks about its data separately.
 
-Keep passwords and keys as secrets. The server encrypts them, only the apps of their project can use them, and no command shows them again. A project can have the password of a private registry too, so its apps can run images that are not public.
+Keep passwords and keys as secrets. The server encrypts them, only the apps of their project can use them, and no command shows them again. When a password changes, one command gives the new one to every app that uses it. A project can have the password of a private registry too, so its apps can run images that are not public.
 
 Bring a project that you already have in a Docker Compose file. Nori shows what it would create before anything exists: the apps, what is different from Docker, and everything that has to change first. If you agree, it creates exactly that on one machine, and starts each app after the ones that it needs. It downloads every image first, so an image that fails leaves nothing behind. The data that you have in Docker stays there.
 
-See every machine, whether it is online, and when an offline machine was last seen. Nori shows the containers that run under its own user on all of them, including stopped ones. The ones that root or other users run do not show up. You can give each person or tool its own access with only the permissions it needs, then revoke that access at any time. The audit log shows who did what and when, including actions Nori refused. It cannot be edited or deleted through Nori.
+See every machine, whether it is online, and when an offline machine was last seen. Nori shows the containers that run under its own user on all of them, including stopped ones. The ones that root or other users run do not show up. If a machine never comes back, Nori can forget it, and your projects go on without it. You can give each person or tool its own access with only the permissions it needs, then revoke that access at any time. The audit log shows who did what and when, including actions Nori refused. It cannot be edited or deleted through Nori.
 
 AI agents can work with Nori too. It prints instructions that always match your version, and they tell the AI agent to look before it changes something and to ask you before it deletes anything. The access that you give it decides what it can really do.
 
@@ -53,7 +53,7 @@ A checked box is something that Nori does today, with a test that proves it. The
 - [x] Give an app its settings, config files, and limits of memory and processor
 - [x] Keep the data of apps in volumes
 - [x] Keep passwords and keys encrypted, as secrets that apps use by name
-- [ ] Replace a secret in all the apps that use it, at once
+- [x] Replace a secret in all the apps that use it, at once
 - [x] Use images from a private registry
 - [x] Check the health of an app, and go back by itself when a change does not work
 - [x] See each change that an app had, and go back to an older one
@@ -65,9 +65,9 @@ A checked box is something that Nori does today, with a test that proves it. The
 - [x] Give someone access to some projects only
 - [x] See what someone changed by hand on a machine, and undo it when you ask
 - [x] Remove a project from every machine, with everything in it
-- [ ] Forget a machine that is gone for good
+- [x] Forget a machine that is gone for good
 - [x] See what a Docker Compose file would create
-- [ ] Create a project from a Docker Compose file
+- [x] Create a project from a Docker Compose file
 - [x] Teach an AI agent to use Nori
 - [ ] Do all of this in a web interface
 

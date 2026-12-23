@@ -17,11 +17,11 @@ Crie um app a partir de uma imagem com um comando, na máquina que você escolhe
 
 Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa e, se a nova versão não ficar pronta, volta sozinho para a anterior. Um app pode ter uma verificação de saúde, que diz se ele está mesmo funcionando, ou ser um job, como a migração de um banco de dados, que roda uma vez e nunca se repete sozinho. Quando duas pessoas alteram o mesmo app, uma não sobrescreve o que a outra fez. Cada alteração fica guardada como uma revisão, com quem a fez e o que mudou, e um comando leva o app de volta a uma anterior. Se alguém mexer em um app direto na máquina dele, o Nori mostra o que está diferente e só desfaz quando você pedir. Você também lê o que seus apps escrevem sem precisar entrar nas máquinas. Quando um projeto não for mais necessário, um só comando remove tudo dele em todas as máquinas e pergunta à parte sobre os dados.
 
-Guarde senhas e chaves como segredos. O servidor criptografa cada um, só os apps do mesmo projeto podem usar, e nenhum comando mostra o valor de novo. Um projeto também pode ter a senha de um registry privado, para os apps dele rodarem imagens que não são públicas.
+Guarde senhas e chaves como segredos. O servidor criptografa cada um, só os apps do mesmo projeto podem usar, e nenhum comando mostra o valor de novo. Quando uma senha muda, um comando entrega a nova a todos os apps que usam. Um projeto também pode ter a senha de um registry privado, para os apps dele rodarem imagens que não são públicas.
 
 Traga um projeto que você já tem em um arquivo do Docker Compose. O Nori mostra o que criaria antes de qualquer coisa existir: os apps, o que muda em relação ao Docker e tudo o que precisa ser corrigido antes. Se você concordar, ele cria exatamente aquilo em uma máquina e inicia cada app depois dos que ele precisa. Todas as imagens são baixadas primeiro, então, se uma falhar, não sobra nada pela metade. Os dados que você tem no Docker continuam lá.
 
-Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
+Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Se uma máquina não voltar mais, o Nori pode esquecê-la, e seus projetos seguem sem ela. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
 
 Agentes de IA também podem usar o Nori. Ele gera instruções que sempre combinam com a sua versão e que mandam o agente olhar antes de mudar alguma coisa e perguntar a você antes de apagar qualquer coisa. O que ele consegue fazer de verdade depende do acesso que você der.
 
@@ -53,7 +53,7 @@ Uma caixa marcada é algo que o Nori já faz hoje, com um teste que comprova. As
 - [x] Dar a um app as configurações, os arquivos e os limites de memória e processador dele
 - [x] Guardar os dados dos apps em volumes
 - [x] Guardar senhas e chaves criptografadas, como segredos que os apps usam pelo nome
-- [ ] Trocar um segredo de uma vez em todos os apps que usam
+- [x] Trocar um segredo de uma vez em todos os apps que usam
 - [x] Usar imagens de um registry privado
 - [x] Verificar a saúde de um app e voltar sozinho quando uma alteração não funciona
 - [x] Ver cada alteração que um app teve e voltar a uma anterior
@@ -65,9 +65,9 @@ Uma caixa marcada é algo que o Nori já faz hoje, com um teste que comprova. As
 - [x] Dar a alguém acesso a só alguns projetos
 - [x] Ver o que alguém mudou à mão em uma máquina e desfazer quando você pedir
 - [x] Remover um projeto de todas as máquinas, com tudo o que ele tem
-- [ ] Esquecer uma máquina que não volta mais
+- [x] Esquecer uma máquina que não volta mais
 - [x] Ver o que um arquivo do Docker Compose criaria
-- [ ] Criar um projeto a partir de um arquivo do Docker Compose
+- [x] Criar um projeto a partir de um arquivo do Docker Compose
 - [x] Ensinar um agente de IA a usar o Nori
 - [ ] Fazer tudo isso em uma interface web
 
