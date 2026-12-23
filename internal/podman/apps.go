@@ -401,18 +401,8 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := stopForGood(ctx, of.ID); err != nil {
 		return false, err
 	}
-	listed, err := listContainers(ctx)
-	if err != nil {
+	if err := removeContainers(ctx, of.ID); err != nil {
 		return false, err
-	}
-	for _, c := range listed {
-		if c.appID() != of.ID {
-			continue
-		}
-		// Podman removes it when it stops, unless something killed Podman first.
-		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
-			return false, fmt.Errorf("cannot remove the container of the app: %w", err)
-		}
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
@@ -426,6 +416,24 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 		return false, err
 	}
 	return true, nil
+}
+
+// removeContainers removes the containers of an app that is stopped. Podman does that when
+// it stops, unless something killed Podman first, such as a loss of power.
+func removeContainers(ctx context.Context, appID string) error {
+	listed, err := listContainers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range listed {
+		if c.appID() != appID {
+			continue
+		}
+		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
+			return fmt.Errorf("cannot remove the container of the app: %w", err)
+		}
+	}
+	return nil
 }
 
 // refuseContainerOfOthers fails if the machine has a container with the name of the

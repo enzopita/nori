@@ -134,6 +134,37 @@ func TestJobStaysAsItEndedAfterEverythingStartsAgain(t *testing.T) {
 	}
 }
 
+// A loss of power leaves the container, and nothing starts the job again, which would
+// replace it.
+func TestInterruptedJobLeavesNoContainer(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.web.holdsJobs()
+	started := i.admin.startsJob()
+	i.admin.waitForStep(started.ID, "running")
+
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.web.losesApp(started.AppID)
+	name := appPrefix + started.AppID
+	i.web.podmanLists([]byte(`[{"Names":["` + name + `"],"Image":"nginx","State":"exited","Labels":{"nori.app":"` + started.AppID + `"}},
+		{"Names":["of-someone-else"],"Image":"nginx","State":"exited"}]`))
+	i.web.startAgent("agent")
+
+	if o := i.admin.ended(started.ID); o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	var removed []string
+	for _, asked := range i.web.askedOfPodman() {
+		if strings.HasPrefix(asked, "rm ") {
+			removed = append(removed, asked)
+		}
+	}
+	if want := []string{"rm --force --ignore --volumes " + name}; !slices.Equal(removed, want) {
+		t.Errorf("the agent asked Podman for %q, want %q", removed, want)
+	}
+}
+
 func TestLongJobDoesNotHoldTheOtherApps(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

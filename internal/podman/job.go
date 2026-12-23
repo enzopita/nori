@@ -40,8 +40,8 @@ func runJob(ctx context.Context, appID string, journal Journal) error {
 			return err
 		}
 	}
-	if err := stopForGood(ctx, appID); err != nil {
-		slog.Error("could not stop the service of a job that ended", "app", appID, "error", err)
+	if err := clearJob(ctx, appID); err != nil {
+		slog.Error("could not remove what is left of a job that ended", "app", appID, "error", err)
 	}
 	switch {
 	case made.Stopped:
@@ -198,6 +198,15 @@ func whyNotWell(appID string, now appearance, began time.Time) string {
 		return "it was interrupted, because its machine started again while it ran, so nobody knows how far it got"
 	}
 	return "it was interrupted, because something stopped it on the machine, so nobody knows how far it got. " + whereToLook(appID)
+}
+
+// clearJob leaves nothing of a job that ended but its unit. Nothing starts the job again by
+// itself, which would replace the container that a loss of power leaves.
+func clearJob(ctx context.Context, appID string) error {
+	if err := stopForGood(ctx, appID); err != nil {
+		return err
+	}
+	return removeContainers(ctx, appID)
 }
 
 // stopForGood stops an app, and makes systemd forget how it ended.
