@@ -45,26 +45,26 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 
 // downloadAll downloads the images of an import, and keeps them on the machine until its
 // apps have them. If one of them cannot be downloaded, it says why.
-func (a *Apps) downloadAll(ctx context.Context, order app.Order, credentials map[string]app.RegistryCredential, notes Notes) (app.Outcome, error) {
-	a.images.getting.RLock()
-	defer a.images.getting.RUnlock()
-	if err := notes.Begin(app.Downloading); err != nil {
+func (o *operation) downloadAll(ctx context.Context) (app.Outcome, error) {
+	o.apps.images.getting.RLock()
+	defer o.apps.images.getting.RUnlock()
+	if err := o.notes.Begin(app.Downloading); err != nil {
 		return outcomeOf(ctx, false, err)
 	}
 	exact, ids := map[string]string{}, []string{}
-	for _, name := range order.Images {
-		from := source{image: name, project: order.App.Project.Name, importing: true}
-		if credential, found := credentials[from.registry()]; found {
+	for _, name := range o.order.Images {
+		from := source{image: name, project: o.order.App.Project.Name, importing: true}
+		if credential, found := o.confidential.Registries[from.registry()]; found {
 			from.credential = &credential
 		}
-		got, err := a.downloadFrom(ctx, from)
+		got, err := o.apps.downloadFrom(ctx, from)
 		if err != nil {
 			return outcomeOf(ctx, false, err)
 		}
 		exact[name] = got.exact
 		ids = append(ids, got.id)
 	}
-	if err := a.images.hold(order.Import, ids); err != nil {
+	if err := o.apps.images.hold(o.order.Import, ids); err != nil {
 		return outcomeOf(ctx, false, err)
 	}
 	return app.Outcome{Result: app.Succeeded, Applied: true, Images: exact}, nil

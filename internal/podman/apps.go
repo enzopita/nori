@@ -188,7 +188,7 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 		}
 		return outcomeOf(ctx, applied, err)
 	case app.Download:
-		return o.apps.downloadAll(ctx, o.order, o.confidential.Registries, o.notes)
+		return o.downloadAll(ctx)
 	case app.Apply, app.ReplaceSecret:
 		return o.apply(ctx)
 	case app.Remove:
