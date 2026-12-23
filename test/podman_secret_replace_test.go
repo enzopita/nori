@@ -101,3 +101,65 @@ func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
 		t.Errorf("once each app was applied again, secret list prints:\n%s", got)
 	}
 }
+
+func TestPodmanJobReceivesTheNewValueOfASecretTheNextTimeThatItRuns(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	first, second, third := rand.Text(), rand.Text(), rand.Text()
+	admin.createSecret("blog/KEY", first)
+	started := readJSON[appOperation](admin, "app", "create", "blog/migrate", "--job", "--no-wait",
+		"--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}),
+		"-e", "KEY="+asSecret("KEY"), "--secret-file", "KEY:/run/secrets/key", "--volume", "data:/data")
+	replaces := func(value string) {
+		t.Helper()
+		if r := admin.replaceSecret("KEY", value); r.exitCode != 0 {
+			t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+		}
+		if got, want := admin.operation(admin.lastReplacement()).results(), map[string]string{"migrate": "prepared"}; !maps.Equal(got, want) {
+			t.Errorf("the apps are %v, want %v", got, want)
+		}
+	}
+	// ends checks that the job runs with a value, and ends it.
+	ends := func(value string) app {
+		t.Helper()
+		job := admin.jobNow()
+		m.checkEnvironment(job, map[string]string{"KEY": value})
+		if _, content := m.fileOf(job, "/run/secrets/key"); content != value {
+			t.Errorf("the file of the job has another value than %q", value)
+		}
+		m.checkShowsNoSecret(job)
+		m.signalsJob(job, "TERM")
+		waitAtMost(t, operationPatience, "the job ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		if o := admin.operation(started.ID); o.Result != "succeeded" {
+			t.Fatalf("the job has %s (%s)", o.Result, o.Reason)
+		}
+		m.checkGone("migrate", job)
+		return job
+	}
+
+	admin.waitForJob(started.ID)
+	container := m.container(admin.jobNow())
+	replaces(second)
+	if now := m.container(admin.jobNow()); now != container {
+		t.Errorf("the job that ran has the container %q, want still %q", now, container)
+	}
+	ends(first)
+
+	started = readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
+	admin.waitForJob(started.ID)
+	m.checkForgot(first)
+	job := ends(second)
+
+	replaces(third) // while it does not run
+	m.checkForgot(second)
+	if starts := m.starts(job); starts != 2 {
+		t.Errorf("the job started %d times, want 2, because a new value does not run it", starts)
+	}
+	started = readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
+	admin.waitForJob(started.ID)
+	ends(third)
+	if drift := admin.jobNow().Drift; len(drift) != 0 {
+		t.Errorf("the job has the drift %+v, want none", drift)
+	}
+}
