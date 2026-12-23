@@ -235,6 +235,17 @@ func (c *Change) CreateSecret(ctx context.Context, project string, secret api.Ne
 	return send[api.CreatedSecret](ctx, c, http.MethodPost, path, secret)
 }
 
+// ReplaceSecret starts the operation that gives a secret another value in every app that
+// uses it. It fails with the code revision-changed if other apps than the ones that were
+// seen use the secret, or if someone replaced it since.
+func (c *Change) ReplaceSecret(ctx context.Context, project string, name api.SecretName, replacement api.SecretReplacement) (api.StartedReplacement, error) {
+	path, err := pathOfSecret(project, name)
+	if err != nil {
+		return api.StartedReplacement{}, err
+	}
+	return send[api.StartedReplacement](ctx, c, http.MethodPost, path+"/replace", replacement)
+}
+
 // DeleteSecret deletes a secret of a project. It fails with the code revision-changed if
 // the secret with the name is not the one with this ID, and with in-use if an app uses
 // it.

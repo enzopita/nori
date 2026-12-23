@@ -418,6 +418,8 @@ var operationUsers = map[string]struct{ who, body string }{
 	"get /api/v1/projects/{project}/secrets":                            {forProject, ""},
 	"post /api/v1/projects/{project}/secrets":                           {forProject, `{"name":"PASSWORD","value":"x"}`},
 	"get /api/v1/projects/{project}/secrets/{secret}":                   {forProject, ""},
+	"get /api/v1/projects/{project}/secrets/{secret}/uses":              {forProject, ""},
+	"post /api/v1/projects/{project}/secrets/{secret}/replace":          {forProject, `{"seen":"` + strings.Repeat("0", 64) + `","value":"x"}`},
 	"delete /api/v1/projects/{project}/secrets/{secret}":                {forProject, "?id=aaaaaaaaaaaa"},
 	"get /api/v1/volumes":                                               {forAnyone, ""}, // only the ones of its projects
 	"get /api/v1/projects/{project}/volumes/{volume}":                   {forProject, ""},

@@ -36,6 +36,7 @@ type Secret struct {
 	Name      SecretName  `json:"name" doc:"Name of the secret, which no other secret of the project has"`
 	ChangedAt time.Time   `json:"changed_at" doc:"When the secret got the value that it has"`
 	Apps      []AppName   `json:"apps" doc:"Names of the apps that use the secret, in their current revision or in an operation that did not end"`
+	Outdated  []AppName   `json:"outdated,omitempty" doc:"Names of the apps that have the value from before, because they did not get the new one when someone replaced the secret. It is missing if there is none"`
 }
 
 // CheckUnused returns why the API would refuse to delete the secret, if apps use it. A
@@ -48,10 +49,14 @@ func (s Secret) CheckUnused() error {
 }
 
 func secretOf(project ProjectName, s project.Secret) Secret {
-	return Secret{
+	described := Secret{
 		ID: s.ID, Project: project, Name: SecretName(s.Name), ChangedAt: s.ChangedAt,
 		Apps: each(s.Apps, func(name string) AppName { return AppName(name) }),
 	}
+	if len(s.Outdated) > 0 {
+		described.Outdated = each(s.Outdated, func(name string) AppName { return AppName(name) })
+	}
+	return described
 }
 
 // NewSecret is what a caller chooses when creating a secret.
@@ -62,16 +67,18 @@ type NewSecret struct {
 	Show     bool       `json:"show,omitempty" doc:"Whether the answer has the value that the server generated. Nothing shows it again"`
 }
 
-func (s NewSecret) check() error {
+// newValue returns the value that a request gives to a secret, which the server generates
+// if the request says so.
+func newValue(given app.Hidden, generate, show bool) (app.Hidden, error) {
 	switch {
-	case s.Generate && s.Value != "":
-		return InvalidField("body.value", errors.New("the secret has either this value or one that the server generates"))
-	case s.Show && !s.Generate:
-		return InvalidField("body.show", errors.New("only a value that the server generates can be shown"))
-	case s.Generate:
-		return nil
+	case generate && given != "":
+		return "", InvalidField("body.value", errors.New("the secret has either this value or one that the server generates"))
+	case show && !generate:
+		return "", InvalidField("body.show", errors.New("only a value that the server generates can be shown"))
+	case generate:
+		return project.NewSecretValue(), nil
 	default:
-		return InvalidField("body.value", app.CheckSecret(s.Value))
+		return given, InvalidField("body.value", app.CheckSecret(given))
 	}
 }
 
@@ -146,12 +153,9 @@ func (r routes) registerSecrets() {
 		Body    NewSecret
 	},
 	) (project.NewSecret, error) {
-		if err := request.Body.check(); err != nil {
+		value, err := newValue(request.Body.Value, request.Body.Generate, request.Body.Show)
+		if err != nil {
 			return project.NewSecret{}, err
-		}
-		value := request.Body.Value
-		if request.Body.Generate {
-			value = project.NewSecretValue()
 		}
 		created, err := r.projects.CreateSecret(ctx, by, string(request.Project), string(request.Body.Name), value)
 		if err != nil {

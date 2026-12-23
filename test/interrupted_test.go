@@ -330,7 +330,7 @@ func TestOperationSaysThatTheServerCannotReadItsSecret(t *testing.T) {
 	waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
 	want := "the server cannot read the secret PASSWORD of the project blog, so the machine waits, and cannot go on. " +
 		"Cancel the operation: nori operation cancel " + i.operation +
-		". Then delete the secret: nori secret delete blog/PASSWORD, and store it again: nori secret create blog/PASSWORD"
+		". Then replace the secret: nori secret replace blog/PASSWORD"
 	if o := i.admin.operation(i.operation); o.Result != "running" || o.Reason != want {
 		t.Errorf("the operation is %s with the reason %q, want running with %q", o.Result, o.Reason, want)
 	}
@@ -338,10 +338,9 @@ func TestOperationSaysThatTheServerCannotReadItsSecret(t *testing.T) {
 	if r := i.admin.cancel(i.operation); r.exitCode != 0 {
 		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if r := i.admin.nori("", "secret", "delete", "blog/PASSWORD", "--yes"); r.exitCode != 0 {
-		t.Fatalf("secret delete exited with %d: %s", r.exitCode, r.stderr)
+	if r := i.admin.replaceSecret("PASSWORD", secretValue); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
 	}
-	i.admin.createSecret("blog/PASSWORD", secretValue)
 	if r := i.admin.operate(append([]string{"app"}, create...)...); r.exitCode != 0 {
 		t.Errorf("app create exited with %d: %s", r.exitCode, r.stderr)
 	}

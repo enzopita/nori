@@ -185,7 +185,7 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Restart:
 		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
-	case app.Apply:
+	case app.Apply, app.ReplaceSecret:
 		return a.apply(ctx, order, confidential, journal)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
@@ -209,7 +209,7 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 		return a.clear(ctx, order)
 	case app.Change:
 		return clearChange(ctx, order)
-	case app.Apply:
+	case app.Apply, app.ReplaceSecret:
 		return clearAgain(ctx, order)
 	case app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume, app.RemoveProject:
 		return nil // they change nothing before a step that is too late to cancel
@@ -379,7 +379,7 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 func imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (downloaded, error) {
 	// An app that is applied again had this version in this project before, so nobody has
 	// to ask the registry whether the project can have it.
-	if order.Action == app.Apply && hasImage(ctx, order.Image) {
+	if order.Action.GivesAgain() && hasImage(ctx, order.Image) {
 		return inspectImage(ctx, order.Image, order.Image)
 	}
 	if err := journal.Begin(app.Downloading); err != nil {
@@ -389,7 +389,8 @@ func imageFor(ctx context.Context, order app.Order, credential *app.RegistryCred
 }
 
 // madeRevision returns the ID of the operation that made the revision that an order gives
-// to its app. It is another one than the operation of the order only for Apply.
+// to its app. It is another one than the operation of the order only if the action
+// GivesAgain.
 func madeRevision(order app.Order) string { return cmp.Or(order.Revision, order.Operation) }
 
 // clear removes what prepare left of the app of an order, which will not exist, except

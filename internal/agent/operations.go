@@ -204,10 +204,10 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if order.Action != app.Change && order.Action != app.Apply && (order.Image != "" || order.Stopped) {
+	if order.Action != app.Change && !order.Action.GivesAgain() && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses, or applying it again")
 	}
-	if (order.Action == app.Apply) != (order.Revision != "") {
+	if order.Action.GivesAgain() != (order.Revision != "") {
 		return errors.New("the server sent an order that says which operation made the revision although its action does not need it, or the opposite")
 	}
 	if order.Revision != "" && !app.IsID(order.Revision) {
@@ -227,7 +227,7 @@ func check(order app.Order) error {
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
-	hasDocument := order.Action == app.Create || order.Action == app.Change || order.Action == app.Apply
+	hasDocument := order.Action == app.Create || order.Action == app.Change || order.Action.GivesAgain()
 	if !hasDocument && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
@@ -256,7 +256,7 @@ func check(order app.Order) error {
 		return err
 	}
 	switch order.Action {
-	case app.Create, app.Change, app.Apply:
+	case app.Create, app.Change, app.Apply, app.ReplaceSecret:
 		if order.Document == nil {
 			return errors.New("the server sent an order to create, change or apply an app without its configuration")
 		}
@@ -312,7 +312,7 @@ func (o *operations) resume() error {
 		return err
 	}
 	for id, kept := range records {
-		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart || kept.Order.Action == app.Apply
+		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart || kept.Order.Action.GivesAgain()
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}

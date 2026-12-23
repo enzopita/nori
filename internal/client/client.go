@@ -320,6 +320,15 @@ func (c *Client) Secret(ctx context.Context, project string, name api.SecretName
 	return fetch[api.Secret](ctx, c, path)
 }
 
+// SecretUses returns the apps that get a new value of the secret with a name.
+func (c *Client) SecretUses(ctx context.Context, project string, name api.SecretName) (api.SecretUses, error) {
+	path, err := pathOfSecret(project, name)
+	if err != nil {
+		return api.SecretUses{}, err
+	}
+	return fetch[api.SecretUses](ctx, c, path+"/uses")
+}
+
 // pathOfSecret returns the path of a secret of a project.
 func pathOfSecret(project string, name api.SecretName) (string, error) {
 	path, err := secretsOf(project)

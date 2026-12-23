@@ -113,7 +113,7 @@ func each[T any](items []T, text func(T) string) []string {
 func machinesText(o api.Operation) string { return namesOfMachines(o.Parts) }
 
 func namesOfMachines(parts []api.OperationPart) string {
-	return strings.Join(each(parts, func(p api.OperationPart) string { return string(p.Machine) }), " and ")
+	return strings.Join(slices.Compact(each(parts, func(p api.OperationPart) string { return string(p.Machine) })), " and ") // they are by machine
 }
 
 // silenceText says which machines do not say how an operation goes.
@@ -122,7 +122,7 @@ func silenceText(o api.Operation) string {
 		return fmt.Sprintf("the machine %s does not answer", o.Machine)
 	}
 	silent := slices.DeleteFunc(slices.Clone(o.Parts), func(p api.OperationPart) bool { return p.Result != api.OperationUnknown })
-	if len(silent) == 1 {
+	if !slices.ContainsFunc(silent, func(p api.OperationPart) bool { return p.Machine != silent[0].Machine }) {
 		return fmt.Sprintf("the machine %s does not answer", silent[0].Machine)
 	}
 	return fmt.Sprintf("the machines %s do not answer", namesOfMachines(silent))
@@ -135,17 +135,32 @@ func partsText(o api.Operation) (machines, steps string) {
 	if o.Machine != "" {
 		return string(o.Machine), shownList(each(o.Steps, nameOf))
 	}
-	machines = shownList(each(o.Parts, func(p api.OperationPart) string { return fmt.Sprintf("%s (%s)", p.Machine, p.Result) }))
+	machines = shownList(each(o.Parts, func(p api.OperationPart) string { return fmt.Sprintf("%s (%s)", partName(p), p.Result) }))
 	var all []string
 	for _, part := range o.Parts {
-		all = append(all, each(part.Steps, func(s api.BegunStep) string { return nameOf(s) + " on " + string(part.Machine) })...)
+		all = append(all, each(part.Steps, func(s api.BegunStep) string { return nameOf(s) + " " + placeText(part) })...)
 	}
 	return machines, shownList(all)
+}
+
+// placeText says where a part of an operation happens, after what it does.
+func placeText(part api.OperationPart) string {
+	if part.App == "" {
+		return "on " + string(part.Machine)
+	}
+	return "for " + partName(part)
 }
 
 // partStepText says to a person what a machine is doing in an operation that covers
 // several.
 func partStepText(part api.OperationPart, step api.OperationStep) string {
+	if part.App != "" {
+		text := stepText(api.Operation{Machine: part.Machine}, step)
+		if text == "" {
+			return ""
+		}
+		return partName(part) + ": " + text
+	}
 	switch step {
 	case api.StepStopping:
 		return "Removing the apps from " + string(part.Machine)

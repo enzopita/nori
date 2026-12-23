@@ -33,6 +33,9 @@ type App struct {
 	Changing app.Action
 	// Removing says that a machine began to remove the whole project, or is about to.
 	Removing bool
+	// Outdated are the names of the secrets of which the app has an older value, until it is
+	// applied again. It is empty while an operation gives the app the value that they have.
+	Outdated []string
 	// LastOperation is the ID of the newest one of the app. If it is still the same and
 	// ended, Nori did not touch the app since.
 	LastOperation string
@@ -63,7 +66,7 @@ const (
 		coalesce(apps.unit, ''), coalesce(apps.starts, apps.should_run, FALSE),
 		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
 		coalesce((SELECT id FROM operations WHERE app_id = apps.id ORDER BY rowid DESC LIMIT 1), ''),
-		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved
+		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved + `, ` + outdatedNames
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
@@ -73,7 +76,7 @@ const (
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
-	var document, ports, volumes string
+	var document, ports, volumes, outdated string
 	var number, triedAt, createdAt sql.NullInt64
 	var image, operation sql.NullString
 	var ready sql.NullBool
@@ -81,12 +84,18 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
-		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation, &a.Removing,
+		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation, &a.Removing, &outdated,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
 	if err := errors.Join(json.Unmarshal([]byte(document), &a.Document), json.Unmarshal([]byte(volumes), &a.Volumes)); err != nil {
 		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
+	}
+	if err := json.Unmarshal([]byte(outdated), &a.Outdated); err != nil {
+		return App{}, fmt.Errorf("the secrets of the app %s are damaged: %w", a.ID, err)
+	}
+	if a.Changing.GivesAgain() {
+		a.Outdated = nil
 	}
 	if err := json.Unmarshal([]byte(ports), &a.ChosenPorts); err != nil {
 		return App{}, fmt.Errorf("the ports of the app %s are damaged: %w", a.ID, err)

@@ -268,7 +268,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove, a.Removing:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
-	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing == app.Change || a.Changing == app.Apply) && a.ShouldRun:
+	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing == app.Change || a.Changing.GivesAgain()) && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return app.Status{State: app.StateFailed}
@@ -370,7 +370,7 @@ func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, nam
 			if err != nil {
 				return Operation{}, err
 			}
-			return started, change.UseSecretsAgain(ctx, started)
+			return started, secretRefusal(change.UseSecretsAgain(ctx, started))
 		})
 }
 

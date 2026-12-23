@@ -16,7 +16,7 @@ import (
 )
 
 func newOperationCommand() *cobra.Command {
-	return newGroupCommand("operation", "Follow what Nori does to apps, volumes and projects", newOperationShowCommand(), newOperationWatchCommand(), newOperationCancelCommand())
+	return newGroupCommand("operation", "Follow what Nori does to apps, volumes, projects and secrets", newOperationShowCommand(), newOperationWatchCommand(), newOperationCancelCommand())
 }
 
 func newOperationShowCommand() *cobra.Command {
@@ -40,13 +40,15 @@ func newOperationShowCommand() *cobra.Command {
 			switch {
 			case o.Volume != "":
 				kind = "Volume: "
+			case o.Secret != "":
+				kind = "Secret: "
 			case o.App == "":
 				kind = "Project:"
 			}
 			machines, steps := partsText(o)
 			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
 				o.ID, o.Action, kind, subject(o), machines, result, cmp.Or(o.Reason, "-"), steps,
-				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
+				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-"))+shownReplaced(o))
 		}),
 	}
 }
@@ -102,8 +104,8 @@ machine is told once it is back, and cancels what it did not begin meanwhile.`,
 		case api.OperationCancelled:
 			return answer(command, o, fmt.Sprintf("Cancelled the operation %s, and %s\n", o.ID, failedText(o)))
 		case api.OperationUnknown:
-			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer. Once it is back, it is told to cancel the operation %s, "+
-				"which works unless the operation went on meanwhile. To see how it ends: %s", o.Machine, o.ID, watchCommand(o))}
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s. Once it is back, it is told to cancel the operation %s, "+
+				"which works unless the operation went on meanwhile. To see how it ends: %s", silenceText(o), o.ID, watchCommand(o))}
 		case api.OperationAbandoned:
 			return answerWithResult(command, o)
 		default:
@@ -146,9 +148,17 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 
 // answerWithResult answers a command that waited for an operation.
 func answerWithResult(command *cobra.Command, o api.Operation) error {
-	switch o.Result {
-	case api.OperationSucceeded:
+	if o.Result == api.OperationSucceeded {
 		return answer(command, o, doneText(o))
+	}
+	report(command, strings.TrimSuffix(replacedText(o), "\n"))
+	return resultError(command, o)
+}
+
+// resultError says how an operation ended that did not succeed, or that nobody knows how
+// it goes.
+func resultError(command *cobra.Command, o api.Operation) error {
+	switch o.Result {
 	case api.OperationCancelled:
 		return operationError{api.Code(o.Result), o.ID, failedText(o) + ": someone cancelled the operation"}
 	case api.OperationUnknown:
@@ -305,6 +315,11 @@ func doneText(o api.Operation) string {
 			return fmt.Sprintf("Removed the project %s\n", subject(o))
 		}
 		return fmt.Sprintf("Removed the project %s, with all that it had on %s\n", subject(o), machinesText(o))
+	case app.ReplaceSecret:
+		if len(o.Apps) == 0 {
+			return fmt.Sprintf("Replaced the secret %s of the project %s, which no app uses\n", o.Secret, o.Project)
+		}
+		return fmt.Sprintf("Replaced the secret %s of the project %s:\n", o.Secret, o.Project) + replacedText(o)
 	default:
 		return fmt.Sprintf("Did what was asked of %s on %s\n", subject(o), o.Machine) // only a newer server knows what
 	}
@@ -312,10 +327,11 @@ func doneText(o api.Operation) string {
 
 // subject is the full name of what an operation is about.
 func subject(o api.Operation) string {
-	if o.App == "" && o.Volume == "" {
+	of := cmp.Or(string(o.App), string(o.Volume), string(o.Secret))
+	if of == "" {
 		return string(o.Project)
 	}
-	return app.FullName(string(o.Project), cmp.Or(string(o.App), string(o.Volume)))
+	return app.FullName(string(o.Project), of)
 }
 
 // began reports whether an operation began a step.
@@ -357,6 +373,8 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the project %s was not removed, and is as it was", name)
 	case action == app.RemoveProject:
 		return fmt.Sprintf("the project %s was removed only in part, and removing it again goes on with the rest", name)
+	case action == app.ReplaceSecret:
+		return fmt.Sprintf("the secret %s was replaced, and not every app that uses it works with the new value", name)
 	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
 	case action == app.Apply && ranApp(o):
@@ -380,6 +398,8 @@ func afterAbandonedText(o api.Operation) string {
 		return "The volume may still have its data. To delete it again: nori volume delete " + subject(o)
 	case app.RemoveProject:
 		return "Something of the project may be left. To go on with the rest: nori project remove " + subject(o)
+	case app.ReplaceSecret:
+		return applyUnknownText(o)
 	default:
 		return "To see what the app is now: nori app show " + subject(o)
 	}

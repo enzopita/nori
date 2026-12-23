@@ -26,6 +26,12 @@ type Operation struct {
 	// Removes are the IDs of the apps that the machine still has of the project that the
 	// operation removes.
 	Removes []string
+	// Replaces is the secret that the operation replaces, if it does. It is empty in its
+	// parts.
+	Replaces SecretName
+	// WithoutPart are the apps that use that secret, and for which no machine has to do
+	// anything now.
+	WithoutPart []AppWithoutPart
 	// DeletesVolumes says that a person confirmed that the volumes of the project go too.
 	DeletesVolumes bool
 	// PartOf is the ID of the operation that this is a part of, or empty. Parts are the
@@ -50,6 +56,14 @@ type Operation struct {
 	EndedAt         time.Time // zero while it runs
 }
 
+// AppWithoutPart is an app that an operation names, and for which it has no part. Its names
+// are the ones that it has or had last.
+type AppWithoutPart struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Machine string `json:"machine"`
+}
+
 // BegunStep is a step that an operation began.
 type BegunStep struct {
 	Step app.Step `json:"step"`
@@ -64,10 +78,14 @@ const (
 		coalesce(deleted.id, ''), coalesce(deleted.name, ''),
 		(SELECT json_group_array(removed.id ORDER BY removed.id) FROM apps AS removed
 			WHERE removed.project_id = operations.project_id AND removed.machine_id = operations.machine_id AND removed.removed_at IS NULL),
-		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, '')`
+		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, ''), coalesce(replaced.id, ''), coalesce(replaced.name, ''),
+		(SELECT json_group_array(json_object('id', named.id, 'name', named.name, 'machine', of_named.name) ORDER BY named.name)
+			FROM replacements_without_part AS left_out JOIN apps AS named ON named.id = left_out.app_id JOIN machines AS of_named ON of_named.id = named.machine_id
+			WHERE left_out.operation_id = operations.id)`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
 		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
+		LEFT JOIN secrets AS replaced ON replaced.id = operations.secret_id
 		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id, operations.project_id)
 		LEFT JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id, operations.machine_id)
 		` + currentRevision
@@ -100,16 +118,17 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps, volumes, removes string
+		var document, steps, volumes, removes, withoutPart string
 		var createdAt int64
 		var endedAt sql.NullInt64
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf)
+			&o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &o.Replaces.ID, &o.Replaces.Name, &withoutPart)
 		if err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
-			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes)); err != nil {
+			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes),
+			json.Unmarshal([]byte(withoutPart), &o.WithoutPart)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -172,14 +191,20 @@ func (e BusyError) Error() string {
 // document is only for an operation that gives one to the app, which then needs
 // PlaceVolumes too. It returns a BusyError if the app has an operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
+	return c.startOperation(ctx, appID, action, document, "")
+}
+
+// startOperation is StartOperation for an operation that is a part of the one with an ID,
+// unless that is empty.
+func (c *ProjectChange) startOperation(ctx context.Context, appID string, action app.Action, document *app.Document, partOf string) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
 		return Operation{}, err
 	}
 	id := newID()
-	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
-		SELECT ?, id, ?, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
-		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, action, string(written), app.Running, appID, c.Project.ID)
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, part_of, app_id, action, document, steps, result, reason, created_at)
+		SELECT ?, nullif(?, ''), id, ?, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
+		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, partOf, action, string(written), app.Running, appID, c.Project.ID)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -228,6 +253,12 @@ func (c *OperationChange) Whole(ctx context.Context) (*OperationChange, error) {
 		return nil, err
 	}
 	return &OperationChange{tx: c.tx, sealer: c.sealer, Operation: whole}, nil
+}
+
+// ChangePart changes a part of the operation in the same transaction, as ChangeOperation
+// does. When do returns, the operation can have ended together with the part.
+func (c *OperationChange) ChangePart(ctx context.Context, id string, do func(*OperationChange) error) error {
+	return changeOperation(ctx, c.tx, c.sealer, id, do)
 }
 
 // ChangeOperation changes the operation with an ID. It returns ErrNotFound if there
