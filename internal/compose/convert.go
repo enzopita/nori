@@ -92,12 +92,12 @@ func (c *converter) convert() {
 	c.checkChoices()
 	c.findJobs()
 	c.fitJobs()
-	c.checkDependencies()
+	order := c.checkDependencies()
 	c.choosePorts()
 	c.protectCopies()
 	c.nameSecrets()
 	c.createDocuments()
-	c.finish()
+	c.finish(order)
 }
 
 // findingOf is the only way to a Finding, so nothing gets in one that is not said. Compose
@@ -364,12 +364,9 @@ func (c *converter) note(service string, text Text) {
 	}
 }
 
-// finish puts in the plan what it lists, in an order that is always the same.
-func (c *converter) finish() {
-	order, err := c.inOrder()
-	if err != nil {
-		order = c.names // the import is stopped, and the plan still shows the apps
-	}
+// finish puts in the plan what it lists, in an order that is always the same: the one of
+// checkDependencies for the apps.
+func (c *converter) finish(order []string) {
 	for _, name := range order {
 		c.plan.Apps = append(c.plan.Apps, *c.apps[name])
 	}

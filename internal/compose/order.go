@@ -125,8 +125,9 @@ func (c *converter) fitJobs() {
 	}
 }
 
-// checkDependencies stops the import if an app would wait for what never comes.
-func (c *converter) checkDependencies() {
+// checkDependencies stops the import if an app would wait for what never comes. It returns
+// the services, each one after the ones that it needs, or by name if no order has that.
+func (c *converter) checkDependencies() []string {
 	const key = "depends_on"
 	for _, name := range c.names {
 		for _, dependency := range c.apps[name].Document.Dependencies {
@@ -141,10 +142,14 @@ func (c *converter) checkDependencies() {
 			}
 		}
 	}
-	_, err := c.inOrder()
+	order, err := c.inOrder()
 	if circle, ok := errors.AsType[app.CircleError](err); ok {
 		c.stop(circle.Apps[0], key, say("these services wait for each other: %s", listed(circle.Apps)))
 	}
+	if err != nil {
+		return c.names // the import is stopped, and the plan still shows the apps
+	}
+	return order
 }
 
 // hasUnreadCheck reports whether a service has a healthcheck that Nori could not convert,
