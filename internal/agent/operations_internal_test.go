@@ -195,7 +195,7 @@ func TestAgentRefusesAConfidentialValueThatTheServerDoesNotSend(t *testing.T) {
 			t.Parallel()
 			ended := background.NewGroup(t.Context())
 			ended.Stop() // so that the operation could begin, and do nothing on this computer
-			o, err := openOperations(t.TempDir(), ended)
+			o, err := openOperations(t.TempDir(), nil, ended)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func openNew(t *testing.T) (o *operations, data string) {
 // reopen opens the operations that an agent kept, as after it started again.
 func reopen(t *testing.T, data string) *operations {
 	t.Helper()
-	o, err := openOperations(data, background.NewGroup(t.Context()))
+	o, err := openOperations(data, nil, background.NewGroup(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestDamagedRecordOfAnOperationSaysWhatToDo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(o.folder(validOrder.Operation), recordName), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := openOperations(data, background.NewGroup(t.Context()))
+	_, err := openOperations(data, nil, background.NewGroup(t.Context()))
 	if err == nil {
 		t.Fatal("the agent starts with a damaged record")
 	}

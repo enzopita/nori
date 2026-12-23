@@ -32,8 +32,9 @@ type Apps struct {
 
 // OpenApps returns the apps of this machine, for the only agent that has the data in a
 // directory.
-func OpenApps(data string) *Apps {
+func OpenApps(data string, unmanaged []string) *Apps {
 	return &Apps{
+		Unmanaged: unmanaged,
 		images:    images{path: filepath.Join(data, "images.json")},
 		downloads: downloads{path: filepath.Join(data, "downloads.json")},
 	}

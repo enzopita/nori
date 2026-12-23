@@ -111,9 +111,10 @@ const (
 )
 
 // openOperations returns the operations that the agent with the data in a directory
-// kept. None of them goes on before resume or Allow. It fails if a record is damaged.
-func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data), work: work, working: map[string]*attempt{}}
+// kept. None of them goes on before resume or Allow. It fails if a record is damaged. The
+// unmanaged are the ones of podman.Apps.
+func openOperations(data string, unmanaged []string, work *background.Group) (*operations, error) {
+	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data, unmanaged), work: work, working: map[string]*attempt{}}
 	if _, err := o.Kept(); err != nil {
 		return nil, err
 	}

@@ -56,11 +56,10 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	// An operation goes on while the agent has no connection, and until it stops.
 	work := background.NewGroup(ctx)
 	defer work.Stop()
-	apps, err := openOperations(config.Data, work)
+	apps, err := openOperations(config.Data, m.Unmanaged, work)
 	if err != nil {
 		return err
 	}
-	apps.apps.Unmanaged = m.Unmanaged
 	forget := func(ctx context.Context) {
 		if err := podman.ForgetFailures(ctx); err != nil {
 			slog.Error("the apps that fail keep their longest wait", "error", err)
@@ -180,7 +179,7 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 // tryToConnect returns why the server does not accept the machine, or nothing if
 // it does.
 func (m membership) tryToConnect(ctx context.Context) error {
-	kept, err := openOperations(filepath.Dir(m.path), nil)
+	kept, err := openOperations(filepath.Dir(m.path), m.Unmanaged, nil)
 	if err != nil {
 		return err
 	}
