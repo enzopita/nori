@@ -134,7 +134,15 @@ nori app change blog/web --image nginx:1.30 -e LEVEL=debug --remove-variable TZ
 
 The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. That restores the configuration and the image, but never data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
 
-The app keeps the exact version of its image until you name another one, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
+The app keeps the exact version of its image until you name another image or ask for the newest version, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
+
+To give the app the version that its tag has now, and change nothing else:
+
+```sh
+nori app update-image blog/web
+```
+
+If the app has that version already, nothing changes, and the command says so. Otherwise, it ends as any change does.
 
 Each change that stays makes a revision, with a number. Everyone who can read the project can see who made each one, when and how, whether the app became ready with it, and what it changed. Nori keeps them until the app is removed:
 

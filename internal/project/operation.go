@@ -195,7 +195,7 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 func orderOf(operation Operation) app.Order {
 	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
 	switch operation.Action {
-	case app.Start, app.Restart, app.Change, app.GoBack:
+	case app.Start, app.Restart, app.Change, app.GoBack, app.UpdateImage:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
 	case app.Create, app.Stop, app.Remove: // no revision from before has to become ready
 	}
@@ -405,9 +405,12 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
 		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
-	case app.Change, app.GoBack:
+	case app.Change, app.GoBack, app.UpdateImage:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // of an abandoned one, only the revision from before is known
+		}
+		if action == app.UpdateImage && outcome.Image == change.Operation.App.Revision.Image {
+			return nil // there is no newer image, so the machine changed nothing
 		}
 		tried := change.Operation.App.ShouldRun
 		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)

@@ -24,7 +24,11 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 		return app.Outcome{}, err
 	}
 	if made.Image == "" {
-		if err := prepareChange(ctx, order, confidential, journal); err != nil {
+		err := prepareChange(ctx, order, confidential, journal)
+		if errors.Is(err, errNoNewerImage) {
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: order.Image}, nil
+		}
+		if err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -80,7 +84,7 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) { m.Image, m.Unit = prepared.image, unit })
+	return journal.Keep(func(m *Made) { m.Image, m.ImageID, m.Unit = prepared.image.exact, prepared.image.id, unit })
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
@@ -90,7 +94,9 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 	if err != nil {
 		return err
 	}
-	content, err := configuration{app: order.App, operation: order.Operation, image: made.Image, variables: variables, document: *order.Document}.unit()
+	content, err := configuration{
+		app: order.App, operation: order.Operation, image: image{made.ImageID, made.Image}, variables: variables, document: *order.Document,
+	}.unit()
 	if err != nil {
 		return err
 	}

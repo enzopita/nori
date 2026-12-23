@@ -1,6 +1,7 @@
 package test
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -30,7 +31,7 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 		i.web.waitForRecord(i.operation, `"allowed":true`)
 	case "stop":
 		waitUntil(i.t, "the unit changes", func() bool { return !i.web.startsWithMachine(appID) })
-	case "change", "go-back": // which already started the new container
+	case "change", "go-back", "update-image": // which already started the new container
 		i.admin.waitForStep(i.operation, "checking")
 	case "restart":
 		waitUntil(i.t, "the container stops", func() bool { return i.web.systemd().appState(appPrefix+appID).Active == "inactive" })
@@ -56,6 +57,8 @@ func (i *interruption) hasAppFor(action string) app {
 		i.admin.changed("stop", "blog/web")
 	case "go-back":
 		i.admin.changed("change", "blog/web", argumentsOf["change"]...)
+	case "update-image":
+		i.web.downloadsVersion(movedDigest, runtime.GOARCH)
 	}
 	return created
 }
@@ -75,7 +78,7 @@ func (c *computer) stateOfOnlyApp() string {
 
 func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "go-back": "running", "remove": removed} {
+	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "go-back": "running", "update-image": "running", "remove": removed} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)

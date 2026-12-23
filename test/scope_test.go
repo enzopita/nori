@@ -425,6 +425,8 @@ var operationUsers = map[string]struct{ who, body string }{
 	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, "?id=aaaaaaaaaaaa&revision=1"},
 	"post /api/v1/projects/{project}/apps/{app}/go-back": {forProject, `{"id":"aaaaaaaaaaaa","revision":2,"back_to":1}`},
 
+	"post /api/v1/projects/{project}/apps/{app}/update-image": {forProject, `{"id":"aaaaaaaaaaaa","revision":1}`},
+
 	"get /api/v1/projects/{project}/apps/{app}/revisions":                        {forProject, ""},
 	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}":             {forProject, ""},
 	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}/differences": {forProject, "?from=1"},

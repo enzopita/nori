@@ -13,19 +13,20 @@ type Action string
 // The actions. A new one is a constant here, a case in each switch over the
 // actions, and a method of the project package that starts it.
 const (
-	Create  Action = "create"
-	Change  Action = "change"
-	GoBack  Action = "go-back" // to an older revision, because a person asked for it
-	Start   Action = "start"
-	Stop    Action = "stop"
-	Restart Action = "restart"
-	Remove  Action = "remove"
+	Create      Action = "create"
+	Change      Action = "change"
+	GoBack      Action = "go-back"      // to an older revision, because a person asked for it
+	UpdateImage Action = "update-image" // to the version that the name of the image has now
+	Start       Action = "start"
+	Stop        Action = "stop"
+	Restart     Action = "restart"
+	Remove      Action = "remove"
 )
 
 // Changes reports whether the action gives an app that exists another configuration.
 // Its order has one, and the machine goes back to the one from before if the app does
 // not become ready.
-func (a Action) Changes() bool { return a == Change || a == GoBack }
+func (a Action) Changes() bool { return a == Change || a == GoBack || a == UpdateImage }
 
 // Downloads reports whether the action downloads the image of the app. Only then does
 // the machine need the credential of the registry.
@@ -59,7 +60,8 @@ type Order struct {
 	Document  *Document `json:"document,omitempty"` // only for Create and an action that Changes
 	// Image is the exact version that the app will have. For Change, it is the one that
 	// the app has, and only if the document names the same image as before. For GoBack, it
-	// is the one of the older revision. No other action has it.
+	// is the one of the older revision. For UpdateImage, it is the one that the app has,
+	// and keeps only if there is no newer one. No other action has it.
 	Image string `json:"image,omitempty"`
 	// Stopped says that nobody wants the app to run. It is only for an action that
 	// Changes, which then starts nothing.

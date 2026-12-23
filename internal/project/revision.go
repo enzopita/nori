@@ -112,6 +112,19 @@ func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name 
 		})
 }
 
+// UpdateImage starts the operation that gives an app the version that the name of its
+// image has now, as ChangeApp does. It makes a new revision, unless the app has that
+// version already, which only its machine finds out.
+func (m *Manager) UpdateImage(ctx context.Context, by access.Identity, project, name string, from Seen) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionUpdateImage, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			if current := seenOf(found); current != from {
+				return Operation{}, OtherRevisionError{from, current}
+			}
+			return change.StartOperation(ctx, found.ID, app.UpdateImage, &found.Document)
+		})
+}
+
 // revisionToGoBackTo returns a revision of an app, or why the app cannot go back to it.
 //
 // Everything that keeps an app from being like an old revision is checked here, before

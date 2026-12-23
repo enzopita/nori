@@ -18,21 +18,42 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// download downloads the image of an order, and returns the exact version that the
-// machine got. It fails if an app cannot run it here. If the app keeps the version that
-// it has, it downloads that one.
+// image is one that the machine has.
+type image struct {
+	id    string // of Podman
+	exact string // the exact version, as app.ExactImage names it
+}
+
+// download downloads the image of an order. It fails if an app cannot run it here. If
+// the order names an exact version, it downloads that one, except to find out whether
+// there is a newer one.
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
-func download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (exact string, err error) {
-	full, err := app.FullImage(cmp.Or(order.Image, order.Document.Image))
+func download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (image, error) {
+	keeps := order.Image
+	if order.Action == app.UpdateImage {
+		keeps = ""
+	}
+	full, err := app.FullImage(cmp.Or(keeps, order.Document.Image))
 	if err != nil {
-		return "", err
+		return image{}, err
 	}
 	id, err := pull(ctx, source{image: full, project: order.App.Project.Name, credential: credential})
 	if err != nil {
-		return "", err
+		return image{}, err
 	}
+	exact, err := inspect(ctx, id, full)
+	if err != nil {
+		return image{}, err
+	}
+	// The version that the order names can have two digests.
+	return image{id, cmp.Or(keeps, exact)}, nil
+}
+
+// inspect returns the exact version of an image that was downloaded with a name. It
+// fails if an app cannot run it here.
+func inspect(ctx context.Context, id, full string) (exact string, err error) {
 	output, err := run(ctx, "image", "inspect", id)
 	if err != nil {
 		return "", fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)

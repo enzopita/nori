@@ -1,0 +1,159 @@
+package test
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+// digestOfImage is of every image that the stand-in for Podman downloads, until a test
+// calls downloadsVersion.
+const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
+
+// askToDownload is how nori begins to ask Podman for an image.
+const askToDownload = "--events-backend none pull "
+
+// podmanForImages is the part of the stand-in for Podman that has images. As with the
+// real one, a name is of one image at a time, one without a name stays, and an image
+// that is in a container, or that has two names, is not deleted by its ID.
+//
+// A test changes what a download does with pull.sh, which has the file with the
+// credentials in $4 and the image in $5. The registry has every version of an image, and
+// image.json is the one that its tags have now.
+const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
+	shift 2
+	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
+	version=$(cat "$HOME/image.json" 2>/dev/null ||
+		echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$(cat "$HOME/volumes.json" 2>/dev/null || echo null)"'}}]')
+	digest=${version#*'"Digest":"'}
+	digest=${digest%%'"'*}
+	case "$5" in *@*)
+		version="${version%%"$digest"*}${5#*@}${version#*"$digest"}"
+		digest=${5#*@} ;;
+	esac
+	id=$(printf %s "$digest" | sha256sum)
+	id=${id%% *}
+	mkdir -p "$HOME/images/$id"
+	exec 9>"$HOME/images.lock"
+	flock 9
+	touch "$HOME/images/$id/names"
+	for names in "$HOME"/images/*/names; do
+		grep -vxF -- "$5" "$names" >"$names.new"
+		mv "$names.new" "$names"
+	done
+	echo "$5" >>"$HOME/images/$id/names"
+	echo "$version" >"$HOME/images/$id/version"
+	echo "$id" ;;
+"image inspect "*)
+	id=$3
+	case "$3" in *@*)
+		id=$(printf %s "${3#*@}" | sha256sum)
+		id=${id%% *} ;;
+	esac
+	if [ ! -e "$HOME/images/$id/version" ]; then
+		echo "Error: $3: image not known" >&2
+		exit 125
+	fi
+	version=$(cat "$HOME/images/$id/version")
+	if read -r digest other 2>/dev/null <"$HOME/other-digest"; then
+		version=$(echo "$version" | sed "s/$digest/$other/")
+	fi
+	echo "[{\"Id\":\"$id\",${version#??}" ;;
+"image ls --all --format json")
+	list=
+	for version in "$HOME"/images/*/version; do
+		[ -e "$version" ] || continue
+		image=${version%/version}
+		list="$list,{\"Id\":\"${image##*/}\",\"Names\":[$(sed 's/.*/"&"/' "$image/names" | paste -sd, -)],\"Containers\":$(cat "$image/containers" 2>/dev/null || echo 0)}"
+	done
+	echo "[${list#,}]" ;;
+"rmi --no-prune "*)
+	shift 2
+	for name; do
+		image="$HOME/images/$name"
+		if [ ! -e "$image/names" ]; then
+			names=$(grep -lxF -- "$name" "$HOME"/images/*/names) || { echo "Error: $name: image not known" >&2; exit 1; }
+			image=${names%/names}
+			grep -vxF -- "$name" "$names" >"$names.new" && mv "$names.new" "$names" && continue
+		elif [ "$(wc -l <"$image/names")" -gt 1 ]; then
+			echo "Error: unable to delete image \"$name\" by ID with more than one tag: please force removal" >&2
+			exit 125
+		fi
+		if [ -e "$image/containers" ]; then
+			echo "Error: image used by 0123456789ab: image is in use by a container" >&2
+			exit 2
+		fi
+		rm -r "$image"
+	done ;;`
+
+// folderOfImage is where the stand-in for Podman has the version of an image that has a
+// digest. The name of the folder is the ID of the image.
+func (c *computer) folderOfImage(digest string) string {
+	id := sha256.Sum256([]byte(digest))
+	return filepath.Join(c.home, "images", hex.EncodeToString(id[:]))
+}
+
+// saysDigest makes Podman name an image by another digest than the one that it was
+// downloaded with, which is still of the same image.
+func (c *computer) saysDigest(digest, other string) {
+	c.t.Helper()
+	c.keepsFile("other-digest", digest+" "+other+"\n")
+}
+
+// pullsWith runs a script each time that Podman downloads an image.
+func (c *computer) pullsWith(script string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// downloadsVersion makes every tag have a version of an image from now on, with a digest
+// and an architecture.
+func (c *computer) downloadsVersion(digest, architecture string) {
+	c.t.Helper()
+	image := fmt.Sprintf(`[{"Digest":%q,"Os":"linux","Architecture":%q,"Config":{"Volumes":null}}]`, digest, architecture)
+	if err := os.WriteFile(filepath.Join(c.home, "image.json"), []byte(image), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// downloaded returns the images that nori asked Podman to download, in order.
+func (c *computer) downloaded() []string {
+	c.t.Helper()
+	var images []string
+	for _, asked := range c.askedOfPodman() {
+		if image, found := strings.CutPrefix(asked, askToDownload+"--quiet --authfile /proc/self/fd/3 "); found {
+			images = append(images, image)
+		}
+	}
+	return images
+}
+
+// downloads returns how many times nori asked Podman to download an image.
+func (c *computer) downloads() int {
+	c.t.Helper()
+	return len(c.downloaded())
+}
+
+// hasImageOf reports whether the machine has the image that a unit names. Podman would
+// ask the registry for one that is not there, and no registry answers it in these tests.
+func (s systemd) hasImageOf(unit string) bool {
+	content, err := s.loadedUnit(unit)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(string(content), "\n")
+	i := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "Image=") })
+	if i < 0 {
+		return false
+	}
+	_, digest, _ := strings.Cut(lines[i], "@")
+	_, err = os.Stat(filepath.Join((&computer{home: s.home}).folderOfImage(digest), "version"))
+	return err == nil
+}

@@ -261,6 +261,29 @@ func (r routes) registerApps() {
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
 
+	register(r.api, huma.Operation{
+		OperationID: "update-image-app",
+		Method:      http.MethodPost,
+		Path:        ProjectsPath + "/{project}/apps/{app}/update-image",
+		Summary:     "Start the operation that gives an app the newest version of its image",
+		Description: "The machine asks the registry which version the name of the image has now. If the app has another one, it gets that one, as a new revision. " +
+			"Otherwise, the operation succeeds without a revision, and nothing changed. " +
+			"Everything else is as when an app changes, with the ID and the revision that the caller knows.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		Body    SeenApp
+	},
+	) (*operationResponse, error) {
+		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
+		started, err := r.projects.UpdateImage(ctx, identityFrom(ctx), string(request.Project), string(request.App), from)
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+
 	r.registerAppChange("start", "Start the operation that starts an app",
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)

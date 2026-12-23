@@ -198,6 +198,19 @@ func doneText(o api.Operation) string {
 			return went + ". It is stopped, so nobody tried that revision yet\n"
 		}
 		return went + ", and it is running\n"
+	case app.UpdateImage:
+		image := "its image"
+		if o.Document != nil {
+			image = o.Document.Image
+		}
+		if o.Revision == 0 {
+			return fmt.Sprintf("The app %s has the newest version of %s already, so nothing changed\n", fullName(o.Project, o.App), image)
+		}
+		has := fmt.Sprintf("The app %s on %s has the newest version of %s now, as its revision %d", fullName(o.Project, o.App), o.Machine, image, o.Revision)
+		if !began(o, api.StepStarting) {
+			return has + ". It is stopped, so nobody tried that revision yet\n"
+		}
+		return has + ", and it is running\n"
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:

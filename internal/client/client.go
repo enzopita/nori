@@ -345,6 +345,16 @@ func (c *Client) GoBack(ctx context.Context, project, name string, to api.BackTo
 	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/go-back", to)
 }
 
+// UpdateImage starts the operation that gives an app the newest version of its image. It
+// fails with the code revision-changed as ChangeApp does.
+func (c *Client) UpdateImage(ctx context.Context, project, name string, from api.SeenApp) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/update-image", from)
+}
+
 // StartApp starts the operation that starts an app.
 func (c *Client) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
 	return c.changeApp(ctx, project, name, "start")

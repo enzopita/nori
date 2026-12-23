@@ -21,7 +21,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppRevisionCommand(), newAppGoBackCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppRevisionCommand(), newAppGoBackCommand(), newAppUpdateImageCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -227,6 +227,26 @@ func newAppShowCommand() *cobra.Command {
 			return answer(command, found, text+shownReadiness(found.Document)+shownVariables(found.Document.Variables))
 		}),
 	}
+}
+
+func newAppUpdateImageCommand() *cobra.Command {
+	return newAppActionCommand("update-image", "Give an app the newest version of its image", `Ask the registry which version the name of the image has now, such as nginx:1.29, and
+give it to the app if the app has another one. Everything else stays as it is.
+
+An app keeps the exact version of its image until you use this command, or name
+another image with nori app change. If there is no newer one, nothing changes, and the
+command says so.
+
+If the app does not become ready, it ends as nori app change does. If someone else
+changes the app at the same time, nothing changes, and the command exits with 8.
+Ctrl+C stops only the watching: the operation goes on.`,
+		func(c *client.Client, ctx context.Context, project, name string) (api.Operation, error) {
+			found, err := c.App(ctx, project, name)
+			if err != nil {
+				return api.Operation{}, err
+			}
+			return c.UpdateImage(ctx, project, name, found.Seen())
+		})
 }
 
 func newAppStartCommand() *cobra.Command {

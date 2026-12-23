@@ -1,7 +1,6 @@
 package podman
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -52,8 +51,10 @@ type Journal interface {
 // its steps.
 type Made struct {
 	// Image is the exact version of the image that the operation gives to the app. It
-	// is empty until all that the container needs is ready.
-	Image string `json:"image,omitempty"`
+	// is empty until all that the container needs is ready. ImageID is the ID that Podman
+	// gives to it.
+	Image   string `json:"image,omitempty"`
+	ImageID string `json:"image_id,omitempty"`
 	// Unit is the one that the app had before a change.
 	Unit string `json:"unit,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
@@ -82,7 +83,7 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	switch order.Action {
 	case app.Create:
 		return a.create(ctx, order, confidential, journal)
-	case app.Change, app.GoBack:
+	case app.Change, app.GoBack, app.UpdateImage:
 		return change(ctx, order, confidential, journal)
 	case app.Start:
 		applied, err := start(ctx, order, journal)
@@ -136,9 +137,9 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	image := made.Image
-	if image == "" {
-		if image, err = a.prepare(ctx, order, confidential, journal); err != nil {
+	exact := made.Image
+	if exact == "" {
+		if exact, err = a.prepare(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -153,7 +154,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image = image
+	outcome.Image = exact
 	if err != nil {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
@@ -165,7 +166,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 // prepare does all that comes before the container, and returns the exact version of
 // the image. It can run again after an interruption. If it fails, what is left goes
 // with clear, except for the image and the settings that all apps share.
-func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image string, err error) {
+func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (exact string, err error) {
 	made, err := obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return "", err
@@ -182,8 +183,11 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		return "", err
 	}
-	return made.image, journal.Keep(func(m *Made) { m.Image = made.image })
+	return made.image.exact, journal.Keep(func(m *Made) { m.Image, m.ImageID = made.image.exact, made.image.id })
 }
+
+// errNoNewerImage means that the app of an order to update its image has the newest one.
+var errNoNewerImage = errors.New("the app has the newest version of its image")
 
 // obtain downloads the image of an order, and gives Podman what the unit of the app
 // needs besides it. It changes nothing that runs, and can run again after an
@@ -196,13 +200,20 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	if err := journal.Begin(app.Downloading); err != nil {
 		return configuration{}, err
 	}
-	image, err := download(ctx, order, confidential.Registry)
+	got, err := download(ctx, order, confidential.Registry)
 	if err != nil {
 		return configuration{}, err
 	}
-	// The registry was asked whether the project can still have the version that the
-	// app keeps, which can have two digests.
-	c := configuration{app: order.App, operation: order.Operation, image: cmp.Or(order.Image, image), variables: variables, document: *order.Document}
+	if order.Action == app.UpdateImage {
+		unit, err := readUnit(order.App.ID)
+		if err != nil {
+			return configuration{}, err
+		}
+		if got.id == labelsIn(unit)[imageLabel] || got.exact == order.Image {
+			return configuration{}, errNoNewerImage
+		}
+	}
+	c := configuration{app: order.App, operation: order.Operation, image: got, variables: variables, document: *order.Document}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}

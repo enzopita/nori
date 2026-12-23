@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,23 +21,8 @@ import (
 // real ones need: the audit log, permissions, answers. What an app really does is
 // for the tests with the real Podman.
 
-// digestOfImage is of every image that the stand-in for Podman downloads.
-const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
-
-// askToDownload is how nori begins to ask Podman for an image.
-const askToDownload = "--events-backend none pull "
-
-// podmanForApps is the part of the stand-in for Podman that creates and removes apps. A test
-// changes what a download does with pull.sh, which has the file with the credentials
-// in $4 and the image in $5.
-const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
-	shift 2
-	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
-	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
-"image inspect "*)
-	cat "$HOME/image.json" 2>/dev/null ||
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$(cat "$HOME/volumes.json" 2>/dev/null || echo null)"'}}]' ;;
-"secret create --replace --label "*)
+// podmanForApps is the part of the stand-in for Podman that creates and removes apps.
+const podmanForApps = `"secret create --replace --label "*)
 	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
 	shift 9
 	cat >"$HOME/secret-$1" ;;
@@ -212,7 +196,7 @@ func (s systemd) runForApp(command, unit string) error {
 		if err := s.countContainer(unit); err != nil {
 			return err
 		}
-		if s.failsToRun(unit) {
+		if s.failsToRun(unit) || !s.hasImageOf(unit) {
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
 		}
 		return s.keepAppState(unit, runningApp(0))
@@ -343,42 +327,6 @@ func (c *computer) losesApp(id string) {
 	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
 		c.t.Fatal(err)
 	}
-}
-
-// pullsWith runs a script each time that Podman downloads an image.
-func (c *computer) pullsWith(script string) {
-	c.t.Helper()
-	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-// downloadsVersion makes every image that Podman downloads from now on have a digest
-// and an architecture.
-func (c *computer) downloadsVersion(digest, architecture string) {
-	c.t.Helper()
-	image := fmt.Sprintf(`[{"Digest":%q,"Os":"linux","Architecture":%q,"Config":{"Volumes":null}}]`, digest, architecture)
-	if err := os.WriteFile(filepath.Join(c.home, "image.json"), []byte(image), 0o600); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-// downloaded returns the images that nori asked Podman to download, in order.
-func (c *computer) downloaded() []string {
-	c.t.Helper()
-	var images []string
-	for _, asked := range c.askedOfPodman() {
-		if image, found := strings.CutPrefix(asked, askToDownload+"--quiet --authfile /proc/self/fd/3 "); found {
-			images = append(images, image)
-		}
-	}
-	return images
-}
-
-// downloads returns how many times nori asked Podman to download an image.
-func (c *computer) downloads() int {
-	c.t.Helper()
-	return len(c.downloaded())
 }
 
 // checksAppsWith runs a script for each health check of an app that nori asks for. The

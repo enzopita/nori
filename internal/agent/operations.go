@@ -184,7 +184,7 @@ func (o *operations) Accept(order app.Order) error {
 // trusts nothing that the server says.
 func check(order app.Order) error {
 	switch order.Action {
-	case app.Create, app.Change, app.GoBack:
+	case app.Create, app.Change, app.GoBack, app.UpdateImage:
 		if order.Document == nil {
 			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
@@ -201,8 +201,8 @@ func check(order app.Order) error {
 	if !order.Action.Changes() && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
 	}
-	if order.Action == app.GoBack && order.Image == "" {
-		return errors.New("the server sent an order to go back without the version of the image")
+	if (order.Action == app.GoBack || order.Action == app.UpdateImage) && order.Image == "" {
+		return errors.New("the server sent an order to go back or to update an image without the version of one")
 	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
