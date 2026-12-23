@@ -89,10 +89,23 @@ func TestProbe(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			}
 			fmt.Printf("READING %s server=%.2f agent=%.2f series%s\n", os.Getenv("PROBE_CASE"), float64(top)/1e6, float64(agentTop)/1e6, series)
+			fmt.Printf("CPU %s server=%.2f agent=%.2f\n", os.Getenv("PROBE_CASE"), cpuOf(t, pid), cpuOf(t, agent.cmd.Process.Pid))
 			probeOne(t, "server", pid, out)
 			probeOne(t, "agent", agent.cmd.Process.Pid, out)
 		})
 	}
+}
+
+// cpuOf returns the seconds of the processor that a process took.
+func cpuOf(t *testing.T, pid int) float64 {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(string(b)[strings.LastIndex(string(b), ")")+1:])
+	user, _ := strconv.Atoi(f[11])
+	system, _ := strconv.Atoi(f[12])
+	return float64(user+system) / 100
 }
 
 func probeOne(t *testing.T, what string, pid int, out string) {
