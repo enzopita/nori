@@ -230,14 +230,14 @@ func TestAgentFinishesAReplacementWhileTheServerIsStuck(t *testing.T) {
 	}
 }
 
-// checkEndedOnce checks that the audit log has the beginning and the end of an operation,
-// and nothing more of it.
+// checkEndedOnce checks that the audit log has the beginning and the end of an operation
+// once each. Whoever cancelled it has an entry too.
 func (i *interruption) checkEndedOnce(operation string) {
 	i.t.Helper()
 	var results []string
 	entries := i.admin.auditLog()
 	for n := range entries {
-		if entries[n].Operation == operation {
+		if entries[n].Operation == operation && entries[n].Action != "cancel-operation" {
 			results = append(results, entries[n].Result)
 		}
 	}
