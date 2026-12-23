@@ -452,9 +452,9 @@ func newAppRemoveCommand() *cobra.Command {
 		Short: "Remove an app from its machine",
 		Long: `Remove an app from its machine: its container, and what Nori created for it. Its
 volumes stay with their data, and nori volume delete deletes them. An image that Nori
-downloaded goes too, unless something else on the machine has it. The containers that
-Nori did not create stay as they are. Another app can then have the name. An app that
-others depend on cannot be removed.
+downloaded goes too, unless something else on the machine has it. Other containers stay
+unless you gave one the exact name reserved for this app. Another app can then have the
+name. An app that others depend on cannot be removed.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
 gets the name, it removes nothing, and asks again. With --if-revision, removal stops
