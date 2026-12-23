@@ -102,6 +102,7 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	if err != nil {
 		return Operation{}, err
 	}
+	by = by.Changing(cmp.Or(found.PartOf, found.ID))
 	if found.Action == app.RemoveProject {
 		return Operation{}, m.refuseToCancelRemoval(ctx, by, found)
 	}

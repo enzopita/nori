@@ -665,8 +665,8 @@ func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
 		t.Errorf("with operate, operation cancel exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
-		{User: "admin", AccessTokenName: "first", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
-		{User: "admin", AccessTokenName: "operator", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
+		{User: "admin", AccessTokenName: "first", Action: "cancel-operation", Target: "blog/data", Operation: started.ID, Result: "denied"},
+		{User: "admin", AccessTokenName: "operator", Action: "cancel-operation", Target: "blog/data", Operation: started.ID, Result: "denied"},
 	})
 	if err := os.Remove(held); err != nil {
 		t.Fatal(err)
