@@ -176,14 +176,9 @@ func acceptMachine(command *cobra.Command, c *client.Client, with *client.Change
 		}
 		if yes {
 			warn(command, refusalText(machine))
-		} else {
-			accepts, err := confirm(command, fmt.Sprintf("Warning: %s.\nAccept it?", refusalText(machine)))
-			if err != nil {
-				return api.AcceptedAgent{}, err
-			}
-			if !accepts {
-				return api.AcceptedAgent{}, errNotConfirmed
-			}
+		}
+		if err := consent(command, yes, nil, fmt.Sprintf("Warning: %s.\nAccept it?", refusalText(machine))); err != nil {
+			return api.AcceptedAgent{}, err
 		}
 		accepted, err := with.AcceptMachine(command.Context(), name, machine.Refusal.ID)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "refusal-changed" && !yes {

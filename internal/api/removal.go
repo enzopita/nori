@@ -34,6 +34,22 @@ type ProjectContents struct {
 	Removal    OperationID      `json:"removal,omitempty" doc:"ID of the operation that is removing the project. It is missing if none is"`
 }
 
+// CheckOnline returns why the API would refuse to remove the project, if one of its
+// machines is not online. A client checks it before it asks a person to confirm what
+// cannot happen.
+func (c ProjectContents) CheckOnline() error {
+	var offline []string
+	for _, machine := range c.Machines {
+		if !machine.Online {
+			offline = append(offline, string(machine.Name))
+		}
+	}
+	if len(offline) == 0 {
+		return nil
+	}
+	return machineOffline.answer(project.OfflineError{Machines: offline})
+}
+
 // ContentApp is an app that goes with its project.
 type ContentApp struct {
 	ID      AppID       `json:"id" doc:"ID of the app"`

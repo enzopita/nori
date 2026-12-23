@@ -90,6 +90,30 @@ var (
 	errNotConfirmed = errors.New("nothing changed, because the answer was not yes")
 )
 
+// consent returns nil once a person agreed to a change: yes says that they did before, and
+// otherwise they have to say yes to each question. A command that asks calls it before it
+// sends the change, whatever it read. The refusal is why the server would not make the
+// change now. Then nobody is asked, and nothing is sent either: the server could have no
+// reason to refuse it anymore, and the person never agreed.
+func consent(command *cobra.Command, yes bool, refusal error, questions ...string) error {
+	if yes {
+		return nil
+	}
+	if refusal != nil {
+		return refusal
+	}
+	for _, question := range questions {
+		confirmed, err := confirm(command, question)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			return errNotConfirmed
+		}
+	}
+	return nil
+}
+
 // confirm asks the person at the terminal, and reports whether the answer is yes.
 // It returns errNeedsYes if there is no terminal.
 func confirm(command *cobra.Command, question string) (bool, error) {

@@ -182,17 +182,9 @@ func deleteSecret(command *cobra.Command, c *client.Client, with *client.Change,
 		if err != nil {
 			return err
 		}
-		if !yes {
-			if err := found.CheckUnused(); err != nil {
-				return err
-			}
-			deletes, err := confirm(command, fmt.Sprintf("This deletes the secret %s of the project %s, which no app uses. Nori cannot give its value back.\nDelete it?", name, project))
-			if err != nil {
-				return err
-			}
-			if !deletes {
-				return errNotConfirmed
-			}
+		question := fmt.Sprintf("This deletes the secret %s of the project %s, which no app uses. Nori cannot give its value back.\nDelete it?", name, project)
+		if err := consent(command, yes, found.CheckUnused(), question); err != nil {
+			return err
 		}
 		err = with.DeleteSecret(command.Context(), project, name, found.ID)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
