@@ -377,3 +377,34 @@ func TestJobLeadsToTheLogOfTheLastTimeThatItRan(t *testing.T) {
 		t.Errorf("after a change that did not run it, the job is %s with the last run %+v, want failed with still %+v", now.State, now.LastRun, last)
 	}
 }
+
+func TestJobKeepsItsDataInVolumes(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job", "--volume", "first:/first")
+	for _, args := range [][]string{{"--volume", "second:/second", "--run"}, {"--volume", "third:/third"}} {
+		admin.changed("change", "blog/migrate", args...)
+	}
+	var names []string
+	for _, v := range admin.jobNow().Volumes {
+		names = append(names, v.Name)
+	}
+	if want := []string{"first", "second", "third"}; !slices.Equal(names, want) {
+		t.Errorf("the job has the volumes %v, want %v", names, want)
+	}
+	if kept := web.keptVolumes(); len(kept) != 3 {
+		t.Errorf("the machine has the volumes %v, want 3", kept)
+	}
+	if got := strings.Count(web.unitOfApp(job.ID), "\nVolume="); got != 3 {
+		t.Errorf("the unit has %d volumes, want 3:\n%s", got, web.unitOfApp(job.ID))
+	}
+
+	// A change that does not get as far as the job leaves no volume.
+	web.pullsWith("exit 1")
+	if r := admin.change("change", "blog/migrate", "--image", "nginx:1.30", "--volume", "fourth:/fourth", "--run"); r.exitCode != exitNotDone {
+		t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if volumes := admin.volumes(); len(volumes) != 3 {
+		t.Errorf("the server has the volumes %+v, want 3", volumes)
+	}
+}

@@ -337,13 +337,13 @@ func (m *Manager) RunApp(ctx context.Context, by access.Identity, project, name 
 			if !found.Document.Job {
 				return Operation{}, access.RefusedError{Reason: ErrNotJob}
 			}
-			return startRun(ctx, change, found, app.Run, nil)
+			return startRun(ctx, change, found)
 		})
 }
 
-// startRun starts an operation that runs a job, and gives it a document or not.
-func startRun(ctx context.Context, change *store.ProjectChange, job store.App, action app.Action, document *app.Document) (Operation, error) {
-	started, err := change.StartOperation(ctx, job.ID, action, document)
+// startRun starts an operation that runs a job as it is.
+func startRun(ctx context.Context, change *store.ProjectChange, job store.App) (Operation, error) {
+	started, err := change.StartOperation(ctx, job.ID, app.Run, nil)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -388,10 +388,7 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 				return Operation{}, ErrRunsOnlyJob
 			}
 			if runs && document.Is(found.Document) {
-				return startRun(ctx, change, found, app.Run, nil)
-			}
-			if runs {
-				return startRun(ctx, change, found, app.Change, &document)
+				return startRun(ctx, change, found)
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
 			if err != nil {
@@ -400,7 +397,10 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 			if document.Is(found.Document) {
 				return change.EndAtOnce(ctx, started)
 			}
-			return change.PlaceVolumes(ctx, started)
+			if started, err = change.PlaceVolumes(ctx, started); err != nil || !runs {
+				return started, err
+			}
+			return change.RunJob(ctx, started)
 		})
 }
 
