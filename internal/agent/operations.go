@@ -414,8 +414,9 @@ func checkConfidential(confidential app.Confidential) error {
 }
 
 // Allow begins an operation, or goes on with it. What is confidential stays in memory,
-// and only while the operation needs it: the record never has it. The server sends it
-// again each time.
+// and only while the operation needs it. The server sends it again each time. The record
+// has none of it, except for what is in a unit of the app, such as a secret in a command:
+// it has the units until the operation is closed.
 func (o *operations) Allow(id string, confidential app.Confidential) error {
 	if err := checkConfidential(confidential); err != nil {
 		return err
