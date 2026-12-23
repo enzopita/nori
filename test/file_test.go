@@ -3,6 +3,7 @@ package test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -26,12 +27,12 @@ type configurationFile struct {
 	Executable bool   `json:"executable,omitempty"`
 }
 
-// largeFiles returns files that have a number of bytes together, made of one character.
-func largeFiles(character string, together int) []configurationFile {
+// largeFiles returns files that have a number of bytes together, which repeat a text.
+func largeFiles(repeated string, together int) []configurationFile {
 	var files []configurationFile
 	for place := byte('a'); together > 0; place++ {
 		size := min(together, largestFile)
-		files = append(files, configurationFile{Path: "/etc/" + string(place), Content: strings.Repeat(character, size)})
+		files = append(files, configurationFile{Path: "/etc/" + string(place), Content: strings.Repeat(repeated, size/len(repeated)+1)[:size]})
 		together -= size
 	}
 	return files
@@ -124,9 +125,26 @@ func TestFileThatTheCommandCannotReadIsRefused(t *testing.T) {
 	}
 }
 
+// createLarge creates an app with a large document, and waits until it is ready. It looks
+// for that on the machine, because every answer about the operation has the whole document.
+func (tool *tool) createLarge(machine *computer, name, document string) {
+	tool.t.Helper()
+	tool.http.Timeout = answerLimit // it is slow if nori looks for data races
+	response := tool.createWith(name, document)
+	answered := readAll(tool.t, response)
+	if response.StatusCode != http.StatusAccepted {
+		tool.t.Fatalf("the server answered %s: %.300s", response.Status, answered)
+	}
+	var started appOperation
+	if err := json.Unmarshal([]byte(answered), &started); err != nil {
+		tool.t.Fatal(err)
+	}
+	waitAtMost(tool.t, answerLimit, "the app is ready", func() bool { return machine.hasReady(started.AppID) })
+}
+
 func TestSizeOfFilesHasALimit(t *testing.T) {
 	t.Parallel()
-	s, admin, _ := startServerWithMachine(t)
+	s, _, web := startServerWithMachine(t)
 	one := func(character string, size int) []configurationFile {
 		return []configurationFile{{Path: "/x", Content: strings.Repeat(character, size/len(character))}}
 	}
@@ -146,37 +164,34 @@ func TestSizeOfFilesHasALimit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			response := newTool(t, s).createWith(strings.ReplaceAll(name, " ", "-"), encode(t, map[string]any{"image": "nginx:1.29", "files": test.files}))
-			if test.location != "" {
-				checkRefusedOption(t, response, "body.document."+test.location, test.reason, "")
+			called, document := strings.ReplaceAll(name, " ", "-"), encode(t, map[string]any{"image": "nginx:1.29", "files": test.files})
+			if test.location == "" {
+				newTool(t, s).createLarge(web.in(t), called, document)
 				return
 			}
-			answered := readAll(t, response)
-			if response.StatusCode != http.StatusAccepted {
-				t.Fatalf("the server answered %s: %.300s", response.Status, answered)
-			}
-			waitForSuccess(t, admin.in(t), answered)
+			checkRefusedOption(t, newTool(t, s).createWith(called, document), "body.document."+test.location, test.reason, "")
 		})
 	}
 }
 
-func TestAPITakesTheLargestDocument(t *testing.T) {
-	t.Parallel()
-	s, admin, _ := startServerWithMachine(t)
-	// The files take 6 MiB in JSON, the variables most of the rest, and spaces what is left.
+// largestDocumentOf returns a document that has exactly the size of the largest one in
+// JSON. The files take 6 MiB of it, the variables most of the rest, and spaces what is
+// left.
+func largestDocumentOf(t *testing.T) string {
+	t.Helper()
 	document := encode(t, map[string]any{
 		"image": "nginx:1.29", "files": largeFiles(growsInJSON, largestFiles), "variables": largeVariables(growsInJSON, 300<<10),
 	})
 	if len(document) > largestDocument {
 		t.Fatalf("the document has %d bytes, want at most %d", len(document), largestDocument)
 	}
-	document += strings.Repeat(" ", largestDocument-len(document))
-	response := newTool(t, s).createWith("web", document)
-	answered := readAll(t, response)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("the server answered %s: %.300s", response.Status, answered)
-	}
-	waitForSuccess(t, admin, answered)
+	return document + strings.Repeat(" ", largestDocument-len(document))
+}
+
+func TestAPITakesTheLargestDocument(t *testing.T) {
+	t.Parallel()
+	s, _, web := startServerWithMachine(t)
+	newTool(t, s).createLarge(web, "web", largestDocumentOf(t))
 }
 
 func TestAPIRefusesADocumentThatIsTooLarge(t *testing.T) {

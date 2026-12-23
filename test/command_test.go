@@ -119,7 +119,7 @@ func documentWith(t *testing.T, command []string, variables map[string]string) s
 
 func TestSizeOfTheCommandHasALimit(t *testing.T) {
 	t.Parallel()
-	s, admin, _ := startServerWithMachine(t)
+	s, _, web := startServerWithMachine(t)
 	const reason = "A larger value has to be a file"
 	beside := largeVariables("x", largestVariables-1000-pointerSize) // a command with one argument of 1000 bytes
 	for name, test := range map[string]struct {
@@ -140,16 +140,12 @@ func TestSizeOfTheCommandHasALimit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			response := newTool(t, s).createWith(strings.ReplaceAll(name, " ", "-"), test.document)
-			if test.reason != "" {
-				checkRefusedOption(t, response, test.location, test.reason, "")
+			called := strings.ReplaceAll(name, " ", "-")
+			if test.reason == "" {
+				newTool(t, s).createLarge(web.in(t), called, test.document)
 				return
 			}
-			answered := readAll(t, response)
-			if response.StatusCode != http.StatusAccepted {
-				t.Fatalf("the server answered %s: %s", response.Status, answered)
-			}
-			waitForSuccess(t, admin.in(t), answered)
+			checkRefusedOption(t, newTool(t, s).createWith(called, test.document), test.location, test.reason, "")
 		})
 	}
 }
