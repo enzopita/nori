@@ -196,40 +196,53 @@ func (m *Manager) Connected(ctx context.Context, machine trust.Fingerprint, agen
 // that it can go on. So until then, whatever fails is known to have changed nothing.
 func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 	machine := operation.App.Machine
-	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
-	agent, err := m.agents.Of(machine.Fingerprint)
-	if err == nil {
-		err = agent.Accept(ctx, order)
-	}
+	agent, refused := m.offer(ctx, operation)
 	if ctx.Err() != nil {
 		return // the server ends the operation when it starts again
 	}
-	if err != nil {
-		slog.Error("a machine did not accept an operation", "machine", machine.Name, "operation", operation.ID, "error", err)
-	}
-	allowed := false
 	recorded := m.record(ctx, operation, func(change *store.OperationChange) error {
-		allowed = false
-		switch {
-		case !m.isConnected(machine, agent):
-			return end(ctx, change, notBegun("the machine went offline before it could begin, and nothing changed"))
-		case err != nil:
-			return end(ctx, change, notBegun("the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"))
-		default:
-			allowed = true
-			return change.Allow(ctx)
+		if refused == "" && !m.isConnected(machine, agent) {
+			refused = wentOffline
 		}
+		if refused != "" {
+			return end(ctx, change, notBegun(refused))
+		}
+		return change.Allow(ctx)
 	})
-	// The machine can have connected again since. A connection that comes after this
-	// one finds what was recorded.
-	agent, err = m.agents.Of(machine.Fingerprint)
-	switch {
-	case err != nil:
-	case allowed && recorded: // someone can cancel the operation between two attempts to record it
+	// The machine can have connected again since.
+	agent, err := m.agents.Of(machine.Fingerprint)
+	if err != nil {
+		return // the next connection finds what was recorded
+	}
+	if recorded && refused == "" {
 		m.follow(ctx, agent, operation)
-	default:
+	} else {
 		m.close(ctx, agent, operation)
 	}
+}
+
+// wentOffline is why an operation failed if its machine left at the last moment.
+const wentOffline = "the machine went offline before it could begin, and nothing changed"
+
+// offer gives an operation to the agent of its machine, which does nothing yet. It
+// returns why the machine did not take it, or nothing if it did.
+func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, refused string) {
+	machine := operation.App.Machine
+	agent, err := m.agents.Of(machine.Fingerprint)
+	if err != nil {
+		return nil, wentOffline
+	}
+	err = agent.Accept(ctx, app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document})
+	if err == nil {
+		return agent, ""
+	}
+	if ctx.Err() == nil {
+		slog.Error("a machine did not accept an operation", "machine", machine.Name, "operation", operation.ID, "error", err)
+	}
+	if !m.isConnected(machine, agent) {
+		return nil, wentOffline
+	}
+	return nil, "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"
 }
 
 const (
