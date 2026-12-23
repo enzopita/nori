@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/compose"
 	"github.com/enzopita/nori/internal/store"
 )
@@ -15,14 +16,11 @@ type ImportPlan struct {
 	Machine string // name
 }
 
-// firstPort is the first port that the user nori can open, once its machine was
-// prepared.
-const firstPort = 80
-
 // PlanImport returns the plan of a Compose file for the machine with a name, or for the
 // only one if the name is empty. It creates nothing, and still needs admin permission
 // over the whole installation, as the import does. It returns access.ErrMachineNotFound,
-// ErrMachineRequired and ErrMachineOffline as CreateApp does.
+// ErrMachineRequired and ErrMachineOffline as CreateApp does. The ports of the plan are
+// free now, and something else can take one before the import.
 func (m *Manager) PlanImport(ctx context.Context, by access.Identity, machine string, source compose.Source, choices compose.Choices) (ImportPlan, error) {
 	if err := m.control.AskInstallation(ctx, by, access.ActionPlanImport, choices.Project); err != nil {
 		return ImportPlan{}, err
@@ -42,10 +40,17 @@ func (m *Manager) PlanImport(ctx context.Context, by access.Identity, machine st
 	if err != nil {
 		return ImportPlan{}, err
 	}
-	plan := compose.Convert(source, choices, compose.Machine{
-		// Nothing says yet which ports of the machine are taken.
-		FreePort: func(port int, _ string) bool { return port >= firstPort },
-	})
+	ofApps, err := m.control.View(by).PortsOfMachine(ctx, chosen.Fingerprint)
+	if err != nil {
+		return ImportPlan{}, err
+	}
+	free := portSearch{isFree: map[int]bool{}, ofApps: ofApps, ask: func(ports []int) ([]app.UsedPort, error) {
+		return m.usedPorts(ctx, chosen.Machine, ports)
+	}}
+	plan := compose.Convert(source, choices, compose.Machine{FreePort: free.has})
+	if free.failed != nil {
+		return ImportPlan{}, free.failed
+	}
 	if slices.ContainsFunc(projects, func(p store.Project) bool { return p.Name == plan.Project }) {
 		plan.Stops = append(plan.Stops, compose.Finding{
 			Key: "name", Text: "another project already has the name " + plan.Project, Options: []string{"--project <name>"},

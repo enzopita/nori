@@ -179,6 +179,12 @@ func stepText(o api.Operation, step api.OperationStep) string {
 			return "Downloading the image on " + string(o.Machine)
 		}
 		return fmt.Sprintf("Downloading %s on %s", o.Document.Image, o.Machine)
+	case api.StepWaiting:
+		text := "Waiting for the apps that it depends on"
+		if o.Document == nil {
+			return text
+		}
+		return text + ": " + dependencyList(o.Document.Dependencies)
 	case api.StepStopping:
 		return "Stopping the container"
 	case api.StepStarting:
@@ -200,7 +206,7 @@ func doneText(o api.Operation) string {
 	where := fmt.Sprintf("the app %s on %s", subject(o), o.Machine)
 	switch app.Action(o.Action) {
 	case app.Create:
-		return "Created " + where + ", and it is running\n" + createdVolumesText(o)
+		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Change:
 		if o.Revision == 0 {
 			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", subject(o))
@@ -208,7 +214,7 @@ func doneText(o api.Operation) string {
 		if !began(o, api.StepStarting) {
 			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision) + createdVolumesText(o)
 		}
-		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o)
+		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:

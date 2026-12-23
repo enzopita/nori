@@ -9,7 +9,7 @@
 
 O Nori está sendo feito para você rodar e cuidar dos seus apps em um lugar só, tenha uma ou várias máquinas Linux. Quando cada app fica em uma máquina diferente, você acaba entrando em cada uma só para descobrir o que está rodando. As plataformas que resolvem isso podem exigir acesso root em todas as máquinas, consumir boa parte da memória das menores e não deixar claro quem fez cada mudança.
 
-O Nori já cria apps a partir de imagens e também altera, inicia, para e remove esses apps, mas ainda não dá armazenamento a eles, não abre as portas nem guarda os segredos deles, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os apps e containers delas, os acessos e as ações.
+O Nori já cria apps a partir de imagens, abre as portas deles na própria máquina e também altera, inicia, para e remove esses apps, mas ainda não dá armazenamento a eles nem guarda os segredos deles, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os apps e containers delas, os acessos e as ações.
 
 ## O que já funciona
 
@@ -31,7 +31,7 @@ O Nori foi pensado para deixar a memória livre para os apps, e os testes do pro
 
 ## O que vem pela frente
 
-O próximo passo é dar armazenamento, portas e segredos aos apps, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
+O próximo passo é dar armazenamento e segredos aos apps, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
 
 ## Saiba mais
 

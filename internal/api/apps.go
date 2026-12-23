@@ -54,6 +54,7 @@ type App struct {
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
+	Ports    []OpenPort   `json:"ports" doc:"Ports of the app that are open on its machine, with the ones that Nori chose"`
 	Volumes  []AppVolume  `json:"volumes" doc:"Which volume is in each folder of the app, also the ones that nobody chose. The document has only the ones that a person chose"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
@@ -71,7 +72,8 @@ type Revision struct {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Failures: a.Failures, Document: a.Document, Volumes: each(a.Volumes, appVolumeOf),
+		State: AppState(a.State), Failures: a.Failures, Document: a.Document, Ports: openPorts(a.Document, a.App),
+		Volumes: each(a.Volumes, appVolumeOf),
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
@@ -113,6 +115,15 @@ func (a *App) Seen() SeenApp {
 type ChangedApp struct {
 	SeenApp               // from which the document was made
 	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
+}
+
+// whyNotStarted is why an operation with a document did not start. If a port of the
+// document is not free, or the app cannot depend on another one, it says which one.
+func whyNotStarted(err error) error {
+	if inUse, ok := errors.AsType[project.PortInUseError](err); ok {
+		return portInUse.inField("body.document."+inUse.Option, inUse.Reason)
+	}
+	return invalidDocument(err)
 }
 
 func (r routes) registerApps() {
@@ -172,7 +183,7 @@ func (r routes) registerApps() {
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning, portInUse}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
@@ -187,7 +198,7 @@ func (r routes) registerApps() {
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
 		if err != nil {
-			return nil, err
+			return nil, whyNotStarted(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
@@ -204,7 +215,7 @@ func (r routes) registerApps() {
 			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline, portInUse}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -216,17 +227,17 @@ func (r routes) registerApps() {
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
 		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
 		if err != nil {
-			return nil, err
+			return nil, whyNotStarted(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
 
-	r.registerAppChange("start", "Start the operation that starts an app",
+	r.registerAppChange("start", "Start the operation that starts an app", []failure{dependencyGone},
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
-	r.registerAppChange("stop", "Start the operation that stops an app",
+	r.registerAppChange("stop", "Start the operation that stops an app", nil,
 		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
-	r.registerAppChange("restart", "Start the operation that stops an app and starts it again",
+	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{dependencyGone},
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
 
 	register(r.api, huma.Operation{
@@ -234,9 +245,9 @@ func (r routes) registerApps() {
 		Method:        http.MethodDelete,
 		Path:          ProjectsPath + "/{project}/apps/{app}",
 		Summary:       "Start the operation that removes an app",
-		Description:   "It removes the container of the app and what Nori created for it on the machine, except its volumes, which stay with their data. The name is then free for another app.",
+		Description:   "It removes the container of the app and what Nori created for it on the machine, except its volumes, which stay with their data. The name is then free for another app. An app that others depend on cannot be removed.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, appInUse, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
 		Project  ProjectName `path:"project" doc:"Name of the project"`
 		App      AppName     `path:"app" doc:"Name of the app"`
 		ID       AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
@@ -254,7 +265,7 @@ func (r routes) registerApps() {
 
 // registerAppChange registers an operation that starts one of Nori, on an app that
 // exists.
-func (r routes) registerAppChange(action, summary, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
+func (r routes) registerAppChange(action, summary string, also []failure, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
 	register(r.api, huma.Operation{
 		OperationID:   action + "-app",
 		Method:        http.MethodPost,
@@ -262,7 +273,7 @@ func (r routes) registerAppChange(action, summary, description string, start fun
 		Summary:       summary,
 		Description:   description,
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 	},
