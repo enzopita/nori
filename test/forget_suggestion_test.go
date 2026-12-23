@@ -91,6 +91,12 @@ func TestNothingIsSuggestedForWhatWasForgotten(t *testing.T) {
 			admin.changed("stop", "blog/db")
 			return parseFailure(admin.t, admin.nori("", "app", "create", "blog/web", "--image", "nginx", "--depends-on", "db", "--json").stderr).Operation
 		}, "the app blog/web was not created: it depends on blog/db, which does not run, and nothing starts it\n", "To start it"},
+		"an app whose creation left something because of another one": {func(admin, web *computer) string {
+			admin.createdApp("blog/db")
+			admin.changed("stop", "blog/db")
+			web.breaksPodmanFor(`secret\ ls\ *|volume\ ls\ *`, failsWith(saysOther, 125))
+			return parseFailure(admin.t, admin.nori("", "app", "create", "blog/web", "--image", "nginx", "--depends-on", "db", "--json").stderr).Operation
+		}, "which does not run, and nothing starts it. exit status 125: " + saysOther + ". " + endsUnclean, "To start it"},
 		"a job that was changed": {func(admin, _ *computer) string {
 			admin.createdApp("blog/web", "--job")
 			admin.changed("change", "blog/web", "-e", "A=1")

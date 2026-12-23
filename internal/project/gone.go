@@ -75,27 +75,22 @@ func (m *Manager) AsNow(ctx context.Context, by access.Identity, o Operation) (E
 	return found, nil
 }
 
-// advice is the end of a reason, where a machine says what a person can do with a command of
-// nori, as in: To start it: nori app start blog/db. It has the name of the app, if the
-// command is about one, and otherwise the command is about the project.
-var advice = regexp.MustCompile("\\. To [^.]*\\bnori [a-z]+ [a-z]+ `?[a-z0-9-]+(?:/([a-z0-9-]+))?.*$")
+// advice is a sentence of a reason in which a machine says what a person can do with a
+// command of nori, as in: To start it: nori app start blog/db. It has the name of the app, if
+// the command is about one, and otherwise the command is about the project. A period in it,
+// as in the name of a registry, has no space after it.
+var advice = regexp.MustCompile("\\. To [^.]*\\bnori [a-z]+ [a-z]+ `?[a-z0-9-]+(?:/([a-z0-9-]+))?(?:[^.]|\\.[^ ])*")
 
 // dropAdvice drops from the reasons of an operation the advice about each app that is not
 // among the ones with these names. The reason of a whole one has the ones of its parts.
 func dropAdvice(o *Operation, named map[string]bool) {
 	without := func(reason string) string {
-		found := advice.FindStringSubmatchIndex(reason)
-		if found == nil {
-			return reason
-		}
-		name := ""
-		if found[2] >= 0 {
-			name = reason[found[2]:found[3]]
-		}
-		if named[name] {
-			return reason
-		}
-		return reason[:found[0]]
+		return advice.ReplaceAllStringFunc(reason, func(sentence string) string {
+			if named[advice.FindStringSubmatch(sentence)[1]] {
+				return sentence
+			}
+			return ""
+		})
 	}
 	if len(o.Parts) == 0 {
 		o.Reason = without(o.Reason)
@@ -106,7 +101,8 @@ func dropAdvice(o *Operation, named map[string]bool) {
 		if reason == part.Reason {
 			continue
 		}
-		o.Reason = strings.Replace(o.Reason, strings.TrimSuffix(part.Reason, "."), reason, 1)
+		// The reason of the whole operation joins them without their last period.
+		o.Reason = strings.Replace(o.Reason, strings.TrimSuffix(part.Reason, "."), strings.TrimSuffix(reason, "."), 1)
 		part.Reason = reason
 	}
 }
