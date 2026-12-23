@@ -18,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/compose"
 )
@@ -35,6 +36,7 @@ type importFlags struct {
 	chosen           api.ImportCorrection
 	project, machine string
 	folders          []string
+	ports            []string
 	registries       []string
 	plan             string
 	yes              bool
@@ -59,8 +61,8 @@ with at most 4 MiB. It uses no variable of your shell.
 
 The plan never shows a value that comes from the .env, or that looks like a secret.
 To change something, run the command again with the option that the plan names. If
-no option does it, the plan says what to change in the Compose file or in the .env.
-In a terminal, it asks for the values that are missing. A tool gives them in the .env.
+no option does it, the plan says what to change in the Compose file. In a terminal,
+it asks for the values that are missing. A tool gives them in the .env.
 
 The machine downloads every image first, and if one fails, nothing is created. For
 private images, --registry names a registry and your user there, and nori asks for
@@ -68,7 +70,7 @@ the password, or reads it from standard input. The project keeps that credential
 Then each app starts after the ones that it depends on. If one does not become
 ready, the others stay, and the ones that need it are created without being started.`,
 		Example: "  nori import\n  nori import ~/umami/docker-compose.yml --project umami --without traefik\n" +
-			"  nori import --folder conf=files --not-secret KEYBOARD\n  nori import --yes --registry ghcr.io=octocat < token.txt",
+			"  nori import --folder conf=files --not-secret KEYBOARD --port web=8080:80\n  nori import --yes --registry ghcr.io=octocat < token.txt",
 		Args: cobra.MaximumNArgs(1),
 	}
 	of := command.Flags()
@@ -80,6 +82,7 @@ ready, the others stay, and the ones that need it are created without being star
 	of.StringSliceVar(&flags.chosen.Jobs, "job", nil, "name of a service that runs once")
 	of.StringSliceVar(&flags.chosen.NotJobs, "not-job", nil, "name of a service that does not run only once")
 	of.StringArrayVar(&flags.folders, "folder", nil, "what a folder with something in it becomes: <path>=files or <path>=volume")
+	of.StringArrayVar(&flags.ports, "port", nil, "Choose a machine port for a service, as in --port web=8080:80. Repeat the option for each port. The container port must already appear in the service's ports.")
 	of.StringArrayVar(&flags.registries, "registry", nil, "registry with private images, and your user there: <registry>=<user>")
 	of.BoolVar(&flags.yes, "yes", false, "create the project without asking")
 	of.StringVar(&flags.plan, "plan", "", "mark of a plan that was shown: create the project without asking, only if it is still that plan")
@@ -112,6 +115,13 @@ func (f *importFlags) read(command *cobra.Command, args []string) (api.ImportSou
 			return api.ImportSource{}, err
 		}
 		f.chosen.Folders = append(f.chosen.Folders, choice)
+	}
+	for _, port := range f.ports {
+		choice, err := portChoice(port)
+		if err != nil {
+			return api.ImportSource{}, err
+		}
+		f.chosen.Ports = append(f.chosen.Ports, choice)
 	}
 	credentials, err := f.credentials(command)
 	if err != nil {
@@ -257,6 +267,31 @@ func folderChoice(text string) (api.FolderChoice, error) {
 		}
 	}
 	return api.FolderChoice{}, usageError{errors.New("--folder needs a path and what it becomes, as in conf=files or conf=volume")}
+}
+
+var errPortChoice = usageError{fmt.Errorf(
+	"--port needs a service and two ports, as in web=8080:80. The machine port must be %d to %d and the container port 1 to %[2]d", app.FirstPort, app.LastPort)}
+
+func portChoice(text string) (api.PortChoice, error) {
+	at := strings.LastIndex(text, "=")
+	if at <= 0 {
+		return api.PortChoice{}, errPortChoice
+	}
+	ofMachine, ofContainer, _ := strings.Cut(text[at+1:], ":")
+	choice := api.PortChoice{Service: text[:at], Machine: portIn(ofMachine), Container: portIn(ofContainer)}
+	if choice.Machine < app.FirstPort || choice.Container == 0 {
+		return api.PortChoice{}, errPortChoice
+	}
+	return choice, nil
+}
+
+// portIn returns the port that a text is, or 0 if it is none.
+func portIn(text string) int {
+	port, err := strconv.ParseUint(text, 10, 16) // which takes no sign
+	if err != nil {
+		return 0
+	}
+	return int(port)
 }
 
 // planImport asks the server for the plan of a source. In a terminal, it asks the person
@@ -526,8 +561,12 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	lines = nil
 	for i, p := range app.Ports {
 		at := "ports." + strconv.Itoa(i)
-		lines = append(lines, fmt.Sprintf("127.0.0.1:%s to %s of the app",
-			number(at+".machine", strconv.Itoa(p.Machine)), number(at+".container", strconv.Itoa(p.Container))))
+		ofMachine, ofApp := number(at+".machine", whole(int64(p.Machine))), number(at+".container", strconv.Itoa(p.Container))
+		if ofMachine == "" { // the plan says why
+			lines = append(lines, ofApp+" of the app, without a port of the machine")
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("127.0.0.1:%s to %s of the app", ofMachine, ofApp))
 	}
 	show("Ports", lines...)
 	if h := app.HealthCheck; h != nil {

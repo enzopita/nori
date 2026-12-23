@@ -49,7 +49,7 @@ func TestPlanShowsAnotherPortIfTheMachineUsesTheOneOfTheFile(t *testing.T) {
 			if got <= port {
 				t.Errorf("the plan has the port %d, want one after %d", got, port)
 			}
-			want := fmt.Sprintf("it is %d and not %d, because something on the machine has it already. To choose another one, change it in ports of the Compose file", got, port)
+			want := fmt.Sprintf("it is %d and not %d, because something on the machine has it already", got, port)
 			if text := textAbout(plan.Choices, "site", "ports"); text != want {
 				t.Errorf("the plan says about the port: %q, want %q", text, want)
 			}
