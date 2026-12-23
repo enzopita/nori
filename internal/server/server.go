@@ -129,6 +129,14 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		}
 	}
 
+	// Stopping waits for the requests to end, and the lasting ones would not. They end
+	// before the agents hang up, or their callers would hear that a machine went offline.
+	connected, disconnect := context.WithCancel(context.WithoutCancel(ctx))
+	defer disconnect()
+	context.AfterFunc(ctx, func() {
+		control.EndLasting()
+		disconnect()
+	})
 	m := machines{control, agents}
 	// Naming a protocol of our own would otherwise turn off HTTP/2.
 	protocols := new(http.Protocols)
@@ -139,7 +147,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		TLSConfig: tlsConfig,
 		Protocols: protocols,
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
-			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { m.serve(ctx, conn) },
+			trust.AgentProtocol: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { m.serve(connected, conn) },
 		},
 		ConnState:    func(conn net.Conn, state http.ConnState) { m.ended(ctx, conn, state) },
 		ReadTimeout:  requestTimeout,
@@ -149,8 +157,6 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		HTTP2:       &http.HTTP2Config{WriteByteTimeout: answerTimeout},
 		IdleTimeout: idleTimeout,
 	}
-	// Stopping waits for the requests to end, and these would not.
-	httpServer.RegisterOnShutdown(control.EndLasting)
 	return serve(ctx, listener, httpServer)
 }
 
