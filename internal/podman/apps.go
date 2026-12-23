@@ -46,6 +46,12 @@ type Journal interface {
 	Made() (Made, error)
 	// Keep changes what Made returns.
 	Keep(change func(*Made)) error
+	// Others returns the steps that the other operations of this machine began, by the ID
+	// of their app. It has the ones that did not end and that can start their app.
+	Others() (map[string][]app.Step, error)
+	// Arrived reports whether another operation began on this machine, or ended without
+	// that.
+	Arrived(operation string) (bool, error)
 }
 
 // Made is what an operation has to remember to go on after an interruption, besides
@@ -56,6 +62,8 @@ type Made struct {
 	Image string `json:"image,omitempty"`
 	// ImageHasCheck says whether that image has a health check.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
+	// Waited says that the apps for which this one waits were ready.
+	Waited bool `json:"waited,omitempty"`
 	// Unit is the one that the app had before a change.
 	Unit string `json:"unit,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
@@ -189,8 +197,8 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	return journal.Keep(func(m *Made) { m.Image, m.ImageHasCheck = prepared.image, prepared.imageHasCheck })
 }
 
-// obtain downloads the image of an order, and gives Podman what the unit of the app
-// needs besides it. It changes nothing that runs, and can run again after an
+// obtain downloads the image of an order, waits for the apps that it depends on, and gives
+// Podman what the unit of the app needs besides the image. It changes nothing that runs, and can run again after an
 // interruption. If it fails, what is left are the image and secrets of the operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
@@ -209,6 +217,9 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	c := configurationOf(order, cmp.Or(order.Image, got.exact), variables)
 	c.imageHasCheck = got.hasCheck
 	if _, err := c.unit(); err != nil {
+		return configuration{}, err
+	}
+	if err := waitForDependencies(ctx, order, journal); err != nil {
 		return configuration{}, err
 	}
 	return c, createSecrets(ctx, order.App, variables)
@@ -230,7 +241,7 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
-// already goes on as it is. One that is waiting for its next attempt gets it at once.
+// already goes on as it is, whatever happened to the ones that it depends on. One that is waiting for its next attempt gets it at once.
 // If the app does not become ready, systemd goes on trying.
 func start(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	appID := order.App.ID
@@ -240,6 +251,14 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 	now, err := look(ctx, appID)
 	if err != nil {
 		return false, err
+	}
+	if now.phase != running {
+		if err := waitForDependencies(ctx, order, journal); err != nil {
+			return false, err
+		}
+		if now, err = look(ctx, appID); err != nil { // which can be long after the first time
+			return false, err
+		}
 	}
 	if _, err := startWithMachine(ctx, appID, true); err != nil {
 		return false, err
@@ -279,13 +298,17 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 	return true, nil
 }
 
-// restart stops the container of an app, if it runs, and then does what start does.
+// restart stops the container of an app, if it runs, and then does what start does. The
+// app goes on running while it waits for the ones that it depends on.
 func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
 		return false, err
 	}
 	if !made.Replaced {
+		if err := waitForDependencies(ctx, order, journal); err != nil {
+			return false, err
+		}
 		if err := journal.Begin(app.Stopping); err != nil {
 			return false, err
 		}

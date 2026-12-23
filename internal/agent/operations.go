@@ -521,6 +521,28 @@ func (j journal) Keep(change func(*podman.Made)) error {
 	return j.operations.update(j.operation, func(r *record) { change(&r.Made) })
 }
 
+func (j journal) Others() (map[string][]app.Step, error) {
+	records, err := j.operations.all()
+	if err != nil {
+		return nil, err
+	}
+	others := map[string][]app.Step{}
+	for id, r := range records {
+		if id != j.operation && r.Allowed && !r.Closed && r.Outcome == nil && !r.Order.Stopped {
+			others[r.Order.App.ID] = r.Steps
+		}
+	}
+	return others, nil
+}
+
+func (j journal) Arrived(operation string) (bool, error) {
+	kept, err := j.operations.find(operation)
+	if errors.Is(err, app.ErrUnknownOperation) {
+		return false, nil
+	}
+	return kept.Allowed || kept.Closed, err
+}
+
 // onlyKept are the operations of an agent that connects only to find out whether the
 // server accepts it. The server can ask what it has, and nothing else.
 type onlyKept struct{ operations *operations }

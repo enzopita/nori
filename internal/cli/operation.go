@@ -161,6 +161,12 @@ func stepText(o api.Operation, step api.OperationStep) string {
 			return "Downloading the image on " + string(o.Machine)
 		}
 		return fmt.Sprintf("Downloading %s on %s", o.Document.Image, o.Machine)
+	case api.StepWaiting:
+		text := "Waiting for the apps that it depends on"
+		if o.Document == nil {
+			return text
+		}
+		return text + ": " + dependencyList(o.Document.Dependencies)
 	case api.StepStopping:
 		return "Stopping the container"
 	case api.StepStarting:

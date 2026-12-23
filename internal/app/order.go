@@ -78,11 +78,16 @@ type Step string
 // The steps.
 const (
 	Downloading Step = "downloading"
+	Waiting     Step = "waiting" // for the apps that this one depends on
 	Stopping    Step = "stopping"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
 	GoingBack   Step = "going-back"
 )
+
+// Replaces reports whether an operation that begins the step changes what runs. Until
+// then, the app is as it was. A step that is not known counts as one that does.
+func (s Step) Replaces() bool { return s != Downloading && s != Waiting }
 
 // Result is how an operation ended, or that it did not.
 type Result string
@@ -151,7 +156,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Stopping, Starting, Checking, GoingBack:
+		case Downloading, Waiting, Stopping, Starting, Checking, GoingBack:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}

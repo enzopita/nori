@@ -62,9 +62,13 @@ func shownDependencies(dependencies []app.Dependency) string {
 	if len(dependencies) == 0 {
 		return ""
 	}
+	return "Depends on: " + dependencyList(dependencies) + "\n"
+}
+
+func dependencyList(dependencies []app.Dependency) string {
 	texts := make([]string, len(dependencies))
 	for i, d := range dependencies {
 		texts[i] = fmt.Sprintf("%s (%s)", d.App, d.Until)
 	}
-	return "Depends on: " + strings.Join(texts, ", ") + "\n"
+	return strings.Join(texts, ", ")
 }
