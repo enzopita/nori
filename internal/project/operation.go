@@ -308,10 +308,16 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 // checkOutcome returns why an operation with an action cannot have ended like this, if it
 // cannot. Someone else can control the machine that says it.
 func checkOutcome(action app.Action, outcome *app.Outcome) error {
-	if action == app.Create && outcome != nil && outcome.Applied && outcome.Image == "" {
+	switch {
+	case outcome == nil:
+		return nil
+	case outcome.Result == app.Undone && action != app.Change:
+		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
+	default:
+		return nil
 	}
-	return nil
 }
 
 // insist asks something of an agent until it works, and reports whether it did before
@@ -383,8 +389,6 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 	return change.End(ctx, outcome.Result, outcome.Reason)
 }
 
-var errNoImage = errors.New("the machine does not say which version of the image the app has")
-
 // settle changes what the server keeps of the app to what an operation left. Each
 // action decides here what its outcomes mean. Nobody knows what an abandoned
 // operation left, so its outcome says that it was applied, without an image. The server
@@ -396,17 +400,13 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
-		if outcome.Image == "" && outcome.Result != app.Abandoned {
-			return errNoImage
-		}
+
 		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
 	case app.Change:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // of an abandoned one, only the revision from before is known
 		}
-		if outcome.Image == "" {
-			return errNoImage
-		}
+
 		tried := change.Operation.App.ShouldRun
 		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:
