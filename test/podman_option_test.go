@@ -65,8 +65,12 @@ func (m *podmanMachine) checkEveryOption(of app) {
 
 func TestPodmanAppRunsAsItsOptionsSay(t *testing.T) {
 	t.Parallel()
-	m, created := createdWith(t, appImage{command: []string{"serve", "hello"}}, everyOption...)
+	// The image keeps data in one of the folders that are in memory.
+	m, created := createdWith(t, appImage{command: []string{"serve", "hello"}, volume: "/other"}, everyOption...)
 	m.checkEveryOption(created)
+	if volumes := m.volumesOf(m.projects[0]); len(volumes) != 0 {
+		t.Errorf("the machine has the volumes %q, want none", volumes)
+	}
 }
 
 func TestPodmanChangeGivesOptionsAndGoingBackKeepsThem(t *testing.T) {

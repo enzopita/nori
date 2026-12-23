@@ -34,7 +34,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 				return app.Outcome{}, ErrInterrupted
 			}
 			return outcomeOf(ctx, false, errors.Join(err,
-				removeSecrets(ctx, ofOperation(order)), removeFiles(order.App.ID, ofOperation(order)), removeVolumesOf(ctx, order.Operation)))
+				removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)), removeVolumesOf(ctx, order.Operation)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -191,7 +191,7 @@ func cleanBefore(ctx context.Context, order app.Order) {
 // cleanAfter removes the secrets and the config files that the app does not need after a
 // change. If that fails, they stay until the app is changed again or removed.
 func cleanAfter(ctx context.Context, order app.Order, doomed func(name string) bool) {
-	if err := errors.Join(removeSecrets(ctx, doomed), removeFiles(order.App.ID, doomed)); err != nil {
+	if err := errors.Join(removeSecrets(ctx, doomed), removeFilesOf(order.App.ID, doomed)); err != nil {
 		slog.Error("could not remove the secrets and the config files that an app does not need anymore", "app", order.App.ID, "error", err)
 	}
 }
