@@ -70,7 +70,8 @@ func machinesOf(ctx context.Context, db querier, project string) ([]Machine, err
 			OR removed_at IS NULL
 				AND id IN (SELECT apps.machine_id FROM operations JOIN apps ON apps.id = operations.app_id
 					WHERE apps.project_id = ?1 AND operations.result = ?2)
-				AND id NOT IN (SELECT machine_id FROM operations WHERE project_id = ?1 AND machine_id IS NOT NULL AND result = ?3)
+				AND id NOT IN (SELECT machine_id FROM operations WHERE project_id = ?1 AND machine_id IS NOT NULL AND result = ?3
+					AND action = `+removeProject+`)
 		ORDER BY name`, project, app.Abandoned, app.Succeeded)
 	if err != nil {
 		return nil, err

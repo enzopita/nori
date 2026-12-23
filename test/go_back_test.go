@@ -55,6 +55,22 @@ func TestAppGoesBackToAnOlderRevision(t *testing.T) {
 	})
 }
 
+func TestAppGoesBackToWhatWasImported(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.importsBlog("services: {web: {image: 'nginx:1.29', environment: {A: '1'}}}")
+	admin.changed("change", "blog/web", "--variable", "A=2")
+
+	admin.changed("go-back", "blog/web", "1")
+	now := admin.appNow()
+	if now.Revision.Number != 3 {
+		t.Errorf("the app has the revision %d, want 3", now.Revision.Number)
+	}
+	if !maps.Equal(now.Document.Variables, map[string]string{"A": "1"}) {
+		t.Errorf("the app has the variables %v, want the ones that were imported", now.Document.Variables)
+	}
+}
+
 func TestAppThatDoesNotWorkWithAnOlderRevisionIsAsItWas(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
