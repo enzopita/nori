@@ -31,10 +31,10 @@ func TestPodmanMachineThatWasForgottenKeepsWhatItHas(t *testing.T) {
 	}
 	agent = m.join(other)
 	refused := other.createApp("shop/db", "--image", image)
+	if refused.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d: %s", refused.exitCode, exitNotDone, refused.stderr)
+	}
 	for _, want := range []string{"same range of user IDs", unit, volume, "nori-project-" + m.projects[0]} {
-		if refused.exitCode != exitNotDone {
-			t.Errorf("app create exited with %d, want %d: %s", refused.exitCode, exitNotDone, refused.stderr)
-		}
 		if !strings.Contains(refused.stderr, want) {
 			t.Errorf("app create printed %q, want it to say %q", refused.stderr, want)
 		}
