@@ -154,13 +154,15 @@ func (tool *tool) waitForLarge(machine *computer, response *http.Response) {
 	}
 }
 
-func TestSizeOfFilesHasALimit(t *testing.T) {
+func TestSizeOfFilesHasALimit(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, _, web := startServerWithMachine(t)
 	one := func(character string, size int) []configurationFile {
 		return []configurationFile{{Path: "/x", Content: strings.Repeat(character, size/len(character))}}
 	}
-	for name, test := range map[string]struct {
+	// The server writes one large document at a time, so on a slow computer the last of
+	// them would wait too long.
+	for name, test := range map[string]struct { //nolint:paralleltest // the comment says why
 		files            []configurationFile
 		location, reason string // empty if the app can have them
 	}{
@@ -175,7 +177,6 @@ func TestSizeOfFilesHasALimit(t *testing.T) {
 		"one byte more together that grows": {largeFiles(growsInJSON, largestFiles+1), "files", "1 MiB"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			called, document := strings.ReplaceAll(name, " ", "-"), encode(t, map[string]any{"image": "nginx:1.29", "files": test.files})
 			if test.location == "" {
 				newTool(t, s).createLarge(web.in(t), called, document)
