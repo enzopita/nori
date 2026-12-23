@@ -9,9 +9,11 @@ import (
 // change is a change that is open: what it does happens together with its entry in
 // the audit log, or not at all.
 type change struct {
-	tx    *sql.Tx
-	by    int64 // ID of the access token
-	entry *AuditEntry
+	tx      *sql.Tx
+	sealer  sealer
+	by      int64  // ID of the access token
+	project string // ID of the project that it is about, or empty if it is about none
+	entry   *AuditEntry
 }
 
 // InstallationChange is an open change to what belongs to no project. What can
@@ -47,6 +49,7 @@ func (s *Store) ChangeProject(ctx context.Context, by int64, name string, entry 
 		if err != nil {
 			return err
 		}
+		open.project = project.ID
 		return do(&ProjectChange{open, project})
 	})
 }
@@ -56,7 +59,7 @@ func (s *Store) change(ctx context.Context, by int64, entry AuditEntry, do func(
 		if err := requireActive(ctx, tx, by); err != nil {
 			return err
 		}
-		if err := do(change{tx, by, &entry}); err != nil {
+		if err := do(change{tx: tx, sealer: s.sealer, by: by, entry: &entry}); err != nil {
 			return err
 		}
 		return addAuditEntry(ctx, tx, entry)

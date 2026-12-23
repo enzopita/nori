@@ -155,6 +155,24 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+	// What a request with a key did, and what the server answered. The content and the
+	// intent are digests that need the key of the data, because they can have a secret
+	// that is easy to guess. The project is NULL if the change belongs to none, and the
+	// operation is empty if it started none.
+	`CREATE TABLE request_keys (
+		access_token_id INTEGER NOT NULL REFERENCES access_tokens (id),
+		key             TEXT NOT NULL,
+		content         BLOB NOT NULL,
+		intent          BLOB NOT NULL,
+		project_id      TEXT REFERENCES projects (id),
+		action          TEXT NOT NULL,
+		target          TEXT NOT NULL,
+		operation_id    TEXT NOT NULL,
+		answer          TEXT NOT NULL,
+		used_at         INTEGER NOT NULL,
+		PRIMARY KEY (access_token_id, key)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
 }
 
 // Store is an open database.

@@ -1,0 +1,318 @@
+package test
+
+import (
+	"fmt"
+	"maps"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const (
+	// requestKeyHeader is where a request has its key.
+	requestKeyHeader = "Request-Key"
+	// requestIntentHeader is where a request has what stands for what was wanted.
+	requestIntentHeader = "Request-Intent"
+)
+
+// change is a request that changes something.
+type change struct{ method, path, body string }
+
+// changes makes a request for each operation of the API that changes something, on
+// a server with the machine web, which is online, and the project blog. A new
+// operation needs a line here.
+var changes = map[string]func(t *testing.T, admin, web *computer) change{
+	"post /api/v1/projects": func(*testing.T, *computer, *computer) change {
+		return change{"POST", "/api/v1/projects", `{"name":"shop"}`}
+	},
+	"post /api/v1/projects/{project}/apps": func(*testing.T, *computer, *computer) change {
+		return change{"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx"}}`}
+	},
+	"post /api/v1/access-tokens": func(*testing.T, *computer, *computer) change {
+		return change{"POST", "/api/v1/access-tokens", `{"name":"mine","permission":"read","scope":{"kind":"installation"}}`}
+	},
+	"delete /api/v1/access-tokens/{name}": func(_ *testing.T, admin, _ *computer) change {
+		admin.createToken("mine", "read")
+		return change{"DELETE", "/api/v1/access-tokens/mine", ""}
+	},
+	"post /api/v1/join-tokens": func(*testing.T, *computer, *computer) change {
+		return change{"POST", "/api/v1/join-tokens", ""}
+	},
+	"delete /api/v1/machines/{name}": func(*testing.T, *computer, *computer) change {
+		return change{"DELETE", "/api/v1/machines/web", ""}
+	},
+	"post /api/v1/machines/{name}/accept": func(t *testing.T, admin, _ *computer) change {
+		t.Helper()
+		newMachine(t, "5.4.2").refuseRestoredAs(admin, "db")
+		for _, machine := range admin.machines() {
+			if machine.Refusal != nil {
+				return change{"POST", "/api/v1/machines/db/accept", `{"refusal":"` + machine.Refusal.ID + `"}`}
+			}
+		}
+		t.Fatal("the server refused no agent")
+		return change{}
+	},
+}
+
+// changesWithoutKey are the ones that take no key, with the reason.
+var changesWithoutKey = map[string]string{
+	"post /api/v1/join": "a key belongs to an access token, and a machine joins with a join token, which works once",
+}
+
+func TestEveryRequestThatChangesSomethingTakesAKey(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+
+	known := maps.Clone(changes)
+	for path, operations := range newTool(t, s).openAPIDocument("Bearer " + s.token()).Paths {
+		for method, operation := range operations {
+			name := method + " " + path
+			if method == "get" || changesWithoutKey[name] != "" {
+				continue
+			}
+			if _, found := known[name]; !found {
+				t.Errorf("nobody makes the request %s: add it to changes", name)
+			}
+			delete(known, name)
+			if !slices.ContainsFunc(operation.Parameters, func(p parameter) bool { return p.In == "header" && p.Name == requestKeyHeader }) {
+				t.Errorf("the API does not say that %s takes a key", name)
+			}
+		}
+	}
+	if len(known) != 0 {
+		t.Errorf("the API does not have %v", slices.Sorted(maps.Keys(known)))
+	}
+}
+
+// sendWithKey makes a request with a key.
+func (tool *tool) sendWithKey(c change, authorization, key string) (status int, body string) {
+	tool.t.Helper()
+	response := tool.sendWith(http.Header{requestKeyHeader: {key}}, c.method, c.path, authorization, strings.NewReader(c.body))
+	return response.StatusCode, readAll(tool.t, response)
+}
+
+// shownOnce takes what only the first answer to a request has.
+var shownOnce = regexp.MustCompile(`,?"(access_token|join_token)":"[^"]*",?`)
+
+func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			request, bearer := prepare(t, admin, web), "Bearer "+s.token()
+			start := len(admin.auditLog())
+
+			status, first := newTool(t, s).sendWithKey(request, bearer, "key-1")
+			if status >= 300 {
+				t.Fatalf("the server answered %d: %s", status, first)
+			}
+			againStatus, again := newTool(t, s).sendWithKey(request, bearer, "key-1")
+			if againStatus != status {
+				t.Errorf("the second time, the server answered %d, and %d the first time: %s", againStatus, status, again)
+			}
+			if want := withoutShownOnce(first); withoutShownOnce(again) != want {
+				t.Errorf("the second time, the server answered\n%s\nwant\n%s", again, want)
+			}
+			if token := tokenPattern.FindString(again); token != "" {
+				t.Errorf("the second time, the server answered a token again: %s", again)
+			}
+			made := 0
+			for _, entry := range admin.auditLog()[start:] {
+				if entry.Result == "success" || entry.Result == "accepted" {
+					made++
+				}
+			}
+			if made != 1 {
+				t.Errorf("the audit log has %d changes, want 1", made)
+			}
+		})
+	}
+}
+
+func withoutShownOnce(answer string) string { return shownOnce.ReplaceAllString(answer, "") }
+
+func TestKeyIsRefusedToAnotherRequest(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			request, bearer := prepare(t, admin, web), "Bearer "+s.token()
+			if status, answer := newTool(t, s).sendWithKey(request, bearer, "key-1"); status >= 300 {
+				t.Fatalf("the server answered %d: %s", status, answer)
+			}
+
+			other := change{"POST", "/api/v1/projects", `{"name":"another"}`}
+			status, answer := newTool(t, s).sendWithKey(other, bearer, "key-1")
+			if status != http.StatusUnprocessableEntity {
+				t.Errorf("the server answered %d, want 422", status)
+			}
+			if got, want := parseFailure(t, answer).Code, "request-key-reused"; got != want {
+				t.Errorf("the code is %q, want %q", got, want)
+			}
+			if strings.Contains(answer, "another") {
+				t.Errorf("the answer repeats what was asked: %s", answer)
+			}
+			if slices.ContainsFunc(admin.projects(), func(p project) bool { return p.Name == "another" }) {
+				t.Error("the project was created")
+			}
+		})
+	}
+}
+
+// changeWithKey makes a change that the server accepts, with the key key-1.
+func (tool *tool) changeWithKey(c change, authorization string) (answer string) {
+	tool.t.Helper()
+	status, answer := tool.sendWithKey(c, authorization, "key-1")
+	if status >= 300 {
+		tool.t.Fatalf("the server answered %d: %s", status, answer)
+	}
+	return answer
+}
+
+// checkRefused checks the status and the code of a refusal.
+func checkRefused(t *testing.T, status int, answer string, wantStatus int, wantCode string) {
+	t.Helper()
+	if status != wantStatus {
+		t.Errorf("the server answered %d, want %d: %s", status, wantStatus, answer)
+	}
+	if got := parseFailure(t, answer).Code; got != wantCode {
+		t.Errorf("the code is %q, want %q", got, wantCode)
+	}
+}
+
+func newProjectNamed(name string) change {
+	return change{"POST", "/api/v1/projects", `{"name":"` + name + `"}`}
+}
+
+func TestKeyBelongsToItsAccessToken(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	tool := newTool(t, s)
+	tool.changeWithKey(newProjectNamed("blog"), "Bearer "+s.token())
+
+	other := "Bearer " + admin.createToken("other", "admin")
+	tool.changeWithKey(newProjectNamed("shop"), other)
+	status, answer := tool.sendWithKey(newProjectNamed("blog"), other, "key-2")
+	checkRefused(t, status, answer, http.StatusConflict, "project-name-taken")
+}
+
+func TestPermissionIsCheckedBeforeARequestIsRepeated(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	tool := newTool(t, s)
+	leaked := "Bearer " + admin.createToken("leaked", "admin")
+	tool.changeWithKey(newProjectNamed("blog"), leaked)
+	if r := admin.nori("", "token", "revoke", "leaked"); r.exitCode != 0 {
+		t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	status, answer := tool.sendWithKey(newProjectNamed("blog"), leaked, "key-1")
+	checkRefused(t, status, answer, http.StatusUnauthorized, "unauthenticated")
+}
+
+func TestRequestThatWasRefusedDoesNotUseItsKey(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	tool, bearer := newTool(t, s), "Bearer "+s.token()
+	admin.createToken("mine", "read")
+	again := change{"POST", "/api/v1/access-tokens", `{"name":"mine","permission":"read","scope":{"kind":"installation"}}`}
+	status, answer := tool.sendWithKey(again, bearer, "key-1")
+	checkRefused(t, status, answer, http.StatusConflict, "access-token-name-taken")
+	if r := admin.nori("", "token", "revoke", "mine"); r.exitCode != 0 {
+		t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	if answer := tool.changeWithKey(again, bearer); !tokenPattern.MatchString(answer) {
+		t.Errorf("the server created the access token and did not answer it: %s", answer)
+	}
+}
+
+func TestSameRequestTwiceAtOnceIsDoneOnce(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	tool, bearer := newTool(t, s), "Bearer "+s.token()
+	const times = 8
+	answers := make([]string, times)
+	var requests sync.WaitGroup
+	for i := range answers {
+		requests.Go(func() {
+			status, answer := tool.sendWithKey(newProjectNamed("blog"), bearer, "key-1")
+			if status != http.StatusCreated {
+				t.Errorf("the server answered %d, want 201: %s", status, answer)
+			}
+			answers[i] = answer
+		})
+	}
+	requests.Wait()
+
+	if different := slices.Compact(answers); len(different) != 1 {
+		t.Errorf("the server gave different answers: %v", different)
+	}
+	if created := admin.projects(); len(created) != 1 {
+		t.Errorf("the projects are %+v, want one", created)
+	}
+}
+
+func TestKeyThatTheServerWouldNotKeepIsRefused(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	tool, bearer := newTool(t, s), "Bearer "+s.token()
+	long := strings.Repeat("k", 65)
+	for name, headers := range map[string]http.Header{
+		"empty":                {requestKeyHeader: {""}},
+		"too long":             {requestKeyHeader: {long}},
+		"with a space":         {requestKeyHeader: {"my key"}},
+		"like a path":          {requestKeyHeader: {".."}},
+		"twice":                {requestKeyHeader: {"key-1", "key-2"}},
+		"an intent without it": {requestIntentHeader: {"a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			response := tool.sendWith(headers, "POST", "/api/v1/projects", bearer, strings.NewReader(`{"name":"blog"}`))
+			answer := readAll(t, response)
+			checkRefused(t, response.StatusCode, answer, http.StatusUnprocessableEntity, "invalid-request")
+			for _, values := range headers {
+				if len(values[0]) > 1 && strings.Contains(answer, values[0]) {
+					t.Errorf("the answer repeats the key: %s", answer)
+				}
+			}
+			if created := admin.projects(); len(created) != 0 {
+				t.Errorf("the server created %+v", created)
+			}
+		})
+	}
+}
+
+func TestKeyIsForgottenAfterSevenDays(t *testing.T) {
+	t.Parallel()
+	const day = 24 * 60 * 60
+	for name, test := range map[string]struct {
+		age    int // in seconds
+		status int
+	}{
+		"just before": {7*day - 60, http.StatusCreated},
+		"after":       {7 * day, http.StatusConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newComputer(t)
+			data := filepath.Join(t.TempDir(), "data")
+			s := c.startServer("--data", data)
+			bearer := "Bearer " + s.token()
+			newTool(t, s).changeWithKey(newProjectNamed("blog"), bearer)
+			s.stop()
+			changeData(t, data, fmt.Sprintf("UPDATE request_keys SET used_at = used_at - %d", test.age))
+
+			status, answer := newTool(t, c.startServer("--data", data)).sendWithKey(newProjectNamed("blog"), bearer, "key-1")
+			if status != test.status {
+				t.Errorf("the server answered %d, want %d: %s", status, test.status, answer)
+			}
+		})
+	}
+}

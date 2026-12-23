@@ -24,6 +24,8 @@ const (
 	// projectMaxLength is how long a part of a host name can be. The name of an app
 	// is one, and the names of projects and apps follow the same rule.
 	projectMaxLength = 63
+	// intentMaxLength is enough for a hash of 512 bits in hexadecimal.
+	intentMaxLength = 128
 	// podmanMaxLength is far more than the name or the image of a container takes.
 	// Podman itself does not limit the name.
 	podmanMaxLength = 1024
@@ -63,6 +65,8 @@ var (
 	projectNameRule     = textRule{"the name of a project", projectPattern, projectDescription, projectMaxLength}
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", regexp.MustCompile("^[a-z0-9]+$"), "made of lowercase letters and digits", shortMaxLength}
+	requestKeyRule      = textRule{"the key of a request", namePattern, nameDescription, shortMaxLength}
+	requestIntentRule   = textRule{"what stands for what a caller wanted", namePattern, nameDescription, intentMaxLength}
 	podmanVersionRule   = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),

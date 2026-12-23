@@ -97,16 +97,23 @@ func (c *Control) recordRefusedAgent(ctx context.Context, fingerprint trust.Fing
 // or the reason is not the same anymore, and ErrUnauthenticated if the access token
 // that asks has the permission, and was revoked since it was authenticated. It
 // records both in the audit log.
-func (c *Control) AcceptAgent(ctx context.Context, by Identity, name, refusal string) error {
-	return c.ChangeInstallation(ctx, by, actionAcceptMachine, name, func(change *store.InstallationChange) error {
-		err := change.AcceptAgent(ctx, name, refusal)
+func (c *Control) AcceptAgent(ctx context.Context, by Identity, name, refusal string) (AcceptedAgent, error) {
+	return c.ChangeInstallation(ctx, by, actionAcceptMachine, name, func(change *store.InstallationChange) (AcceptedAgent, error) {
+		reason, err := change.AcceptAgent(ctx, name, refusal)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			return ErrMachineNotFound
+			return AcceptedAgent{}, ErrMachineNotFound
 		case errors.Is(err, store.ErrOtherRefusal):
-			return RefusedError{ErrOtherRefusal}
-		default:
-			return err
+			return AcceptedAgent{}, RefusedError{ErrOtherRefusal}
+		case err != nil:
+			return AcceptedAgent{}, err
 		}
+		return AcceptedAgent{Machine: name, Reason: reason}, nil
 	})
+}
+
+// AcceptedAgent is an agent that the server refused, and that can connect now.
+type AcceptedAgent struct {
+	Machine string // name
+	Reason  string // why it was refused
 }

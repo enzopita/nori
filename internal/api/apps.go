@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 )
@@ -142,31 +143,27 @@ func (r routes) registerApps() {
 		return &showResponse{Body: appOf(found)}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID:   "create-app",
 		Method:        http.MethodPost,
 		Path:          ProjectsPath + "/{project}/apps",
 		Summary:       "Start the operation that creates an app",
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
-	) (*operationResponse, error) {
+	) (project.Operation, error) {
 		if err := InvalidField("body.name", request.Body.Name.Check()); err != nil {
-			return nil, err
+			return project.Operation{}, err
 		}
 		if err := invalidDocument(request.Body.Document.Check()); err != nil {
-			return nil, err
+			return project.Operation{}, err
 		}
-		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
+		return r.projects.CreateApp(ctx, by, string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
-		if err != nil {
-			return nil, err
-		}
-		return &operationResponse{Body: operationOf(started)}, nil
 	})
 }
 

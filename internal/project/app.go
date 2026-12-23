@@ -166,24 +166,23 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 	if err != nil {
 		return Operation{}, err
 	}
-	var started Operation
-	err = m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionCreateApp, project, app.FullName(project, wanted.Name),
-		func(change *store.ProjectChange) error {
+	started, err := m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionCreateApp, project, app.FullName(project, wanted.Name),
+		func(change *store.ProjectChange) (Operation, error) {
 			machine, err := choose(machines, wanted.Machine)
 			if err != nil {
-				return err
+				return Operation{}, err
 			}
 			if !machine.Online {
-				return access.RefusedError{Reason: ErrMachineOffline}
+				return Operation{}, access.RefusedError{Reason: ErrMachineOffline}
 			}
-			started, err = change.CreateApp(ctx, wanted.Name, machine.Fingerprint, wanted.Document)
+			started, err := change.CreateApp(ctx, wanted.Name, machine.Fingerprint, wanted.Document)
 			switch {
 			case errors.Is(err, store.ErrNameTaken):
-				return access.RefusedError{Reason: ErrAppNameTaken}
+				return Operation{}, access.RefusedError{Reason: ErrAppNameTaken}
 			case errors.Is(err, store.ErrNotFound):
-				return access.ErrMachineNotFound
+				return Operation{}, access.ErrMachineNotFound
 			default:
-				return err
+				return started, err
 			}
 		})
 	if err != nil {

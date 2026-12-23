@@ -282,11 +282,11 @@ func TestEntriesAboutAMachineThatJoinsHaveTheIDOfTheAccessToken(t *testing.T) {
 func (c control) joinAndRemove(t *testing.T, name string) trust.Fingerprint {
 	t.Helper()
 	admin := c.first
-	joinToken, _, err := c.CreateJoinToken(t.Context(), admin)
+	created, err := c.CreateJoinToken(t.Context(), admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	joining, err := c.AuthenticateJoinToken(t.Context(), joinToken)
+	joining, err := c.AuthenticateJoinToken(t.Context(), created.Secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,21 +309,22 @@ func (c control) joinAndRemove(t *testing.T, name string) trust.Fingerprint {
 func (c control) leak(t *testing.T) (revoked, joinToken string) {
 	t.Helper()
 	admin := c.first
-	_, revoked, err := c.CreateToken(t.Context(), admin, "leaked", access.Grant{Permission: access.PermissionAdmin, Installation: true})
+	created, err := c.CreateToken(t.Context(), admin, "leaked", access.Grant{Permission: access.PermissionAdmin, Installation: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaked, err := c.Authenticate(t.Context(), revoked)
+	leaked, err := c.Authenticate(t.Context(), created.Secret)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if joinToken, _, err = c.CreateJoinToken(t.Context(), leaked); err != nil {
+	createdToJoin, err := c.CreateJoinToken(t.Context(), leaked)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := c.RevokeToken(t.Context(), admin, "leaked"); err != nil {
 		t.Fatal(err)
 	}
-	return revoked, joinToken
+	return created.Secret, createdToJoin.Secret
 }
 
 // noAgents is a server that no agent is connected to.

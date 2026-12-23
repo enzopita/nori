@@ -41,20 +41,12 @@ type JoinToken struct {
 const joinTokenUsable = `join_tokens.used_at IS NULL AND join_tokens.expires_at > unixepoch() AND
 	(SELECT revoked_at FROM access_tokens WHERE id = join_tokens.access_token_id) IS NULL`
 
-// CreateJoinToken creates a join token on behalf of the access token with the
-// id by, and adds entry to the audit log. It returns ErrRevoked if by was
-// revoked.
-func (s *Store) CreateJoinToken(ctx context.Context, by int64, hash []byte, expiresAt time.Time, entry AuditEntry) error {
-	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		if err := requireActive(ctx, tx, by); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO join_tokens (access_token_id, hash, expires_at) VALUES (?, ?, ?)`,
-			by, hash, expiresAt.Unix()); err != nil {
-			return err
-		}
-		return addAuditEntry(ctx, tx, entry)
-	})
+// CreateJoinToken creates a join token on behalf of the access token that makes the
+// change.
+func (c *InstallationChange) CreateJoinToken(ctx context.Context, hash []byte, expiresAt time.Time) error {
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO join_tokens (access_token_id, hash, expires_at) VALUES (?, ?, ?)`,
+		c.by, hash, expiresAt.Unix())
+	return err
 }
 
 // FindJoinToken returns the join token with a hash, even if it is not usable
@@ -149,25 +141,14 @@ func (s *Store) FindMachine(ctx context.Context, fingerprint [sha256.Size]byte) 
 	return machine, err
 }
 
-// RemoveMachine removes the machine with a name, on behalf of the access token
-// with the id by, and adds entry to the audit log. It returns the fingerprint of
-// the certificate of the machine. It returns ErrRevoked if by was revoked, and
-// ErrNotFound if no machine has the name.
-func (s *Store) RemoveMachine(ctx context.Context, by int64, name string, entry AuditEntry) (fingerprint [sha256.Size]byte, err error) {
-	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
-		if err := requireActive(ctx, tx, by); err != nil {
-			return err
-		}
-		err := tx.QueryRowContext(ctx, `UPDATE machines SET removed_at = unixepoch() WHERE name = ? AND removed_at IS NULL
-			RETURNING fingerprint`, name).Scan((*scannedFingerprint)(&fingerprint))
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		return addAuditEntry(ctx, tx, entry)
-	})
+// RemoveMachine removes the machine with a name. It returns the fingerprint of the
+// certificate of the machine, or ErrNotFound if no machine has the name.
+func (c *InstallationChange) RemoveMachine(ctx context.Context, name string) (fingerprint [sha256.Size]byte, err error) {
+	err = c.tx.QueryRowContext(ctx, `UPDATE machines SET removed_at = unixepoch() WHERE name = ? AND removed_at IS NULL
+		RETURNING fingerprint`, name).Scan((*scannedFingerprint)(&fingerprint))
+	if errors.Is(err, sql.ErrNoRows) {
+		return [sha256.Size]byte{}, ErrNotFound
+	}
 	if err != nil {
 		return [sha256.Size]byte{}, err
 	}
@@ -228,24 +209,27 @@ func (s *Store) RefuseAgent(ctx context.Context, fingerprint [sha256.Size]byte, 
 var ErrOtherRefusal = errors.New("not the last refusal of the machine")
 
 // AcceptAgent makes the number of the agent that was refused the right one for
-// the machine with a name. It returns ErrNotFound if no machine has the name, and
-// ErrOtherRefusal if the last refusal is not the one with this ID.
-func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID string) error {
-	var last sql.NullString
-	err := c.tx.QueryRowContext(ctx, `SELECT refusal_id FROM machines WHERE name = ? AND removed_at IS NULL`, name).Scan(&last)
+// the machine with a name, and returns why it was refused. It returns ErrNotFound if
+// no machine has the name, and ErrOtherRefusal if the last refusal is not the one with
+// this ID.
+func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID string) (reason string, err error) {
+	var last, why sql.NullString
+	err = c.tx.QueryRowContext(ctx, `SELECT refusal_id, refused_reason FROM machines WHERE name = ? AND removed_at IS NULL`, name).Scan(&last, &why)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !last.Valid || last.String != refusalID {
-		return ErrOtherRefusal
+		return "", ErrOtherRefusal
 	}
-	_, err = c.tx.ExecContext(ctx, `UPDATE machines
+	if _, err := c.tx.ExecContext(ctx, `UPDATE machines
 		SET number = refused_number, offered_number = NULL, refusal_id = NULL, refused_reason = NULL, refused_number = NULL
-		WHERE name = ? AND removed_at IS NULL`, name)
-	return err
+		WHERE name = ? AND removed_at IS NULL`, name); err != nil {
+		return "", err
+	}
+	return why.String, nil
 }
 
 // Machines returns every machine that was not removed, by name.
