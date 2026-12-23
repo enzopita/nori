@@ -17,7 +17,7 @@ func (c *computer) filesOfApps() []string {
 	var contents []string
 	folder := filepath.Join(c.home, ".local", "share", "nori-apps")
 	err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Name() == "written.json" { // which is about the unit
+		if err != nil || entry.IsDir() || entry.Name() == "written.json" || entry.Name() == "last-operation.json" { // which are not of a person
 			return err
 		}
 		content, err := os.ReadFile(path)

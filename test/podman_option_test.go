@@ -103,7 +103,7 @@ func TestPodmanChangeGivesOptionsAndGoingBackKeepsThem(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{changed.Revision.Operation, "written.json"} // the second one is about the unit
+		want := []string{changed.Revision.Operation, "last-operation.json", "written.json"} // the last two are for Nori
 		slices.Sort(want)
 		for i := range files {
 			files[i] = filepath.Base(files[i])

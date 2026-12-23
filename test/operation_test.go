@@ -345,7 +345,7 @@ func TestOrderThatTheMachineDoesNotAcceptFails(t *testing.T) {
 func TestMachineThatSaysItHasAnImpossibleOperationIsNotAccepted(t *testing.T) {
 	t.Parallel()
 	for name, kept := range map[string]string{
-		"because its ID is a path": `{"../../etc":true}`,
+		"because its ID is a path": `{"../../etc":{"allowed":true,"steps":[]}}`,
 		"because it is not JSON":   `<html>`,
 	} {
 		t.Run(name, func(t *testing.T) {

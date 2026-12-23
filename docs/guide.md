@@ -671,7 +671,7 @@ nori machine accept web
 
 It shows the reason and asks first. In a script, add `--yes`. The agent goes on trying, so it connects by itself within half a minute, and from then on the server refuses the one that was connected before. After you restore the server from a backup, accept each machine that connected since the backup. A machine that was refused like this does not join again: remove or forget it first.
 
-The server also refuses an agent that has no record of an operation that the server let it begin, and shows the machine as `offline (missing-operation)`. The agent was restored from a backup of before the operation, or the connection failed at the very moment in between. Nobody can know what the machine did, so the operation stays `unknown` until you accept the agent, which ends it as `abandoned`. Then look at the app with `nori app show` before you create it again.
+The server also refuses an agent that has no record of an operation that the server let it begin, or one that is older than what the operation did, and shows the machine as `offline (missing-operation)`. The agent was restored from a backup, or the connection failed at the very moment in between. Nobody can know what the machine did, so the operation stays `unknown` until you accept the agent, which ends it as `abandoned`. Then look at the app with `nori app show` before you create it again.
 
 Your session has your access token, in `~/.config/nori/session.json`. If other users can read it, each command that uses it warns you, and says how to change that.
 

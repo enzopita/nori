@@ -433,8 +433,9 @@ func TestOperationThatCannotGoOnIsCancelled(t *testing.T) {
 }
 
 // saysMissingOperation is what the agent writes when the server refuses it because it
-// has no permission for an operation that the server let it begin.
-const saysMissingOperation = "no record of an operation that the server let it begin"
+// has no permission for an operation that the server let it begin, or a record that is too
+// old.
+const saysMissingOperation = "no record, or an old one, of an operation that the server let it begin"
 
 func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 	t.Parallel()

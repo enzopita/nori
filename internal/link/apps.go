@@ -32,7 +32,8 @@ import (
 //
 // Each connection begins with Kept. If the agent did not write down that it can begin
 // an operation that the server let it begin, nobody knows what happened: the agent
-// is a copy, or it never heard. The server then refuses it. Otherwise it calls Allow
+// is a copy, or it never heard. That is also so if the server knows of a step that the
+// agent does not. The server then refuses the agent. Otherwise it calls Allow
 // again for each operation that still counts, and Close for the others. Before it calls
 // Allow for one that someone cancelled meanwhile, it calls Cancel, and StopJob for one
 // whose job someone stopped. An operation that the agent stopped in the middle of goes on

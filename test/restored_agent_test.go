@@ -1,6 +1,8 @@
 package test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -127,27 +129,65 @@ func TestRestoredAgentDoesNotApplyAnAppAgain(t *testing.T) {
 	}
 }
 
-// Nothing on the machine tells this app from one whose change is in the middle. Only the
-// server knows.
+// The app fails now, and the backup says that its change is in the middle.
 func TestRestoredAgentDoesNotUndoAChangeThatWorked(t *testing.T) {
 	t.Parallel()
+	for server, isAway := range map[string]bool{"with the server": false, "without the server": true} {
+		t.Run(server, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web", "--variable", "A=1")
+			first, release := i.changesUntil("starts-held", "--variable", "A=2")
+			backup := i.web.backUpAgent()
+			release()
+			waitUntil(t, "the change ends", func() bool { return i.admin.operation(first.ID).Result == "succeeded" })
+			i.web.failsToRunApps()
+			i.web.endsApp(created.ID, 1)
+			containers := i.web.containersOf(created.ID)
+
+			i.restoresAgent(backup)
+			if isAway {
+				i.server.stop()
+				i.web.startAgentOffline().waitForMessage("not connected to the server")
+				time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+			} else {
+				i.web.startAgent("agent")
+				i.web.waitForRecord(first.ID, `"closed":true`)
+			}
+			if got := i.web.containersOf(created.ID); got != containers {
+				t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
+			}
+			checkUnitHas(t, i.web.unitOfApp(created.ID), `Environment="A=2"`)
+		})
+	}
+}
+
+// The app received another value since the change that the backup has in the middle, and still
+// has the revision of that change.
+func TestRestoredAgentKeepsTheSecretsThatWereReplacedSince(t *testing.T) {
+	t.Parallel()
 	i := startsInterruption(t)
-	created := i.admin.createdApp("blog/web", "--variable", "A=1")
-	first, release := i.changesUntil("starts-held", "--variable", "A=2")
+	i.admin.createSecret("blog/PASSWORD", secretValue)
+	created := i.admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+	first, release := i.changesUntil("checks-held", "--variable", "B=2")
 	backup := i.web.backUpAgent()
 	release()
 	waitUntil(t, "the change ends", func() bool { return i.admin.operation(first.ID).Result == "succeeded" })
-	i.web.failsToRunApps()
-	i.web.endsApp(created.ID, 1)
-	containers := i.web.containersOf(created.ID)
+	if r := i.admin.replaceSecret("PASSWORD", newSecretValue); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	unit, secrets := i.web.unitOfApp(created.ID), i.web.secretsOfPodman()
 
 	i.restoresAgent(backup)
-	i.web.startAgent("agent")
-	i.web.waitForRecord(first.ID, `"closed":true`)
-	if got := i.web.containersOf(created.ID); got != containers {
-		t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
+	i.server.stop()
+	i.web.startAgentOffline().waitForMessage("not connected to the server")
+	time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
+	if got := i.web.secretsOfPodman(); len(secrets) != 1 || !slices.Equal(got, secrets) {
+		t.Errorf("the machine has the secrets %v, want still the one that the app uses, %v", got, secrets)
 	}
-	checkUnitHas(t, i.web.unitOfApp(created.ID), `Environment="A=2"`)
+	if got := i.web.unitOfApp(created.ID); got != unit {
+		t.Errorf("the unit of the app is\n%s\nwant the one from before the backup was restored:\n%s", got, unit)
+	}
 }
 
 // The number of the agent says that it is not the last one, and the server refuses it.
@@ -175,24 +215,30 @@ func TestAgentThatWasRefusedDoesNothingWithoutTheServer(t *testing.T) {
 	}
 }
 
+// The server is from a backup, and does not know the change. So it closes the operation while
+// the agent still carries it out.
 func TestClosedOperationGivesAnAppBackWhatItHad(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
 	i.web.checksAppsWith("")
 	created := i.admin.createdApp("blog/web", "--health-cmd", "true", "--variable", "A=1")
-	first, release := i.changesUntil("starts-held", "--variable", "A=2")
-	backup := i.web.backUpAgent()
-	release()
-	waitUntil(t, "the change ends", func() bool { return i.admin.operation(first.ID).Result == "succeeded" })
-
-	// Without the server, the agent goes on with the change, and the app does not work now.
 	i.server.stop()
-	i.restoresAgent(backup)
+	backup := t.TempDir()
+	if err := os.CopyFS(backup, os.DirFS(i.data)); err != nil {
+		t.Fatal(err)
+	}
+	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.admin.waitForMachine("web", true)
 	i.web.checksAppsWith("exit 1")
-	release = i.web.holdsChecks()
-	i.web.startAgentOffline()
-	i.web.waitForRecord(first.ID, `"checking"`)
-	i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	first, release := i.changesUntil("checks-held", "--variable", "A=2")
+
+	kill(i.server.cmd)
+	<-i.server.exited
+	i.admin.startServer("--data", backup, "--listen", i.server.address)
+	i.agent.waitForMessage(saysOldNumber)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
 	i.web.waitForRecord(first.ID, `"closed":true`)
 	release()
 	i.web.waitForRecord(first.ID, `"outcome"`)
@@ -226,7 +272,7 @@ func TestRestoredAgentLeavesALaterRunOfAJob(t *testing.T) {
 				i.web.startAgentOffline().waitForMessage("not connected to the server")
 				time.Sleep(500 * time.Millisecond) // time to stop the job, if it did not wait
 			} else {
-				i.web.startAgentOffline().waitForMessage("it has no record of an operation")
+				i.web.startAgentOffline().waitForMessage(saysMissingOperation)
 				if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
 					t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
 				}
@@ -256,6 +302,62 @@ func TestRestoredAgentLeavesALaterRunOfAJob(t *testing.T) {
 			i.admin.changed("run", "blog/migrate")
 			if now := i.admin.jobNow(); now.State != "finished" {
 				t.Errorf("after it ran again, the job is %s, want finished", now.State)
+			}
+		})
+	}
+}
+
+// The backup is from before the job ran, which can have done anything with its data since.
+func TestRestoredAgentNeitherRunsAJobAgainNorDeletesItsData(t *testing.T) {
+	t.Parallel()
+	for name, sawIt := range map[string]bool{"when the server saw it run": true, "when only the machine saw it run": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.createSecret("blog/PASSWORD", secretValue)
+			i.web.holdsJobs()
+			release := i.web.holdsDownloads()
+			started := readJSON[appOperation](i.admin, "app", "create", "blog/migrate", "--image", "nginx:1.29", "--job", "--no-wait",
+				"--volume", "data:/data", "--secret-file", "PASSWORD:/run/password")
+			i.admin.waitForStep(started.ID, "downloading")
+			backup := i.web.backUpAgent()
+			if sawIt {
+				release()
+				i.admin.waitForStep(started.ID, "running")
+			}
+			kill(i.server.cmd)
+			<-i.server.exited
+			if !sawIt {
+				release()
+				i.web.waitForRecord(started.ID, `"running"`)
+			}
+			i.web.endsJob(started.AppID, 0)
+			i.web.waitForRecord(started.ID, `"outcome"`)
+			containers, volumes := i.web.containersOf(started.AppID), i.web.listedVolumes()
+
+			i.restoresAgent(backup)
+			if sawIt { // so the backup can be of all that Nori keeps on the machine
+				if err := os.RemoveAll(filepath.Join(i.web.home, ".local", "share", "nori-apps")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			agent := i.web.startAgentOffline()
+			waitUntil(t, "the server refuses the agent, or it goes on", func() bool {
+				return agent.said(saysMissingOperation) || i.admin.operation(started.ID).EndedAt != "" || i.web.containersOf(started.AppID) > containers
+			})
+			if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+				t.Errorf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if o := i.admin.ended(started.ID); o.Result != "abandoned" {
+				t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+			}
+			i.web.waitForRecord(started.ID, `"closed":true`)
+			if got := i.web.containersOf(started.AppID); got != containers {
+				t.Errorf("the job had %d containers, want still %d", got, containers)
+			}
+			if got := i.web.listedVolumes(); !slices.Equal(got, volumes) {
+				t.Errorf("the machine has the volumes %v, want still %v", got, volumes)
 			}
 		})
 	}

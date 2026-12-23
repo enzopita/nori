@@ -65,6 +65,40 @@ type record struct {
 // forget deletes what only an operation that goes on needs. What the person wrote is there.
 func (r *record) forget() { r.Order.Document, r.Made = nil, podman.Made{} }
 
+// far counts what the operation did that it cannot take back, for podman.Reach. It is 0
+// until the operation begins to change what the app has or runs. Of two copies of a record,
+// the one from before some of that has less.
+func (r *record) far() int {
+	if !r.Committed && !slices.ContainsFunc(r.Steps, app.Step.Replaces) {
+		return 0
+	}
+	made := []bool{r.Made.Replaced, !r.Made.Began.IsZero(), r.Made.Stays, r.Made.Failure != "", r.Made.Restored, r.Made.Ended}
+	if r.Outcome != nil { // after which forget can take the rest
+		return len(made) + 2
+	}
+	far := 1
+	for _, did := range made {
+		if did {
+			far++
+		}
+	}
+	return far
+}
+
+// isOld reports whether the machine shows that an operation did more than its record says.
+// The record is then from a backup, and says nothing of what happened since.
+func (r *record) isOld() bool {
+	if !r.Order.Action.KeepsApp() {
+		return false // nobody keeps how far it got
+	}
+	last, err := podman.ReachOf(r.Order.App.ID)
+	if err != nil {
+		slog.Error("could not find out whether the record of an operation is from a backup, so it counts as one that is", "operation", r.Order.Operation, "error", err)
+		return true
+	}
+	return last.Operation == r.Order.Operation && last.Far > r.far()
+}
+
 const (
 	operationsName = "operations"
 	recordName     = "record.json"
@@ -110,7 +144,7 @@ func (o *operations) Kept() (app.Kept, error) {
 	kept := app.Kept{}
 	for id, r := range records {
 		if !r.Closed {
-			kept[id] = r.Allowed
+			kept[id] = app.KeptOperation{Allowed: r.Allowed && !r.isOld(), Steps: r.Steps}
 		}
 	}
 	return kept, nil
@@ -356,8 +390,9 @@ func checkDependencies(order app.Order) error {
 // began, because the machine forgets how the job ended when it starts again. They have all
 // that they need on the machine.
 //
-// The others wait for Allow. So does one that the machine does not show: the agent can be
-// from a backup, and the server can have ended the operation long ago.
+// The others wait for Allow. So does one that is not the last one of its app, or that did
+// more than its record says, as the machine shows: the agent can be from a backup, and the
+// server can have ended the operation long ago.
 func (o *operations) resume(ctx context.Context) {
 	records, err := o.all()
 	if err != nil {
@@ -374,7 +409,11 @@ func (o *operations) resume(ctx context.Context) {
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !stopped && !jobBegan {
 			continue
 		}
-		goesOn, err := podman.LeftBy(ctx, kept.Order, kept.Made)
+		last, err := podman.ReachOf(kept.Order.App.ID)
+		goesOn := last.Operation == id && last.Far <= kept.far()
+		if err == nil && goesOn {
+			goesOn, err = podman.LeftBy(ctx, kept.Order, kept.Made)
+		}
 		if err == nil && goesOn {
 			slog.Info("going on with an operation that had stopped an app or started a job", "operation", id, "app", kept.Order.App.FullName())
 			err = o.Allow(id, app.Confidential{})
@@ -449,7 +488,7 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 		return false, err
 	case kept.Outcome != nil:
 		return false, nil
-	case kept.Closed:
+	case kept.Closed, kept.isOld():
 		return false, app.ErrUnknownOperation
 	}
 	if !kept.Allowed {
@@ -661,8 +700,7 @@ func (o *operations) goOn(id string, change func(*record)) error {
 	if kept.Cancelled {
 		return errCancelled
 	}
-	change(&kept)
-	return o.write(kept)
+	return o.change(kept, change)
 }
 
 // update changes the record of an operation that this process carries out.
@@ -673,8 +711,23 @@ func (o *operations) update(id string, do func(*record)) error {
 	if err != nil {
 		return err
 	}
+	return o.change(kept, do)
+}
+
+// change changes a record, and then what the machine shows of the operation. This order
+// matters: if something stops the agent between both, the record says more than the machine,
+// and not less. The caller holds the lock.
+func (o *operations) change(kept record, do func(*record)) error {
+	before := kept.far()
 	do(&kept)
-	return o.write(kept)
+	far := kept.far()
+	if err := o.write(kept); err != nil {
+		return err
+	}
+	if far == before || !kept.Order.Action.KeepsApp() {
+		return nil
+	}
+	return podman.KeepReach(kept.Order.App.ID, podman.Reach{Operation: kept.Order.Operation, Far: far})
 }
 
 // progressWait is how long Progress waits for something new. The server gives an

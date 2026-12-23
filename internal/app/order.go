@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -235,8 +236,21 @@ var ErrUnknownOperation = errors.New("the agent has no record of this operation"
 var ErrWrongOutcome = errors.New("the machine gave a result that the server cannot accept")
 
 // Kept are the operations that an agent has, by their ID, without the ones that the
-// server closed. Each one says whether the agent wrote down that it can begin.
-type Kept map[string]bool
+// server closed.
+type Kept map[string]KeptOperation
+
+// KeptOperation is what an agent wrote down about an operation.
+type KeptOperation struct {
+	Allowed bool   `json:"allowed"` // whether it can begin
+	Steps   []Step `json:"steps"`   // which it began
+}
+
+// Knows reports whether the agent wrote down that the operation can begin, and that it
+// began each one of these steps that replace what runs. Otherwise the agent is a copy from
+// before that. What the other steps do can happen again.
+func (k KeptOperation) Knows(steps []Step) bool {
+	return k.Allowed && !slices.ContainsFunc(steps, func(s Step) bool { return s.Replaces() && !slices.Contains(k.Steps, s) })
+}
 
 // Check returns why the operations are not safe to use, if they are not.
 func (k Kept) Check() error {
