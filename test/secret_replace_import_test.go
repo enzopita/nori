@@ -204,8 +204,11 @@ func TestReplacementDownloadsAgainAnImageThatPodmanCannotRead(t *testing.T) {
 			if got := web.variablesInSecrets(id)["A"]; got != newSecretValue {
 				t.Errorf("the app receives %q, want the new value", got)
 			}
-			if web.isDamaged(version1) || !web.hasImage(version1) {
-				t.Error("the machine still has the damaged image, or none")
+			if web.isDamaged(version1) {
+				t.Error("the machine still has the damaged image")
+			}
+			if !web.hasImage(version1) {
+				t.Error("the machine does not have the image")
 			}
 		})
 	}
