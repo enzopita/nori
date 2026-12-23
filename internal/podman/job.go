@@ -209,8 +209,7 @@ func changeJob(ctx context.Context, order app.Order, made Made, notes Notes) (ap
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image, outcome.ImageHasCheck, outcome.DataFolders = made.Image, made.ImageHasCheck, made.DataFolders
-	return outcome, nil
+	return made.withImage(outcome), nil
 }
 
 // configureJob gives a job that does not run its new unit. If it fails, it says whether the

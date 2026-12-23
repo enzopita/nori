@@ -46,9 +46,8 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = made.Image, made.DataFolders, made.ImageHasCheck
 	cleanBefore(ctx, order)
-	return outcome, nil
+	return made.withImage(outcome), nil
 }
 
 // prepareAgain does all that comes before apply changes something that the app has. It

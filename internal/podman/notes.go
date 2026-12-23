@@ -105,6 +105,12 @@ type Made struct {
 // on with the image that it has.
 func (m Made) isPrepared() bool { return m.Image != "" }
 
+// withImage returns an outcome that also says what the server records of the image.
+func (m Made) withImage(outcome app.Outcome) app.Outcome {
+	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = m.Image, m.DataFolders, m.ImageHasCheck
+	return outcome
+}
+
 // ErrNeverStarted means that someone stopped a job, or cancelled the import that an app is
 // a part of, before its container started.
 var ErrNeverStarted = errors.New("someone stopped it before it began")

@@ -50,7 +50,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 		err := applyChange(ctx, order, made, notes)
 		if err == nil {
 			cleanBefore(ctx, order)
-			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck}, nil
+			return made.withImage(app.Outcome{Result: app.Succeeded, Applied: true}), nil
 		}
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
@@ -65,10 +65,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 	}
 	if made.Replaced && order.Document.StayAfterFailure {
 		cleanBefore(ctx, order)
-		return app.Outcome{
-			Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true,
-			Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
-		}, nil
+		return made.withImage(app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true}), nil
 	}
 	err = goBack(ctx, order, made, notes)
 	if err != nil && interrupted(ctx) {

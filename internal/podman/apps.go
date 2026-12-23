@@ -281,21 +281,17 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = made.Image, made.DataFolders, made.ImageHasCheck
 	if err != nil && !order.Document.Job {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
 		}
 	}
-	return outcome, nil
+	return made.withImage(outcome), nil
 }
 
 // createdOnly is how the creation of an app ended that did not start it, for a reason.
 func createdOnly(made Made, why string) app.Outcome {
-	return app.Outcome{
-		Result: app.Failed, Reason: app.Printable(why), Applied: true,
-		Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
-	}
+	return made.withImage(app.Outcome{Result: app.Failed, Reason: app.Printable(why), Applied: true})
 }
 
 // prepare does all that comes before the container. It can run again after an
