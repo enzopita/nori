@@ -94,6 +94,50 @@ func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	}
 }
 
+func TestPrivateImageIsDownloadedAfterItsAgentWasKilled(t *testing.T) {
+	t.Parallel()
+	for name, readable := range map[string]bool{"at once": true, "once the server can read the credential": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			admin, data := newComputer(t), t.TempDir()
+			s := admin.startServer("--data", data, "--listen", ownAddress())
+			admin.signIn(s)
+			web := newMachine(t, "5.4.2")
+			agent := web.join(admin, "web")
+			admin.createProject("blog")
+			admin.addRegistryCredential("blog", "registry.example.com", "octocat", registryPassword)
+			release := web.holdsDownloads()
+			defer release()
+			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "registry.example.com/owner/site:2", "--no-wait")
+			admin.waitForStep(started.ID, "downloading")
+			kill(agent.cmd)
+			<-agent.exited
+			web.hasPrivateImages("registry.example.com", "octocat", registryPassword)
+			if !readable {
+				s.stop()
+				changeData(t, data, `UPDATE registry_credentials SET sealed_password = x'00'`)
+				s = admin.startServer("--data", data, "--listen", s.address)
+			}
+
+			web.startAgent("agent")
+			if !readable {
+				s.waitForMessage("could not read what the operation needs")
+				if got := web.downloads(); got != 1 {
+					t.Errorf("without the credential, the machine downloaded the image %d times, want only the first one", got)
+				}
+				if r := admin.nori(registryPassword, "registry", "replace", "blog", "registry.example.com", "--user", "octocat"); r.exitCode != 0 {
+					t.Fatalf("registry replace exited with %d: %s", r.exitCode, r.stderr)
+				}
+			}
+			if r := admin.nori("", "operation", "watch", started.ID); r.exitCode != 0 {
+				t.Errorf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+			}
+			web.pullsWith("") // only the stand-in for the registry can have the password
+			checkFilesHide(t, web.home, registryPassword)
+		})
+	}
+}
+
 // saysMissingOperation is what the agent writes when the server refuses it because it
 // has no permission for an operation that the server let it begin.
 const saysMissingOperation = "no record of an operation that the server let it begin"
