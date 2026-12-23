@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 func newSecretCommand() *cobra.Command {
 	return newGroupCommand("secret", "Manage the passwords, keys and tokens that apps use",
-		newSecretCreateCommand(), newSecretListCommand(), newSecretDeleteCommand())
+		newSecretCreateCommand(), newSecretListCommand(), newSecretReplaceCommand(), newSecretDeleteCommand())
 }
 
 func newSecretCreateCommand() *cobra.Command {
@@ -47,13 +48,13 @@ It never changes a secret that exists.`,
 		if err != nil {
 			return "", err
 		}
-		if show && !generate {
-			return "", usageError{errors.New("--show is only for a value that --generate makes. Nori never shows the others")}
+		if err := checkShow(show, generate); err != nil {
+			return "", err
 		}
 		if generate {
 			return "", nil
 		}
-		return readSecret(command, name)
+		return readSecret(command, fmt.Sprintf("Value of the secret %s: ", name))
 	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, value app.Hidden) (api.CreatedSecret, error) {
 		project, name, err := splitSecretName(args[0])
 		if err != nil {
@@ -78,8 +79,8 @@ func showCreatedSecret(command *cobra.Command, c *client.Client, created api.Cre
 	}
 	project := string(created.Project)
 	if created.Value == "" {
-		return fmt.Errorf("the secret %s was created, and nobody has its value: %w. Apps can use it as it is. For one that you can see, delete it with nori secret delete %s/%s, and create another",
-			created.Name, errSecretLost, project, created.Name)
+		return fmt.Errorf("the secret %s was created, and nobody has its value: %w. Apps can use it as it is. For one that you can see, replace it: %s",
+			created.Name, errSecretLost, replaceCommand(app.FullName(project, string(created.Name))))
 	}
 	err := answer(command, created, text+fmt.Sprintf("Its value, shown only this once:\n\n  %s\n", created.Value))
 	if err == nil {
@@ -94,9 +95,16 @@ func showCreatedSecret(command *cobra.Command, c *client.Client, created api.Cre
 	return fmt.Errorf("the secret %s could not be shown, so it was deleted: %w", created.Name, err)
 }
 
+func checkShow(show, generate bool) error {
+	if show && !generate {
+		return usageError{errors.New("--show is only for a value that --generate makes. Nori never shows the others")}
+	}
+	return nil
+}
+
 // readSecret asks for the value of a secret.
-func readSecret(command *cobra.Command, name api.SecretName) (app.Hidden, error) {
-	value, err := readExactly(command, fmt.Sprintf("Value of the secret %s: ", name), app.MaxSecret, withoutAddedLineBreak)
+func readSecret(command *cobra.Command, question string) (app.Hidden, error) {
+	value, err := readExactly(command, question, app.MaxSecret, withoutAddedLineBreak)
 	for _, refused := range []error{errNothingGiven, errTooLong, errNotText} {
 		if errors.Is(err, refused) {
 			return "", api.InvalidField("body.value", err)
@@ -129,7 +137,7 @@ func newSecretListCommand() *cobra.Command {
 			}
 			rows := [][]string{{"NAME", "USED BY", "CHANGED"}}
 			for _, secret := range list.Secrets {
-				rows = append(rows, []string{string(secret.Name), cmp.Or(appNames(secret.Apps), "-"), secret.ChangedAt.Format(time.RFC3339)})
+				rows = append(rows, []string{string(secret.Name), cmp.Or(usersOf(secret), "-"), secret.ChangedAt.Format(time.RFC3339)})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -196,10 +204,15 @@ func deleteSecret(command *cobra.Command, c *client.Client, with *client.Change,
 }
 
 // appNames lists the names of apps, for a person.
-func appNames(apps []api.AppName) string {
-	names := make([]string, 0, len(apps))
-	for _, name := range apps {
-		names = append(names, string(name))
+// usersOf names the apps that use a secret, and says which ones have the value from before.
+func usersOf(secret api.Secret) string {
+	names := make([]string, 0, len(secret.Apps))
+	for _, name := range secret.Apps {
+		shown := string(name)
+		if slices.Contains(secret.Outdated, name) {
+			shown += " (outdated)"
+		}
+		names = append(names, shown)
 	}
 	return strings.Join(names, ", ")
 }

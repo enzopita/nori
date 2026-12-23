@@ -1,6 +1,9 @@
 package test
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -192,4 +195,73 @@ func TestAgentNeverWritesAUnitWithoutAContainer(t *testing.T) {
 	i.web.startAgentOffline()
 	i.web.waitForRecord(started.ID, `"outcome"`)
 	checkUnitHas(t, i.web.unitOfApp(created.ID), "[Container]")
+}
+
+// The app has a minute to become ready, and the machine was off for some of it, or for
+// longer.
+func TestTimeToBecomeReadyGoesOnWhileTheMachineIsOff(t *testing.T) {
+	t.Parallel()
+	const (
+		limit        = time.Minute
+		all          = limit + time.Hour
+		almostAll    = limit - 2*time.Second
+		some         = 10 * time.Second // nori then checks the app every 2 seconds
+		passesSecond = `[ "$(wc -l <"$HOME/checks-of-new")" -gt 1 ]`
+	)
+	hasCheck := []string{"--health-cmd", "true"}
+	for name, test := range map[string]struct {
+		args   []string
+		off    time.Duration
+		check  string        // of the new revision, once the machine is back
+		ran    time.Duration // for how long the container runs then
+		result string
+		checks int
+	}{
+		"for longer, and the app is healthy":                      {hasCheck, all, "true", 0, "succeeded", 1},
+		"for longer, and the app is not healthy":                  {hasCheck, all, "false", 0, "undone", 1},
+		"for longer, and the app would be healthy later":          {hasCheck, all, passesSecond, 0, "undone", 1},
+		"for longer, and the app without a check ran for long":    {nil, all, "", time.Minute, "succeeded", 0},
+		"for longer, and the app without a check hardly ran":      {nil, all, "", -time.Minute, "undone", 0},
+		"for almost all of it, and the app is not healthy":        {hasCheck, almostAll, "false", 0, "undone", 1},
+		"for almost all of it, and the app without a check waits": {nil, almostAll, "", -time.Minute, "undone", 0},
+		"for some of it, and the app is healthy later":            {hasCheck, some, passesSecond, 0, "succeeded", 2},
+		"for some of it, and the app without a check goes on":     {nil, some, "", 0, "succeeded", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("true")
+			created := i.admin.createdApp("blog/web", append([]string{"--ready-timeout", limit.String()}, test.args...)...)
+			started, release := i.changesUntil("checks-held", "--variable", "NEW=1")
+			i.web.waitForRecord(started.ID, `"tried":`)
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			tried := time.Now().Add(-test.off)
+			i.web.changesMade(started.ID, "tried", tried.Format(time.RFC3339Nano))
+			i.web.keepsFile("checks-of-new", "")
+			i.web.checksAppsWith(`grep -q NEW "$HOME/.config/containers/systemd/$3.container" || exit 0
+echo >>"$HOME/checks-of-new"
+` + test.check)
+
+			i.web.restartsMachine(release)
+			if test.ran != 0 {
+				i.web.ranFor(created.ID, test.ran)
+			}
+			i.web.startAgent("agent")
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			if o := i.admin.operation(started.ID); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if left := time.Until(tried.Add(limit)); test.result == "undone" && left > 0 {
+				t.Errorf("nori gave up %s before the time of the app was over", left)
+			}
+			checks, err := os.ReadFile(filepath.Join(i.web.home, "checks-of-new"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Count(checks, []byte("\n")); got != test.checks {
+				t.Errorf("nori checked the new revision %d times, want %d", got, test.checks)
+			}
+		})
+	}
 }

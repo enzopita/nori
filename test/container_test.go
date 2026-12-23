@@ -371,8 +371,8 @@ func TestAgentStopsAPodmanThatHangs(t *testing.T) {
 	_, admin := startServerAndSignIn(t)
 	web := newMachine(t, "5.4.2")
 	stopped := filepath.Join(web.home, "stopped")
-	web.podmanAnswersWith("trap 'touch " + stopped + "; exit' TERM; while :; do sleep 0.1; done")
 	web.join(admin, "web")
+	web.podmanAnswersWith("trap 'touch " + stopped + "; exit' TERM; while :; do sleep 0.1; done")
 
 	admin.containers()
 	waitUntil(t, "the agent stops its Podman", func() bool {
@@ -476,8 +476,10 @@ func TestAgentAsksPodmanOnlyToRead(t *testing.T) {
 	web.join(admin, "web")
 	admin.containers()
 
-	want := []string{"--version", "ps --all --format json"}
-	if got := slices.Compact(web.askedOfPodman()); !slices.Equal(got, want) { // it asks for the version more than once
+	want := []string{"--version", "ps --all --format json", "volume ls --format json"}
+	asked := web.askedOfPodman() // each one more than once
+	slices.Sort(asked)
+	if got := slices.Compact(asked); !slices.Equal(got, want) {
 		t.Errorf("the agent asked Podman for %q, want %q", got, want)
 	}
 }

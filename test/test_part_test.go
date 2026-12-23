@@ -19,6 +19,7 @@ import (
 type goWithTests struct {
 	t   *testing.T
 	dir string
+	env []string // what the script gets besides the environment of the test
 }
 
 // newGoWithTests creates a stand-in whose module has these tests. Two packages have
@@ -30,7 +31,9 @@ func newGoWithTests(t *testing.T, names ...string) *goWithTests {
 cd "$(dirname "$0")" || exit
 case "$*" in
 "test -list "*" ./...") cat listed; exit "$(cat code)" ;;
+"test -list "*" ./test") grep '^TestPodman' listed; exit "$(cat code)" ;;
 "test -count=1 -timeout 20m -run "*" ./...") echo "$6" >ran ;;
+"test -count=1 -timeout 20m -run "*" -v -parallel 8 -skip TestPodmanAlone ./test") echo "$6" >ran ;;
 *) echo "the stand-in for go does not know: $*" >&2; exit 64 ;;
 esac
 `
@@ -58,7 +61,8 @@ func (g *goWithTests) runPart(args ...string) (result, *regexp.Regexp) {
 	ctx, cancel := context.WithTimeout(g.t.Context(), patience)
 	defer cancel()
 	command := exec.CommandContext(ctx, "../scripts/test-part.sh", args...)
-	command.Env = append(os.Environ(), "PATH="+g.dir+":"+os.Getenv("PATH"))
+	command.Env = append(os.Environ(), "PATH="+g.dir+":"+os.Getenv("PATH"), "NORI_TEST_PODMAN=")
+	command.Env = append(command.Env, g.env...)
 	ran := filepath.Join(g.dir, "ran")
 	r := runToEnd(ctx, g.t, command)
 	pattern, err := os.ReadFile(ran)
@@ -99,6 +103,35 @@ func TestEachTestIsInOnePart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEachPodmanTestIsInOnePart(t *testing.T) {
+	t.Parallel()
+	names := []string{"TestPodmanApp", "TestPodmanAppStops", "TestPodmanJob", "TestPodmanLogs"}
+	g := newGoWithTests(t, append([]string{"TestApp", "TestStops"}, names...)...)
+	g.env = []string{"NORI_TEST_PODMAN=1"}
+	parts := map[string]int{}
+	for _, part := range []string{"1", "2", "3"} {
+		r, ran := g.runPart(part, "3", "-skip", "TestPodmanAlone")
+		if r.exitCode != 0 {
+			t.Fatalf("part %s exited with %d: %s", part, r.exitCode, r.stderr)
+		}
+		for _, name := range append([]string{"TestApp", "TestStops"}, names...) {
+			if ran.MatchString(name) {
+				parts[name]++
+			}
+		}
+	}
+	for _, name := range names {
+		if parts[name] != 1 {
+			t.Errorf("%s is in %d parts, want 1", name, parts[name])
+		}
+	}
+	for _, name := range []string{"TestApp", "TestStops"} {
+		if parts[name] != 0 {
+			t.Errorf("%s, which does not use the real Podman, is in %d parts, want none", name, parts[name])
+		}
 	}
 }
 

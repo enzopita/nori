@@ -116,6 +116,22 @@ func TestStops(t *testing.T) {
 			file: "services: {web: {image: nginx, pid: host}}",
 			want: finding{"web", "pid", "does not share", ""},
 		},
+		"the shared memory of the machine": {
+			file: "services: {web: {image: nginx, ipc: host}}",
+			want: finding{"web", "ipc", "does not share", ""},
+		},
+		"the host name of the machine": {
+			file: "services: {web: {image: nginx, uts: host}}",
+			want: finding{"web", "uts", "does not share", ""},
+		},
+		"the users of the machine": {
+			file: "services: {web: {image: nginx, userns_mode: host}}",
+			want: finding{"web", "userns_mode", "does not share", ""},
+		},
+		"every GPU": {
+			file: "services: {web: {image: nginx, gpus: all}}",
+			want: finding{"web", "gpus", "no device", ""},
+		},
 		"a name that Nori refuses": {
 			file: "services: {wazuh.manager: {image: nginx}}",
 			want: finding{"wazuh.manager", "", "another name", ""},

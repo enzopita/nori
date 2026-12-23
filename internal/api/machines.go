@@ -145,8 +145,8 @@ func (r routes) registerMachines() {
 		OperationID: "remove-machine",
 		Method:      http.MethodDelete,
 		Path:        MachinesPath + "/{name}",
-		Summary:     "Remove a machine, whose agent is disconnected and cannot connect again",
-	}, []failure{permissionDenied, machineNotFound}, func(ctx context.Context, by access.Identity, request *struct {
+		Summary:     "Remove a machine that no project uses, whose agent is disconnected and cannot connect again",
+	}, []failure{permissionDenied, machineNotFound, machineInUse}, func(ctx context.Context, by access.Identity, request *struct {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
 	) error {

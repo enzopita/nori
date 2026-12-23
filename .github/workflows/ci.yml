@@ -109,13 +109,18 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - run: scripts/zz-probe/run.sh ${{ matrix.mode }}
 
-  # Everything that creates or changes an app is tested here.
+  # Everything that creates or changes an app is tested here, also in parts.
   podman:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: ubuntu-26.04 # a system that Nori supports, with the Podman that comes with it
     env:
-      # The tests that call needNamespaces. The first step fails if one is missing here.
+      # The tests that call needNamespaces. They are in no part, and one that is
+      # missing here fails in its part.
       NEEDS_NAMESPACES: ^TestPodmanDoctorFindsAJournalThatTheUserCannotRead$
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,8 +131,9 @@ jobs:
           podman system migrate
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
       - name: Test Nori on Ubuntu as it comes
-        run: mise run test:podman -skip "$NEEDS_NAMESPACES"
+        run: mise run test:podman:part ${{ matrix.part }} ${{ strategy.job-total }} -skip "$NEEDS_NAMESPACES"
       - name: Test what Ubuntu lets no user prepare
+        if: matrix.part == 1 # once is enough
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mise run test:podman -run "$NEEDS_NAMESPACES"

@@ -2,6 +2,7 @@ package test
 
 import (
 	"encoding/base64"
+	"errors"
 	"io/fs"
 	"net/http"
 	"os"
@@ -51,25 +52,30 @@ func checkHides(t *testing.T, where, text, password string) {
 	}
 }
 
-// checkFilesHide checks the same of every file in a directory.
+// checkFilesHide checks the same of every file in a directory. If one gets another name
+// meanwhile, it looks at all of them again, because it can have passed that name already.
 func checkFilesHide(t *testing.T, dir, password string) {
 	t.Helper()
 	read := 0
-	err := filepath.WalkDir(dir, func(path string, file fs.DirEntry, err error) error {
-		if err != nil || !file.Type().IsRegular() {
-			return err
+	waitUntil(t, "no file of "+dir+" goes away while the test reads it", func() bool {
+		read = 0
+		err := filepath.WalkDir(dir, func(path string, file fs.DirEntry, err error) error {
+			if err != nil || !file.Type().IsRegular() {
+				return err
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			read++
+			checkHides(t, path, string(content), password)
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
 		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		read++
-		checkHides(t, path, string(content), password)
-		return nil
+		return err == nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if read == 0 {
 		t.Errorf("%s has no file", dir)
 	}

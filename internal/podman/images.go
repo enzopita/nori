@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 )
 
 // images are the ones that Nori downloaded to this machine. Podman does not know who
@@ -23,6 +24,9 @@ type images struct {
 	deleting sync.Mutex
 	// writing is held from when the file is read until it is written again.
 	writing sync.Mutex
+	// pulling is held for reading while Podman downloads an image, and for writing while
+	// Nori deletes what can be damaged, which has layers that the download could be using.
+	pulling sync.RWMutex
 }
 
 // downloaded is what Nori did to an image.
@@ -32,6 +36,40 @@ type downloaded struct {
 	// Names are the ones that Nori gave to the image. It can have lost some since,
 	// because a name is of one image at a time.
 	Names []string `json:"names"`
+	// Held has when each import downloaded the image for an app that it did not create
+	// yet, by the ID of the import.
+	Held map[string]time.Time `json:"held,omitempty"`
+}
+
+// heldFor is how long an import keeps an image that no operation of its apps needs yet.
+// They come right after the downloads, unless the machine loses the server. It does not
+// hear of an import that ends between both. An app that comes later downloads its image
+// again.
+const heldFor = 7 * 24 * time.Hour
+
+// isHeld reports whether an import still needs the image for an app.
+func (d downloaded) isHeld() bool {
+	for _, since := range d.Held {
+		if time.Since(since) < heldFor {
+			return true
+		}
+	}
+	return false
+}
+
+// whyKept says what someone else did with an image, as it is now, that keeps Nori from
+// deleting it. It is empty if there is nothing.
+func (d downloaded) whyKept(now listedImage) string {
+	switch i := slices.IndexFunc(now.Names, func(name string) bool { return !slices.Contains(d.Names, name) }); {
+	case !d.New:
+		return "Nori did not download it"
+	case now.Containers > 0:
+		return "a container uses it"
+	case i >= 0:
+		return "someone also named it " + now.Names[i]
+	default:
+		return ""
+	}
 }
 
 // kept returns what Nori did to the images of the machine, by their IDs. The caller
@@ -78,6 +116,42 @@ func (i *images) add(id, name string, isNew bool) error {
 	return i.keep(kept)
 }
 
+// hold keeps images that an import downloaded until its apps have them.
+func (i *images) hold(importing string, ids []string) error {
+	i.writing.Lock()
+	defer i.writing.Unlock()
+	kept, err := i.kept()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		image := kept[id]
+		if image.Held == nil {
+			image.Held = map[string]time.Time{}
+		}
+		image.Held[importing] = time.Now()
+		kept[id] = image
+	}
+	return i.keep(kept)
+}
+
+// letGo ends what hold began for the image of an app, which either has it now or will
+// never exist. Another app of the import with the same image keeps it by having it.
+func (i *images) letGo(importing, name string) error {
+	i.writing.Lock()
+	defer i.writing.Unlock()
+	kept, err := i.kept()
+	if err != nil {
+		return err
+	}
+	for _, image := range kept {
+		if slices.Contains(image.Names, name) {
+			delete(image.Held, importing)
+		}
+	}
+	return i.keep(kept)
+}
+
 // listedImage is what Podman says of an image when it lists them.
 type listedImage struct {
 	ID         string   `json:"Id"`
@@ -102,8 +176,8 @@ func listImages(ctx context.Context) (map[string]listedImage, error) {
 }
 
 // DeleteUnusedImages deletes the images that Nori downloaded, that no app has in its
-// current or in its previous revision, and that no operation uses. The function returns
-// what each operation that did not end made until now.
+// current or in its previous revision, that no operation uses, and that no import holds.
+// The function returns what each operation that did not end made until now.
 //
 // Whatever someone else did with an image keeps it: a name that Nori did not give, a
 // container, or the image itself if it was there before. Podman is never forced.
@@ -144,9 +218,7 @@ func (a *Apps) DeleteUnusedImages(ctx context.Context, unfinished func() ([]Made
 			delete(kept, id)
 			continue
 		}
-		ofOthers := !image.New || now.Containers > 0 ||
-			slices.ContainsFunc(now.Names, func(name string) bool { return !slices.Contains(image.Names, name) })
-		if needed[id] || ofOthers {
+		if needed[id] || image.isHeld() || image.whyKept(now) != "" {
 			continue
 		}
 		if err := deleteImage(ctx, now); err != nil {

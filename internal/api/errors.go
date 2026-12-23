@@ -88,12 +88,15 @@ var (
 	accessTokenNameTaken = failure{status: http.StatusConflict, code: "access-token-name-taken", cause: access.ErrTokenNameTaken}
 	lastAdminToken       = failure{status: http.StatusConflict, code: "last-admin-token", cause: access.ErrLastAdminToken}
 	machineNotFound      = failure{status: http.StatusNotFound, code: "machine-not-found", cause: access.ErrMachineNotFound}
+	machineInUse         = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrMachineInUse}
+	machineChanged       = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrMachineChanged}
 	projectNotFound      = failure{status: http.StatusNotFound, code: "project-not-found", cause: access.ErrProjectNotFound}
 	refusalChanged       = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
 	projectNameTaken     = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
 	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
+	planChanged          = failure{status: http.StatusConflict, code: "plan-changed", cause: project.ErrPlanChanged}
 	projectChanged       = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrProjectChanged}
-	projectBeingRemoved  = failure{status: http.StatusConflict, code: "operation-running", cause: access.ErrBeingRemoved}
+	projectReserved      = failure{status: http.StatusConflict, code: "operation-running", cause: access.ErrReserved}
 	projectPartlyRemoved = failure{status: http.StatusConflict, code: "project-partly-removed", cause: access.ErrPartlyRemoved}
 	volumesNotConfirmed  = failure{status: http.StatusConflict, code: "volumes-not-confirmed", cause: project.ErrVolumesNotConfirmed}
 	appNotFound          = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
@@ -109,6 +112,7 @@ var (
 	secretNameTaken            = failure{status: http.StatusConflict, code: "secret-name-taken", cause: project.ErrSecretNameTaken}
 	secretInUse                = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrSecretInUse}
 	secretChanged              = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherSecret}
+	secretUsesChanged          = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrSecretUsesChanged}
 	revisionChanged            = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
 	drift                      = failure{status: http.StatusConflict, code: "drift", cause: project.ErrDrift}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
@@ -164,8 +168,8 @@ func (f failure) answer(err error) *Error {
 	if busy, ok := errors.AsType[project.BusyError](err); ok {
 		answer.Operation = busy.Operation
 	}
-	if removed, ok := errors.AsType[access.BeingRemovedError](err); ok {
-		answer.Operation = removed.Operation
+	if reserved, ok := errors.AsType[access.ReservedError](err); ok {
+		answer.Operation = reserved.Operation
 	}
 	if other, ok := errors.AsType[project.OtherRevisionError](err); ok {
 		answer.Current = &SeenApp{ID: AppID(other.Current.App), Revision: other.Current.Revision}

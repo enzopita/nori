@@ -94,7 +94,7 @@ var (
 // It returns errNeedsYes if there is no terminal.
 func confirm(command *cobra.Command, question string) (bool, error) {
 	file, ok := command.InOrStdin().(*os.File)
-	if !ok || !term.IsTerminal(int(file.Fd())) {
+	if !ok || !asksPeople(command) {
 		return false, errNeedsYes
 	}
 	line, err := readLine(command, file, question+" [y/N] ")

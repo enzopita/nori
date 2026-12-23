@@ -19,15 +19,25 @@ import (
 
 // Apps creates and changes the apps of this machine.
 type Apps struct {
+	// Unmanaged are the IDs of the apps and of the volumes that were on the machine when it
+	// joined its server, as Existing returns them. They are of a server that it had before,
+	// or of this one, which forgot the machine. Nori does not change them, even if their
+	// project still exists.
+	Unmanaged []string
+
 	// reserving is held from the check that something is free until it is taken.
 	reserving sync.Mutex
 	images    images
+	downloads downloads
 }
 
 // OpenApps returns the apps of this machine, for the only agent that has the data in a
 // directory.
 func OpenApps(data string) *Apps {
-	return &Apps{images: images{path: filepath.Join(data, "images.json")}}
+	return &Apps{
+		images:    images{path: filepath.Join(data, "images.json")},
+		downloads: downloads{path: filepath.Join(data, "downloads.json")},
+	}
 }
 
 // Times of an app. The tests build a nori of their own with shorter ones, as the
@@ -56,7 +66,8 @@ type Journal interface {
 	// Commit does what Begin does for a step that replaces what runs, for an operation
 	// that changes an app without any such step: from here on, it is too late to cancel.
 	Commit() error
-	// Stopped is closed once someone stops the job that the operation runs.
+	// Stopped is closed once someone stops the job that the operation runs, or cancels the
+	// import that it is a part of, so that it has to start nothing else.
 	Stopped() <-chan struct{}
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
@@ -80,7 +91,7 @@ type Made struct {
 	Checked bool `json:"checked,omitempty"`
 	// Image is the exact version of the image that the operation gives to the app. It
 	// is empty until all that the container needs is ready. ImageID is the ID that Podman
-	// gives to it.
+	// gives to it, from when the machine has it.
 	Image   string `json:"image,omitempty"`
 	ImageID string `json:"image_id,omitempty"`
 	// DataFolders are the ones of app.Outcome.
@@ -89,6 +100,8 @@ type Made struct {
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// Waited says that the apps for which this one waits were ready.
 	Waited bool `json:"waited,omitempty"`
+	// Unmet is why an app of an import is created without being started, or empty.
+	Unmet string `json:"unmet,omitempty"`
 	// Unit is the one that the app had before a change, and Next is the one that the
 	// operation gives it. They stay here only until the operation is closed. The secrets of
 	// the order are not here, so an interrupted operation could not write Next again.
@@ -209,12 +222,14 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
-		applied, err := runAgain(ctx, order, journal)
+		applied, err := a.runAgain(ctx, order, confidential, journal)
 		if errors.Is(err, errJobStopped) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
 		return outcomeOf(ctx, applied, err)
-	case app.Apply:
+	case app.Download:
+		return a.downloadAll(ctx, order, confidential.Registries, journal)
+	case app.Apply, app.ReplaceSecret:
 		return a.apply(ctx, order, confidential, journal)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
@@ -238,9 +253,9 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 		return a.clear(ctx, order)
 	case app.Change, app.GoBack, app.UpdateImage:
 		return clearChange(ctx, order)
-	case app.Apply:
+	case app.Apply, app.ReplaceSecret:
 		return clearAgain(ctx, order)
-	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject:
+	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject, app.Download:
 		return nil // they change nothing before a step that is too late to cancel
 	default:
 		return errors.New("the machine does not know the action of the operation")
@@ -276,7 +291,8 @@ func interrupted(ctx context.Context) bool {
 //
 // Until the app exists, a failure leaves nothing of it. The app exists from just
 // before its container starts for the first time: if it does not become ready then, it
-// stays stopped, also when the machine starts again.
+// stays stopped, also when the machine starts again. In an import, it also exists without
+// having started, if Made.Unmet says why.
 func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -287,11 +303,25 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
+			a.letGoImage(order)
 			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
 		}
+	}
+	a.letGoImage(order)
+	if order.Import != "" && made.Unmet == "" && made.Tried.IsZero() && isClosed(journal.Stopped()) {
+		made.Unmet = errImportCancelled.Error()
+		if err := journal.Keep(func(m *Made) { m.Unmet = made.Unmet }); err != nil {
+			return app.Outcome{}, err
+		}
+	}
+	if made.Unmet != "" {
+		return app.Outcome{
+			Result: app.Failed, Reason: app.Printable(made.Unmet), Applied: true,
+			Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
+		}, nil
 	}
 	if order.Document.Job {
 		err = runJob(ctx, order.App.ID, journal)
@@ -318,8 +348,6 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 // interruption. If it fails, what is left goes with clear, except for the settings that
 // all apps share. DeleteUnusedImages deletes the image.
 func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
-	a.images.getting.RLock()
-	defer a.images.getting.RUnlock()
 	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err
@@ -330,8 +358,10 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
-		return err
+	if prepared.unmet == "" { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
 	}
 	if err := reserve(ctx, order.App, false); err != nil {
 		return err
@@ -348,8 +378,7 @@ var errNoNewerImage = errors.New("the app has the newest version of its image")
 // obtain gets the image of an order, waits for the apps that it depends on, and gives
 // Podman what the unit of the app needs besides the image. It changes nothing that runs,
 // and can run again after an interruption. If it fails, what is left are the image, and
-// the config files, secrets and volumes of the operation. The caller holds images.getting
-// until the journal has the image.
+// the config files, secrets and volumes of the operation.
 func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order, confidential.Secrets)
 	if err != nil {
@@ -403,7 +432,10 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 		return configuration{}, err
 	}
 	if err := waitForDependencies(ctx, order, journal); err != nil {
-		return configuration{}, err
+		if order.Import == "" || interrupted(ctx) {
+			return configuration{}, err
+		}
+		c.unmet = err.Error()
 	}
 	// The secrets come after the wait, which can take minutes and end without the app.
 	if err := c.createSecrets(ctx); err != nil {
@@ -413,9 +445,19 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 }
 
 // imageFor gets the image that an order gives to the app, from the registry unless the
-// app keeps it on the machine.
+// app keeps it on the machine. From then on, the journal says that the operation needs it.
 func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
-	if order.Action == app.GoBack || order.Action == app.Apply {
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	got, err := a.keptOrDownloaded(ctx, order, credential, journal)
+	if err != nil {
+		return image{}, err
+	}
+	return got, journal.Keep(func(m *Made) { m.ImageID = got.id })
+}
+
+func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
+	if order.Action == app.GoBack || order.GivesAgain() || order.Import != "" {
 		kept, found, err := keptImage(ctx, order)
 		if err != nil || found {
 			return kept, err
@@ -427,8 +469,20 @@ func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.Re
 	return a.download(ctx, order, credential)
 }
 
+// letGoImage says that the app of an import has its image now, or will never exist, so
+// that nothing but the app keeps the image.
+func (a *Apps) letGoImage(order app.Order) {
+	if order.Import == "" {
+		return
+	}
+	if err := a.images.letGo(order.Import, order.Image); err != nil { // which keeps it for longer
+		slog.Error("could not write down that an import does not need an image anymore", "import", order.Import, "error", err)
+	}
+}
+
 // madeRevision returns the ID of the operation that made the revision that an order gives
-// to its app. It is another one than the operation of the order only for Apply.
+// to its app. It is another one than the operation of the order only if the order
+// GivesAgain.
 func madeRevision(order app.Order) string { return cmp.Or(order.Revision, order.Operation) }
 
 // clear removes what prepare left of the app of an order, which will not exist, except
@@ -570,7 +624,7 @@ func (a *Apps) removeApp(ctx context.Context, appID string) error {
 	if err := removeUnit(ctx, appID); err != nil { // with its config files
 		return err
 	}
-	return removeSecrets(ctx, ofApp(appID))
+	return errors.Join(removeSecrets(ctx, ofApp(appID)), removeFiles(appID))
 }
 
 // removeContainers removes what is left of the containers of an app that is stopped.

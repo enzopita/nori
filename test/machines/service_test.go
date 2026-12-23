@@ -75,14 +75,15 @@ sudo -iu nori find .config/containers/systemd -name 'nori-app-*' -delete
 `+userSystemctl+`reset-failed 'nori-app-*'
 sudo -iu nori podman rm --all --force --time 0
 sudo -iu nori podman network prune --force
-sudo -iu nori podman volume prune --all --force
+sudo -iu nori sh -c 'podman volume ls --quiet | xargs --no-run-if-empty podman volume rm >/dev/null'
 sudo rm -rf `+serverData+" "+agentData+` .config/nori nori-ca.pem nori-ca-mldsa.pem
-`+userSystemctl+`list-units --all --plain --no-legend 'nori*'`, nil, nil)
+`+userSystemctl+`list-units --all --plain --no-legend 'nori*'
+sudo -iu nori podman volume ls --noheading`, nil, nil)
 	if err != nil {
 		return err
 	}
-	if strings.Contains(r.stdout, ".service") {
-		return fmt.Errorf("the test left services behind:\n%s%s", r.stdout, r.stderr)
+	if strings.Contains(r.stdout, ".service") || strings.Contains(r.stdout, "nori-volume-") {
+		return fmt.Errorf("the test left services or volumes behind:\n%s%s", r.stdout, r.stderr)
 	}
 	return nil
 }

@@ -43,14 +43,26 @@ run = [
 
 [tasks."test:podman"]
 description = "Use the real Podman and systemd of this computer. Needs Linux, and what nori doctor asks for"
-# The tests put their own program in images that have nothing else, so it is static.
 # They mostly wait, so more of them run at the same time than there are processors.
 env = { NORI_TEST_PODMAN = "1", NORI_TEST_RELEASE = "1", CGO_ENABLED = "0" }
+run = [
+  "mise run test:podman:build",
+  "go test -count=1 -v -timeout 20m -parallel 8 -run '^TestPodman' ./test", # it takes more than the default of 10 minutes in CI
+]
+
+[tasks."test:podman:part"]
+description = "Run one part of test:podman: for the first of three, mise run test:podman:part 1 3"
+env = { NORI_TEST_PODMAN = "1", NORI_TEST_RELEASE = "1", CGO_ENABLED = "0" }
+run = ["mise run test:podman:build", "scripts/test-part.sh"]
+
+[tasks."test:podman:build"]
+description = "Build what test:podman runs"
+# The tests put their own program in images that have nothing else, so it is static.
+env = { CGO_ENABLED = "0" }
 run = [
   'mise run "build:$(go env GOARCH)"', # an app is ready after 10 seconds only in the binary that is released
   # One test needs a nori that forgets failures sooner. test/machines/podman.go builds the same.
   'go build -ldflags "-X github.com/enzopita/nori/internal/podman.stableTime=20s" -o "dist/nori-short-linux-$(go env GOARCH)" ./cmd/nori',
-  "go test -count=1 -v -timeout 20m -parallel 8 -run '^TestPodman' ./test", # it takes more than the default of 10 minutes in CI
 ]
 
 [tasks."test:podman:machine"]

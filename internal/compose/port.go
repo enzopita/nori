@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/compose-spec/compose-go/v2/types"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -29,16 +32,18 @@ func (s *service) portsOf(key string, value any) {
 	for _, item := range items {
 		loaded, ok := s.load(key, []any{item})
 		if !ok {
+			s.unreadPorts[s.name] = true
+			continue
+		}
+		if slices.ContainsFunc(loaded.Ports, isNotTCP) { // so all of them, because a range has one protocol
+			s.stopAt(key, "an app opens its ports only over TCP")
 			continue
 		}
 		ofApp, ofMachine := s.givenPorts(item, loaded)
 		for _, port := range loaded.Ports {
-			if port.Protocol != "" && port.Protocol != "tcp" {
-				s.stopAt(key, "an app opens its ports only over TCP")
-				continue
-			}
 			first, last, err := portRange(port.Published)
 			if err != nil || port.Target > app.LastPort {
+				s.unreadPorts[s.name] = true
 				s.stopAt(key, notCompose)
 				continue
 			}
@@ -53,6 +58,10 @@ func (s *service) portsOf(key string, value any) {
 	if isOpen {
 		s.differ(s.name, key, "it opens only on 127.0.0.1, and not to the network. An SSH tunnel reaches it")
 	}
+}
+
+func isNotTCP(port types.ServicePortConfig) bool {
+	return port.Protocol != "" && port.Protocol != "tcp"
 }
 
 // givenPorts returns the names of the variables of the .env that give the port of the
@@ -99,8 +108,8 @@ func portRange(text string) (first, last int, err error) {
 	return first, last, nil
 }
 
-// choosePorts gives each port of an app one of the machine. The ones that the file asks
-// for come first, so that no other takes their place.
+// choosePorts gives each port of an app one of the machine. The ones that a person chose
+// come first, and then the ones that the file asks for, so that no other takes their place.
 func (c *converter) choosePorts() {
 	owners := map[int]string{} // of the ports that the plan has already
 	take := func(wanted *wantedPort, number int) error {
@@ -110,7 +119,7 @@ func (c *converter) choosePorts() {
 		if number < app.FirstPort {
 			return fmt.Errorf("the user nori cannot open a port below %d", app.FirstPort)
 		}
-		if c.machine.FreePort != nil && !c.machine.FreePort(number) {
+		if !c.isFree(number) {
 			return errors.New("something on the machine has it already")
 		}
 		owners[number] = wanted.service
@@ -120,7 +129,7 @@ func (c *converter) choosePorts() {
 		return nil
 	}
 	var others []*wantedPort
-	for _, wanted := range c.ports {
+	for _, wanted := range c.portsWithoutChoice(owners) {
 		port := c.portOf(wanted)
 		for number := wanted.first; number != 0 && number <= wanted.last && port.Machine.Value == 0; number++ {
 			err := take(wanted, number)
@@ -154,17 +163,76 @@ func (c *converter) choosePorts() {
 			c.stop(wanted.service, "ports", "no port of 127.0.0.1 is free on the machine for this one")
 			continue
 		}
-		c.choose(wanted.service, "ports", wanted.whyMoved(port.Machine.Value, given))
+		c.choose(wanted.service, "ports", wanted.whyMoved(port.Machine.Value, given), optionFor(wanted.service, port.Container))
 	}
+}
+
+// portsWithoutChoice gives each port that a person chose to its place in the plan, writes
+// down who has it, and returns the ports that nobody chose. If one cannot be as the person
+// says, the import stops, and the plan has no other one instead.
+func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
+	type opened struct { // a port of a container
+		service string
+		number  int
+	}
+	inFile, chosen, isSaid := map[opened][]*wantedPort{}, map[opened]int{}, map[opened]bool{}
+	for _, wanted := range c.ports {
+		at := opened{wanted.service, c.portOf(wanted).Container.Value}
+		inFile[at] = append(inFile[at], wanted)
+	}
+	for _, choice := range c.choices.Ports {
+		chosen[opened{choice.Service, choice.Container}]++
+	}
+	for _, choice := range c.choices.Ports {
+		at := opened{choice.Service, choice.Container}
+		stop := func(text string) { c.stop(choice.Service, "ports", text) }
+		switch found := inFile[at]; {
+		case chosen[at] > 1:
+			if !isSaid[at] {
+				stop("--port sets this container port more than once")
+			}
+			isSaid[at] = true
+		case len(found) == 0 && c.unreadPorts[choice.Service]:
+			// It can be the port that has no value yet, or that already stops the import.
+		case len(found) != 1:
+			stop("--port must match one TCP port of a service in the plan")
+		case owners[choice.Machine] != "":
+			stop("--port gives the same machine port to two mappings")
+		default:
+			owners[choice.Machine] = choice.Service
+			c.portOf(found[0]).Machine = Number[int]{Value: choice.Machine}
+			if !c.isFree(choice.Machine) {
+				stop("the machine port chosen with --port is already in use")
+				continue
+			}
+			c.choose(choice.Service, "ports", fmt.Sprintf("the machine port is %d because --port says so", choice.Machine))
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(c.ports), func(wanted *wantedPort) bool {
+		return chosen[opened{wanted.service, c.portOf(wanted).Container.Value}] != 0
+	})
+}
+
+// optionFor returns the option that chooses the port of the machine for one of a service.
+func optionFor(service string, container Number[int]) string {
+	number := "<container-port>"
+	if len(container.Given) == 0 {
+		number = strconv.Itoa(container.Value)
+	}
+	return "--port " + service + "=<machine-port>:" + number
+}
+
+// isFree reports whether nothing on the machine has a port of 127.0.0.1.
+func (c *converter) isFree(port int) bool {
+	return c.machine.FreePort == nil || c.machine.FreePort(port)
 }
 
 func (c *converter) portOf(wanted *wantedPort) *Port {
 	return &c.apps[wanted.service].Document.Ports[wanted.index]
 }
 
-// whyMoved says why Nori chose a port of the machine, and what to change to have another
-// one, because no option does that. The variables of the .env that give the port that the
-// file asks for are the given ones.
+// whyMoved says why Nori chose a port of the machine. The variables of the .env that give
+// the port that the file asks for are the given ones.
 func (w *wantedPort) whyMoved(chosen int, given []string) string {
 	asked := strconv.Itoa(w.first)
 	if w.last != w.first {
@@ -172,28 +240,12 @@ func (w *wantedPort) whyMoved(chosen int, given []string) string {
 	}
 	switch names := strings.Join(given, ", "); {
 	case w.first == 0:
-		return fmt.Sprintf(
-			"the file does not say which port of the machine to use, so it is %d. To choose another one, write it in ports of the Compose file, as in 8080:80", chosen)
+		return fmt.Sprintf("the file does not say which port of the machine to use, so it is %d", chosen)
 	case names != "":
 		// The exact reason would say something about the port.
-		return fmt.Sprintf(
-			"it is %d, because the machine cannot open the port that %s gives, or something has it already. To choose another one, give %s another value", chosen, names, names)
+		return fmt.Sprintf("it is %d, because the machine cannot open the port that %s gives, or something has it already", chosen, names)
 	default:
-		return fmt.Sprintf("it is %d and not %s, because %s. To choose another one, change it in ports of the Compose file", chosen, asked, w.refused)
-	}
-}
-
-// checkPorts refuses the ports that no app can have. The rules are the ones of the
-// document of an app.
-func (c *converter) checkPorts() {
-	for _, name := range c.names {
-		var ports []app.Port
-		for _, port := range c.apps[name].Document.Ports {
-			ports = append(ports, app.Port{Container: port.Container.Value, Machine: port.Machine.Value})
-		}
-		if err := reasonOf(app.Document{Ports: ports}.CheckPorts()); err != nil {
-			c.stop(name, "ports", err.Error())
-		}
+		return fmt.Sprintf("it is %d and not %s, because %s", chosen, asked, w.refused)
 	}
 }
 

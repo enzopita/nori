@@ -17,9 +17,10 @@ import (
 // service converts one service of the Compose file.
 type service struct {
 	*converter
-	name     string
-	document *Document
-	targets  map[string]string // what is at each path of the app, by the key that puts it there
+	name       string
+	document   *Document
+	targets    map[string]string // what is at each path of the app, by the key that puts it there
+	hasToBuild bool              // whether its policy says that Docker builds the image each time
 }
 
 // keyRule says what Nori does with a key of a service.
@@ -76,6 +77,8 @@ var serviceKeys = map[string]keyRule{
 	"network_mode":      {convert: (*service).options},
 	"networks":          {convert: (*service).networks},
 	"build":             {convert: (*service).build},
+	"pull_policy":       {convert: (*service).options},
+	"platform":          {convert: (*service).options},
 	"container_name":    {differs: "Nori names the containers. The other apps of the project reach this one by the name of the service"},
 	"labels":            {differs: noLabels},
 	"label_file":        {differs: noLabels},
@@ -87,7 +90,13 @@ var serviceKeys = map[string]keyRule{
 	"ipc":               {stops: noNamespace},
 	"uts":               {stops: noNamespace},
 	"userns_mode":       {stops: noNamespace},
+	"hostname":          {stops: "Nori cannot set the host name inside the container. Remove hostname if the app works without it."},
 }
+
+// firstKeys are the keys that change what another one means, in the order to read them: the
+// environment goes over what the files of env_file say, and with a policy that builds the
+// image, build is not only a difference.
+var firstKeys = []string{"env_file", "pull_policy"}
 
 // nestedKeys has the keys that Nori knows inside of the ones of a service. A list does
 // not count as a level, and * is any name.
@@ -154,14 +163,9 @@ func (c *converter) convertService(name string) {
 	if configuration["image"] == nil && configuration["build"] == nil {
 		c.stop(name, "image", "the service has no image")
 	}
-	// The environment goes over what the files of env_file say.
-	keys := slices.SortedFunc(maps.Keys(configuration), func(a, b string) int {
-		if a == "env_file" || b == "env_file" {
-			return strings.Compare(boolText(b == "env_file"), boolText(a == "env_file"))
-		}
-		return strings.Compare(a, b)
-	})
-	for _, key := range keys {
+	keys := slices.Sorted(maps.Keys(configuration))
+	isFirst := func(key string) bool { return slices.Contains(firstKeys, key) }
+	for _, key := range append(slices.Clone(firstKeys), slices.DeleteFunc(keys, isFirst)...) {
 		value := configuration[key]
 		if value == nil || strings.HasPrefix(key, "x-") {
 			continue
@@ -189,13 +193,6 @@ func (c *converter) convertService(name string) {
 		}
 	}
 	slices.SortFunc(s.document.Variables, func(a, b Variable) int { return strings.Compare(a.Name, b.Name) })
-}
-
-func boolText(value bool) string {
-	if value {
-		return "1"
-	}
-	return "0"
 }
 
 // stopAt stops the import because of a key of the service.
@@ -368,7 +365,9 @@ func (s *service) build(key string, _ any) {
 		s.stopAt(key, "Nori does not build images. Publish the image and give its name in image, or leave the service out", "--without "+s.name)
 		return
 	}
-	s.differ(s.name, key, "Nori builds nothing, and uses the image that the service names")
+	if !s.hasToBuild { // or the policy stops the import
+		s.differ(s.name, key, "Nori builds nothing, and uses the image that the service names")
+	}
 }
 
 func (s *service) networks(key string, value any) {
@@ -437,6 +436,10 @@ func (s *service) options(key string, value any) {
 		s.restart(key, loaded.Restart)
 	case "network_mode":
 		s.networkMode(key, loaded.NetworkMode)
+	case "pull_policy":
+		s.pullPolicy(key, loaded)
+	case "platform":
+		s.platform(key, loaded.Platform)
 	}
 }
 

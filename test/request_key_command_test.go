@@ -25,6 +25,12 @@ var changingCommands = map[string]struct {
 	shownOnce bool
 }{
 	"project create": {args: []string{"project", "create", "shop"}},
+	"import": {
+		args: []string{"import", "--yes"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			return []string{admin.writeCompose("services: {web: {image: nginx}}", nil)}
+		},
+	},
 	"project remove": {args: []string{"project", "remove", "blog", "--yes"}, prepare: createsWeb},
 	"app create":     {args: []string{"app", "create", "blog/web", "--image", "nginx", "--port", "80"}},
 	"app change":     {args: []string{"app", "change", "blog/web", "--image", "nginx:1.30", "--port", "80"}, prepare: createsWeb},
@@ -69,6 +75,14 @@ var changingCommands = map[string]struct {
 	},
 	"registry remove": {args: []string{"registry", "remove", "blog", "ghcr.io"}, prepare: addsCredential},
 	"secret create":   {args: []string{"secret", "create", "blog/PASSWORD"}, stdin: secretValue},
+	"secret replace": {
+		args: []string{"secret", "replace", "blog/PASSWORD", "--yes"}, stdin: newSecretValue,
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.createSecret("blog/PASSWORD", secretValue)
+			admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+			return nil
+		},
+	},
 	"secret delete": {
 		args: []string{"secret", "delete", "blog/PASSWORD", "--yes"},
 		prepare: func(_ *testing.T, admin, _ *computer) []string {
@@ -94,6 +108,7 @@ var changingCommands = map[string]struct {
 		},
 	},
 	"machine remove": {args: []string{"machine", "remove", "web"}},
+	"machine forget": {args: []string{"machine", "forget", "web", "--yes"}, prepare: createsWeb},
 	"operation cancel": {
 		args: []string{"operation", "cancel"},
 		prepare: func(_ *testing.T, admin, web *computer) []string {
@@ -264,7 +279,7 @@ func TestGeneratedSecretIsNotShownAgain(t *testing.T) {
 	if again.exitCode != exitFailure || again.stdout != "" {
 		t.Errorf("the second time, it exited with %d and printed %q, want %d and nothing", again.exitCode, again.stdout, exitFailure)
 	}
-	if want := "nori secret delete blog/PASSWORD"; !strings.Contains(again.stderr, want) {
+	if want := "nori secret replace blog/PASSWORD --generate --show"; !strings.Contains(again.stderr, want) {
 		t.Errorf("printed %q, want it to say %q", again.stderr, want)
 	}
 	if got, want := parseFailure(t, create("--json").stderr).Code, "secret-lost"; got != want {

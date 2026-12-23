@@ -86,11 +86,11 @@ func exposesSecrets(t *testing.T, appID string) {
 	exposing[testAround(t)] = append(exposing[testAround(t)], name+".container", name+".service", "config-of-"+name, "unit-in-container-"+name)
 }
 
-// searchForNewSecret does what searchFor says for a command that creates a secret,
-// before it runs.
+// searchForNewSecret does what searchFor says for a command that creates or replaces a
+// secret, before it runs.
 func searchForNewSecret(t *testing.T, stdin string, args []string) {
 	t.Helper()
-	if len(args) > 1 && args[0] == "secret" && args[1] == "create" && !slices.Contains(args, "--generate") {
+	if len(args) > 1 && args[0] == "secret" && (args[1] == "create" || args[1] == "replace") && !slices.Contains(args, "--generate") {
 		searchFor(t, strings.TrimRight(stdin, "\r\n"))
 	}
 }

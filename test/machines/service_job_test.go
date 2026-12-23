@@ -135,7 +135,7 @@ func TestJobsStayAsTheyWereAfterARestart(t *testing.T) {
 		command func(*machine) string
 	}{
 		{"restart", (*machine).restart, func(m *machine) string { return m.change("running", "--image "+webImage+" --run") }},
-		{"loss of power", (*machine).losePower, func(m *machine) string { return "nori app run blog/" + m.system + "-running" }},
+		{"loss of power", (*machine).losePowerExceptOnFedora, func(m *machine) string { return "nori app run blog/" + m.system + "-running" }},
 	} {
 		step(t, "run before a "+by.name, func(t *testing.T, m *machine) { jobs[m].runs(t, m, by.command(m)) })
 		step(t, by.name, func(t *testing.T, m *machine) { by.restart(m, t) })
