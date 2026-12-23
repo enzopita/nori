@@ -169,12 +169,14 @@ func TestChangeThatDoesNotWorkKeepsItsNewVolumes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
+			admin.createdApp("blog/db", "--volume", "shared:/data")
+			admin.changed("remove", "blog/db")
 			web.keepsDataIn("/data")
 			before := admin.createdApp("blog/web", "--volume", "files:/files")
 			web.keepsDataIn("/data", "/config")
 			test.fails(web)
 
-			r := admin.change("change", "blog/web", "--image", "caddy", "--variable", "BAD=1", "--volume", "more:/more")
+			r := admin.change("change", "blog/web", "--image", "caddy", "--variable", "BAD=1", "--volume", "more:/more", "--volume", "shared:/shared")
 			if r.exitCode != exitNotDone {
 				t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
 			}
@@ -188,7 +190,7 @@ func TestChangeThatDoesNotWorkKeepsItsNewVolumes(t *testing.T) {
 				t.Errorf("the app has the volumes %q, want the ones from before, %q", got, want)
 			}
 			web.checkMounts(now)
-			for _, name := range []string{"more", "web-config"} {
+			for _, name := range []string{"more", "web-config", "shared"} { // db had the last one before
 				unused := admin.volumeNamed("blog/" + name)
 				if len(unused.Apps) != 0 || unused.LastUse == nil || unused.LastUse.App != "web" {
 					t.Errorf("the volume %s is %+v, want it without an app, and used by web last", name, unused)

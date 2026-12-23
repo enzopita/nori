@@ -34,7 +34,7 @@ type Volume struct {
 	Name    VolumeName  `json:"name" doc:"Name of the volume, which no other volume of the project has"`
 	Machine MachineName `json:"machine" doc:"Name of the machine where the volume is. Only the apps of this machine can use it"`
 	Apps    []AppName   `json:"apps" doc:"Names of the apps that use the volume, also while they are stopped or being created"`
-	LastUse *VolumeUse  `json:"last_use,omitempty" doc:"The app that used the volume last. It is missing while an app uses the volume"`
+	LastUse *VolumeUse  `json:"last_use,omitempty" doc:"The app that used the volume last, also if it only had it during a change that did not work. It is missing while an app uses the volume"`
 }
 
 // VolumeUse says which app used a volume, and when it stopped.
