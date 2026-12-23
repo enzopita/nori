@@ -210,7 +210,7 @@ The app gets the options, the config files, the volumes and the exact version of
 
 The images of the current and of the previous revision stay on the machine, also while the app is stopped, so going back once does not need the registry. Going back further can need it. If neither the machine nor the registry has the image anymore, nothing changes, and the command says why. Nori deletes an older image once no app of the machine has it in one of those two revisions. It never deletes one that was there before, that has another name, or that a container of yours uses.
 
-If Podman cannot read an image that an operation needs, Nori deletes it and downloads it again. If you did something with the image that keeps Nori from deleting it, as above, the operation fails, and says how to delete it yourself.
+If Podman cannot read an image that an operation needs, Nori deletes it and downloads it again. A loss of power during a download can leave files of an image empty or missing without Podman noticing it, so the next download first deletes all that was left, with every layer that no image has. If you did something with the image that keeps Nori from deleting it, as above, the operation fails, and says how to delete it yourself.
 
 If someone else changes the app between the moment when the command reads it and the moment when it changes it, nothing happens, and the code is `revision-changed`. Look at the app again before you repeat it.
 

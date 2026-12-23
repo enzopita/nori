@@ -248,7 +248,8 @@ type registry struct {
 	manifests map[string][]byte // by tag, and by digest
 	types     map[string]string // of each manifest
 	blobs     map[string][]byte // by digest
-	held      chan struct{}     // while it is open, nobody receives a blob
+	held      chan struct{}     // while it is open, nobody receives a blob, or not the one of heldBlob
+	heldBlob  string            // a digest, or empty for all of them
 	waiting   bool              // whether somebody waited for one
 }
 
@@ -380,6 +381,15 @@ func (r *registry) hold() (release func()) {
 	held := make(chan struct{})
 	r.held = held
 	return sync.OnceFunc(func() { close(held) })
+}
+
+// holdLayer does what hold does, for only one layer.
+func (r *registry) holdLayer(layer []byte) (release func()) {
+	release = r.hold()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.heldBlob = digestOf(layer)
+	return release
 }
 
 // withdraw makes the registry answer that it has no image. A download that began can
@@ -519,7 +529,10 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Content-Type", r.types[name])
 	}
 	held := r.held
-	r.waiting = r.waiting || held != nil && kind == "blobs"
+	if kind != "blobs" || r.heldBlob != "" && r.heldBlob != name {
+		held = nil
+	}
+	r.waiting = r.waiting || held != nil
 	r.mu.Unlock()
 	switch {
 	case request.URL.Path == "/v2/":
@@ -529,7 +542,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		io.WriteString(w, `{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}`) //nolint:errcheck // Podman hung up
 		return
-	case kind == "blobs" && held != nil:
+	case held != nil:
 		select {
 		case <-held:
 		case <-request.Context().Done():

@@ -48,8 +48,10 @@ func (m *podmanMachine) losesLayer(content []byte) {
 	m.run("podman", "unshare", "rm", "-r", m.storage("overlay", layer))
 }
 
-// The test is not parallel, because nobody may download an image meanwhile.
-func TestPodmanImageWithoutALayerIsDownloadedAgain(t *testing.T) { //nolint:paralleltest // the comment says why
+// The tests of this file are not parallel, because nobody may download an image while Nori
+// deletes what is left of another one.
+
+func TestPodmanImageWithoutALayerIsDownloadedAgain(t *testing.T) { //nolint:paralleltest // the comment above says why
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	registry := m.startRegistry()
@@ -67,6 +69,46 @@ func TestPodmanImageWithoutALayerIsDownloadedAgain(t *testing.T) { //nolint:para
 	admin.createdApp("blog/again", "--image", name)
 	admin.changed("start", "blog/web")
 	for app, want := range map[string]string{"again": "damaged", "web": "damaged", "other": "other"} {
+		if got, err := m.fetch(admin.appNow(), "http://"+app+":8080"); err != nil || got != want {
+			t.Errorf("the app %s answers %q (%v), want %q", app, got, err, want)
+		}
+	}
+}
+
+// Podman never lists that image, so it has none to delete, but takes the layers that it
+// got as they are.
+func TestPodmanInterruptedDownloadBeginsAgain(t *testing.T) { //nolint:paralleltest // the comment above says why
+	m := newPodmanMachine(t)
+	_, admin, agent := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	admin.createdApp("blog/other", "--image", registry.push("other", serving("other")))
+	image := serving("whole")
+	image.ownLayers = 3
+	name := registry.push("whole", image)
+	release := registry.holdLayer(registry.ownLayer(2))
+	defer release()
+	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", name, "--no-wait")
+	waitUntil(t, "Podman has the layers before the last one", func() bool { return m.layerOf(registry.ownLayer(1)) != "" })
+	kill(agent.cmd)
+	<-agent.exited
+	m.run("pkill", "--signal", "KILL", "--full", "podman .*pull .*"+name)
+	release()
+	m.losesLayer(registry.ownLayer(1))
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.edits(filepath.Join(m.data, "downloads.json"), strings.TrimSpace(string(boot)), "33a0ebd6-9e43-4e0c-8a4f-3f7c0c6f8d0b")
+	if said, err := m.try("podman", "pull", name); err == nil {
+		t.Fatalf("Podman downloads the image by itself: %s", said)
+	}
+
+	m.startAgent("agent", "--data", m.data)
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		t.Fatalf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	for app, want := range map[string]string{"web": "whole", "other": "other"} {
 		if got, err := m.fetch(admin.appNow(), "http://"+app+":8080"); err != nil || got != want {
 			t.Errorf("the app %s answers %q (%v), want %q", app, got, err, want)
 		}

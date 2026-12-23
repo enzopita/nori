@@ -137,8 +137,12 @@ func (c *computer) hasImage(digest string) bool {
 	return err == nil
 }
 
-// unreadable is what a loss of power can do to an image: Podman lists it, and cannot read it.
-const unreadable = "unreadable"
+// What a loss of power can do to the files of an image: Podman cannot read it, or reads it
+// and says nothing of a file that is empty.
+const (
+	unreadable    = "unreadable"
+	withEmptyFile = "with-empty-file"
+)
 
 // damagesImage leaves the version of an image that has a digest as a loss of power can. If
 // Podman does not list the image yet, those are the files that a download left halfway,

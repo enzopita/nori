@@ -41,13 +41,16 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	return a.downloadFrom(ctx, from, keeps != "")
 }
 
-// downloadFrom downloads an image, and returns once the machine has it. It fails if an app
+// downloadFrom downloads an image, and returns once it is on the disk. It fails if an app
 // cannot run it here. If the app keeps the version that it has, that is the name of the
 // image.
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
 func (a *Apps) downloadFrom(ctx context.Context, from source, keeps bool) (image, error) {
+	if err := a.deleteInterrupted(ctx); err != nil {
+		return image{}, err
+	}
 	got, err := a.getImage(ctx, from, keeps)
 	if damaged, isDamaged := errors.AsType[damagedError](err); isDamaged && ctx.Err() == nil {
 		if err := a.deleteDamaged(ctx, damaged); err != nil {
@@ -67,6 +70,19 @@ func (a *Apps) getImage(ctx context.Context, from source, keeps bool) (image, er
 	if err != nil {
 		return image{}, err
 	}
+	if err := a.downloads.begin(from.image, before); err != nil {
+		return image{}, err
+	}
+	got, err := a.pullAndName(ctx, from, keeps, before)
+	if err := errors.Join(err, a.downloads.end(ctx, got.id)); err != nil {
+		return image{}, err
+	}
+	return got, nil
+}
+
+// pullAndName does what getImage does, on a machine that had the images of a list, and
+// returns before the image is on the disk.
+func (a *Apps) pullAndName(ctx context.Context, from source, keeps bool, before map[string]listedImage) (image, error) {
 	id, err := pull(ctx, from)
 	if err != nil {
 		return image{}, err
@@ -74,6 +90,13 @@ func (a *Apps) getImage(ctx context.Context, from source, keeps bool) (image, er
 	had, exists := before[id]
 	if err := a.images.add(id, from.image, !exists); err != nil {
 		return image{}, err
+	}
+	damaged, err := a.downloads.isDamaged(id)
+	if err != nil {
+		return image{}, err
+	}
+	if damaged {
+		return image{}, damagedError{id, from.image, "the machine started again while Podman downloaded it"}
 	}
 	got, err := usable(ctx, id, from.image)
 	if err != nil {
