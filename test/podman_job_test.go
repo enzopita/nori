@@ -167,3 +167,45 @@ func TestPodmanJobIsNotRunAgainForTheAppThatNeedsIt(t *testing.T) {
 	}
 	m.checkGone("migrate", job)
 }
+
+// A job can end with 0 when something stops it, which is not the same as ending well.
+func TestPodmanJobIsStopped(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	for name, command := range map[string][]string{
+		"polite": {"serve", "hello"}, // ends with 0
+		"rude":   {"end", "3", "10m"},
+	} {
+		full := "blog/" + name
+		started := readJSON[appOperation](admin, "app", "create", full, "--job", "--no-wait", "--volume", name+":/data", "--image", registry.push(name, appImage{command: command}))
+		for _, stop := range []struct {
+			args   []string
+			result string
+		}{
+			{[]string{"app", "stop", full}, "failed"},
+			{[]string{"app", "stop", full}, "cancelled"},
+			{[]string{"operation", "cancel"}, "cancelled"},
+		} {
+			admin.waitForStep(started.ID, "running")
+			if stop.args[0] == "operation" {
+				stop.args = append(stop.args, started.ID)
+			}
+			if r := admin.operate(stop.args...); r.exitCode != 0 {
+				t.Errorf("nori %s exited with %d: %s", strings.Join(stop.args, " "), r.exitCode, r.stderr)
+			}
+			if o := admin.operation(started.ID); o.Result != stop.result {
+				t.Errorf("the operation that ran the job %s has %s (%s), want %s", name, o.Result, o.Reason, stop.result)
+			}
+			job := readJSON[app](admin, "app", "show", full)
+			if job.State != "failed" {
+				t.Errorf("the job %s that someone stopped is %s, want failed", name, job.State)
+			}
+			m.checkGone(name, job)
+			started = readJSON[appOperation](admin, "app", "run", full, "--no-wait")
+		}
+		admin.waitForStep(started.ID, "running")
+		admin.changed("stop", full)
+	}
+}
