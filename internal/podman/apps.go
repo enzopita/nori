@@ -393,7 +393,7 @@ func (o *operation) obtain(ctx context.Context) (configuration, error) {
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
-	if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
+	if err := o.waitForDependencies(ctx); err != nil {
 		if o.order.Import == "" || interrupted(ctx) {
 			return configuration{}, err
 		}
@@ -501,7 +501,7 @@ func (o *operation) start(ctx context.Context) (applied bool, err error) {
 		return false, err
 	}
 	if now.phase != running {
-		if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
+		if err := o.waitForDependencies(ctx); err != nil {
 			return false, err
 		}
 		if now, err = look(ctx, appID); err != nil { // which can be long after the first time
@@ -563,7 +563,7 @@ func (o *operation) restart(ctx context.Context) (applied bool, err error) {
 		return false, err
 	}
 	if !made.Replaced {
-		if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
+		if err := o.waitForDependencies(ctx); err != nil {
 			return false, err
 		}
 		if err := o.checkOnce(ctx, checkListingAndImage); err != nil {

@@ -25,20 +25,20 @@ const arrivalTime = time.Minute
 //
 // In an import, it first waits until the operation of each of those apps ends, because an
 // app that started can still turn out not to be ready.
-func waitForDependencies(ctx context.Context, order app.Order, notes Notes) error {
-	made, err := notes.Made()
-	if err != nil || made.CanStart || order.Stopped {
+func (o *operation) waitForDependencies(ctx context.Context) error {
+	made, err := o.notes.Made()
+	if err != nil || made.CanStart || o.order.Stopped {
 		return err
 	}
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
 		return err
 	}
-	all := make([]*awaited, 0, len(order.Dependencies))
-	for _, d := range order.Dependencies {
+	all := make([]*awaited, 0, len(o.order.Dependencies))
+	for _, d := range o.order.Dependencies {
 		a := &awaited{
-			Awaited: d, fullName: app.FullName(order.App.Project.Name, d.Name), ready: ready, arrival: time.Now().Add(arrivalTime),
-			untilEnd: order.Import != "",
+			Awaited: d, fullName: app.FullName(o.order.App.Project.Name, d.Name), ready: ready, arrival: time.Now().Add(arrivalTime),
+			untilEnd: o.order.Import != "", notes: o.notes,
 		}
 		// The time starts over after an interruption, because the machine can have started
 		// again, and the other app with it.
@@ -49,10 +49,10 @@ func waitForDependencies(ctx context.Context, order app.Order, notes Notes) erro
 	}
 	missing, waited := all, false
 	for {
-		if order.Import != "" && isClosed(notes.Stopped()) {
+		if o.order.Import != "" && isClosed(o.notes.Stopped()) {
 			return errImportCancelled
 		}
-		if missing, err = stillMissing(ctx, missing, notes); err != nil {
+		if missing, err = o.stillMissing(ctx, missing); err != nil {
 			return err
 		}
 		if len(missing) == 0 {
@@ -66,7 +66,7 @@ func waitForDependencies(ctx context.Context, order app.Order, notes Notes) erro
 			missing, waited = all, false
 			continue
 		}
-		if err := notes.Begin(app.Waiting); err != nil {
+		if err := o.notes.Begin(app.Waiting); err != nil {
 			return err
 		}
 		if err := wait(ctx, checkInterval); err != nil {
@@ -75,8 +75,8 @@ func waitForDependencies(ctx context.Context, order app.Order, notes Notes) erro
 		waited = true
 	}
 	// That can take minutes, and what comes next would lose what someone did meanwhile.
-	if len(order.Dependencies) > 0 && order.Recorded != nil {
-		return refuseDrift(ctx, order)
+	if len(o.order.Dependencies) > 0 && o.order.Recorded != nil {
+		return refuseDrift(ctx, o.order)
 	}
 	return nil
 }
@@ -105,6 +105,7 @@ type awaited struct {
 	left     time.Duration // of that time, from when the app got there
 	exitCode string        // of the last time that it ended by itself
 	ran      bool          // whether it is a job that ran since the server accepted the order
+	notes    Notes         // of the operation that waits
 }
 
 // begin gives the app its time from now on.
@@ -127,15 +128,15 @@ func (a *awaited) lookAgain() {
 
 // stillMissing looks once at the apps for which an operation waits, and returns the ones
 // that are not there yet, or why one of them will not be.
-func stillMissing(ctx context.Context, apps []*awaited, notes Notes) ([]*awaited, error) {
+func (o *operation) stillMissing(ctx context.Context, apps []*awaited) ([]*awaited, error) {
 	// First what is being done, and then what that left: the other way around, an app
 	// could be seen as stopped by an operation that already started it again.
 	for _, a := range apps {
-		if err := a.hear(notes); err != nil {
+		if err := a.hear(); err != nil {
 			return nil, err
 		}
 	}
-	doing, err := notes.Others()
+	doing, err := o.notes.Others()
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +147,7 @@ func stillMissing(ctx context.Context, apps []*awaited, notes Notes) ([]*awaited
 	var missing []*awaited
 	for _, a := range apps {
 		steps, busy := doing[a.ID]
-		there, err := a.isThere(ctx, seen[a.ID], steps, busy, notes)
+		there, err := a.isThere(ctx, seen[a.ID], steps, busy)
 		if err != nil {
 			return nil, err
 		}
@@ -160,7 +161,7 @@ func stillMissing(ctx context.Context, apps []*awaited, notes Notes) ([]*awaited
 }
 
 // hear finds out whether the machine heard of the operation that the app had.
-func (a *awaited) hear(notes Notes) (err error) {
+func (a *awaited) hear() (err error) {
 	if a.arrived {
 		return nil
 	}
@@ -168,13 +169,13 @@ func (a *awaited) hear(notes Notes) (err error) {
 		a.arrived = true
 		return nil
 	}
-	a.arrived, err = notes.Arrived(a.Operation)
+	a.arrived, err = a.notes.Arrived(a.Operation)
 	return err
 }
 
 // isThere reports whether the app got where the other one needs it, or returns why it
 // will not. Its own operation, if it has one, began these steps.
-func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step, busy bool, notes Notes) (bool, error) {
+func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step, busy bool) (bool, error) {
 	if !a.arrived {
 		return false, nil
 	}
@@ -182,7 +183,7 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 		if busy || now.phase != ended && now.phase != endedWell {
 			return false, nil // it can take as long as it wants
 		}
-		return a.endedWell(notes)
+		return a.endedWell()
 	}
 	if busy && (a.untilEnd || len(steps) == 0 || slices.ContainsFunc(steps, app.Step.Replaces)) {
 		// The operation gives the app all its time to become ready, so there is only a little
@@ -204,7 +205,7 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 	case busy: // the app is as it was before its operation, which goes on
 		return false, nil
 	case now.phase == ended:
-		return false, a.whyStopped(notes)
+		return false, a.whyStopped()
 	case time.Now().After(a.check.deadline):
 		return false, a.whyNotThere(now.failures)
 	default:
@@ -215,8 +216,8 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 // endedWell reports whether a job that does not run ended well the last time that it ran,
 // or returns why it does not get there. The server said how that was when it accepted the
 // order, and the job can have run since.
-func (a *awaited) endedWell(notes Notes) (bool, error) {
-	last, err := notes.LastRun(a.ID, a.Run)
+func (a *awaited) endedWell() (bool, error) {
+	last, err := a.notes.LastRun(a.ID, a.Run)
 	if err != nil {
 		return false, err
 	}
@@ -226,7 +227,7 @@ func (a *awaited) endedWell(notes Notes) (bool, error) {
 	if a.EndedWell {
 		return true, nil
 	}
-	return false, a.whyStopped(notes)
+	return false, a.whyStopped()
 }
 
 // gotThere looks whether an app is where the other one needs it. Each condition decides
@@ -251,8 +252,8 @@ func (a *awaited) gotThere(ctx context.Context, now appearance) (bool, error) {
 
 // whyStopped says why an app that does not run will not get there. It returns nil if an
 // operation began since, which can have stopped the app only for a moment.
-func (a *awaited) whyStopped(notes Notes) error {
-	doing, err := notes.Others()
+func (a *awaited) whyStopped() error {
+	doing, err := a.notes.Others()
 	if err != nil {
 		return err
 	}

@@ -89,7 +89,7 @@ func (o *operation) prepareRun(ctx context.Context) error {
 	if err := refuseContainerOfOthers(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	if err := waitForDependencies(ctx, o.order, o.notes); err != nil {
+	if err := o.waitForDependencies(ctx); err != nil {
 		return err
 	}
 	if err := o.checkOnce(ctx, checkImage); err != nil {
