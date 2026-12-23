@@ -389,3 +389,39 @@ func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
 		t.Errorf("the app has the revision %d, want 5", now.Revision.Number)
 	}
 }
+
+// Canceling an operation needs what starting it needs.
+func TestCancelOfAnOperationThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	web.holdsDownloads()
+	started := admin.startsApp("--add-capability", "NET_ADMIN")
+	admin.waitForStep(started.ID, "downloading")
+	start := len(admin.auditLog())
+
+	r := client.cancel(started.ID, "--json")
+	if r.exitCode != exitDenied {
+		t.Errorf("operation cancel exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+	}
+	refused := parseFailure(t, r.stderr)
+	if want := "permission-denied"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	const want = "canceling an operation that relaxes a protection with add_capabilities=NET_ADMIN needs admin permission over the whole installation, " +
+		"and the access token has admin permission, only over some projects"
+	if !strings.HasSuffix(refused.Error, want) {
+		t.Errorf("printed %q, want it to end with %q", refused.Error, want)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "client", Action: "cancel-operation", Target: "blog/web", Result: "denied"},
+	})
+	if o := admin.operation(started.ID); o.Result != "running" || o.CancelRequested {
+		t.Errorf("the operation is %+v, want it to go on", o)
+	}
+
+	if r := admin.cancel(started.ID); r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	checkNothingWasCreated(t, admin, web)
+}

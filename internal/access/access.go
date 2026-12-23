@@ -56,6 +56,9 @@ type DeniedError struct {
 	// Relaxes is which protections of an app the action would have relaxed, if that is
 	// what needs the permission.
 	Relaxes app.Relaxed
+	// Cancels is the same for an action that would have cancelled an operation that
+	// relaxes them.
+	Cancels app.Relaxed
 }
 
 func (e DeniedError) Error() string {
@@ -66,6 +69,9 @@ func (e DeniedError) Error() string {
 	if e.Relaxes.Any() {
 		what = "relaxing a protection with " + e.Relaxes.String()
 		needs += ", each time that the app changes" // also if it has them already
+	}
+	if e.Cancels.Any() {
+		what = "canceling an operation that relaxes a protection with " + e.Cancels.String()
 	}
 	if e.OnlyProjects {
 		has = ", only over some projects"

@@ -110,6 +110,9 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name))
 	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
 		func(change *store.ProjectChange) (Operation, error) {
+			if err := by.MayCancel(found.Document); err != nil {
+				return Operation{}, err
+			}
 			cancelled, err := change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
 				switch {
 				case replaces(change.Operation):
@@ -157,7 +160,8 @@ func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
 }
 
 // permissions are the ones over its project that starting each action needs, and so does
-// canceling it. Nobody can cancel an action that is missing here.
+// canceling it. If the operation relaxes a protection, both need more (access.Identity).
+// Nobody can cancel an action that is missing here.
 var permissions = map[app.Action]access.Permission{
 	app.Create:       access.PermissionAdmin,
 	app.Change:       access.PermissionAdmin,

@@ -117,6 +117,18 @@ func (i Identity) mayRelax(relaxed app.Relaxed) error {
 	return RefusedError{denied}
 }
 
+// MayCancel returns a RefusedError if an operation gives an app a document that relaxes
+// protections, and the access token does not allow that: canceling an operation needs
+// what starting it needs. The document is nil if the operation gives none.
+func (i Identity) MayCancel(document *app.Document) error {
+	if document == nil || !document.Relaxed().Any() || i.managesInstallation() {
+		return nil
+	}
+	denied := i.deniedOverInstallation()
+	denied.Cancels = document.Relaxed()
+	return RefusedError{denied}
+}
+
 // deniedOverProject says that the permission over a project is not enough.
 func (i Identity) deniedOverProject(needs Permission) DeniedError {
 	return DeniedError{Has: i.Permission, Needs: needs, OnlyProjects: !i.Scope.Installation}
