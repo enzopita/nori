@@ -36,6 +36,30 @@ func (RepeatedError) Error() string { return "the request was made already" }
 // something else.
 var ErrRequestKeyReused = errors.New("this request key was used for something else, so nothing changed now. Use a new one")
 
+// ErrRequestKeyNotFound means that an access token used no such key in the last days.
+var ErrRequestKeyNotFound = errors.New("this access token did not use this request key in the last 7 days, so the request changed nothing")
+
+// UsedKey is what a request with a key did.
+type UsedKey = store.UsedKey
+
+// RequestKeyLifetime is how long a key says what its request did.
+const RequestKeyLifetime = store.RequestKeyLifetime
+
+// RequestKey returns what a request of the same access token with a key did. It
+// returns ErrRequestKeyNotFound if none changed anything, and ErrRequestKeyReused if
+// the intent, unless it is nil, is not the one that the request had.
+func (c *Control) RequestKey(ctx context.Context, by Identity, key string, intent []byte) (UsedKey, error) {
+	used, err := c.View(by).RequestKey(ctx, key, intent)
+	switch {
+	case errors.Is(err, store.ErrKeyNotUsed):
+		return UsedKey{}, ErrRequestKeyNotFound
+	case errors.Is(err, store.ErrKeyReused):
+		return UsedKey{}, ErrRequestKeyReused
+	default:
+		return used, err
+	}
+}
+
 // keys are what an open change knows of the keys of its access token.
 type keys interface {
 	UsedKey(ctx context.Context, request store.KeyedRequest) (store.UsedKey, error)

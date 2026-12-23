@@ -74,12 +74,13 @@ func (c *InstallationChange) Project(ctx context.Context, name string) (Project,
 // View reads what an access token covers. Whatever reads something that a project
 // has is a method of it, and leaves out what the access token does not cover.
 type View struct {
-	db *sql.DB
-	by int64
+	db     *sql.DB
+	sealer sealer
+	by     int64
 }
 
 // View returns what the access token with the id by covers.
-func (s *Store) View(by int64) View { return View{s.db, by} }
+func (s *Store) View(by int64) View { return View{s.db, s.sealer, by} }
 
 // Projects returns every project that is covered and was not removed, by name.
 func (v View) Projects(ctx context.Context) ([]Project, error) {

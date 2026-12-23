@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -171,4 +172,43 @@ func onlyHeader(headers http.Header, name string, rule textRule) (value string, 
 	default:
 		return "", false, InvalidField("header."+name, errors.New("the request has it more than once"))
 	}
+}
+
+// UsedRequestKey is what a request with a key did.
+type UsedRequestKey struct {
+	RequestKey RequestKey      `json:"request_key" doc:"The key"`
+	Action     string          `json:"action" doc:"What the request did, as in the audit log"`
+	Target     string          `json:"target,omitempty" doc:"What it did that to, as in the audit log"`
+	Operation  string          `json:"operation,omitempty" doc:"ID of the operation that it started, if it started one"`
+	Answer     json.RawMessage `json:"answer,omitempty" doc:"What the server answered to the request, without what it shows only once. It is missing if the answer had nothing"`
+	UsedAt     time.Time       `json:"used_at" doc:"When the request did it"`
+	ExpiresAt  time.Time       `json:"expires_at" doc:"When the server forgets the key. After that, a request with it is a new one"`
+}
+
+func (r routes) registerRequestKeys() {
+	type response struct{ Body UsedRequestKey }
+	register(r.api, huma.Operation{
+		OperationID: "get-request-key",
+		Method:      http.MethodGet,
+		Path:        RequestKeysPath + "/{key}",
+		Summary:     "Show what a request with a key did, to the access token that made it",
+		Description: "If no request with the key changed anything, the key is not found. Then the request can be made, with the same key.",
+	}, []failure{requestKeyNotFound, requestKeyReused}, func(ctx context.Context, request *struct {
+		Key    RequestKey    `path:"key" doc:"Key of the request"`
+		Intent RequestIntent `header:"Request-Intent" doc:"What stands for what the caller wants now. If it is not what the request had, the key is refused"`
+	},
+	) (*response, error) {
+		var intent []byte
+		if request.Intent != "" {
+			intent = []byte(request.Intent)
+		}
+		used, err := r.control.RequestKey(ctx, identityFrom(ctx), string(request.Key), intent)
+		if err != nil {
+			return nil, err
+		}
+		return &response{Body: UsedRequestKey{
+			RequestKey: request.Key, Action: used.Action, Target: used.Target, Operation: used.Operation, Answer: used.Answer,
+			UsedAt: used.At, ExpiresAt: used.At.Add(access.RequestKeyLifetime),
+		}}, nil
+	})
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
 	"database/sql"
 	"errors"
 	"time"
@@ -76,6 +77,25 @@ func (c *change) UsedKey(ctx context.Context, request KeyedRequest) (UsedKey, er
 }
 
 const lifetimeInSeconds = int64(RequestKeyLifetime / time.Second)
+
+// RequestKey returns what a request of the same access token with a key did. It
+// returns ErrKeyNotUsed if there was none, or if its project is not covered anymore, and
+// ErrKeyReused if it had another intent than this one. An intent that is nil fits
+// every request.
+func (v View) RequestKey(ctx context.Context, key string, intent []byte) (UsedKey, error) {
+	var had []byte
+	used, err := scanUsedKey(v.db.QueryRowContext(ctx, `SELECT `+usedKeyColumns+`, request_keys.intent
+		FROM request_keys LEFT JOIN projects ON projects.id = request_keys.project_id
+		WHERE `+keyInUse+` AND (request_keys.project_id IS NULL OR projects.removed_at IS NULL AND `+coveredByToken+`)`,
+		v.by, key, lifetimeInSeconds), &had)
+	if err != nil {
+		return UsedKey{}, err
+	}
+	if intent != nil && !hmac.Equal(had, v.sealer.digestOf(intent)) {
+		return UsedKey{}, ErrKeyReused
+	}
+	return used, nil
+}
 
 // UseKey keeps what the change did as what the request with a key did, and what the
 // server answers to it. It comes after everything else that the change does.

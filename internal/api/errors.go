@@ -93,6 +93,7 @@ var (
 	machineRequired      = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
 	machineOffline       = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
 	machineNameTaken     = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
+	requestKeyNotFound   = failure{status: http.StatusNotFound, code: "request-key-not-found", cause: access.ErrRequestKeyNotFound}
 	requestKeyReused     = failure{status: http.StatusUnprocessableEntity, code: "request-key-reused", cause: access.ErrRequestKeyReused}
 )
 

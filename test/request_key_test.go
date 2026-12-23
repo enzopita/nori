@@ -1,15 +1,18 @@
 package test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -314,5 +317,115 @@ func TestKeyIsForgottenAfterSevenDays(t *testing.T) {
 				t.Errorf("the server answered %d, want %d: %s", status, test.status, answer)
 			}
 		})
+	}
+}
+
+// usedKey is what the API says that a request with a key did.
+type usedKey struct {
+	RequestKey string    `json:"request_key"`
+	Action     string    `json:"action"`
+	Target     string    `json:"target"`
+	Operation  string    `json:"operation"`
+	Answer     any       `json:"answer"`
+	UsedAt     time.Time `json:"used_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// askAboutKey asks what a key did, for someone who wanted this.
+func (tool *tool) askAboutKey(authorization, key, intent string) (status int, answer string) {
+	tool.t.Helper()
+	headers := http.Header{}
+	if intent != "" {
+		headers.Set(requestIntentHeader, intent)
+	}
+	response := tool.sendWith(headers, "GET", "/api/v1/request-keys/"+key, authorization, http.NoBody)
+	return response.StatusCode, readAll(tool.t, response)
+}
+
+func TestKeySaysWhatItsRequestDid(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			request, bearer := prepare(t, admin, web), "Bearer "+s.token()
+			first := newTool(t, s).changeWithKey(request, bearer)
+			made := admin.auditLog()
+
+			status, answer := newTool(t, s).askAboutKey(bearer, "key-1", "")
+			if status != http.StatusOK {
+				t.Fatalf("the server answered %d: %s", status, answer)
+			}
+			var used usedKey
+			decode(t, answer, &used)
+			if want := "key-1"; used.RequestKey != want {
+				t.Errorf("the key is %q, want %q", used.RequestKey, want)
+			}
+			if !slices.ContainsFunc(made, func(e entry) bool {
+				return e.Action == used.Action && e.Target == used.Target && e.Operation == used.Operation
+			}) {
+				t.Errorf("the key did %q to %q in the operation %q, which is not in the audit log: %+v", used.Action, used.Target, used.Operation, made)
+			}
+			if first != "" {
+				var want any
+				decode(t, withoutShownOnce(first), &want)
+				if !reflect.DeepEqual(used.Answer, want) {
+					t.Errorf("the answer was %v, want %v", used.Answer, want)
+				}
+			} else if used.Answer != nil {
+				t.Errorf("the answer was %v, want none", used.Answer)
+			}
+			if token := tokenPattern.FindString(answer); token != "" {
+				t.Errorf("the server answered a token again: %s", answer)
+			}
+			if got, want := used.ExpiresAt.Sub(used.UsedAt), 7*24*time.Hour; got != want {
+				t.Errorf("the key lasts %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func decode(t *testing.T, text string, into any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(text), into); err != nil {
+		t.Fatalf("%q is not the JSON that it should be: %v", text, err)
+	}
+}
+
+func TestKeyThatDidNothingIsNotFound(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	tool := newTool(t, s)
+	tool.changeWithKey(newProjectNamed("shop"), "Bearer "+s.token())
+	for name, test := range map[string]struct{ token, key string }{
+		"that nobody used":                              {s.token(), "key-2"},
+		"of another access token":                       {admin.createToken("other", "admin"), "key-1"},
+		"of another access token that covers a project": {admin.createProjectToken("client", "admin", "blog"), "key-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			status, answer := tool.askAboutKey("Bearer "+test.token, test.key, "")
+			checkRefused(t, status, answer, http.StatusNotFound, "request-key-not-found")
+		})
+	}
+}
+
+func TestKeyIsComparedWithWhatWasWanted(t *testing.T) {
+	t.Parallel()
+	s := newComputer(t).startServer()
+	tool, bearer := newTool(t, s), "Bearer "+s.token()
+	headers := http.Header{requestKeyHeader: {"key-1"}, requestIntentHeader: {"a-project"}}
+	if response := tool.sendWith(headers, "POST", "/api/v1/projects", bearer, strings.NewReader(`{"name":"blog"}`)); response.StatusCode != http.StatusCreated {
+		t.Fatalf("the server answered %s", response.Status)
+	}
+
+	if status, answer := tool.askAboutKey(bearer, "key-1", "a-project"); status != http.StatusOK {
+		t.Errorf("the server answered %d to the same: %s", status, answer)
+	}
+	status, answer := tool.askAboutKey(bearer, "key-1", "another-project")
+	checkRefused(t, status, answer, http.StatusUnprocessableEntity, "request-key-reused")
+	if strings.Contains(answer, "blog") || strings.Contains(answer, "a-project") {
+		t.Errorf("the refusal says what the key did: %s", answer)
 	}
 }
