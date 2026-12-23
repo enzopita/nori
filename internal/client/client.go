@@ -307,6 +307,16 @@ func (c *Client) ChangeApp(ctx context.Context, project, name string, change api
 	return fetch[api.Operation](ctx, c, http.MethodPut, path, change)
 }
 
+// GoBack starts the operation that gives an app again what an older revision had. It
+// fails with the code revision-changed as ChangeApp does.
+func (c *Client) GoBack(ctx context.Context, project, name string, to api.BackToRevision) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/go-back", to)
+}
+
 // StartApp starts the operation that starts an app.
 func (c *Client) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
 	return c.changeApp(ctx, project, name, "start")

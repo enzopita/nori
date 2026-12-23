@@ -25,6 +25,7 @@ const (
 	ActionCreateApp     = "create-app"
 	ActionReadApp       = "read-app"
 	ActionChangeApp     = "change-app"
+	ActionGoBack        = "go-back-app"
 	ActionStartApp      = "start-app"
 	ActionStopApp       = "stop-app"
 	ActionRestartApp    = "restart-app"

@@ -195,15 +195,19 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 func orderOf(operation Operation) app.Order {
 	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
 	switch operation.Action {
-	case app.Start, app.Restart, app.Change:
+	case app.Start, app.Restart, app.Change, app.GoBack:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
 	case app.Create, app.Stop, app.Remove: // no revision from before has to become ready
 	}
-	if operation.Action == app.Change {
-		order.Stopped = !operation.App.ShouldRun
-		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
-			order.Image = operation.App.Revision.Image
-		}
+	if !operation.Action.Changes() {
+		return order
+	}
+	order.Stopped = !operation.App.ShouldRun
+	switch {
+	case operation.BackTo != nil:
+		order.Image = operation.BackTo.Image
+	case app.IsSameImage(operation.Document.Image, operation.App.Document.Image):
+		order.Image = operation.App.Revision.Image
 	}
 	return order
 }
@@ -311,9 +315,9 @@ func checkOutcome(action app.Action, outcome *app.Outcome) error {
 	switch {
 	case outcome == nil:
 		return nil
-	case outcome.Result == app.Undone && action != app.Change:
+	case outcome.Result == app.Undone && !action.Changes():
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
-	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
+	case (action == app.Create || action.Changes()) && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
 	default:
 		return nil
@@ -401,7 +405,7 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
 		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
-	case app.Change:
+	case app.Change, app.GoBack:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // of an abandoned one, only the revision from before is known
 		}

@@ -124,6 +124,12 @@ type ChangedApp struct {
 	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
 }
 
+// BackToRevision is what a caller sends to make an app go back.
+type BackToRevision struct {
+	SeenApp       // that the caller knows
+	BackTo  int64 `json:"back_to" minimum:"1" doc:"Number of the older revision that the app will be like"`
+}
+
 func (r routes) registerApps() {
 	type listResponse struct{ Body Apps }
 	register(r.api, huma.Operation{
@@ -223,6 +229,28 @@ func (r routes) registerApps() {
 		}
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
 		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+
+	register(r.api, huma.Operation{
+		OperationID: "go-back-app",
+		Method:      http.MethodPost,
+		Path:        ProjectsPath + "/{project}/apps/{app}/go-back",
+		Summary:     "Start the operation that gives an app again what an older revision had",
+		Description: "The app gets the document and the exact version of the image of that revision, as a new revision. Its data stays as it is. " +
+			"Everything else is as when an app changes, with the ID and the revision that the caller knows.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		Body    BackToRevision
+	},
+	) (*operationResponse, error) {
+		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
+		started, err := r.projects.GoBack(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.BackTo)
 		if err != nil {
 			return nil, err
 		}

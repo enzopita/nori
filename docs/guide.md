@@ -136,6 +136,14 @@ The machine downloads the image and prepares everything before it stops the app,
 
 The app keeps the exact version of its image until you name another one, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
 
+Each change that stays makes a revision, with a number. To undo one that worked and turned out to be wrong, go back to the revision that you want:
+
+```sh
+nori app go-back blog/web 3
+```
+
+The app gets the options and the exact version of the image that it had then, as a new revision, so you can come back in the same way. It ends as any change does, and it does not touch data either.
+
 If someone else changes the app between the moment when the command reads it and the moment when it changes it, nothing happens, and the code is `revision-changed`. Look at the app again before you repeat it.
 
 If the agent or the machine stops while a change or a restart has the app stopped, the agent finishes it, or goes back, as soon as it runs again, without waiting for the server.

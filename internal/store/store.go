@@ -176,6 +176,9 @@ var migrations = []string{
 	// A revision of an app that was stopped was not tried until the app starts.
 	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
 	UPDATE revisions SET tried_at = created_at;`,
+
+	// Number of the revision of the app that the operation goes back to, if it does.
+	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
 }
 
 // Store is an open database.

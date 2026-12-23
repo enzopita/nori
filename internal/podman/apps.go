@@ -82,7 +82,7 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	switch order.Action {
 	case app.Create:
 		return a.create(ctx, order, confidential, journal)
-	case app.Change:
+	case app.Change, app.GoBack:
 		return change(ctx, order, confidential, journal)
 	case app.Start:
 		applied, err := start(ctx, order, journal)

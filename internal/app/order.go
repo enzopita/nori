@@ -15,15 +15,21 @@ type Action string
 const (
 	Create  Action = "create"
 	Change  Action = "change"
+	GoBack  Action = "go-back" // to an older revision, because a person asked for it
 	Start   Action = "start"
 	Stop    Action = "stop"
 	Restart Action = "restart"
 	Remove  Action = "remove"
 )
 
+// Changes reports whether the action gives an app that exists another configuration.
+// Its order has one, and the machine goes back to the one from before if the app does
+// not become ready.
+func (a Action) Changes() bool { return a == Change || a == GoBack }
+
 // Downloads reports whether the action downloads the image of the app. Only then does
 // the machine need the credential of the registry.
-func (a Action) Downloads() bool { return a == Create || a == Change }
+func (a Action) Downloads() bool { return a == Create || a.Changes() }
 
 // Project is what a machine needs to know of the project of an app.
 type Project struct {
@@ -50,16 +56,17 @@ type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
 	App       App       `json:"app"`
-	Document  *Document `json:"document,omitempty"` // only for Create and Change
-	// Image is the exact version that the app has. It is only for Change, and only if
-	// the document names the same image as before, so that the app keeps the version.
+	Document  *Document `json:"document,omitempty"` // only for Create and an action that Changes
+	// Image is the exact version that the app will have. For Change, it is the one that
+	// the app has, and only if the document names the same image as before. For GoBack, it
+	// is the one of the older revision. No other action has it.
 	Image string `json:"image,omitempty"`
-	// Stopped says that nobody wants the app to run. It is only for Change, which then
-	// starts nothing.
+	// Stopped says that nobody wants the app to run. It is only for an action that
+	// Changes, which then starts nothing.
 	Stopped bool `json:"stopped,omitempty"`
 	// ReadyTimeout is how long the revision that the app has now has to become ready, as
-	// its document has it. It is only for Start and Restart, and for Change, which can go
-	// back to that revision.
+	// its document has it. It is only for Start and Restart, and for an action that
+	// Changes, which can end with that revision again.
 	ReadyTimeout string `json:"ready_timeout,omitempty"`
 }
 
@@ -107,7 +114,7 @@ type Outcome struct {
 	// Applied says that the app is as the order says from now on, also if it does not
 	// work like that. Otherwise, what a person wanted of it before still holds.
 	Applied bool   `json:"applied"`
-	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
+	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or an action that Changes was applied
 }
 
 // Progress is how far an agent is with an operation.

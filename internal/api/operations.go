@@ -17,7 +17,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Remove)
+	return enumOf(app.Create, app.Change, app.GoBack, app.Start, app.Stop, app.Restart, app.Remove)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -72,6 +72,7 @@ type Operation struct {
 	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
 	Document  *app.Document   `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
 	Revision  int64           `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
+	BackTo    int64           `json:"back_to,omitempty" doc:"Number of the older revision that the operation gives to the app again, if it goes back to one"`
 	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason    string          `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
 	Steps     []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
@@ -87,6 +88,9 @@ func operationOf(o project.Operation) Operation {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),
 		CreatedAt: o.CreatedAt,
+	}
+	if o.BackTo != nil {
+		described.BackTo = o.BackTo.Number
 	}
 	if !o.EndedAt.IsZero() {
 		described.EndedAt = &o.EndedAt
