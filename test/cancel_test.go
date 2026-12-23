@@ -218,27 +218,26 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	checkNothingWasCreated(t, admin, web)
 }
 
+// The agent is killed after it wrote the cancellation down, and before the operation ends: it
+// lists the secrets to undo the creation.
 func TestCancelledOperationStaysCancelledIfItsAgentIsKilled(t *testing.T) {
 	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	web := newMachine(t, "5.4.2")
-	agent := web.join(admin, "web")
-	admin.createProject("blog")
-	web.holdsDownloads()
-	started := admin.startsApp()
-	admin.waitForStep(started.ID, "downloading")
-	if r := admin.cancel(started.ID); r.exitCode != 0 {
+	i := startsInterruption(t)
+	release := i.web.holdsDownloads()
+	started := i.admin.startsApp()
+	i.admin.waitForStep(started.ID, "downloading")
+	i.web.keepsFile("ls-secret-held", "")
+	if r := i.admin.cancel(started.ID, "--no-wait"); r.exitCode != 0 {
 		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
-	kill(agent.cmd)
-	<-agent.exited
-	web.startAgent("agent")
-	admin.waitForMachine("web", true)
+	i.killsAgentWaitingFor("ls-secret")
+	release()
+	i.web.startAgent("agent")
 
-	if o := admin.operation(started.ID); o.Result != "cancelled" {
+	if o := i.admin.ended(started.ID); o.Result != "cancelled" {
 		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
 	}
-	checkNothingWasCreated(t, admin, web)
+	checkNothingWasCreated(t, i.admin, i.web)
 }
 
 func TestCancelNeedsTheLevelOfStarting(t *testing.T) {
