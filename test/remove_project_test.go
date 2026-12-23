@@ -255,3 +255,117 @@ func TestRemovingAProjectAsksAgainWhenItGotSomething(t *testing.T) {
 		})
 	}
 }
+
+// changesToAProject are commands that would change the project blog, which has the app web,
+// the volume data without an app and a credential for ghcr.io.
+var changesToAProject = map[string][]string{
+	"creating an app":        {"app", "create", "blog/api", "--image", "nginx"},
+	"changing an app":        {"app", "change", "blog/web", "--image", "nginx:2"},
+	"starting an app":        {"app", "start", "blog/web"},
+	"stopping an app":        {"app", "stop", "blog/web"},
+	"restarting an app":      {"app", "restart", "blog/web"},
+	"removing an app":        {"app", "remove", "blog/web", "--yes"},
+	"deleting a volume":      {"volume", "delete", "blog/data", "--yes"},
+	"adding a credential":    {"registry", "add", "blog", "quay.io", "--user", "octocat"},
+	"replacing a credential": {"registry", "replace", "blog", "ghcr.io"},
+	"removing a credential":  {"registry", "remove", "blog", "ghcr.io"},
+}
+
+// checkUnchangeable checks that every change to the project blog is refused with a code,
+// and because of an operation if it is not empty.
+func (c *computer) checkUnchangeable(code, operation string) {
+	c.t.Helper()
+	for name, args := range changesToAProject {
+		r := c.nori("secret", append(args, "--json")...)
+		if r.exitCode != exitConflict {
+			c.t.Errorf("%s: exited with %d, want %d", name, r.exitCode, exitConflict)
+		}
+		refused := parseFailure(c.t, r.stderr)
+		if refused.Code != code || refused.Operation != operation {
+			c.t.Errorf("%s: the code is %q and the operation %q, want %q and %q", name, refused.Code, refused.Operation, code, operation)
+		}
+	}
+}
+
+// startServerWithFullProject starts a server with the machine web and a project that
+// changesToAProject can change.
+func startServerWithFullProject(t *testing.T) (admin, web *computer) {
+	t.Helper()
+	_, admin, web, _ = startServerWithUnusedVolume(t)
+	if r := admin.nori("secret", "registry", "add", "blog", "ghcr.io", "--user", "octocat"); r.exitCode != 0 {
+		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
+	}
+	return admin, web
+}
+
+// waitForPart waits until a machine began a step of its part of an operation.
+func (c *computer) waitForPart(id, machine, step string) {
+	c.t.Helper()
+	waitUntil(c.t, "the machine "+machine+" is "+step, func() bool {
+		for _, part := range c.operation(id).Parts {
+			for _, begun := range part.Steps {
+				if part.Machine == machine && begun.Step == step {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
+	t.Parallel()
+	admin, web := startServerWithFullProject(t)
+	web.deletesVolumesWith(waitsToGoOn)
+	removing := readJSON[appOperation](admin, "project", "remove", "blog", "--yes", "--delete-volumes", "--no-wait")
+	admin.waitForPart(removing.ID, "web", "deleting")
+
+	admin.checkUnchangeable("operation-running", removing.ID)
+	if state := admin.projects()[0].State; state != "removing" {
+		t.Errorf("the project is %s, want removing", state)
+	}
+	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "stopped" {
+		t.Errorf("the app is %s, want stopped", state)
+	}
+	if again := readJSON[appOperation](admin, "project", "remove", "blog", "--no-wait"); again.ID != removing.ID {
+		t.Errorf("removing it again gave the operation %s, want %s, which goes on", again.ID, removing.ID)
+	}
+	web.goesOn()
+	if r := admin.removeProject("blog"); r.exitCode != 0 { // which asks nothing, because it was asked
+		t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if !admin.removedAll(web) {
+		t.Error("the project was not removed")
+	}
+}
+
+func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {
+	t.Parallel()
+	admin, web := startServerWithFullProject(t)
+	web.deletesVolumesWith(`echo "Error: the disk does not answer" >&2; exit 125`)
+
+	r := admin.removeProject("blog", "--yes", "--delete-volumes")
+	if r.exitCode != exitNotDone {
+		t.Errorf("project remove exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	for _, want := range []string{"the project blog was removed only in part", "on web, ", "the disk does not answer"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("printed %q, want it to say %q", r.stderr, want)
+		}
+	}
+	if state := admin.projects()[0].State; state != "partly-removed" {
+		t.Errorf("the project is %s, want partly-removed", state)
+	}
+	if traces := web.traces(); len(traces) != 1 { // the network goes last
+		t.Errorf("the machine has %v, want only the network", traces)
+	}
+	admin.checkUnchangeable("project-partly-removed", "")
+
+	web.deletesVolumesWith("")
+	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
+		t.Errorf("the second time, project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if !admin.removedAll(web) {
+		t.Error("the project was not removed")
+	}
+}

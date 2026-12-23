@@ -197,21 +197,22 @@ func TestFailureThatIsNotOfTheAPIHasACode(t *testing.T) {
 func TestExitCodeTellsOutcomesApart(t *testing.T) {
 	t.Parallel()
 	for code, test := range map[string]struct{ status, exitCode int }{
-		"undone":             {409, 7},
-		"failed":             {409, 7},
-		"cancelled":          {409, 7},
-		"abandoned":          {409, 7},
-		"revision-changed":   {409, 8},
-		"operation-running":  {409, 8},
-		"drift":              {409, 8},
-		"plan-changed":       {409, 8},
-		"in-use":             {409, 8},
-		"refusal-changed":    {409, 8},
-		"machine-offline":    {503, 9},
-		"unknown":            {409, 10},
-		"running":            {409, 10},
-		"request-key-reused": {422, exitFailure},
-		"another-code":       {409, exitFailure},
+		"undone":                 {409, 7},
+		"failed":                 {409, 7},
+		"cancelled":              {409, 7},
+		"abandoned":              {409, 7},
+		"revision-changed":       {409, 8},
+		"operation-running":      {409, 8},
+		"drift":                  {409, 8},
+		"plan-changed":           {409, 8},
+		"in-use":                 {409, 8},
+		"refusal-changed":        {409, 8},
+		"project-partly-removed": {409, 8},
+		"machine-offline":        {503, 9},
+		"unknown":                {409, 10},
+		"running":                {409, 10},
+		"request-key-reused":     {422, exitFailure},
+		"another-code":           {409, exitFailure},
 	} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()

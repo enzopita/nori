@@ -15,6 +15,7 @@ type project struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	IDRange  int      `json:"id_range"`
+	State    string   `json:"state"`
 	Apps     []string `json:"apps"`
 	Machines []string `json:"machines"`
 }
@@ -57,9 +58,9 @@ func TestProjectsAreListedByName(t *testing.T) {
 
 	r := admin.nori("", "project", "list")
 	want := "" +
-		"NAME  ID            APPS  MACHINES\n" +
-		"blog  " + blog.ID + "  -     -\n" +
-		"shop  " + shop.ID + "  -     -\n"
+		"NAME  ID            STATE   APPS  MACHINES\n" +
+		"blog  " + blog.ID + "  active  -     -\n" +
+		"shop  " + shop.ID + "  active  -     -\n"
 	if r.stdout != want {
 		t.Errorf("project list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
 	}
@@ -143,7 +144,7 @@ func TestProjectCreateAnswersInJSON(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	r := admin.nori("", "project", "create", "blog", "--json")
-	if want := regexp.MustCompile(`^{"id":"[a-z2-7]{12}","name":"blog","id_range":0,"apps":\[\],"machines":\[\]}\n$`); !want.MatchString(r.stdout) {
+	if want := regexp.MustCompile(`^{"id":"[a-z2-7]{12}","name":"blog","id_range":0,"state":"active","apps":\[\],"machines":\[\]}\n$`); !want.MatchString(r.stdout) {
 		t.Errorf("project create printed %q, want it to match %s: %s", r.stdout, want, r.stderr)
 	}
 }

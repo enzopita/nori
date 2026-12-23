@@ -41,10 +41,10 @@ func newProjectListCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "ID", "APPS", "MACHINES"}}
+			rows := [][]string{{"NAME", "ID", "STATE", "APPS", "MACHINES"}}
 			for _, project := range list.Projects {
 				apps, machines := contentsOf(project)
-				rows = append(rows, []string{string(project.Name), project.ID, apps, machines})
+				rows = append(rows, []string{string(project.Name), project.ID, string(project.State), apps, machines})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -63,7 +63,7 @@ func newProjectShowCommand() *cobra.Command {
 				return err
 			}
 			apps, machines := contentsOf(project)
-			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %s\nApps:     %s\nMachines: %s\n", project.Name, project.ID, apps, machines))
+			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %s\nState:    %s\nApps:     %s\nMachines: %s\n", project.Name, project.ID, project.State, apps, machines))
 		}),
 	}
 }

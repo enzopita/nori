@@ -198,7 +198,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return app.Status{State: app.StateStarting} // the operation that creates it did not end
 	case goesOn:
 		return status
-	case a.Changing == app.Stop, a.Changing == app.Remove:
+	case a.Changing == app.Stop, a.Changing == app.Remove, a.Removing:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
 	case a.Changing == app.Start, a.Changing == app.Restart, a.Changing == app.Change && a.ShouldRun:
 		return app.Status{State: app.StateStarting}

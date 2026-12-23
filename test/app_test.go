@@ -54,6 +54,14 @@ type appOperation struct {
 	} `json:"steps"`
 	Volumes []placedVolume `json:"volumes"`
 	EndedAt string         `json:"ended_at"`
+	Parts   []struct {
+		Machine string `json:"machine"`
+		Result  string `json:"result"`
+		Reason  string `json:"reason"`
+		Steps   []struct {
+			Step string `json:"step"`
+		} `json:"steps"`
+	} `json:"parts"`
 }
 
 func (o appOperation) steps() []string {
@@ -535,9 +543,9 @@ func TestProjectShowsItsAppsAndMachines(t *testing.T) {
 		t.Errorf("project show printed %q, want it to end with %q", text, want)
 	}
 	checkLines(t, admin.nori("", "project", "list").stdout,
-		`^NAME +ID +APPS +MACHINES$`,
-		`^blog +\S+ +api, db, web +db, web$`,
-		`^shop +\S+ +- +-$`,
+		`^NAME +ID +STATE +APPS +MACHINES$`,
+		`^blog +\S+ +active +api, db, web +db, web$`,
+		`^shop +\S+ +active +- +-$`,
 	)
 }
 
