@@ -3,7 +3,6 @@ package podman
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -96,15 +95,8 @@ func (c *appCheck) find(ctx context.Context) {
 	}
 	limited, cancel := context.WithDeadline(ctx, c.until(c.err == nil))
 	defer cancel()
-	err := inCheckLimit(limited, func(ctx context.Context) error {
-		output, err := run(ctx, "container", "inspect", containerName(c.app))
-		if err != nil && ctx.Err() != nil {
-			return errNoAnswer
-		}
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(output, &found)
+	err := answeredSoon(limited, func(ctx context.Context) error {
+		return list(ctx, &found, "container", "inspect", containerName(c.app))
 	})
 	if errors.Is(err, errNoAnswer) && c.err != nil {
 		return // what Podman said before tells more
