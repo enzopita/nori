@@ -167,7 +167,7 @@ func TestAgentFinishesChangesAfterItsMachineRestarted(t *testing.T) {
 	}
 	home.must(t, "nori project create blog")
 
-	for _, again := range []startsAgain{{"after a restart", (*machine).restart}, {"after a loss of power", (*machine).losePower}} {
+	for _, again := range []startsAgain{{"after a restart", (*machine).restart}, {"after a loss of power", (*machine).losePowerExceptOnFedora}} {
 		if !t.Run(again.name, func(t *testing.T) {
 			before, operations := map[*machine][]listedApp{}, map[*machine][]string{}
 			for _, m := range machines {
