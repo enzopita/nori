@@ -1,7 +1,6 @@
 package test
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +15,19 @@ func (m *podmanMachine) moment(of app, property string) int64 {
 		m.t.Fatal(err)
 	}
 	return at
+}
+
+// startTogether makes systemd start apps as when the machine starts: because one unit wants
+// all of them. It returns once each one started or failed. Asking systemctl for several
+// units is something else: systemd can start the first one before it hears of the next.
+func (m *podmanMachine) startTogether(apps ...app) {
+	m.t.Helper()
+	var services []string
+	for i := range apps {
+		services = append(services, appPrefix+apps[i].ID+".service")
+	}
+	all := strings.Join(services, " ")
+	m.run("systemd-run", "--user", "--quiet", "--collect", "--wait", "--unit="+m.name+"-start", "--property=Wants="+all, "--property=After="+all, "true")
 }
 
 func TestPodmanAppStartsOnceTheOneThatItNeedsIsHealthy(t *testing.T) {
@@ -77,27 +89,33 @@ func TestPodmanSystemdKeepsTheOrderOfTheApps(t *testing.T) {
 	admin.createdApp("blog/db", "--image", serve)
 	web := admin.createdApp("blog/web", "--image", need)
 	api := admin.createdApp("blog/api", "--image", serve, "--depends-on", "web")
-	services := []string{appPrefix + api.ID, appPrefix + web.ID}
-	systemctl := func(action string, services ...string) {
+	systemctl := func(action string, of ...app) {
 		t.Helper()
-		m.run("systemctl", slices.Concat([]string{"--user", action}, services)...)
+		for i := range of {
+			m.run("systemctl", "--user", action, appPrefix+of[i].ID)
+		}
 	}
 
-	systemctl("stop", services...)
-	systemctl("start", services...)
+	systemctl("stop", api, web)
+	m.startTogether(api, web)
+	for name, of := range map[string]app{"blog/web": web, "blog/api": api} {
+		if state := m.property(of, "ActiveState"); state != "active" {
+			t.Fatalf("the app %s is %s, want systemd to have started it again", name, state)
+		}
+	}
 	if ready, began := m.moment(web, "ActiveEnterTimestampMonotonic"), m.moment(api, "InactiveExitTimestampMonotonic"); began < ready {
 		t.Errorf("the app began at %d µs, before the one that it depends on ran at %d µs", began, ready)
 	}
 
-	systemctl("stop", services...)
-	systemctl("start", services[0])
+	systemctl("stop", api, web)
+	systemctl("start", api)
 	if state := m.property(web, "ActiveState"); state != "inactive" {
 		t.Errorf("the app that nobody started is %s, because another one depends on it", state)
 	}
 
-	systemctl("stop", services[0])
+	systemctl("stop", api)
 	admin.changed("stop", "blog/db")
-	m.try("systemctl", "--user", "start", services[0], services[1]) //nolint:errcheck // one of them ends at once
+	m.startTogether(api, web) // of which web ends at once
 	if state := m.property(api, "ActiveState"); state != "active" {
 		t.Errorf("the app is %s while the one that it depends on keeps failing, want active", state)
 	}

@@ -21,13 +21,13 @@ type waiting struct {
 	unit       string
 }
 
-// startsWaiting creates blog/db, and blog/web too unless the action creates it. The
-// action can then begin.
-func startsWaiting(t *testing.T, action, until string) *waiting {
+// startsWaiting creates blog/db with these arguments, and blog/web too unless the action
+// creates it. The action can then begin.
+func startsWaiting(t *testing.T, action, until string, args ...string) *waiting {
 	t.Helper()
 	w := &waiting{interruption: startsInterruption(t)}
 	w.interruption.web.checksAppsWith("true")
-	w.db = w.admin.createdApp("blog/db", "--health-cmd", "ready")
+	w.db = w.admin.createdApp("blog/db", append([]string{"--health-cmd", "ready"}, args...)...)
 	if action == "create" {
 		return w
 	}
@@ -95,7 +95,7 @@ func TestAppWaitsForOneThatIsStarting(t *testing.T) {
 	for action, steps := range waitingSteps {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
-			w := startsWaiting(t, action, "healthy")
+			w := startsWaiting(t, action, "healthy", "--ready-timeout", "1m") // the commands of the test take a while
 			w.machine().passesChecksOfOthers(w.db.ID)
 			restart := readJSON[appOperation](w.admin, "app", "restart", "blog/db", "--no-wait")
 			w.admin.waitForStep(restart.ID, "checking")
@@ -264,7 +264,7 @@ func TestWaitGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	for action, steps := range waitingSteps {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
-			w := startsWaiting(t, action, "healthy")
+			w := startsWaiting(t, action, "healthy", "--ready-timeout", "1m") // the commands of the test take a while
 			w.machine().passesChecksOfOthers(w.db.ID)
 			started := w.begins(action, "healthy")
 			w.admin.waitForStep(started.ID, "waiting")
