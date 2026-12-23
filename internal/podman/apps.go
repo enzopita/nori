@@ -110,18 +110,10 @@ func checkRecorded(ctx context.Context, order app.Order, journal Journal) error 
 	if err != nil || made.Checked {
 		return err
 	}
+	if err := refuseDrift(ctx, order); err != nil {
+		return err
+	}
 	id := order.App.ID
-	now, err := look(ctx, id)
-	if err != nil {
-		return err
-	}
-	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now})
-	if err != nil {
-		return err
-	}
-	if len(drift) > 0 {
-		return app.DriftError{Drift: drift[id]}
-	}
 	// So the unit is the one that Nori wrote, also if what the machine kept of it is not,
 	// because someone restored only a part of the machine.
 	unit, err := readUnit(id)
@@ -138,6 +130,24 @@ func checkRecorded(ctx context.Context, order app.Order, journal Journal) error 
 		}
 	}
 	return journal.Keep(func(m *Made) { m.Checked = true })
+}
+
+// refuseDrift fails if the app of an order is not as the server recorded it at this
+// moment.
+func refuseDrift(ctx context.Context, order app.Order) error {
+	id := order.App.ID
+	now, err := look(ctx, id)
+	if err != nil {
+		return err
+	}
+	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now})
+	if err != nil {
+		return err
+	}
+	if len(drift) > 0 {
+		return app.DriftError{Drift: drift[id]}
+	}
+	return nil
 }
 
 func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {

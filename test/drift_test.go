@@ -795,6 +795,35 @@ func TestMachineDoesNotBeginToChangeAnAppWithDrift(t *testing.T) {
 	}
 }
 
+// A download can take minutes, and someone can change the app meanwhile.
+func TestChangeDoesNotReplaceWhatSomeoneWroteWhileItDownloaded(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	containers := web.containersOf(created.ID)
+	release := web.holdsDownloads()
+	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--no-wait")
+	admin.waitForStep(started.ID, "downloading")
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+	unit := web.unitOfApp(created.ID)
+	release()
+
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	o := admin.operation(started.ID)
+	if o.Result != "failed" || !strings.Contains(o.Reason, "the app was changed outside Nori, so nothing changed") {
+		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
+	}
+	if got := web.unitOfApp(created.ID); got != unit {
+		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)
+	}
+	if got := web.containersOf(created.ID); got != containers {
+		t.Errorf("the app got %d new containers, want none", got-containers)
+	}
+	if got, want := kindsOf(admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+		t.Errorf("the app has the drift %v, want %v", got, want)
+	}
+}
+
 // Whoever controls a machine must not get anything to a terminal with what it says of an
 // app.
 func TestDriftThatAMachineCannotSayIsNotShown(t *testing.T) {
