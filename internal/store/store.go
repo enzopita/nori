@@ -205,6 +205,8 @@ var migrations = []string{
 
 	// What an action relaxed in an app, in JSON, or NULL if it relaxed nothing.
 	`ALTER TABLE audit_log ADD COLUMN relaxed TEXT;`,
+	// Number of the revision of the app that the operation goes back to, if it does.
+	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
 }
 
 // Store is an open database.

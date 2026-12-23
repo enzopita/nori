@@ -28,7 +28,7 @@ import (
 // the process can stop at any moment, and another agent can have the same folder.
 type operations struct {
 	directory string
-	apps      podman.Apps
+	apps      *podman.Apps
 	work      *background.Group
 
 	mu sync.Mutex
@@ -47,6 +47,9 @@ type record struct {
 	Closed  bool         `json:"closed"` // as link.Apps says
 }
 
+// forget deletes what only an operation that goes on needs. What the person wrote is there.
+func (r *record) forget() { r.Order.Document, r.Made = nil, podman.Made{} }
+
 const (
 	operationsName = "operations"
 	recordName     = "record.json"
@@ -55,7 +58,7 @@ const (
 // openOperations returns the operations that the agent with the data in a directory
 // kept. None of them goes on before resume or Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]chan struct{}{}}
+	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data), work: work, working: map[string]chan struct{}{}}
 	if _, err := o.Kept(); err != nil {
 		return nil, err
 	}
@@ -193,8 +196,11 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
+	if !order.Action.Changes() && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
+	}
+	if (order.Action == app.GoBack || order.Action == app.UpdateImage) && order.Image == "" {
+		return errors.New("the server sent an order to go back or to update an image without the version of one")
 	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
@@ -202,7 +208,7 @@ func check(order app.Order) error {
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
-	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
+	if order.Action != app.Create && !order.Action.Changes() && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
 	if order.Action == app.DeleteVolume { // which is about no app
@@ -218,7 +224,7 @@ func check(order app.Order) error {
 		return err
 	}
 	switch order.Action {
-	case app.Create, app.Change:
+	case app.Create, app.Change, app.GoBack, app.UpdateImage:
 		if order.Document == nil {
 			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
@@ -242,7 +248,7 @@ func (o *operations) resume() error {
 		return err
 	}
 	for id, kept := range records {
-		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
+		replaces := kept.Order.Action.Changes() || kept.Order.Action == app.Restart
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}
@@ -341,9 +347,35 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 	if ended {
 		// Without its result, the operation would be carried out again.
 		insist(ctx, order.Operation, func() error {
-			return o.update(order.Operation, func(r *record) { r.Outcome = &outcome })
+			return o.update(order.Operation, func(r *record) {
+				r.Outcome = &outcome
+				if r.Closed {
+					r.forget()
+				}
+			})
 		})
+		if err := o.apps.DeleteUnusedImages(ctx, o.unfinished); err != nil && ctx.Err() == nil {
+			slog.Error("could not delete the images that nothing needs anymore", "error", err)
+		}
 	}
+}
+
+// unfinished returns what each operation that did not end made until now. A closed one
+// did not end while this process carries it out.
+func (o *operations) unfinished() ([]podman.Made, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records, err := o.all()
+	if err != nil {
+		return nil, err
+	}
+	var made []podman.Made
+	for id, r := range records {
+		if _, works := o.working[id]; r.Outcome == nil && (works || !r.Closed) {
+			made = append(made, r.Made)
+		}
+	}
+	return made, nil
 }
 
 // insistWait is how long an operation waits after something kept it from going on.
@@ -418,7 +450,8 @@ func (o *operations) Close(id string) error {
 	defer memory.GiveBackSoon() // the record still has the whole order
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, works := o.working[id]; !works {
+	_, works := o.working[id]
+	if !works {
 		release, err := o.take(id)
 		if err != nil && !errors.Is(err, app.ErrUnknownOperation) {
 			return err
@@ -435,7 +468,11 @@ func (o *operations) Close(id string) error {
 		return err
 	}
 	kept.Closed = true
-	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
+	// The server can close an operation that still goes on, if it is from a backup and does
+	// not know it. To give the app back what it had, the operation needs what it kept.
+	if !works || kept.Outcome != nil {
+		kept.forget()
+	}
 	if err := o.write(kept); err != nil {
 		return err
 	}

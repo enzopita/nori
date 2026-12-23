@@ -1,6 +1,8 @@
 package test
 
 import (
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -31,7 +33,7 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 	case "stop":
 		// The agent asks for this right after it changed the unit. Without it, nothing reads the unit.
 		waitUntil(i.t, "the agent asks systemd to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
-	case "change": // which already started the new container
+	case "change", "go-back", "update-image": // which already started the new container
 		i.admin.waitForStep(i.operation, "checking")
 	case "restart":
 		waitUntil(i.t, "the container stops", func() bool { return i.web.systemd().appState(appPrefix+appID).Active == "inactive" })
@@ -52,8 +54,13 @@ func (s systemd) hasRead(appID string) bool {
 func (i *interruption) hasAppFor(action string) app {
 	i.t.Helper()
 	created := i.admin.createdApp("blog/web")
-	if action == "start" {
+	switch action {
+	case "start":
 		i.admin.changed("stop", "blog/web")
+	case "go-back":
+		i.admin.changed("change", "blog/web", argumentsOf["change"]...)
+	case "update-image":
+		i.web.downloadsVersion(movedDigest, runtime.GOARCH)
 	}
 	return created
 }
@@ -73,7 +80,7 @@ func (c *computer) stateOfOnlyApp() string {
 
 func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "remove": removed} {
+	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "go-back": "running", "update-image": "running", "remove": removed} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
@@ -128,18 +135,21 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 		ended  bool   // whether the machine did all of it
 		state  string // after the operation was abandoned
 		again  string // the state after the same change once more
+		number int    // of the revision then. The server never had one of the abandoned operation
 	}{
 		// An app that has to run and does not is failed, and otherwise it is stopped.
-		"a start that did not begin":        {"start", false, "failed", "running"},
-		"a start that ended":                {"start", true, "running", "running"},
-		"a stop that began":                 {"stop", false, "running", "stopped"},
-		"a stop that ended":                 {"stop", true, "stopped", "stopped"},
-		"a restart that only stopped it":    {"restart", false, "failed", "running"},
-		"a restart that ended":              {"restart", true, "running", "running"},
-		"a change that was not ready yet":   {"change", false, "running", "running"},
-		"a change that ended":               {"change", true, "running", "running"},
-		"a removal that did not begin":      {"remove", false, "running", removed},
-		"a removal that left nothing of it": {"remove", true, "failed", removed},
+		"a start that did not begin":        {"start", false, "failed", "running", 1},
+		"a start that ended":                {"start", true, "running", "running", 1},
+		"a stop that began":                 {"stop", false, "running", "stopped", 1},
+		"a stop that ended":                 {"stop", true, "stopped", "stopped", 1},
+		"a restart that only stopped it":    {"restart", false, "failed", "running", 1},
+		"a restart that ended":              {"restart", true, "running", "running", 1},
+		"a change that was not ready yet":   {"change", false, "running", "running", 2},
+		"a change that ended":               {"change", true, "running", "running", 2},
+		"an update that was not ready yet":  {"update-image", false, "running", "running", 2},
+		"an update that ended":              {"update-image", true, "running", "running", 2},
+		"a removal that did not begin":      {"remove", false, "running", removed, 0},
+		"a removal that left nothing of it": {"remove", true, "failed", removed, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -180,6 +190,9 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 				t.Errorf("after app %s once more, the app is %s, want %s", test.action, state, test.again)
 			}
 			if test.again != removed {
+				if now := i.admin.appNow().Revision.Number; now != test.number {
+					t.Errorf("after app %s once more, the app is at the revision %d, want %d", test.action, now, test.number)
+				}
 				return
 			}
 			if traces := i.web.traces(); len(traces) > 0 {
@@ -190,4 +203,35 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A server that is restored from a backup made before an operation does not know it, and
+// closes it. The machine is still in the middle of it, and has to know what the app had.
+func TestAppGoesBackAfterTheServerForgotItsChange(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	unit := i.web.unitOfApp(created.ID)
+	i.server.stop()
+	backup := t.TempDir()
+	if err := os.CopyFS(backup, os.DirFS(i.data)); err != nil {
+		t.Fatal(err)
+	}
+	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.admin.waitForMachine("web", true)
+	i.web.failsToRunAppsWith("CHANGED=1")
+	release := i.startsChange("change", created.ID)
+
+	i.server.stop()
+	i.server = i.admin.startServer("--data", backup, "--listen", i.server.address)
+	i.agent.waitForMessage(saysOldNumber)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.waitForRecord(i.operation, `"closed":true`)
+	release()
+
+	waitUntil(t, "the app runs with the unit from before", func() bool {
+		return i.web.unitOfApp(created.ID) == unit && i.web.systemd().appState(appPrefix+created.ID).Active == "active"
+	})
 }

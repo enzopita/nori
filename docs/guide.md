@@ -162,7 +162,35 @@ nori app change blog/web --image nginx:1.30 -e LEVEL=debug --remove-variable TZ
 
 The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. That restores the configuration and the image, but never data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
 
-The app keeps the exact version of its image until you name another one, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
+The app keeps the exact version of its image until you name another image or ask for the newest version, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
+
+To give the app the version that its tag has now, and change nothing else:
+
+```sh
+nori app update-image blog/web
+```
+
+If the app has that version already, nothing changes, and the command says so. Otherwise, it ends as any change does.
+
+Each change that stays makes a revision, with a number. Everyone who can read the project can see who made each one, when and how, whether the app became ready with it, and what it changed. Nori keeps them until the app is removed:
+
+```sh
+nori app revision list blog/web
+nori app revision show blog/web 3
+nori app revision compare blog/web 3 5
+```
+
+Without a second revision, `compare` uses the current one.
+
+To undo a change that worked and turned out to be wrong, go back to the revision that you want:
+
+```sh
+nori app go-back blog/web 3
+```
+
+The app gets the options, the volumes and the exact version of the image that it had then, as a new revision, so you can come back in the same way. It ends as any change does, and it does not touch data either: a volume has what the app wrote in it since. If one of those volumes was deleted, going back is refused, also if a new volume has the same name.
+
+The images of the current and of the previous revision stay on the machine, also while the app is stopped, so going back once does not need the registry. Going back further can need it. If neither the machine nor the registry has the image anymore, nothing changes, and the command says why. Nori deletes an older image once no app of the machine has it in one of those two revisions. It never deletes one that was there before, that has another name, or that a container of yours uses.
 
 If someone else changes the app between the moment when the command reads it and the moment when it changes it, nothing happens, and the code is `revision-changed`. Look at the app again before you repeat it.
 
@@ -179,7 +207,7 @@ nori app remove blog/web
 
 An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready in time, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. The image stays on the machine too, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
+Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. An image that Nori downloaded goes too, unless another app or a container of yours has it. The containers that Nori did not create stay. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 

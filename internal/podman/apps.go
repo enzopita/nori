@@ -1,11 +1,11 @@
 package podman
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -14,10 +14,17 @@ import (
 	"github.com/enzopita/nori/internal/systemd"
 )
 
-// Apps creates and changes the apps of this machine. The zero value is ready.
+// Apps creates and changes the apps of this machine.
 type Apps struct {
 	// reserving is held from the check that something is free until it is taken.
 	reserving sync.Mutex
+	images    images
+}
+
+// OpenApps returns the apps of this machine, for the only agent that has the data in a
+// directory.
+func OpenApps(data string) *Apps {
+	return &Apps{images: images{path: filepath.Join(data, "images.json")}}
 }
 
 // Times of an app. The tests build a nori of their own with shorter ones, as the
@@ -52,8 +59,10 @@ type Journal interface {
 // its steps.
 type Made struct {
 	// Image is the exact version of the image that the operation gives to the app. It
-	// is empty until all that the container needs is ready.
-	Image string `json:"image,omitempty"`
+	// is empty until all that the container needs is ready. ImageID is the ID that Podman
+	// gives to it.
+	Image   string `json:"image,omitempty"`
+	ImageID string `json:"image_id,omitempty"`
 	// DataFolders are the ones of app.Outcome.
 	DataFolders []string `json:"data_folders,omitempty"`
 	// Unit is the one that the app had before a change, and Next is the one that the
@@ -86,8 +95,8 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	switch order.Action {
 	case app.Create:
 		return a.create(ctx, order, confidential, journal)
-	case app.Change:
-		return change(ctx, order, confidential, journal)
+	case app.Change, app.GoBack, app.UpdateImage:
+		return a.change(ctx, order, confidential, journal)
 	case app.Start:
 		applied, err := start(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
@@ -170,9 +179,11 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 
 // prepare does all that comes before the container, and returns what it made. It can
 // run again after an interruption. If it fails, what is left goes with clear, except
-// for the image and the settings that all apps share.
+// for the settings that all apps share. DeleteUnusedImages deletes the image.
 func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (Made, error) {
-	c, err := obtain(ctx, order, confidential, journal)
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	c, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return Made{}, err
 	}
@@ -188,15 +199,18 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		return Made{}, err
 	}
-	made := Made{Image: c.image, DataFolders: c.dataFolders}
-	return made, journal.Keep(func(m *Made) { m.Image, m.DataFolders = made.Image, made.DataFolders })
+	made := Made{Image: c.image.exact, ImageID: c.image.id, DataFolders: c.dataFolders}
+	return made, journal.Keep(func(m *Made) { m.Image, m.ImageID, m.DataFolders = made.Image, made.ImageID, made.DataFolders })
 }
 
-// obtain downloads the image of an order, and gives Podman what the unit of the app
-// needs besides it. It changes nothing that runs, and can run again after an
-// interruption. If it fails, what is left are the image, and the config files, secrets
-// and volumes of the operation.
-func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
+// errNoNewerImage means that the app of an order to update its image has the newest one.
+var errNoNewerImage = errors.New("the app has the newest version of its image")
+
+// obtain gets the image of an order, and gives Podman what the unit of the app needs
+// besides it. It changes nothing that runs, and can run again after an interruption. If
+// it fails, what is left are the image, and the config files, secrets and volumes of the
+// operation. The caller holds images.getting until the journal has the image.
+func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
 		return configuration{}, err
@@ -204,12 +218,12 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	if err := checkLimits(ctx, *order.Document); err != nil {
 		return configuration{}, err
 	}
-	if err := journal.Begin(app.Downloading); err != nil {
-		return configuration{}, err
-	}
-	got, err := download(ctx, order, confidential.Registry)
+	got, err := a.imageFor(ctx, order, confidential.Registry, journal)
 	if err != nil {
 		return configuration{}, err
+	}
+	if order.Action == app.UpdateImage && isSame(ctx, got, order.Image) {
+		return configuration{}, errNoNewerImage
 	}
 	arguments, err := order.Document.Arguments(got.program)
 	if err != nil {
@@ -229,10 +243,7 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 		mounts = append(mounts, app.Mount{Volume: app.DataVolume(order.Operation, folder), Folder: folder, New: true})
 	}
 	c := configuration{
-		app: order.App, operation: order.Operation, document: *order.Document,
-		// The registry was asked whether the project can still have the version that the
-		// app keeps, which can have two digests.
-		image: cmp.Or(order.Image, got.exact), arguments: arguments,
+		app: order.App, operation: order.Operation, document: *order.Document, image: got, arguments: arguments,
 		variables: variables, mounts: mounts, dataFolders: dataFolders, files: files,
 	}
 	if _, err := c.unit(); err != nil {
@@ -242,6 +253,21 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 		return configuration{}, err
 	}
 	return c, createVolumes(ctx, order, c.mounts)
+}
+
+// imageFor gets the image that an order gives to the app, from the registry unless the
+// app goes back to one that it keeps.
+func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
+	if order.Action == app.GoBack {
+		kept, found, err := keptImage(ctx, order)
+		if err != nil || found {
+			return kept, err
+		}
+	}
+	if err := journal.Begin(app.Downloading); err != nil {
+		return image{}, err
+	}
+	return a.download(ctx, order, credential)
 }
 
 // clear removes what prepare left of the app of an order, which will not exist, except
@@ -333,8 +359,8 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 }
 
 // remove removes an app with all that Nori created for it, and the network of its
-// project with the last app. The image and the volumes stay. Doing it again after it
-// failed removes what is left.
+// project with the last app. The volumes stay, and DeleteUnusedImages deletes its images.
+// Doing it again after it failed removes what is left.
 func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err

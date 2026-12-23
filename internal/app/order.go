@@ -15,6 +15,8 @@ type Action string
 const (
 	Create       Action = "create"
 	Change       Action = "change"
+	GoBack       Action = "go-back"      // to an older revision, because a person asked for it
+	UpdateImage  Action = "update-image" // to the version that the name of the image has now
 	Start        Action = "start"
 	Stop         Action = "stop"
 	Restart      Action = "restart"
@@ -22,9 +24,14 @@ const (
 	DeleteVolume Action = "delete-volume"
 )
 
+// Changes reports whether the action gives an app that exists another configuration.
+// Its order has one, and the machine goes back to the one from before if the app does
+// not become ready.
+func (a Action) Changes() bool { return a == Change || a == GoBack || a == UpdateImage }
+
 // Downloads reports whether the action downloads the image of the app. Only then does
 // the machine need the credential of the registry.
-func (a Action) Downloads() bool { return a == Create || a == Change }
+func (a Action) Downloads() bool { return a == Create || a.Changes() }
 
 // Project is what a machine needs to know of the project of an app.
 type Project struct {
@@ -51,18 +58,20 @@ type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
 	App       App       `json:"app"`                // for DeleteVolume, only its project
-	Document  *Document `json:"document,omitempty"` // only for Create and Change
+	Document  *Document `json:"document,omitempty"` // only for Create and an action that Changes
 	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
 	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
-	// Image is the exact version that the app has. It is only for Change, and only if
-	// the document names the same image as before, so that the app keeps the version.
+	// Image is the exact version that the app will have. For Change, it is the one that
+	// the app has, and only if the document names the same image as before. For GoBack, it
+	// is the one of the older revision. For UpdateImage, it is the one that the app has,
+	// and keeps only if there is no newer one. No other action has it.
 	Image string `json:"image,omitempty"`
-	// Stopped says that nobody wants the app to run. It is only for Change, which then
-	// starts nothing.
+	// Stopped says that nobody wants the app to run. It is only for an action that
+	// Changes, which then starts nothing.
 	Stopped bool `json:"stopped,omitempty"`
 	// ReadyTimeout is how long the revision that the app has now has to become ready, as
-	// its document has it. It is only for Start and Restart, and for Change, which can go
-	// back to that revision.
+	// its document has it. It is only for Start and Restart, and for an action that
+	// Changes, which can end with that revision again.
 	ReadyTimeout string `json:"ready_timeout,omitempty"`
 }
 
@@ -115,7 +124,7 @@ type Outcome struct {
 	// work like that, or that the volume is gone. Otherwise, what a person wanted before
 	// still holds.
 	Applied bool   `json:"applied"`
-	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
+	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or an action that Changes was applied
 	// KeepsVolumes says that the volumes that the operation created are on the machine
 	// although it was not applied, because the app had them for a while. They can have
 	// data. If it was applied, they are always there.

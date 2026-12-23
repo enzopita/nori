@@ -57,6 +57,8 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 			o.Action, o.Image = app.Change, "docker.io/library/nginx:1.29"
 		},
 		"that keeps an image that is a flag": func(o *app.Order) { o.Action, o.Image = app.Change, "--root=/" },
+		"that goes back to no image":         func(o *app.Order) { o.Action = app.GoBack },
+		"that updates no image":              func(o *app.Order) { o.Action = app.UpdateImage },
 		"that creates with a kept image": func(o *app.Order) {
 			o.Image = "docker.io/library/nginx@sha256:" + strings.Repeat("0", 64)
 		},

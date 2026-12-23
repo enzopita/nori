@@ -19,13 +19,17 @@ import (
 // not become ready after that, it gets its unit from before again, once. The journal
 // has both units, so that the machine can go on or go back after an interruption. The
 // volumes that the change created then stay, because the app can have written in them.
-func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
+func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if made.Image == "" {
-		if err := prepareChange(ctx, order, confidential, journal); err != nil {
+		err := a.prepareChange(ctx, order, confidential, journal)
+		if errors.Is(err, errNoNewerImage) {
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: order.Image}, nil
+		}
+		if err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
@@ -77,15 +81,13 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 // changes nothing that the app has, and can run again after an interruption. If it
 // fails, what is left are the image, and the config files, secrets and volumes of the
 // operation.
-func prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+func (a *Apps) prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := obtain(ctx, order, confidential, journal)
-	if err != nil {
-		return err
-	}
-	next, err := prepared.unit()
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err
 	}
@@ -93,8 +95,14 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
+	prepared.previous = labelsIn(unit)[imageLabel]
+	next, err := prepared.unit()
+	if err != nil {
+		return err
+	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.Unit, m.Next = prepared.image, prepared.dataFolders, unit, string(next)
+		m.Image, m.ImageID, m.DataFolders = prepared.image.exact, prepared.image.id, prepared.dataFolders
+		m.Unit, m.Next = unit, string(next)
 	})
 }
 

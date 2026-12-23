@@ -23,6 +23,7 @@ type Operation struct {
 	Volumes  []PlacedVolume // the ones that the operation gives to the app
 	Deletes  VolumeName     // the volume that the operation deletes, if it does
 	Revision int64          // number of the one that the operation made, or 0 if it made none
+	BackTo   *OldRevision   // the one that the operation goes back to, if it does
 	Steps    []BegunStep
 	Result   app.Result
 	Reason   string // why it did not succeed, if it ended like that
@@ -30,6 +31,12 @@ type Operation struct {
 	Allowed   bool
 	CreatedAt time.Time
 	EndedAt   time.Time // zero while it runs
+}
+
+// OldRevision is a revision that an app had before.
+type OldRevision struct {
+	Number int64
+	Image  string // exact version
 }
 
 // BegunStep is a step that an operation began.
@@ -42,7 +49,8 @@ const (
 	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
 		operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
-		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
+		coalesce(deleted.id, ''), coalesce(deleted.name, ''), operations.back_to,
+		(SELECT older.image FROM revisions AS older WHERE older.app_id = apps.id AND older.number = operations.back_to)`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
 		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
@@ -63,9 +71,10 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		var o Operation
 		var document, steps, volumes string
 		var createdAt int64
-		var endedAt sql.NullInt64
+		var endedAt, backTo sql.NullInt64
+		var oldImage sql.NullString
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Deletes.ID, &o.Deletes.Name)
+			&o.Deletes.ID, &o.Deletes.Name, &backTo, &oldImage)
 		if err != nil {
 			return nil, err
 		}
@@ -76,6 +85,9 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
 		if endedAt.Valid {
 			o.EndedAt = time.Unix(endedAt.Int64, 0).UTC()
+		}
+		if backTo.Valid {
+			o.BackTo = &OldRevision{backTo.Int64, oldImage.String}
 		}
 		found = append(found, o)
 	}
@@ -162,6 +174,19 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 func (c *ProjectChange) accept(ctx context.Context, operation string) (Operation, error) {
 	c.entry.Operation, c.entry.Result = operation, accepted
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
+}
+
+// StartGoingBack starts an operation that gives an app again what one of its revisions
+// had, as StartOperation does.
+func (c *ProjectChange) StartGoingBack(ctx context.Context, appID string, to WholeRevision) (Operation, error) {
+	started, err := c.StartOperation(ctx, appID, app.GoBack, &to.Document)
+	if err != nil {
+		return Operation{}, err
+	}
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET back_to = ? WHERE id = ?`, to.Number, started.ID); err != nil {
+		return Operation{}, err
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, started.ID)
 }
 
 // EndAtOnce ends an operation that this change started, because there is nothing to do.

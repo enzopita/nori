@@ -110,6 +110,31 @@ func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
 	}
 }
 
+func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	counts := []string{"count", "/data"}
+	admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: counts, volume: "/data"}))
+	registry.push("1", appImage{command: counts}) // the tag has a newer version now
+	for _, step := range []struct {
+		args   []string
+		starts string // with the data that the app has after the step
+	}{
+		{[]string{"change", "blog/web", "--volume", "other:/data"}, "1"},
+		{[]string{"go-back", "blog/web", "1"}, "2"},
+		{[]string{"update-image", "blog/web"}, "3"},
+	} {
+		admin.changed(step.args[0], step.args[1], step.args[2:]...)
+		now := admin.appNow()
+		if got := m.counted(now); got != step.starts {
+			t.Errorf("after app %s, the app started %s times with its data, want %s", step.args[0], got, step.starts)
+		}
+		m.checkVolumes(now)
+	}
+}
+
 func TestPodmanVolumeIsSharedOnlyInItsProject(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)

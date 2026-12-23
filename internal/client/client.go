@@ -225,6 +225,34 @@ func (c *Client) App(ctx context.Context, project, name string) (api.App, error)
 	return fetch[api.App](ctx, c, http.MethodGet, path, nil)
 }
 
+// Revisions lists the revisions of an app, without their documents.
+func (c *Client) Revisions(ctx context.Context, project, name string) (api.Revisions, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Revisions{}, err
+	}
+	return fetch[api.Revisions](ctx, c, http.MethodGet, path+"/revisions", nil)
+}
+
+// Revision returns all of a revision of an app.
+func (c *Client) Revision(ctx context.Context, project, name string, number int64) (api.WholeRevision, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.WholeRevision{}, err
+	}
+	return fetch[api.WholeRevision](ctx, c, http.MethodGet, fmt.Sprintf("%s/revisions/%d", path, number), nil)
+}
+
+// CompareRevisions says what the revision to of an app has in another way than the
+// revision from.
+func (c *Client) CompareRevisions(ctx context.Context, project, name string, from, to int64) (api.RevisionDifferences, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.RevisionDifferences{}, err
+	}
+	return fetch[api.RevisionDifferences](ctx, c, http.MethodGet, fmt.Sprintf("%s/revisions/%d/differences?from=%d", path, to, from), nil)
+}
+
 // Logs returns the newest lines that the app with a name of a project wrote, among
 // those that the query allows. It asks the server for as many parts as it needs.
 func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery) (api.Logs, error) {
@@ -305,6 +333,26 @@ func (c *Client) ChangeApp(ctx context.Context, project, name string, change api
 		return api.Operation{}, err
 	}
 	return fetch[api.Operation](ctx, c, http.MethodPut, path, change)
+}
+
+// GoBack starts the operation that gives an app again what an older revision had. It
+// fails with the code revision-changed as ChangeApp does.
+func (c *Client) GoBack(ctx context.Context, project, name string, to api.BackToRevision) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/go-back", to)
+}
+
+// UpdateImage starts the operation that gives an app the newest version of its image. It
+// fails with the code revision-changed as ChangeApp does.
+func (c *Client) UpdateImage(ctx context.Context, project, name string, from api.SeenApp) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/update-image", from)
 }
 
 // StartApp starts the operation that starts an app.

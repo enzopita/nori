@@ -51,6 +51,7 @@ type appOperation struct {
 	Result   string `json:"result"`
 	Reason   string `json:"reason"`
 	Made     int    `json:"revision"`
+	BackTo   int    `json:"back_to"`
 	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`

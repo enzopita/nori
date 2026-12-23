@@ -20,7 +20,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppRevisionCommand(), newAppGoBackCommand(), newAppUpdateImageCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -274,6 +274,26 @@ func newAppShowCommand() *cobra.Command {
 	}
 }
 
+func newAppUpdateImageCommand() *cobra.Command {
+	return newAppActionCommand("update-image", "Give an app the newest version of its image", `Ask the registry which version the name of the image has now, such as nginx:1.29, and
+give it to the app if the app has another one. Everything else stays as it is.
+
+An app keeps the exact version of its image until you use this command, or name
+another image with nori app change. If there is no newer one, nothing changes, and the
+command says so.
+
+If the app does not become ready, it ends as nori app change does. If someone else
+changes the app at the same time, nothing changes, and the command exits with 8.
+Ctrl+C stops only the watching: the operation goes on.`,
+		func(c *client.Client, ctx context.Context, project, name string) (api.Operation, error) {
+			found, err := c.App(ctx, project, name)
+			if err != nil {
+				return api.Operation{}, err
+			}
+			return c.UpdateImage(ctx, project, name, found.Seen())
+		})
+}
+
 func newAppStartCommand() *cobra.Command {
 	return newAppActionCommand("start", "Start an app, and wait until it is ready", `Start an app, and wait until it is ready, which is when its health check passes. An
 app without a health check is ready once it ran for 10 seconds in a row. From then on,
@@ -309,9 +329,9 @@ func newAppRemoveCommand() *cobra.Command {
 		Use:   "remove <project>/<app>",
 		Short: "Remove an app from its machine",
 		Long: `Remove an app from its machine: its container, and what Nori created for it. Its
-volumes stay with their data, and nori volume delete deletes them. The image stays on
-the machine, and the containers that Nori did not create stay as they are. Another app
-can then have the name.
+volumes stay with their data, and nori volume delete deletes them. An image that Nori
+downloaded goes too, unless something else on the machine has it. The containers that
+Nori did not create stay as they are. Another app can then have the name.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
 gets the name, it removes nothing, and asks again.

@@ -34,6 +34,12 @@ const (
 	rangeLabel   = "nori.id-range" // number of the range of user IDs
 	// ID of the operation that created it
 	operationLabel = "nori.operation"
+	// imageLabel is the ID that Podman gives to the image of an app. Two digests can
+	// mean the same image, and two images never have the same ID.
+	imageLabel = "nori.image"
+	// previousImageLabel is the same of the revision from before, if there is one. Its
+	// image stays on the machine too, so that the app can go back without the registry.
+	previousImageLabel = "nori.previous-image"
 )
 
 // LastIDRange is the number of the last range of user IDs that a project can have
@@ -246,7 +252,8 @@ type configuration struct {
 	app       app.App
 	operation string // ID of the one that gives the app this configuration
 	document  app.Document
-	image     string   // exact version
+	image     image
+	previous  string   // ID of the image that the app had before, or empty if it is new
 	arguments []string // of the container, with its program first, or none for the ones of the image
 	variables []variable
 	files     []string // where the machine has each one of the document
@@ -269,10 +276,14 @@ func (c configuration) unit() ([]byte, error) {
 
 	u.section("Container")
 	u.set("ContainerName", name)
-	u.set("Image", c.image)
+	u.set("Image", c.image.exact)
 	u.set("Label", appLabel+"="+of.ID)
 	u.set("Label", projectLabel+"="+of.Project.ID)
 	u.set("Label", rangeLabel+"="+ids)
+	u.set("Label", imageLabel+"="+c.image.id)
+	if c.previous != "" {
+		u.set("Label", previousImageLabel+"="+c.previous)
+	}
 	u.set("Network", networkName(of.Project.ID))
 	u.set("NetworkAlias", of.Name) // the host name that the other apps of the project use
 	// The IDs of the project count from the second one that the user has. The first
