@@ -474,11 +474,16 @@ func (c *OperationChange) RemoveApp(ctx context.Context) error {
 }
 
 func (c *OperationChange) removeApp(ctx context.Context, id string) error {
-	if _, err := c.tx.ExecContext(ctx, `DELETE FROM ports WHERE app_id = ?`, id); err != nil {
+	c.RemovedApps = append(c.RemovedApps, id)
+	return removeApp(ctx, c.tx, id)
+}
+
+// removeApp keeps only the history of an app, whose name another one can then have.
+func removeApp(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ports WHERE app_id = ?`, id); err != nil {
 		return err
 	}
-	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, id)
-	c.RemovedApps = append(c.RemovedApps, id)
+	_, err := tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, id)
 	return err
 }
 

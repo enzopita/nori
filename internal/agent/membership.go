@@ -25,6 +25,8 @@ type membership struct {
 	Name        string            `json:"name"` // name of the machine
 	Key         []byte            `json:"key"`
 	Certificate []byte            `json:"certificate"`
+	// Unmanaged is what podman.Apps has with this name.
+	Unmanaged []string `json:"unmanaged"`
 }
 
 // machine describes the machine, with the files that are exposed at this moment.

@@ -81,7 +81,7 @@ It answers only on its own machine. The command prints how to [open it from your
 
 The list of machines shows which ones are online, and when the others were last seen. A machine that loses the network shows as offline within 20 seconds, and comes back on its own.
 
-The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. It says which app each one belongs to. The ones that Nori did not create are unmanaged, and Nori never changes them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
+The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. It says which app each one belongs to. The others are unmanaged, and Nori never changes them: it did not create them, or it forgot the machine that had them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
 
 A project is for apps that belong together, such as a site and its database. An administrator of the installation creates one, and everyone sees the ones that their access token covers:
 
@@ -509,6 +509,41 @@ The removal is one operation, in which each machine has its own part. `nori oper
 
 The operations of the project and the audit log stay. Another project can then have the name. It is a new one, and access tokens for the old one do not cover it.
 
+### Remove or forget a machine
+
+Remove a machine that you do not need anymore. It loses access at once, and to join again it has to be added again:
+
+```sh
+nori machine remove web
+```
+
+It does not ask, because nothing is lost: while the machine has an app or a volume, or an operation that did not end, it is not removed. The error names them, the code is `in-use`, and the command exits with 8. Remove them first.
+
+If the machine is broken, or gone for good, nobody can remove what it has. Then forget it, which also works while it is offline:
+
+```sh
+nori machine forget web
+```
+
+It shows the apps and the volumes that Nori will not manage anymore, and asks first. In a script, add `--yes`. If the machine got or lost something since you were asked, nothing is forgotten, and it asks again. With `--yes`, the code is `revision-changed`. Both commands need `admin` over the whole installation, and the audit log has them.
+
+A forgotten machine loses access at once, and its apps and volumes leave their projects. So you can create the apps again on another machine with the same names, delete the secrets that they used, and remove the projects. An operation that the machine did not finish ends as `abandoned`, because nobody will know its result. If it covers other machines too, they go on with their parts. The operations and the audit log keep the ID of everything.
+
+**Nothing is deleted on the machine, and its containers go on running**, with their data, if it is only offline. If it joins again, it is a new machine without apps or volumes, and `nori container list` shows what it still has as unmanaged. Nori does not touch any of it. A new app of the same project shares the network with the old ones, starts with volumes of its own, and the project cannot be removed until the old ones are gone from the machine. A new project that got the user IDs of an old one cannot have apps there either. In both cases, the error names what is in the way.
+
+To stop an app that a forgotten machine still has, and to keep it from starting again, run this on the machine as the user `nori`, with the name that the list of containers shows:
+
+```sh
+systemctl --user stop nori-app-2cgli3qmgtzx
+rm ~/.config/containers/systemd/nori-app-2cgli3qmgtzx.container
+systemctl --user daemon-reload
+rm -rf ~/.local/share/nori-apps/2cgli3qmgtzx
+```
+
+The last command deletes its config files. The machine also keeps the values of its [secrets](#secrets) until you delete them: `podman secret ls` shows them with names that begin with the one of the container, and `podman secret rm` deletes one.
+
+Its data stays in a volume, until you delete that too. `podman volume ls` shows the ones of Nori as `nori-volume-…`, and `podman volume rm` deletes one for good. The network of a project is `nori-project-…`, and `podman network rm` removes it.
+
 ### Compose files
 
 Create a project from a Compose file, with all of its apps and jobs on one machine. Nori first shows the plan, which is what it would create, and then asks. Both need `admin` over the whole installation, and the machine to be online:
@@ -575,7 +610,7 @@ An access token covers the whole installation, unless you name the projects that
 nori token create client --permission admin --project blog --project shop
 ```
 
-It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, remove a project, accept or remove a machine, [relax a protection of an app](#apps), or read the audit log: that needs `admin` over the whole installation. It does not see the range of user IDs of its projects either, because the number of the range can tell that others exist. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
+It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, remove a project, accept, remove or forget a machine, [relax a protection of an app](#apps), or read the audit log: that needs `admin` over the whole installation. It does not see the range of user IDs of its projects either, because the number of the range can tell that others exist. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
@@ -587,19 +622,13 @@ nori audit list
 
 A new access token can have the name of one that was revoked. The token ID, which `nori token list` also shows, tells them apart. When someone that the server does not accept keeps trying, the log has the first attempt at once, and then one entry per hour that says how many more there were.
 
-Remove a machine, and it loses access at once. Its containers stay as they are, and an operation that it did not finish ends as `abandoned`, because nobody will know its result. To join it again, add it again:
-
-```sh
-nori machine remove web
-```
-
 The server uses one agent of each machine. When a second one connects as the same machine, the server refuses it while the first one answers. It also gives the agent a new number on each connection, and refuses an agent that does not have the last one: it is a copy, or the machine or the server was restored from a backup. `nori machine list` then shows the machine as `offline (old-number)`, the log of the agent says why, and the audit log has the attempt. If you know that this agent is the right one, let it in, with an access token that has `admin` over the whole installation:
 
 ```sh
 nori machine accept web
 ```
 
-It shows the reason and asks first. In a script, add `--yes`. The agent goes on trying, so it connects by itself within half a minute, and from then on the server refuses the one that was connected before. After you restore the server from a backup, accept each machine that connected since the backup. A machine that was refused like this does not join again: remove it first.
+It shows the reason and asks first. In a script, add `--yes`. The agent goes on trying, so it connects by itself within half a minute, and from then on the server refuses the one that was connected before. After you restore the server from a backup, accept each machine that connected since the backup. A machine that was refused like this does not join again: remove or forget it first.
 
 The server also refuses an agent that has no record of an operation that the server let it begin, and shows the machine as `offline (missing-operation)`. The agent was restored from a backup of before the operation, or the connection failed at the very moment in between. Nobody can know what the machine did, so the operation stays `unknown` until you accept the agent, which ends it as `abandoned`. Then look at the app with `nori app show` before you create it again.
 

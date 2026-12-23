@@ -46,7 +46,12 @@ func (c Contents) Seen() string {
 	for _, registry := range c.Registries {
 		things = append(things, "registry "+registry)
 	}
-	digest := sha256.Sum256([]byte(strings.Join(things, "\n"))) // none of them has a line break
+	return digestOf(things)
+}
+
+// digestOf changes whenever one of these things does. None of them has a line break.
+func digestOf(things []string) string {
+	digest := sha256.Sum256([]byte(strings.Join(things, "\n")))
 	return hex.EncodeToString(digest[:])
 }
 

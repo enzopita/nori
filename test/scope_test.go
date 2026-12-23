@@ -455,6 +455,8 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/import-plans":                                         {forInstallation, `{"file":"x"}`},
 	"post /api/v1/machines/{name}/accept":                               {forInstallation, `{"refusal":"x"}`},
 	"delete /api/v1/machines/{name}":                                    {forInstallation, ""},
+	"get /api/v1/machines/{name}/contents":                              {forInstallation, ""},
+	"post /api/v1/machines/{name}/forget":                               {forInstallation, `{"seen":"` + strings.Repeat("0", 64) + `"}`},
 	"post /api/v1/join-tokens":                                          {forInstallation, ""},
 	"post /api/v1/join":                                                 {forJoinToken, `{}`},
 	"get /api/v1/access-tokens":                                         {forInstallation, ""},

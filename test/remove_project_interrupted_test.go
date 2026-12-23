@@ -162,8 +162,13 @@ func TestPartsOfARemovalEndSeparately(t *testing.T) {
 	r := startsRemoval(t, func(r *removal) { r.web.deletesVolumesWith(waitsToGoOn) })
 	r.admin.waitForPart(r.operation, "db", "deleting")
 	r.admin.waitForPart(r.operation, "web", "deleting")
-	if removed := r.admin.nori("", "machine", "remove", "db"); removed.exitCode != 0 {
-		t.Fatalf("machine remove exited with %d: %s", removed.exitCode, removed.stderr)
+	// What a person knows is the whole operation, and not its part.
+	refused := r.admin.nori("", "machine", "remove", "db", "--json")
+	if f := parseFailure(t, refused.stderr); f.Code != "in-use" || !strings.Contains(f.Error, r.operation) {
+		t.Errorf("machine remove printed %+v, want in-use with the operation %s", f, r.operation)
+	}
+	if left := readJSON[forgottenMachine](r.admin, "machine", "forget", "db", "--yes"); !slices.Equal(left.Operations, []string{r.operation}) {
+		t.Errorf("machine forget ended the operations %v, want %s", left.Operations, r.operation)
 	}
 
 	if o := r.admin.operation(r.operation); o.Result != "running" || o.EndedAt != "" {
@@ -172,15 +177,22 @@ func TestPartsOfARemovalEndSeparately(t *testing.T) {
 	if got := r.results(); got["db"] != "abandoned" || got["web"] != "running" {
 		t.Errorf("the parts are %v, want the one of db to be abandoned and the one of web to be running", got)
 	}
-	r.checkProject("removing", "db", "web")
+	r.checkProject("removing", "web")
 	r.web.goesOn()
 	r.waitForResult("web", "succeeded")
 	if o := r.admin.operation(r.operation); o.Result != "abandoned" || o.EndedAt == "" {
 		t.Errorf("after web did its part, the operation is %+v, want it to have ended as abandoned", o)
 	}
-	r.checkProject("partly-removed", "db")
+	r.checkProject("partly-removed")
 	if left := append(r.web.traces(), r.web.keptVolumes()...); len(left) != 0 {
 		t.Errorf("web has %v, want nothing", left)
+	}
+	again := r.admin.removeProject("blog", "--yes")
+	if want := "Removed the project blog\n"; again.stdout != want {
+		t.Errorf("project remove printed %q, want %q%s", again.stdout, want, again.stderr)
+	}
+	if projects := r.admin.projects(); len(projects) != 0 {
+		t.Errorf("the server has the projects %+v, want none", projects)
 	}
 }
 

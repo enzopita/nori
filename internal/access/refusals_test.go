@@ -298,10 +298,13 @@ func (c control) joinAndRemove(t *testing.T, name string) trust.Fingerprint {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.RemoveMachine(t.Context(), admin, name, nil); err != nil {
+	fingerprint := sha256.Sum256(certificate)
+	if _, err := c.ChangeInstallation(t.Context(), admin, access.ActionRemoveMachine, name, func(change *store.InstallationChange) (access.Nothing, error) {
+		return access.Nothing{}, change.RemoveMachine(t.Context(), fingerprint)
+	}); err != nil {
 		t.Fatal(err)
 	}
-	return sha256.Sum256(certificate)
+	return fingerprint
 }
 
 // leak returns an access token that was revoked, and a join token that it
@@ -331,7 +334,6 @@ func (c control) leak(t *testing.T) (revoked, joinToken string) {
 type noAgents struct{}
 
 func (noAgents) LastSeen() map[trust.Fingerprint]time.Time { return nil }
-func (noAgents) Disconnect(trust.Fingerprint)              {}
 
 func TestDeniedPermissionLeavesOneEntryPerAttempt(t *testing.T) {
 	t.Parallel()

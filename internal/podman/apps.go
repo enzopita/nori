@@ -19,6 +19,12 @@ import (
 
 // Apps creates and changes the apps of this machine.
 type Apps struct {
+	// Unmanaged are the IDs of the apps and of the volumes that were on the machine when it
+	// joined its server, as Existing returns them. They are of a server that it had before,
+	// or of this one, which forgot the machine. Nori does not change them, even if their
+	// project still exists.
+	Unmanaged []string
+
 	// reserving is held from the check that something is free until it is taken.
 	reserving sync.Mutex
 	images    images

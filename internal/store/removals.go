@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -169,4 +170,63 @@ func forgetProject(ctx context.Context, tx *sql.Tx, id string) error {
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE projects SET removed_at = unixepoch() WHERE id = ?`, id)
 	return err
+}
+
+// MachineContents are what projects have on a machine.
+type MachineContents struct {
+	Machine    Machine
+	Apps       []App       // by project and by name
+	Volumes    []Volume    // by project and by name
+	Unfinished []Operation // the ones that the machine did not end, or its part of them
+}
+
+// MachineContents returns what projects have on the machine with a name, or ErrNotFound if
+// there is none.
+func (c *InstallationChange) MachineContents(ctx context.Context, name string) (MachineContents, error) {
+	return machineContentsOf(ctx, c.tx, name)
+}
+
+// MachineContents returns what projects have on the machine with a name, or ErrNotFound if
+// there is none. It is for an access token that covers every project.
+func (v View) MachineContents(ctx context.Context, name string) (MachineContents, error) {
+	return machineContentsOf(ctx, v.db, name)
+}
+
+func machineContentsOf(ctx context.Context, db querier, name string) (MachineContents, error) {
+	machine, err := findMachine(ctx, db, name)
+	if err != nil {
+		return MachineContents{}, err
+	}
+	found := MachineContents{Machine: machine}
+	if found.Apps, err = apps(ctx, db, `apps.removed_at IS NULL AND machines.fingerprint = ?`, machine.Fingerprint[:]); err != nil {
+		return MachineContents{}, err
+	}
+	if found.Volumes, err = volumes(ctx, db, `machines.fingerprint = ?`, machine.Fingerprint[:]); err != nil {
+		return MachineContents{}, err
+	}
+	if found.Unfinished, err = unfinishedOperationsOf(ctx, db, machine.Fingerprint); err != nil {
+		return MachineContents{}, err
+	}
+	return found, nil
+}
+
+// ForgetMachine removes a machine with what projects have on it, which the history keeps.
+// Before that, it calls abandon with each operation that the machine did not end.
+func (c *InstallationChange) ForgetMachine(ctx context.Context, found MachineContents, abandon func(*OperationChange) error) error {
+	for i := range found.Unfinished {
+		err := changeOperation(ctx, c.tx, c.sealer, found.Unfinished[i].ID, abandon)
+		if err != nil && !errors.Is(err, ErrNotFound) { // it ended with another one, as the parts of an import do
+			return err
+		}
+	}
+	for i := range found.Apps {
+		if err := removeApp(ctx, c.tx, found.Apps[i].ID); err != nil {
+			return err
+		}
+	}
+	if _, err := c.tx.ExecContext(ctx, `UPDATE volumes SET removed_at = unixepoch()
+		WHERE removed_at IS NULL AND machine_id = (SELECT id FROM machines WHERE fingerprint = ?)`, found.Machine.Fingerprint[:]); err != nil {
+		return err
+	}
+	return c.RemoveMachine(ctx, found.Machine.Fingerprint)
 }

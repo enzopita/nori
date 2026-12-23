@@ -26,6 +26,7 @@ type machine struct {
 	private    string // its address in the private network, which never changes
 	files      string // where the files of the run are
 	connection *ssh.Client
+	isOff      bool // whether a test turned it off
 }
 
 // connect waits until the machine lets this run sign in. Its address can change
