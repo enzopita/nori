@@ -115,6 +115,7 @@ func (c *ProjectChange) startOperation(ctx context.Context, appID string, action
 // makes it on its own, because of what someone was allowed to start.
 type OperationChange struct {
 	tx        *sql.Tx
+	sealer    sealer
 	Operation Operation
 }
 
@@ -127,7 +128,7 @@ func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*Operati
 		if err != nil {
 			return err
 		}
-		return do(&OperationChange{tx, operation})
+		return do(&OperationChange{tx, s.sealer, operation})
 	})
 }
 

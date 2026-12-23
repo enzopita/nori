@@ -20,8 +20,9 @@ type Apps interface {
 	// agent has the same one already. It fails if the machine cannot do what it says.
 	Accept(order app.Order) error
 	// Allow begins an order that was accepted, once the permission is written down. It
-	// does nothing more if the order began already.
-	Allow(operation string) error
+	// does nothing more if the order began already. What is confidential is for this
+	// order alone, and the agent never writes it down.
+	Allow(operation string, confidential app.Confidential) error
 	// Progress returns how far an operation is. If it has nothing after the first
 	// steps that were seen already, it waits a while for something new.
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
@@ -64,7 +65,14 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 		done(w, apps.Accept(order))
 	})
 	mux.HandleFunc("PUT "+allowPath, func(w http.ResponseWriter, r *http.Request) {
-		done(w, apps.Allow(r.PathValue("operation")))
+		// The error could have a part of what is confidential, so nobody sees it.
+		confidential, err := read[app.Confidential](r.Body)
+		if err != nil {
+			slog.Error("the server sent what an operation needs in a way that this agent does not understand")
+			http.Error(w, "what the operation needs is not clear", http.StatusBadRequest)
+			return
+		}
+		done(w, apps.Allow(r.PathValue("operation"), confidential))
 	})
 	mux.HandleFunc("DELETE "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		done(w, apps.Confirm(r.PathValue("operation")))
@@ -101,12 +109,12 @@ func (a *Agent) Accept(ctx context.Context, order app.Order) error {
 	return a.tell(ctx, http.MethodPut, pathOf(order.Operation), order)
 }
 
-// Allow lets the agent carry out an order that it accepted. After an error, the
-// agent may do it or not.
-func (a *Agent) Allow(ctx context.Context, operation string) error {
+// Allow lets the agent carry out an order that it accepted, and gives it what is
+// confidential for it. After an error, the agent may do it or not.
+func (a *Agent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/permission", struct{}{})
+	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/permission", confidential)
 }
 
 // Progress asks the agent how far an operation is, as Apps says. The answer is safe

@@ -28,13 +28,14 @@ var readyTime = "10s"
 const checkInterval = 500 * time.Millisecond
 
 // Create creates the app of an order, which was checked, and waits until the app is
-// ready. It calls begin before each step, and gives up if begin fails.
+// ready. It calls begin before each step, and gives up if begin fails. It uses the
+// credential in confidential only for the download, and leaves nothing of it.
 //
 // Until the container starts for the first time, a failure leaves nothing. From then
 // on the app exists: if it does not become ready, it stays stopped, also when the
 // machine starts again.
-func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
-	image, err := a.prepare(ctx, order, begin)
+func (a *Apps) Create(ctx context.Context, order app.Order, confidential app.Confidential, begin func(app.Step) error) app.Outcome {
+	image, err := a.prepare(ctx, order, confidential, begin)
 	if err != nil {
 		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
 	}
@@ -53,11 +54,11 @@ func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step)
 
 // prepare does all that comes before the container, and returns the exact version of
 // the image. If it fails, the machine is as it was, except for the image.
-func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (image string, err error) {
+func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, begin func(app.Step) error) (image string, err error) {
 	if err := begin(app.Downloading); err != nil {
 		return "", err
 	}
-	image, err = download(ctx, order.Document.Image)
+	image, err = download(ctx, order, confidential.Registry)
 	if err != nil {
 		return "", err
 	}

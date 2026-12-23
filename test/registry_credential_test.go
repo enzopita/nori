@@ -399,3 +399,121 @@ func TestRegistryPasswordIsStoredEncryptedAndNeverShown(t *testing.T) {
 	s.stop()
 	checkHides(t, "the log of the server", s.stdout.String()+s.stderr.String(), "octocat", registryPassword)
 }
+
+func TestAppIsCreatedFromAPrivateImageWithTheCredentialOfItsRegistry(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+	admin.addRegistryCredential("blog", "registry.example.com", "hubot", "another")
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+
+	for name, image := range map[string]string{"private": "ghcr.io/owner/site:2", "public": "nginx:1.29"} {
+		if r := admin.createApp("blog/"+name, "--image", image); r.exitCode != 0 {
+			t.Errorf("with the %s image, app create exited with %d: %s", name, r.exitCode, r.stderr)
+		}
+	}
+}
+
+// What the real Podman says when a registry does not give it an image.
+var refusedImages = map[string]struct {
+	said           string
+	hasCredential  bool
+	reason, advice string
+}{
+	"with a wrong password": {
+		said:          "unable to copy from source docker://ghcr.io/owner/site:2: initializing source docker://ghcr.io/owner/site:2: reading manifest 2 in ghcr.io/owner/site: unauthorized",
+		hasCredential: true, reason: "the registry ghcr.io refused the credential of the project blog", advice: "nori registry replace blog ghcr.io",
+	},
+	"with a wrong password for a token": {
+		said:          "initializing source docker://ghcr.io/owner/site:2: unable to retrieve auth token: invalid username/password: unauthorized: incorrect username or password",
+		hasCredential: true, reason: "the registry ghcr.io refused the credential of the project blog", advice: "nori registry replace blog ghcr.io",
+	},
+	"with a user who may not see the image": {
+		said:          "initializing source docker://ghcr.io/owner/site:2: reading manifest 2 in ghcr.io/owner/site: denied: denied",
+		hasCredential: true, reason: "the registry ghcr.io refused the credential of the project blog", advice: "nori registry replace blog ghcr.io",
+	},
+	"without a credential": {
+		said:   "initializing source docker://ghcr.io/owner/site:2: reading manifest 2 in ghcr.io/owner/site: unauthorized",
+		reason: "the project blog has no credential for ghcr.io", advice: "nori registry add blog ghcr.io --user <user>",
+	},
+	"without a credential for a token": {
+		said:   "initializing source docker://ghcr.io/owner/site:2: reading manifest 2 in ghcr.io/owner/site: requested access to the resource is denied",
+		reason: "the project blog has no credential for ghcr.io", advice: "nori registry add blog ghcr.io --user <user>",
+	},
+	"from a registry that is not running": {
+		said:          `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": dial tcp 192.0.2.1:443: connect: connection refused`,
+		hasCredential: true, reason: "the registry ghcr.io does not answer", advice: "dial tcp 192.0.2.1:443: connect: connection refused",
+	},
+	"from a registry whose name does not exist": {
+		said:   `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": dial tcp: lookup ghcr.io: no such host`,
+		reason: "the registry ghcr.io does not answer", advice: "no such host",
+	},
+	"from a registry that is out of reach": {
+		said:          `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": dial tcp 192.0.2.1:443: i/o timeout`,
+		hasCredential: true, reason: "the registry ghcr.io does not answer", advice: "i/o timeout",
+	},
+}
+
+func TestReasonWhyARegistryGivesNoImageSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	for name, test := range refusedImages {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.pullsWith("echo '" + `time="2026-12-22T10:00:00Z" level=warning msg="Failed, retrying in 1s ... (1/3). Error: the first attempt"` + "' >&2\n" +
+				"echo 'Error: " + test.said + "' >&2; exit 125")
+			if test.hasCredential {
+				admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			}
+
+			r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2", "--json")
+			if r.exitCode != exitNotDone {
+				t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			reason := admin.operation(parseFailure(t, r.stderr).Operation).Reason
+			for _, want := range []string{test.reason, test.advice} {
+				if !strings.Contains(reason, want) {
+					t.Errorf("the reason is %q, want it to say %q", reason, want)
+				}
+			}
+			if strings.Contains(reason, "the first attempt") {
+				t.Errorf("the reason is %q, want only what the last attempt said", reason)
+			}
+			if traces := web.traces(); len(traces) != 0 {
+				t.Errorf("the machine has %v, want nothing", traces)
+			}
+		})
+	}
+}
+
+func TestReasonWhyARegistryGivesNoImageHidesTheCredential(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	web := newMachine(t, "5.4.2")
+	agent := web.join(admin, "web")
+	const password = "zebra-7"
+	encoded := base64.StdEncoding.EncodeToString([]byte("octocat:" + password))
+	web.pullsWith("echo 'Error: the registry said: wrong password " + password + " in Basic " + encoded +
+		" for https://cdn.example.com/layer?X-Amz-Signature=giraffe' >&2; exit 125")
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", password)
+
+	r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2", "--json")
+	failed := parseFailure(t, r.stderr)
+	if want := "wrong password [hidden] in Basic [hidden] for https://cdn.example.com/layer"; !strings.Contains(failed.Error, want) {
+		t.Errorf("printed %q, want it to say %q", failed.Error, want)
+	}
+	shown := admin.nori("", "operation", "show", failed.Operation, "--json").stdout
+	agent.stop()
+	s.stop()
+	for where, text := range map[string]string{
+		"app create": r.stderr, "operation show": shown,
+		"the log of the server": s.stderr.String(), "the log of the agent": agent.stderr.String(),
+	} {
+		checkHides(t, where, text, "octocat", password)
+		if strings.Contains(text, "giraffe") {
+			t.Errorf("%s has the signature of an address: %s", where, text)
+		}
+	}
+	checkFilesHide(t, filepath.Join(web.home, ".local"), "octocat", password)
+}

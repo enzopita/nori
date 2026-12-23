@@ -89,3 +89,25 @@ func (c *ProjectChange) RemoveRegistryCredential(ctx context.Context, registry s
 	}
 	return nil
 }
+
+// RegistryCredential returns the credential that the project of the operation has for a
+// registry, with its password. It returns ErrNotFound if there is none. Only an
+// operation reads a password, to give it to its machine.
+func (c *OperationChange) RegistryCredential(ctx context.Context, registry string) (app.RegistryCredential, error) {
+	project := c.Operation.App.Project.ID
+	var user string
+	var sealed []byte
+	err := c.tx.QueryRowContext(ctx, `SELECT user_name, sealed_password FROM registry_credentials WHERE project_id = ? AND registry = ?`,
+		project, registry).Scan(&user, &sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return app.RegistryCredential{}, ErrNotFound
+	}
+	if err != nil {
+		return app.RegistryCredential{}, err
+	}
+	password, err := c.sealer.open(registryPasswordLabel(project, registry), sealed)
+	if err != nil {
+		return app.RegistryCredential{}, err
+	}
+	return app.RegistryCredential{User: user, Password: app.Hidden(password)}, nil
+}
