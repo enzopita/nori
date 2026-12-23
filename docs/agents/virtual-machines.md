@@ -10,7 +10,7 @@ Run it where Multipass is installed. It works from Windows and from WSL, which h
 - **No run uses `zone1`, unless `NORI_TEST_ZONES` names it**, as in `NORI_TEST_ZONES=zone1,zone2,zone3`. Multipass creates the machines of people there, such as `primary`, and each run would cut their network. Ask those people before you set the variable. Three runs also need more memory: they take 9 GB.
 - **Each machine takes an address for 7 days**, even if it lives for a minute, and a zone has 253 of them. The run says how many are free, and stops before it creates anything if they are too few.
 - For the same reason, a run prefers a zone without machines of people.
-- **One machine at a time asks for its address**, among all the runs. A run waits until no other one creates machines, and creates the next of its own once the one before has an address.
+- **One machine at a time asks for its address**, among all the runs. A run waits until no other one creates machines, and creates the next of its own once the one before has an address. Each machine then keeps that as a fixed one, because all the machines of a zone would otherwise ask again together after each cut. This is a precaution, and makes a run up to 45 seconds longer. Both times that Windows stopped giving addresses, several machines had just asked at the same moment, but nobody proved that this was the cause.
 
 ## When no machine gets an address
 

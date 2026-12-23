@@ -246,18 +246,54 @@ func createMachine(ctx context.Context, run *addresses.Run, b blueprint) (*creat
 	return c, err
 }
 
-// cloudConfig is how a machine starts for the first time. The key of who can sign
-// in comes at its end.
+// cloudConfig returns how a machine starts for the first time.
+func (b blueprint) cloudConfig() string {
+	config := "#cloud-config\n"
+	if onHyperV() {
+		config += keepAddress
+	}
+	return config + everyConfig + b.publicKey
+}
+
+// everyConfig is for every machine. The key of who can sign in comes at its end.
 //
 // Debian and Ubuntu update themselves each day, as soon as the clock of a new
 // machine is right. That can restart systemd-networkd, which takes away the address
 // in the private network, and it keeps apt busy. So the machines do not do it.
-const cloudConfig = `#cloud-config
-write_files:
+const everyConfig = `write_files:
   - path: /etc/apt/apt.conf.d/99-no-daily-updates
     content: APT::Periodic::Enable "0";
 ssh_authorized_keys:
   - `
+
+// keepAddress makes a machine keep its first address as a fixed one. Otherwise it would ask
+// Windows for it again, together with all the others of its zone, whenever Windows cuts that.
+// The initramfs of Ubuntu comes before this, and still asks once at each start. Elsewhere,
+// Multipass can lose a machine that no longer asks.
+const keepAddress = `bootcmd:
+  - |
+    [ ! -e /etc/keeps-address ] || exit 0
+    while [ -z "$address" ] || [ -z "$dns" ]; do # Windows can cut the network just now
+      sleep 0.2
+      device=$(ip route show default | grep -o 'dev [^ ]*' | cut -c5-)
+      gateway=$(ip route show default | grep -o 'via [^ ]*' | cut -c5-)
+      address=$(ip -4 -o address show dev "$device" scope global | grep -o 'inet [^ ]*' | cut -c6-)
+      dns=$(nmcli --get-values IP4.DNS device show "$device" || grep -h ^DNS= /run/systemd/netif/leases/* | cut -c5-)
+    done
+    if systemctl is-active --quiet NetworkManager; then
+      connection=$(nmcli --get-values GENERAL.CONNECTION device show "$device")
+      nmcli connection modify "$connection" ipv4.method manual ipv4.addresses "$address" \
+        ipv4.gateway "$gateway" ipv4.dns "$dns"
+      nmcli device reapply "$device"
+    else
+      file=$(basename /run/systemd/network/10-netplan-*.network)
+      mkdir -p "/etc/systemd/network/$file.d"
+      printf '[Network]\nDHCP=no\nAddress=%s\nGateway=%s\nDNS=%s\n' \
+        "$address" "$gateway" "$dns" >"/etc/systemd/network/$file.d/keep-address.conf"
+      systemctl restart systemd-networkd # networkctl reload does nothing before D-Bus runs
+    fi
+    touch /etc/keeps-address
+`
 
 // launch starts to create a machine. On Windows, it returns once the machine has an address, or
 // addresses.ErrNone if that takes too long.
@@ -272,7 +308,7 @@ func launch(ctx context.Context, b blueprint) (*creation, error) {
 	}
 	launching, giveUp := context.WithCancel(ctx)
 	command := multipass(launching, args...)
-	command.Stdin = strings.NewReader(cloudConfig + b.publicKey)
+	command.Stdin = strings.NewReader(b.cloudConfig())
 	c := &creation{name: b.name, ended: make(chan struct{})}
 	go func() {
 		defer giveUp()
