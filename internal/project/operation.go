@@ -161,6 +161,8 @@ func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
 var permissions = map[app.Action]access.Permission{
 	app.Create:       access.PermissionAdmin,
 	app.Change:       access.PermissionAdmin,
+	app.GoBack:       access.PermissionAdmin,
+	app.UpdateImage:  access.PermissionAdmin,
 	app.Start:        access.PermissionOperate,
 	app.Stop:         access.PermissionOperate,
 	app.Restart:      access.PermissionOperate,
@@ -299,15 +301,19 @@ func orderOf(operation Operation) app.Order {
 		order.Document = &document
 	}
 	switch operation.Action {
-	case app.Start, app.Restart, app.Change:
+	case app.Start, app.Restart, app.Change, app.GoBack, app.UpdateImage:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
 	case app.Create, app.Stop, app.Remove, app.DeleteVolume: // no revision from before has to become ready
 	}
-	if operation.Action == app.Change {
-		order.Stopped = !operation.App.ShouldRun
-		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
-			order.Image = operation.App.Revision.Image
-		}
+	if !operation.Action.Changes() {
+		return order
+	}
+	order.Stopped = !operation.App.ShouldRun
+	switch {
+	case operation.BackTo != nil:
+		order.Image = operation.BackTo.Image
+	case app.IsSameImage(operation.Document.Image, operation.App.Document.Image):
+		order.Image = operation.App.Revision.Image
 	}
 	return order
 }
@@ -494,9 +500,9 @@ func checkOutcome(action app.Action, outcome *app.Outcome) error {
 	switch {
 	case outcome == nil:
 		return nil
-	case outcome.Result == app.Undone && action != app.Change:
+	case outcome.Result == app.Undone && !action.Changes():
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
-	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
+	case (action == app.Create || action.Changes()) && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
 	default:
 		return nil
@@ -584,7 +590,7 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
 		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), addRevision(ctx, change, outcome, true))
-	case app.Change:
+	case app.Change, app.GoBack, app.UpdateImage:
 		if outcome.Result == app.Abandoned {
 			return nil // only the revision from before is known, and the machine can have the ports of both
 		}
@@ -598,6 +604,9 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		}
 		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
 			return err
+		}
+		if action == app.UpdateImage && outcome.Image == change.Operation.App.Revision.Image {
+			return nil // there is no newer image, so the machine changed nothing
 		}
 		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun); err != nil {
 			return err

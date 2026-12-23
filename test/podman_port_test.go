@@ -206,4 +206,7 @@ func TestPodmanPortsChangeWithTheApp(t *testing.T) {
 	if got, err := get(t.Context(), first.Address); err == nil {
 		t.Errorf("without ports, the app answers %q at %s", got, first.Address)
 	}
+
+	admin.changed("go-back", "blog/web", "3")
+	check("going back to an older revision", second, first)
 }
