@@ -234,26 +234,42 @@ func check(order app.Order) error {
 
 var errWrongID = errors.New("the server sent an order with an ID that it does not create")
 
-// resume goes on with the operations that stopped the container of an app when the agent
-// ended, without waiting for the server: the app comes back only once they end, and it
+// resume goes on, while the server is away, with the operations that had stopped the
+// container of an app when the agent ended: the app comes back only once they end, and it
 // does not depend on the server (ADR 0003). They have all that they need on the machine.
-// The other operations wait for Allow, because the server can have ended them since.
-func (o *operations) resume() error {
+//
+// The others wait for Allow. So does one that the machine does not show: the agent can be
+// from a backup, and the server can have ended the operation long ago.
+func (o *operations) resume(ctx context.Context) {
 	records, err := o.all()
 	if err != nil {
-		return err
+		slog.Error("could not find out which operations had stopped an app", "error", err)
 	}
 	for id, kept := range records {
+		if o.carriesOut(id) {
+			continue
+		}
 		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}
-		slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
-		if err := o.Allow(id, app.Confidential{}); err != nil {
+		stopped, err := podman.StoppedBy(ctx, kept.Order, kept.Made)
+		if err == nil && stopped {
+			slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
+			err = o.Allow(id, app.Confidential{})
+		}
+		if err != nil {
 			slog.Error("could not go on with an operation before the server asks for it", "operation", id, "error", err)
 		}
 	}
-	return nil
+}
+
+// carriesOut reports whether this process carries an operation out.
+func (o *operations) carriesOut(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, works := o.working[id]
+	return works
 }
 
 // checkConfidential does what check does, for what is confidential. The error has no
@@ -332,7 +348,7 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 }
 
 // finish carries an order out, and keeps how it ends. If the agent stops first, the
-// operation goes on when the server allows it again.
+// operation goes on when the server allows it again, or before that as resume says.
 func (o *operations) finish(ctx context.Context, order app.Order, confidential app.Confidential) {
 	var outcome app.Outcome
 	ended := insist(ctx, order.Operation, func() (err error) {

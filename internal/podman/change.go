@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -163,6 +165,57 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 		since = started
 	}
 	return waitUntilReady(ctx, order.App.ID, order.ReadyTimeout, since)
+}
+
+// StoppedBy reports whether the machine shows that an operation stopped the container of
+// an app to replace it, and did not end. The operation wrote down that it began to stop it.
+//
+// What it wrote down is not enough. The container can still run, and the operation can have
+// ended long ago if the agent is from a backup. So the app has to be one that someone wants
+// to run, and its unit the last one that the operation wrote.
+func StoppedBy(ctx context.Context, order app.Order, made Made) (bool, error) {
+	unit, err := readUnit(order.App.ID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // someone removed the app since
+	}
+	if err != nil {
+		return false, err
+	}
+	wrote := order.Action == app.Restart || // which writes none
+		isOfOperation(unit, order.Operation) ||
+		made.Failure != "" && unit == string(startingWithMachine(made.Unit))
+	if !wrote || !strings.HasSuffix(unit, installSection) {
+		return false, nil
+	}
+	if made.Replaced {
+		return true, nil
+	}
+	now, err := look(ctx, order.App.ID)
+	if err != nil {
+		return false, err
+	}
+	if now.phase == ended || now.phase == waiting {
+		return true, nil
+	}
+	if order.Action == app.Restart {
+		return false, nil
+	}
+	return restartedWithUnit(ctx, order.App.ID)
+}
+
+// restartedWithUnit reports whether the machine started again since the unit of an app was
+// written, so that no container from before runs.
+func restartedWithUnit(ctx context.Context, appID string) (bool, error) {
+	path, err := unitPath(appID)
+	if err != nil {
+		return false, err
+	}
+	written, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	started, err := startOfSystemd(ctx)
+	return err == nil && started.After(written.ModTime()), err
 }
 
 // startOfSystemd returns when the systemd of the user started, which is after the machine

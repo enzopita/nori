@@ -325,6 +325,11 @@ func readUnit(appID string) (string, error) {
 	return string(content), nil
 }
 
+// isOfOperation reports whether an operation gave an app the configuration in its unit.
+func isOfOperation(unit, operation string) bool {
+	return strings.Contains(unit, "\nLogOpt=tag="+operation+"\n")
+}
+
 // unitPath returns where Quadlet looks for the unit of an app.
 func unitPath(appID string) (string, error) {
 	directory, err := unitDirectory()

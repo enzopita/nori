@@ -280,32 +280,71 @@ func TestPodmanHealthCheckReceivesItsArgumentsExactly(t *testing.T) {
 
 func TestPodmanAgentGoesBackWithoutTheServer(t *testing.T) {
 	t.Parallel()
+	for name, stopsApp := range map[string]bool{"after it was killed": false, "after the app stopped as well": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			s, admin, agent := m.joinWithProjects("blog")
+			registry := m.startRegistry()
+			created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "before"}}))
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--no-wait", "--ready-timeout", "15s",
+				"--image", registry.push("2", appImage{command: []string{"fail", "no such file"}}))
+			admin.waitForStep(started.ID, "checking")
+			kill(agent.cmd)
+			<-agent.exited
+			s.stop()
+			if stopsApp { // as when the machine restarts, before systemd starts anything
+				m.run("systemctl", "--user", "stop", appPrefix+created.ID)
+			}
+
+			start(t, m.command(t.Context(), "agent", "--data", m.data))
+			waitAtMost(t, operationPatience, "the agent ends the operation", func() bool {
+				content, err := os.ReadFile(filepath.Join(m.data, "operations", started.ID, "record.json"))
+				return err == nil && strings.Contains(string(content), `"outcome"`)
+			})
+			if got := m.answer(created); got != "before" {
+				t.Errorf("without the server, the app answers %q, want before", got)
+			}
+
+			admin.startServerWith(s.cmd.Args[1:]...)
+			waitAtMost(t, time.Minute, "the agent connects, and the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			if o := admin.operation(started.ID); o.Result != "undone" {
+				t.Errorf("the operation has %s (%s), want undone", o.Result, o.Reason)
+			}
+			if now := admin.appNow(); now.State != "running" || *now.Revision != *created.Revision {
+				t.Errorf("the app is %+v, want it to run at %+v", now, created.Revision)
+			}
+		})
+	}
+}
+
+// The backup says that the agent is in the middle of a change, which ended long ago.
+func TestPodmanRestoredAgentLeavesTheAppAsItIs(t *testing.T) {
+	t.Parallel()
 	m := newPodmanMachine(t)
 	s, admin, agent := m.joinWithProjects("blog")
 	registry := m.startRegistry()
-	created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "before"}}))
-	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--no-wait", "--ready-timeout", "15s",
-		"--image", registry.push("2", appImage{command: []string{"fail", "no such file"}}))
-	admin.waitForStep(started.ID, "checking")
+	created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "first"}}))
+	second := readJSON[appOperation](admin, "app", "change", "blog/web", "--no-wait",
+		"--image", registry.push("2", appImage{command: []string{"serve", "second"}}))
+	admin.waitForStep(second.ID, "checking") // which writes nothing for 10 seconds
+	backup := t.TempDir()
+	if err := os.CopyFS(backup, os.DirFS(m.data)); err != nil {
+		t.Fatal(err)
+	}
+	waitAtMost(t, operationPatience, "the change ends", func() bool { return admin.operation(second.ID).Result == "succeeded" })
+	admin.changed("change", "blog/web", "--image", registry.push("3", appImage{command: []string{"serve", "third"}}))
+	before := m.container(created)
+
 	kill(agent.cmd)
 	<-agent.exited
 	s.stop()
-
-	start(t, m.command(t.Context(), "agent", "--data", m.data))
-	waitAtMost(t, operationPatience, "the agent ends the operation", func() bool {
-		content, err := os.ReadFile(filepath.Join(m.data, "operations", started.ID, "record.json"))
-		return err == nil && strings.Contains(string(content), `"outcome"`)
-	})
-	if got := m.answer(created); got != "before" {
-		t.Errorf("without the server, the app answers %q, want before", got)
+	start(t, m.command(t.Context(), "agent", "--data", backup)).waitForMessage("not connected to the server")
+	time.Sleep(3 * time.Second) // time to replace the container, if it did not wait
+	if now := m.container(created); now != before {
+		t.Errorf("the app runs in the container %q, want the one from before the backup was restored, %q", now, before)
 	}
-
-	admin.startServerWith(s.cmd.Args[1:]...)
-	waitAtMost(t, time.Minute, "the agent connects, and the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "undone" {
-		t.Errorf("the operation has %s (%s), want undone", o.Result, o.Reason)
-	}
-	if now := admin.appNow(); now.State != "running" || *now.Revision != *created.Revision {
-		t.Errorf("the app is %+v, want it to run at %+v", now, created.Revision)
+	if got := m.answer(created); got != "third" {
+		t.Errorf("the app answers %q, want third", got)
 	}
 }

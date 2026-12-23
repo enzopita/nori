@@ -47,6 +47,49 @@ func (i *interruption) checkEndsAlone(started appOperation, changed app, result 
 	}
 }
 
+func TestAgentWaitsForTheServerWhileTheAppFromBeforeRuns(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	started, release := i.changesUntil("reloads-held", "--variable", "A=2")
+	i.web.waitForRecord(started.ID, `"stopping"`)
+	i.stopsBothSides()
+	release()
+	i.web.startAgentOffline().waitForMessage("not connected to the server")
+	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+	if got := i.web.containersOf(created.ID); got != 1 {
+		t.Errorf("without the server, the app had %d containers, want only the one from before", got)
+	}
+
+	i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).Result == "succeeded" })
+}
+
+// The app stops only after the agent is back, because systemd goes on stopping it.
+func TestAgentFinishesAnOperationWhoseAppStopsLater(t *testing.T) {
+	t.Parallel()
+	for name, arguments := range map[string][]string{
+		"a change":  {"change", "blog/web", "--variable", "A=2"},
+		"a restart": {"restart", "blog/web"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web")
+			release := i.web.makesSystemd("stops-held")
+			started := readJSON[appOperation](i.admin, append(append([]string{"app"}, arguments...), "--no-wait")...)
+			waitUntil(t, "systemd stops the app", func() bool { return i.web.systemd().makesWait("stops-held") })
+			i.stopsBothSides()
+			i.web.startAgentOffline().waitForMessage("not connected to the server")
+			release()
+			i.checkEndsAlone(started, created, "succeeded")
+			if got := i.web.containersOf(created.ID); got != 2 {
+				t.Errorf("the app had %d containers, want the one from before and another one", got)
+			}
+		})
+	}
+}
+
 // No order leads there. The record of the operation is damaged.
 func TestAgentNeverWritesAUnitWithoutAContainer(t *testing.T) {
 	t.Parallel()

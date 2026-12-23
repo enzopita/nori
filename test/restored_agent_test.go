@@ -1,9 +1,18 @@
 package test
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+// moments are where an agent can be while it replaces the container of an app, by what
+// the stand-in for systemd waits with.
+var moments = map[string]string{
+	"before the container from before stopped": "reloads-held",
+	"before the new container started":         "starts-held",
+}
 
 // changesUntil begins a change of the app blog/web, and stops at a moment until the test
 // calls release.
@@ -21,6 +30,96 @@ func (i *interruption) restoresAgent(backup string) {
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	i.web.restoreAgent(backup)
+}
+
+// The backup says that the agent is in the middle of a change, which ended long ago.
+func TestRestoredAgentDoesNotRepeatAChange(t *testing.T) {
+	t.Parallel()
+	for moment, held := range moments {
+		for change, variable := range map[string]string{"that works": "A=2", "that does not work": "BROKEN=1"} {
+			for server, isAway := range map[string]bool{"with the server": false, "without the server": true} {
+				t.Run(change+", from "+moment+", "+server, func(t *testing.T) {
+					t.Parallel()
+					i := startsInterruption(t)
+					created := i.admin.createdApp("blog/web", "--variable", "A=1")
+					i.web.failsToRunAppsWith("BROKEN=1")
+					first, release := i.changesUntil(held, "--variable", variable)
+					backup := i.web.backUpAgent()
+					release()
+					waitUntil(t, "the first change ends", func() bool { return i.admin.operation(first.ID).EndedAt != "" })
+					i.admin.changed("change", "blog/web", "--variable", "A=\uffff") // which needs a secret
+					unit, containers, secrets := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID), i.web.secretsOfPodman()
+
+					i.restoresAgent(backup)
+					if isAway {
+						i.server.stop()
+						i.web.startAgentOffline().waitForMessage("not connected to the server")
+						time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+					} else {
+						i.web.startAgent("agent")
+						i.web.waitForRecord(first.ID, `"closed":true`)
+					}
+					if got := i.web.containersOf(created.ID); got != containers {
+						t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
+					}
+					if got := i.web.unitOfApp(created.ID); got != unit {
+						t.Errorf("the unit of the app is\n%s\nwant the one from before the backup was restored:\n%s", got, unit)
+					}
+					if got := i.web.secretsOfPodman(); len(secrets) != 1 || !slices.Equal(got, secrets) {
+						t.Errorf("the machine has the secrets %v, want the one from before the backup was restored, %v", got, secrets)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Nothing on the machine tells this app from one whose change is in the middle. Only the
+// server knows.
+func TestRestoredAgentDoesNotUndoAChangeThatWorked(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web", "--variable", "A=1")
+	first, release := i.changesUntil("starts-held", "--variable", "A=2")
+	backup := i.web.backUpAgent()
+	release()
+	waitUntil(t, "the change ends", func() bool { return i.admin.operation(first.ID).Result == "succeeded" })
+	i.web.failsToRunApps()
+	i.web.endsApp(created.ID, 1)
+	containers := i.web.containersOf(created.ID)
+
+	i.restoresAgent(backup)
+	i.web.startAgent("agent")
+	i.web.waitForRecord(first.ID, `"closed":true`)
+	if got := i.web.containersOf(created.ID); got != containers {
+		t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
+	}
+	checkUnitHas(t, i.web.unitOfApp(created.ID), `Environment="A=2"`)
+}
+
+// The number of the agent says that it is not the last one, and the server refuses it.
+func TestAgentThatWasRefusedDoesNothingWithoutTheServer(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	first, release := i.changesUntil("starts-held", "--variable", "A=2")
+	backup := i.web.backUpAgent()
+	release()
+	waitUntil(t, "the change ends", func() bool { return i.admin.operation(first.ID).Result == "succeeded" })
+	i.agent.stop()
+	i.agent = i.web.startAgent("agent") // which gets a new number
+	i.web.losesApp(created.ID)
+	containers := i.web.containersOf(created.ID)
+
+	i.restoresAgent(backup)
+	agent := i.web.startAgentOffline()
+	agent.waitForMessage(saysOldNumber)
+	i.server.stop()
+	agent.waitForMessage("cannot connect")
+	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+	if got := i.web.containersOf(created.ID); got != containers {
+		t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
+	}
 }
 
 func TestClosedOperationGivesAnAppBackWhatItHad(t *testing.T) {
