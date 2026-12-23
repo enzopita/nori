@@ -313,6 +313,7 @@ const keepJournalInMemory = "sudo mkdir -p " + journalSettings + " && sudo rm -f
 func TestTheFixesAndTheScriptRepairAMachine(t *testing.T) {
 	onEach(t, func(t *testing.T, m *machine) {
 		m.prepare(t)
+		m.must(t, "sudo -iu nori podman rmi --all --force") // the script gives no new IDs to who has images
 		for _, test := range []struct{ name, spoil, check string }{
 			{"the clock is wrong", "sudo timedatectl set-ntp false && sudo date --set '1 hour ago'", "clock"},
 			{"Podman is not installed", removePodman[m.system], "podman"},

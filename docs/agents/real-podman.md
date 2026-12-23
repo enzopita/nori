@@ -8,11 +8,12 @@ Everything that creates or changes an app is tested with the real Podman and the
 | --- | --- |
 | CI, on every push that changes code | The job `podman`, on Ubuntu 26.04 |
 | This computer, as the current user | `mise run test:podman` |
-| A new virtual machine | `mise run test:podman:machine` |
+| A new virtual machine, with Ubuntu 26.04 | `mise run test:podman:machine` |
+| One with Debian 13 or Fedora 45 | `mise run test:podman:machine debian`, or `fedora` |
 
 `mise run test` skips them. `test:podman` changes nothing before `nori doctor` finds the computer ready, and otherwise fails with what it says. A computer with only 65,536 subordinate IDs, which is what most systems give, is not ready: use the virtual machine, and do not change the computer of the person.
 
-Choose tests with `-run`, as in `mise run test:podman:machine -run TestPodmanContainerGoesOn`. The machine is new each time.
+Choose tests with `-run`, as in `mise run test:podman:machine -run TestPodmanContainerGoesOn`. The name of a system comes before it. The machine is new each time.
 
 ## Writing a test
 
