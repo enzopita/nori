@@ -109,6 +109,15 @@ type SeenApp struct {
 	Revision int64 `json:"revision" minimum:"0" doc:"Number of its current revision, or 0 if it has none yet"`
 }
 
+// Seen says which revision of the app this is.
+func (a *App) Seen() SeenApp {
+	seen := SeenApp{ID: AppID(a.ID)}
+	if a.Revision != nil {
+		seen.Revision = a.Revision.Number
+	}
+	return seen
+}
+
 // ChangedApp is what a caller sends to change an app.
 type ChangedApp struct {
 	SeenApp               // from which the document was made
@@ -236,12 +245,14 @@ func (r routes) registerApps() {
 		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-		ID      AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
+		Project  ProjectName `path:"project" doc:"Name of the project"`
+		App      AppName     `path:"app" doc:"Name of the app"`
+		ID       AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
+		Revision int64       `query:"revision" required:"true" minimum:"0" doc:"Number of the revision that the app had when it was confirmed, or 0 if it had none. If it has another one now, nothing is removed"`
 	},
 	) (*operationResponse, error) {
-		started, err := r.projects.RemoveApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), string(request.ID))
+		confirmed := project.Seen{App: string(request.ID), Revision: request.Revision}
+		started, err := r.projects.RemoveApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), confirmed)
 		if err != nil {
 			return nil, err
 		}

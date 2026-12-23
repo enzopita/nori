@@ -94,6 +94,40 @@ func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	}
 }
 
+func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.admin.createdApp("blog/web")
+	release := i.web.holdsDownloads()
+	unknown := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--no-wait")
+	i.admin.waitForStep(unknown.ID, "downloading")
+	kill(i.agent.cmd)
+	i.admin.waitForMachine("web", false)
+
+	for name, arguments := range map[string][]string{
+		"another change":                   {"change", "blog/web", "--variable", "A=1"},
+		"the document that it has already": {"change", "blog/web"}, // which needs no machine
+		"a start":                          {"start", "blog/web"},
+		"a stop":                           {"stop", "blog/web"},
+		"a removal":                        {"remove", "blog/web"},
+	} {
+		r := i.admin.change(arguments[0], arguments[1], append(arguments[2:], "--json")...)
+		if r.exitCode != exitConflict {
+			t.Errorf("%s exited with %d, want %d", name, r.exitCode, exitConflict)
+		}
+		if refused := parseFailure(t, r.stderr); refused.Code != "operation-running" || refused.Operation != unknown.ID {
+			t.Errorf("%s was answered with the code %q and the operation %q, want operation-running and %q", name, refused.Code, refused.Operation, unknown.ID)
+		}
+	}
+
+	release()
+	i.web.startAgent("agent")
+	if r := i.admin.nori("", "operation", "watch", unknown.ID); r.exitCode != 0 {
+		t.Errorf("once the machine is back, operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.admin.changed("change", "blog/web", "--variable", "A=1")
+}
+
 func TestPrivateImageIsDownloadedAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
 	for name, readable := range map[string]bool{"at once": true, "once the server can read the credential": false} {

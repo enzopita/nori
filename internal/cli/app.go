@@ -145,10 +145,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if err != nil {
 				return err
 			}
-			change := api.ChangedApp{ID: api.AppID(found.ID), Document: found.Document}
-			if found.Revision != nil {
-				change.Revision = found.Revision.Number
-			}
+			change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document}
 			for _, variable := range removed {
 				if _, exists := change.Document.Variables[variable]; !exists {
 					return usageError{fmt.Errorf("the app has no variable %q", variable)}
@@ -270,8 +267,8 @@ func newAppRemoveCommand() *cobra.Command {
 image stays on the machine, and the containers that Nori did not create stay as they
 are. Another app can then have the name.
 
-It shows the app and asks first. If another app gets the name meanwhile, it removes
-nothing, and asks again.
+It shows the app and asks first. If someone changes the app meanwhile, or another app
+gets the name, it removes nothing, and asks again.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app remove blog/web",
 		Args:    cobra.ExactArgs(1),
@@ -310,12 +307,16 @@ func removeApp(command *cobra.Command, c *client.Client, project, name string, y
 				return api.Operation{}, errNotConfirmed
 			}
 		}
-		started, err := c.RemoveApp(command.Context(), project, name, found.ID)
-		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
-			fmt.Fprintln(command.ErrOrStderr(), "Nothing was removed: meanwhile, another app got the name.") //nolint:errcheck // the question that follows fails too
-			continue
+		started, err := c.RemoveApp(command.Context(), project, name, found.Seen())
+		refused, ok := errors.AsType[*api.Error](err)
+		if !ok || refused.Code != "revision-changed" || yes {
+			return started, err
 		}
-		return started, err
+		happened := "someone changed the app"
+		if refused.Current != nil && string(refused.Current.ID) != found.ID {
+			happened = "another app got the name"
+		}
+		fmt.Fprintf(command.ErrOrStderr(), "Nothing was removed: meanwhile, %s.\n", happened) //nolint:errcheck // the question that follows fails too
 	}
 }
 

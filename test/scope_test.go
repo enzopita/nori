@@ -422,7 +422,7 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/apps/{app}/start":                  {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/stop":                   {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/restart":                {forProject, ""},
-	"delete /api/v1/projects/{project}/apps/{app}":                      {forProject, "?id=aaaaaaaaaaaa"},
+	"delete /api/v1/projects/{project}/apps/{app}":                      {forProject, "?id=aaaaaaaaaaaa&revision=1"},
 	"get /api/v1/operations/{operation}":                                {forOperation, ""},
 	"get /api/v1/projects/{project}/registry-credentials":               {forProject, ""},
 	"post /api/v1/projects/{project}/registry-credentials":              {forProject, `{"registry":"ghcr.io","user":"octocat","password":"x"}`},

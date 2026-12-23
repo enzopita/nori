@@ -260,13 +260,14 @@ func (c *Client) RestartApp(ctx context.Context, project, name string) (api.Oper
 }
 
 // RemoveApp starts the operation that removes an app. It fails with the code
-// revision-changed if the app with the name is not the one with this ID.
-func (c *Client) RemoveApp(ctx context.Context, project, name, id string) (api.Operation, error) {
+// revision-changed if the app with the name is not at the revision that was confirmed.
+func (c *Client) RemoveApp(ctx context.Context, project, name string, confirmed api.SeenApp) (api.Operation, error) {
 	path, err := pathOfApp(project, name)
 	if err != nil {
 		return api.Operation{}, err
 	}
-	return fetch[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+	query := url.Values{"id": {string(confirmed.ID)}, "revision": {strconv.FormatInt(confirmed.Revision, 10)}}
+	return fetch[api.Operation](ctx, c, http.MethodDelete, path+"?"+query.Encode(), nil)
 }
 
 func (c *Client) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {

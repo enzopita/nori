@@ -261,13 +261,14 @@ func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, n
 }
 
 // RemoveApp starts the operation that removes an app, as StartApp does. It needs
-// admin permission over the project, and the ID of the app that a person confirmed. If
-// another app has the name since then, it returns an OtherRevisionError.
-func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name, id string) (Operation, error) {
+// admin permission over the project, and the revision that a person confirmed. If the
+// app has another one now, or another app has the name, it returns an
+// OtherRevisionError.
+func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name string, confirmed Seen) (Operation, error) {
 	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionRemoveApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
-			if found.ID != id {
-				return Operation{}, OtherRevisionError{Seen{App: id}, seenOf(found)}
+			if current := seenOf(found); current != confirmed {
+				return Operation{}, OtherRevisionError{confirmed, current}
 			}
 			return change.StartOperation(ctx, found.ID, app.Remove, nil)
 		})
