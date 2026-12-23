@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,6 +127,19 @@ func readVolumes(texts []string) ([]app.UsedVolume, error) {
 		volumes = append(volumes, app.UsedVolume{Name: name, Folder: folder})
 	}
 	return volumes, nil
+}
+
+// withVolumes adds volumes to the ones that an app has. One takes the place of the
+// volume that the app has in the same folder.
+func withVolumes(current, added []app.UsedVolume) []app.UsedVolume {
+	for i, volume := range current {
+		j := slices.IndexFunc(added, func(v app.UsedVolume) bool { return v.Folder == volume.Folder })
+		if j >= 0 {
+			current[i] = added[j]
+			added = slices.Delete(added, j, j+1)
+		}
+	}
+	return append(current, added...)
 }
 
 // createdVolumesText says which volumes an operation created, one in each line. A

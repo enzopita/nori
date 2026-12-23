@@ -198,6 +198,10 @@ var migrations = []string{
 		sealed_password BLOB NOT NULL,
 		PRIMARY KEY (project_id, registry)
 	) STRICT, WITHOUT ROWID;`,
+
+	// A revision of an app that was stopped was not tried until the app starts.
+	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
+	UPDATE revisions SET tried_at = created_at;`,
 }
 
 // Store is an open database.

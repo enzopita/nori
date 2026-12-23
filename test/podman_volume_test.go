@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// starts returns how many times an app that counts them started, according to what it
+// counted returns how many times an app that counts them started, according to what it
 // keeps, or why it does not answer.
-func (m *podmanMachine) starts(of app) string {
+func (m *podmanMachine) counted(of app) string {
 	m.t.Helper()
 	answer, err := m.fetch(of, "http://localhost:8080")
 	if err != nil {
@@ -37,12 +37,12 @@ func TestPodmanVolumeKeepsTheDataOfAnApp(t *testing.T) {
 			_, admin, _ := m.joinWithProjects("blog")
 			image := m.startRegistry().push("1", test.image)
 			created := admin.createdApp("blog/db", append(test.args, "--image", image)...)
-			if got := m.starts(created); got != "1" {
+			if got := m.counted(created); got != "1" {
 				t.Errorf("the app started %s times, want 1", got)
 			}
 
 			m.run("systemctl", "--user", "restart", appPrefix+created.ID)
-			waitUntil(t, "the app has what it kept", func() bool { return m.starts(created) == "2" })
+			waitUntil(t, "the app has what it kept", func() bool { return m.counted(created) == "2" })
 			var want []string
 			for _, volume := range created.Volumes {
 				want = append(want, volumePrefix+volume.ID+" "+volume.Folder)
@@ -69,7 +69,7 @@ func TestPodmanVolumeIsSharedOnlyInItsProject(t *testing.T) {
 		{"shop/web", "1"},
 	} {
 		created := admin.createdApp(test.name, "--image", image, "--volume", "data:/data")
-		if got := m.starts(created); got != test.starts {
+		if got := m.counted(created); got != test.starts {
 			t.Errorf("%s finds that it started %s times, want %s", test.name, got, test.starts)
 		}
 	}
@@ -116,7 +116,7 @@ func TestPodmanVolumeIsDeletedWithItsData(t *testing.T) {
 
 	admin.changed("remove", "blog/db")
 	again := admin.createdApp("blog/again", "--image", image, "--volume", "data:/data")
-	if got := m.starts(again); got != "2" {
+	if got := m.counted(again); got != "2" {
 		t.Errorf("after the first app was removed, another one with its volume started %s times, want 2", got)
 	}
 	admin.changed("remove", "blog/again")

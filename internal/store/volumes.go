@@ -180,39 +180,51 @@ const (
 	volumeDeleter = `(SELECT id FROM operations WHERE volume_id = volumes.id AND ended_at IS NULL)`
 )
 
-// placeVolumes returns the volumes of a document for an app on a machine. It creates
-// the ones that the project does not have. It returns a VolumeElsewhereError if one is
-// on another machine, and a BusyVolumeError if another operation is creating or
-// deleting one.
-func (c *ProjectChange) placeVolumes(ctx context.Context, machineID int64, document app.Document) ([]PlacedVolume, error) {
-	placed := make([]PlacedVolume, 0, len(document.Volumes))
+// PlaceVolumes gives an operation that this change started the volumes of its document,
+// and returns it with them. Its app uses them from now on. It creates the ones that the
+// project does not have. It returns a VolumeElsewhereError if one is on another machine
+// than the app, and a BusyVolumeError if another operation is creating or deleting one.
+func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (Operation, error) {
+	placed := make([]PlacedVolume, 0, len(operation.Document.Volumes))
 	created := map[string]bool{} // by ID, because an app can have the same one twice
-	for _, wanted := range document.Volumes {
+	for _, wanted := range operation.Document.Volumes {
 		volume := PlacedVolume{Name: wanted.Name, Folder: wanted.Folder}
 		var machine, busy string
 		var sameMachine bool
-		err := c.tx.QueryRowContext(ctx, `SELECT volumes.id, machines.name, machines.id = ?, coalesce(`+volumeCreator+`, `+volumeDeleter+`, '') FROM `+volumeTables+`
-			WHERE volumes.project_id = ? AND volumes.name = ? AND volumes.removed_at IS NULL`,
-			machineID, c.Project.ID, wanted.Name).Scan(&volume.ID, &machine, &sameMachine, &busy)
+		err := c.tx.QueryRowContext(ctx, `SELECT volumes.id, machines.name, machines.id = (SELECT machine_id FROM apps WHERE id = ?),
+				coalesce(`+volumeCreator+`, `+volumeDeleter+`, '')
+			FROM `+volumeTables+` WHERE volumes.project_id = ? AND volumes.name = ? AND volumes.removed_at IS NULL`,
+			operation.App.ID, c.Project.ID, wanted.Name).Scan(&volume.ID, &machine, &sameMachine, &busy)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			volume.ID = newID()
 			created[volume.ID] = true
-			if _, err := c.tx.ExecContext(ctx, `INSERT INTO volumes (id, project_id, machine_id, name) VALUES (?, ?, ?, ?)`,
-				volume.ID, c.Project.ID, machineID, wanted.Name); err != nil {
-				return nil, err
+			if err := addVolume(ctx, c.tx, volume, operation.App); err != nil {
+				return Operation{}, err
 			}
 		case err != nil:
-			return nil, err
+			return Operation{}, err
 		case !sameMachine:
-			return nil, VolumeElsewhereError{Volume: wanted.Name, Machine: machine}
+			return Operation{}, VolumeElsewhereError{Volume: wanted.Name, Machine: machine}
 		case busy != "":
-			return nil, BusyVolumeError{Volume: wanted.Name, Operation: busy}
+			return Operation{}, BusyVolumeError{Volume: wanted.Name, Operation: busy}
 		}
 		volume.Created = created[volume.ID]
 		placed = append(placed, volume)
 	}
-	return placed, nil
+	for _, volume := range placed {
+		if err := useVolume(ctx, c.tx, operation.ID, volume); err != nil {
+			return Operation{}, err
+		}
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
+// addVolume adds a volume to the project of an app, on the machine of that app.
+func addVolume(ctx context.Context, tx *sql.Tx, volume PlacedVolume, of App) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO volumes (id, project_id, machine_id, name)
+		SELECT ?, project_id, machine_id, ? FROM apps WHERE id = ?`, volume.ID, volume.Name, of.ID)
+	return err
 }
 
 // useVolume records that an operation puts a volume in a folder of its app.
@@ -278,8 +290,7 @@ func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) 
 		if volume.Name, err = c.freeVolumeName(ctx, of.Name+"-"+path.Base(folder)); err != nil {
 			return err
 		}
-		if _, err := c.tx.ExecContext(ctx, `INSERT INTO volumes (id, project_id, machine_id, name)
-			SELECT ?, project_id, machine_id, ? FROM apps WHERE id = ?`, volume.ID, volume.Name, of.ID); err != nil {
+		if err := addVolume(ctx, c.tx, volume, of); err != nil {
 			return err
 		}
 		if err := useVolume(ctx, c.tx, c.Operation.ID, volume); err != nil {

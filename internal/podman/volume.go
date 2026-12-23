@@ -14,11 +14,18 @@ import (
 // nothing has the name by accident.
 func volumeName(id string) string { return "nori-volume-" + id }
 
-// createVolumes creates the new volumes of an order on the machine, which has these
-// ones. What an attempt before left of the same order is not in the way. It fails if
-// the machine does not have one of the others: Podman would create an empty one in its
-// place each time that the app starts, and it would look as if the data was lost.
-func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount, kept []thing) error {
+// createVolumes creates the new volumes of an order on the machine. What an attempt
+// before left of the same order is not in the way. It fails if the machine does not have
+// one of the others: Podman would create an empty one in its place each time that the
+// app starts, and it would look as if the data was lost.
+func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) error {
+	if len(mounts) == 0 {
+		return nil
+	}
+	kept, err := volumes(ctx)
+	if err != nil {
+		return err
+	}
 	project := order.App.Project
 	created := map[string]bool{} // by ID, because an app can have the same one twice
 	for _, mount := range mounts {
@@ -58,8 +65,8 @@ func removeVolumesOf(ctx context.Context, operation string) error {
 }
 
 // deleteVolume deletes a volume of a project with its data. One that the machine does
-// not have is deleted already, also by an attempt that was interrupted. Podman refuses one that a container has, also of
-// someone else.
+// not have is deleted already, also by an attempt that was interrupted. Podman refuses
+// one that a container has, also of someone else.
 func deleteVolume(ctx context.Context, project app.Project, id string, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Deleting); err != nil {
 		return false, err

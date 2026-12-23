@@ -52,7 +52,7 @@ const (
 )
 
 // openOperations returns the operations that the agent with the data in a directory
-// kept. None of them goes on before Allow. It fails if a record is damaged.
+// kept. None of them goes on before resume or Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
 	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]chan struct{}{}}
 	if _, err := o.Kept(); err != nil {
@@ -192,7 +192,16 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if order.Action != app.Create && (order.Document != nil || len(order.Volumes) > 0) {
+	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
+		return errors.New("the server sent an order with what only a change of an app uses")
+	}
+	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
+		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
+	}
+	if order.Image != "" && !app.IsExact(order.Image) {
+		return errors.New("the server sent an order to keep a version of an image that is not exact")
+	}
+	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
 	if order.Action == app.DeleteVolume { // which is about no app
@@ -208,9 +217,9 @@ func check(order app.Order) error {
 		return err
 	}
 	switch order.Action {
-	case app.Create:
+	case app.Create, app.Change:
 		if order.Document == nil {
-			return errors.New("the server sent an order to create an app without its configuration")
+			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
 		return errors.Join(order.Document.Check(), order.CheckMounts())
 	case app.Start, app.Stop, app.Restart, app.Remove:
@@ -221,6 +230,28 @@ func check(order app.Order) error {
 }
 
 var errWrongID = errors.New("the server sent an order with an ID that it does not create")
+
+// resume goes on with the operations that stopped the container of an app when the agent
+// ended, without waiting for the server: the app comes back only once they end, and it
+// does not depend on the server (ADR 0003). They have all that they need on the machine.
+// The other operations wait for Allow, because the server can have ended them since.
+func (o *operations) resume() error {
+	records, err := o.all()
+	if err != nil {
+		return err
+	}
+	for id, kept := range records {
+		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
+		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
+			continue
+		}
+		slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
+		if err := o.Allow(id, app.Confidential{}); err != nil {
+			slog.Error("could not go on with an operation before the server asks for it", "operation", id, "error", err)
+		}
+	}
+	return nil
+}
 
 // checkConfidential does what check does, for what is confidential. The error has no
 // part of it.
@@ -401,7 +432,7 @@ func (o *operations) Close(id string) error {
 		return err
 	}
 	kept.Closed = true
-	kept.Order.Document = nil // nobody needs what the person wrote in it anymore
+	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
 	if err := o.write(kept); err != nil {
 		return err
 	}
