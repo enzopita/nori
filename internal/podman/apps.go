@@ -248,13 +248,14 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 // Undo makes the machine be as it was before an order that was cancelled, which began
 // no step that replaces what runs. It can run again after an interruption.
 func (a *Apps) Undo(ctx context.Context, order app.Order) error {
+	if order.GivesAgain() { // also if it runs a job
+		return clearAgain(ctx, order)
+	}
 	switch order.Action {
 	case app.Create:
 		return a.clear(ctx, order)
 	case app.Change, app.GoBack, app.UpdateImage:
 		return clearChange(ctx, order)
-	case app.Apply, app.ReplaceSecret:
-		return clearAgain(ctx, order)
 	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject, app.Download:
 		return nil // they change nothing before a step that is too late to cancel
 	default:
