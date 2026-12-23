@@ -170,6 +170,23 @@ func (p *imported) checkKanbn(t *testing.T) {
 	p.checkStarts(t, "migrate", 1)
 }
 
+// remove removes the project with its volumes, and checks that the server does not have it
+// anymore, and that nothing of it is left on the machine.
+func (p *imported) remove(t *testing.T) {
+	t.Helper()
+	id := answerOf[struct {
+		ID string `json:"id"`
+	}](t, p.machine, "project show "+p.name).ID
+	p.checkHasProject(t, id)
+	p.must(t, "nori project remove --yes --delete-volumes "+p.name)
+	if shown := p.run(t, "nori project show "+p.name); shown.exitCode == 0 {
+		t.Errorf("the server still has the project %s:\n%s", p.name, shown.stdout)
+	}
+	if left := p.partsOf(t, id); left != "" {
+		t.Errorf("%s still has this of the project %s:\n%s", p.system, p.name, left)
+	}
+}
+
 // holdDownloads makes every download from a registry wait, until the test ends or the
 // machine starts again.
 func (m *machine) holdDownloads(t *testing.T, registry string) {
@@ -255,7 +272,7 @@ func TestImportedTemplateRunsAfterARestart(t *testing.T) {
 	stepOnEach(t, "the import goes on", func(t *testing.T, m *machine) {
 		projects[m].wantEnd(t, 0)
 		projects[m].checkKanbn(t)
-		m.must(t, "nori project remove --yes --delete-volumes "+nameOf(m))
+		projects[m].remove(t)
 	})
 	stepOnEach(t, "import without interruption", func(t *testing.T, m *machine) {
 		t.Logf("the import printed:\n%s", m.must(t, commands[m]+" 2>&1"))
@@ -264,6 +281,7 @@ func TestImportedTemplateRunsAfterARestart(t *testing.T) {
 	})
 	i.restarted(t, "restart", (*machine).restart)
 	stepOnEach(t, "after the restart", func(t *testing.T, m *machine) { projects[m].checkKanbn(t) })
+	stepOnEach(t, "remove", func(t *testing.T, m *machine) { projects[m].remove(t) })
 }
 
 // Every system interrupts an import while its job runs.
