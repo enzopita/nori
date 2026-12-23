@@ -155,6 +155,9 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+	// The operations that the agent that was refused last had no permission for, as a
+	// list of IDs in JSON.
+	`ALTER TABLE machines ADD COLUMN refused_without TEXT;`,
 }
 
 // Store is an open database.

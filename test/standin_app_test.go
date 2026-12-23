@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The stand-ins for Podman and systemd know apps as far as the tests without the
@@ -31,7 +32,8 @@ const podmanForApps = `"pull --quiet "*)
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
 "network create --opt isolate=strict --label "*)
-	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;`
+	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
+"network rm "*) rm "$HOME/network-$3" ;;`
 
 // appPrefix is how the names of what Nori creates for an app begin.
 const appPrefix = "nori-app-"
@@ -86,6 +88,9 @@ func (s systemd) runForApp(command, unit string) error {
 		if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
 			return fmt.Errorf("Failed to start %s.service: Unit %[1]s.service not found", unit)
 		}
+		for _, err := os.Stat(s.state("starts-held")); err == nil; _, err = os.Stat(s.state("starts-held")) {
+			time.Sleep(20 * time.Millisecond)
+		}
 		state := appState{Active: "active"}
 		if _, err := os.Stat(s.state("apps-fail")); err == nil {
 			state = appState{Active: "failed", ExitCode: 3}
@@ -117,15 +122,45 @@ func (s systemd) runForApp(command, unit string) error {
 	return fmt.Errorf("the stand-in for systemctl does not know %q for an app", command)
 }
 
+// makesSystemd changes how the stand-in for systemd behaves, until the test calls
+// undo.
+func (c *computer) makesSystemd(behavior string) (undo func()) {
+	c.t.Helper()
+	path := c.systemd().state(behavior)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	return func() {
+		c.t.Helper()
+		if err := os.Remove(path); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+}
+
 // failsToRunApps makes every app that starts from now on end at once.
 func (c *computer) failsToRunApps() {
 	c.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(c.systemd().state("apps-fail")), 0o700); err != nil {
+	c.makesSystemd("apps-fail")
+}
+
+// holdsStarts makes every start of an app wait until the test calls release.
+func (c *computer) holdsStarts() (release func()) {
+	c.t.Helper()
+	return c.makesSystemd("starts-held")
+}
+
+// downloads returns how many times nori asked Podman to download an image.
+func (c *computer) downloads() int {
+	c.t.Helper()
+	asked, err := os.ReadFile(filepath.Join(c.home, "asked-of-podman"))
+	if err != nil {
 		c.t.Fatal(err)
 	}
-	if err := os.WriteFile(c.systemd().state("apps-fail"), nil, 0o600); err != nil {
-		c.t.Fatal(err)
-	}
+	return strings.Count(string(asked), "\npull ")
 }
 
 // endsApp makes the app with an ID end by itself.

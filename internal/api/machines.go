@@ -140,7 +140,7 @@ func (r routes) registerMachines() {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
 	) (*struct{}, error) {
-		if err := r.control.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
+		if err := r.projects.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
 			return nil, err
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content
@@ -157,7 +157,7 @@ func (r routes) registerMachines() {
 		Body Acceptance
 	},
 	) (*struct{}, error) {
-		if err := r.control.AcceptAgent(ctx, identityFrom(ctx), string(request.Name), request.Body.Refusal); err != nil {
+		if err := r.projects.AcceptMachine(ctx, identityFrom(ctx), string(request.Name), request.Body.Refusal); err != nil {
 			return nil, err
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content
