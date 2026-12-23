@@ -67,6 +67,7 @@ func TestPermissionThatIsNotEnoughIsRefused(t *testing.T) {
 			{"token", "revoke", "first"},
 			{"audit", "list"},
 			{"machine", "add"},
+			{"project", "create", "blog"},
 		} {
 			t.Run(permission+" "+strings.Join(args, " "), func(t *testing.T) {
 				t.Parallel()
@@ -383,6 +384,7 @@ func TestCommandThatOnlyGroupsOthersListsThem(t *testing.T) {
 		"token":   {"create", "list", "revoke"},
 		"audit":   {"list"},
 		"machine": {"add", "list"},
+		"project": {"create", "list"},
 	} {
 		t.Run(group, func(t *testing.T) {
 			t.Parallel()
