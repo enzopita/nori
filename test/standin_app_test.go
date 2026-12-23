@@ -445,6 +445,15 @@ func (c *computer) hasPrivateImages(registry, user, password string) {
 esac`)
 }
 
+// leavesUnitUnfinished leaves what an agent leaves that is killed while it writes the
+// unit of the app with an ID.
+func (c *computer) leavesUnitUnfinished(id string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.systemd().quadlets(), appPrefix+id+".container-1662682173"), []byte("[Unit]\n"), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // traces returns what Nori created on the computer for its apps: units, networks
 // and secrets.
 func (c *computer) traces() []string {
