@@ -63,11 +63,16 @@ const (
 // Result is how an operation ended, or that it did not.
 type Result string
 
-// The results.
+// The results. An agent says only Succeeded or Failed. The server finds the others.
 const (
 	Running   Result = "running"
 	Succeeded Result = "succeeded"
 	Failed    Result = "failed"
+	// Unknown is while the server let the machine begin, and cannot ask it how the
+	// operation goes. It is not an end, and the server never keeps it.
+	Unknown Result = "unknown"
+	// Abandoned means that nobody will ever know what the machine did.
+	Abandoned Result = "abandoned"
 )
 
 // Outcome is how the part of an agent in an operation ended.
@@ -84,6 +89,24 @@ type Outcome struct {
 type Progress struct {
 	Steps   []Step   `json:"steps"`             // the ones that began, in order
 	Outcome *Outcome `json:"outcome,omitempty"` // nil while the operation runs
+}
+
+// ErrUnknownOperation means that an agent has no record of an operation, or that the
+// operation was closed without a result. It never proves that nothing happened.
+var ErrUnknownOperation = errors.New("the agent has no record of this operation")
+
+// Kept are the operations that an agent has, by their ID, without the ones that the
+// server closed. Each one says whether the agent wrote down that it can begin.
+type Kept map[string]bool
+
+// Check returns why the operations are not safe to use, if they are not.
+func (k Kept) Check() error {
+	for id := range k {
+		if !IsID(id) {
+			return errors.New("the machine has an operation with an ID that no server creates")
+		}
+	}
+	return nil
 }
 
 // maxSteps is far more than any operation has.

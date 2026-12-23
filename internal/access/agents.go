@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/big"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -20,42 +21,55 @@ const (
 	// ReasonOldNumber means that the agent does not have the number of the last
 	// connection. An administrator can still accept it.
 	ReasonOldNumber = "old-number"
+	// ReasonMissingOperation means that the agent has no permission for an operation
+	// that the server let its machine begin. An administrator can still accept it.
+	ReasonMissingOperation = "missing-operation"
 )
 
 var (
 	// ErrOldNumber means that an agent does not show the number that the server
 	// gave on the last connection of its machine.
 	ErrOldNumber = errors.New("the agent does not have the number of the last connection of its machine")
+	// ErrMissingOperation means that an agent has no permission for an operation that
+	// the server let its machine begin.
+	ErrMissingOperation = errors.New("the agent has no record of an operation that the server let its machine begin")
 	// ErrOtherRefusal means that there is no refused agent to accept, or that it is
 	// not the one that was shown, or that the reason is another one.
 	ErrOtherRefusal = errors.New("the server is not refusing this agent of the machine for this reason anymore, so nothing was accepted")
 )
 
-// NextNumber checks the number that the agent of a machine shows, and returns the
-// one to give to it. The agent has everything of the last connection only if it
-// shows the number of it. Otherwise it is a copy, or it was restored from one: the
-// server keeps that as the refusal of the machine, records it in the audit log,
-// and returns ErrOldNumber.
-func (c *Control) NextNumber(ctx context.Context, fingerprint trust.Fingerprint, machine string, shown int64) (int64, error) {
+// NextNumber checks what the agent of a machine shows, and returns the number to give
+// to it. The agent has everything of the last connection only if it shows the number
+// of it, and the permission for each operation that the server let the machine begin.
+// Otherwise it is a copy, it was restored from one, or the permission never arrived.
+// The server cannot tell which, so it keeps that as the refusal of the machine,
+// records it in the audit log, and returns ErrOldNumber or ErrMissingOperation.
+func (c *Control) NextNumber(ctx context.Context, fingerprint trust.Fingerprint, machine string, shown int64, kept app.Kept) (int64, error) {
 	next, err := newNumber()
 	if err != nil {
 		return 0, err
 	}
-	offered, err := c.store.OfferNumber(ctx, fingerprint, shown, next)
-	if err != nil {
+	without, err := c.store.OfferNumber(ctx, fingerprint, shown, next, kept)
+	var reason string
+	var why error
+	switch {
+	case err == nil:
+		return next, nil
+	case errors.Is(err, store.ErrOldNumber):
+		reason, why = ReasonOldNumber, ErrOldNumber
+	case errors.Is(err, store.ErrMissingPermission):
+		reason, why = ReasonMissingOperation, ErrMissingOperation
+	default:
 		return 0, err
 	}
-	if offered {
-		return next, nil
-	}
-	refused := store.Refusal{ID: refusalID(fingerprint, ReasonOldNumber, shown), Reason: ReasonOldNumber, Number: shown}
+	refused := store.Refusal{ID: refusalID(fingerprint, reason, shown, without), Reason: reason, Number: shown, Without: without}
 	if err := c.store.RefuseAgent(ctx, fingerprint, refused); err != nil {
 		return 0, err
 	}
-	if err := c.recordRefusedAgent(ctx, fingerprint, machine, ReasonOldNumber); err != nil {
+	if err := c.recordRefusedAgent(ctx, fingerprint, machine, reason); err != nil {
 		return 0, err
 	}
-	return 0, ErrOldNumber
+	return 0, why
 }
 
 // newNumber returns a number that nobody can guess, and that is not 0. Whoever
@@ -68,10 +82,10 @@ func newNumber() (int64, error) {
 	return number.Int64() + 1, nil
 }
 
-// refusalID identifies an agent and the reason to refuse it, without showing the
-// number of the agent.
-func refusalID(fingerprint trust.Fingerprint, reason string, number int64) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s %s %d", fingerprint, reason, number))
+// refusalID identifies an agent, the reason to refuse it and the operations that it
+// has no permission for, without showing the number of the agent.
+func refusalID(fingerprint trust.Fingerprint, reason string, number int64, without []string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s %s %d %s", fingerprint, reason, number, without))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -92,14 +106,15 @@ func (c *Control) recordRefusedAgent(ctx context.Context, fingerprint trust.Fing
 }
 
 // AcceptAgent lets in the agent of a machine that was refused, the next time that
-// it connects. It needs admin permission over the whole installation. The refusal
+// it connects. In the same change, it calls abandon with each operation that the agent
+// has no permission for. It needs admin permission over the whole installation. The refusal
 // is the ID of the one that the caller saw: it returns ErrOtherRefusal if the agent
 // or the reason is not the same anymore, and ErrUnauthenticated if the access token
 // that asks has the permission, and was revoked since it was authenticated. It
 // records both in the audit log.
-func (c *Control) AcceptAgent(ctx context.Context, by Identity, name, refusal string) (AcceptedAgent, error) {
+func (c *Control) AcceptAgent(ctx context.Context, by Identity, name, refusal string, abandon func(*store.OperationChange) error) (AcceptedAgent, error) {
 	return c.ChangeInstallation(ctx, by, actionAcceptMachine, name, func(change *store.InstallationChange) (AcceptedAgent, error) {
-		reason, err := change.AcceptAgent(ctx, name, refusal)
+		reason, err := change.AcceptAgent(ctx, name, refusal, abandon)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			return AcceptedAgent{}, ErrMachineNotFound

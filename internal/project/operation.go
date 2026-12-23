@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -12,28 +13,33 @@ import (
 	"github.com/enzopita/nori/internal/trust"
 )
 
-// Operation is what the server knows of an operation.
+// Operation is what the server knows of an operation. The result is app.Unknown while
+// the machine may be doing it, and the server cannot ask.
 type Operation = store.Operation
 
 // ErrOperationNotFound means that no operation has an ID, or that the access token
 // does not cover its project. The caller never learns which.
 var ErrOperationNotFound = errors.New("there is no operation with this ID, or the access token does not cover its project")
 
-// Agents reaches the agents of the machines, by the fingerprint of the certificate
-// of each one. Every method returns ErrMachineOffline if the machine is not
-// connected.
+// Agents reaches the agents of the machines.
 type Agents interface {
-	// Accept gives an order to the agent, which writes it down and does nothing yet.
-	Accept(ctx context.Context, machine trust.Fingerprint, order app.Order) error
-	// Allow lets the agent carry out an order that it accepted.
-	Allow(ctx context.Context, machine trust.Fingerprint, operation string) error
-	// Progress returns how far the agent is with an operation. It waits a while for
-	// news if there is none after the first steps that were seen already.
-	Progress(ctx context.Context, machine trust.Fingerprint, operation string, seen int) (app.Progress, error)
-	// Confirm tells the agent that the server has the result.
-	Confirm(ctx context.Context, machine trust.Fingerprint, operation string) error
-	// States returns the state of each app of the machine that did not end.
-	States(ctx context.Context, machine trust.Fingerprint) (app.States, error)
+	// Of returns the agent of a machine, by the fingerprint of its certificate. It
+	// returns ErrMachineOffline if the machine is not connected. The agent is another
+	// one after each connection, and one whose connection ended answers nothing.
+	Of(machine trust.Fingerprint) (Agent, error)
+}
+
+// Agent is the agent of a machine during one connection. The type link.Apps says how
+// an operation goes, and what the agent does at each call.
+type Agent interface {
+	Accept(ctx context.Context, order app.Order) error
+	Allow(ctx context.Context, operation string) error
+	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
+	CloseOperation(ctx context.Context, operation string) error
+	States(ctx context.Context) (app.States, error)
+	// CheckAgain ends the connection, for a reason that the log says. When the agent
+	// connects again, the server finds out whether it still has everything.
+	CheckAgain(why error)
 }
 
 // Operation describes the operation with an ID. It returns ErrOperationNotFound if
@@ -43,30 +49,69 @@ func (m *Manager) Operation(ctx context.Context, by access.Identity, id string) 
 	if errors.Is(err, store.ErrNotFound) {
 		return Operation{}, m.control.NotFound(ctx, by, access.ActionReadOperation, id, ErrOperationNotFound)
 	}
-	return found, err
+	if err != nil {
+		return Operation{}, err
+	}
+	if found.Allowed && found.EndedAt.IsZero() {
+		if _, err := m.agents.Of(found.App.Machine.Fingerprint); err != nil {
+			found.Result = app.Unknown
+		}
+	}
+	return found, nil
 }
 
-// Resume goes on with the operations that did not end when the server stopped.
+// Resume ends the operations that no machine was let begin before the server stopped.
+// The other ones go on when their machines connect.
 func (m *Manager) Resume(ctx context.Context) error {
 	unfinished, err := m.control.UnfinishedOperations(ctx)
 	if err != nil {
 		return err
 	}
 	for i := range unfinished {
-		if err := m.work.Go(func(ctx context.Context) { m.resume(ctx, unfinished[i]) }); err != nil {
+		if unfinished[i].Allowed {
+			continue
+		}
+		err := m.control.ChangeOperation(ctx, unfinished[i].ID, func(change *store.OperationChange) error {
+			return end(ctx, change, notBegun("the server stopped before the machine could begin, and nothing changed"))
+		})
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (m *Manager) resume(ctx context.Context, operation Operation) {
-	if operation.Allowed {
-		m.follow(ctx, operation)
-		return
+// notBegun is the outcome of an operation that its machine never began, and never
+// will.
+func notBegun(reason string) app.Outcome { return app.Outcome{Result: app.Failed, Reason: reason} }
+
+// Connected goes on with the operations of a machine whose agent connected, which has
+// these ones. It returns before they end.
+func (m *Manager) Connected(ctx context.Context, machine trust.Fingerprint, agent Agent, kept app.Kept) error {
+	unfinished, err := m.control.UnfinishedOperationsOf(ctx, machine)
+	if err != nil {
+		return err
 	}
-	// The machine never got permission to change anything, and never will.
-	m.end(ctx, operation, app.Outcome{Result: app.Failed, Reason: "the server stopped before the machine could begin, and nothing changed"})
+	counts := map[string]bool{}
+	for i := range unfinished {
+		operation := unfinished[i]
+		counts[operation.ID] = true
+		if !operation.Allowed {
+			continue // carryOut decides about it at this moment
+		}
+		if err := m.work.Go(func(ctx context.Context) { m.follow(ctx, agent, operation) }); err != nil {
+			return err
+		}
+	}
+	for id := range kept {
+		if counts[id] {
+			continue
+		}
+		if err := agent.CloseOperation(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // carryOut makes the machine of an operation do it, and records how it ends. The
@@ -75,73 +120,120 @@ func (m *Manager) resume(ctx context.Context, operation Operation) {
 func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 	machine := operation.App.Machine
 	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
-	if err := m.agents.Accept(ctx, machine.Fingerprint, order); err != nil {
-		if ctx.Err() != nil {
-			return // the server ends the operation when it starts again
-		}
+	agent, err := m.agents.Of(machine.Fingerprint)
+	if err == nil {
+		err = agent.Accept(ctx, order)
+	}
+	if ctx.Err() != nil {
+		return // the server ends the operation when it starts again
+	}
+	if err != nil {
 		slog.Error("a machine did not accept an operation", "machine", machine.Name, "operation", operation.ID, "error", err)
-		m.end(ctx, operation, app.Outcome{Result: app.Failed, Reason: "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"})
-		return
 	}
-	if err := m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) error { return change.Allow(ctx) }); err != nil {
-		logUnrecorded(ctx, operation, err)
-		return
+	allowed := false
+	m.record(ctx, operation, func(change *store.OperationChange) error {
+		allowed = false
+		switch {
+		case !m.isConnected(machine, agent):
+			return end(ctx, change, notBegun("the machine went offline before it could begin, and nothing changed"))
+		case err != nil:
+			return end(ctx, change, notBegun("the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"))
+		default:
+			allowed = true
+			return change.Allow(ctx)
+		}
+	})
+	// The machine can have connected again since. A connection that comes after this
+	// one finds what was recorded.
+	agent, err = m.agents.Of(machine.Fingerprint)
+	switch {
+	case err != nil:
+	case allowed:
+		m.follow(ctx, agent, operation)
+	default:
+		m.close(ctx, agent, operation)
 	}
-	if err := m.agents.Allow(ctx, machine.Fingerprint, operation.ID); err != nil && ctx.Err() == nil {
-		// The machine may know that it can go on, so only it can say what happened.
-		slog.Error("a machine may not know that it can go on with an operation", "machine", machine.Name, "operation", operation.ID, "error", err)
-	}
-	m.follow(ctx, operation)
 }
 
 const (
-	// retryInterval is how long the server waits before it asks again a machine that
-	// did not answer.
+	// retryInterval is how long the server waits before it does again what did not
+	// work.
 	retryInterval = time.Second
 	// shortestInterval is how long it waits after an answer without news. An agent
 	// takes seconds to give one, but someone else can control its machine.
 	shortestInterval = 50 * time.Millisecond
 )
 
-// follow records what the machine says of an operation until it ends. While the
-// machine does not answer, nobody knows how the operation goes, so it does not end.
-func (m *Manager) follow(ctx context.Context, operation Operation) {
-	machine, seen := operation.App.Machine, len(operation.Steps)
-	complained := false // the log says once that the machine does not answer
-	for ctx.Err() == nil {
-		progress, err := m.agents.Progress(ctx, machine.Fingerprint, operation.ID, seen)
-		if err != nil {
-			if !complained && ctx.Err() == nil {
-				slog.Error("a machine does not say how an operation goes", "machine", machine.Name, "operation", operation.ID, "error", err)
-				complained = true
-			}
-			wait(ctx, retryInterval)
-			continue
+// follow tells an agent that an operation still counts, and records what it says of
+// the operation until it ends. If the connection ends first, nobody knows how the
+// operation goes, and the next connection follows it. Two can follow the same one at
+// the same time, because all that they do can be done again.
+func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
+	if !m.insist(ctx, agent, operation, func() error { return agent.Allow(ctx, operation.ID) }) {
+		return
+	}
+	for seen := len(operation.Steps); ; {
+		var progress app.Progress
+		answered := m.insist(ctx, agent, operation, func() (err error) {
+			progress, err = agent.Progress(ctx, operation.ID, seen)
+			return err
+		})
+		if !answered {
+			return
 		}
-		complained = false
 		if len(progress.Steps) <= seen && progress.Outcome == nil {
 			wait(ctx, shortestInterval)
 			continue
 		}
-		if len(progress.Steps) > seen {
-			begun := progress.Steps[seen:]
-			if err := m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) error { return change.Begin(ctx, begun...) }); err != nil {
-				logUnrecorded(ctx, operation, err)
-				return
+		recorded := m.record(ctx, operation, func(change *store.OperationChange) error {
+			if err := change.Begin(ctx, progress.Steps); err != nil {
+				return err
 			}
-			seen = len(progress.Steps)
+			if progress.Outcome == nil {
+				return nil
+			}
+			return end(ctx, change, *progress.Outcome)
+		})
+		if progress.Outcome != nil || !recorded {
+			m.close(ctx, agent, operation)
+			return
 		}
-		if progress.Outcome == nil {
-			continue
+		seen = max(seen, len(progress.Steps))
+	}
+}
+
+// insist asks something of an agent until it works, and reports whether it did before
+// the connection ended.
+func (m *Manager) insist(ctx context.Context, agent Agent, operation Operation, ask func() error) bool {
+	machine := operation.App.Machine
+	for complained := false; ; wait(ctx, retryInterval) {
+		err := ask()
+		switch {
+		case err == nil:
+			return true
+		case ctx.Err() != nil || !m.isConnected(machine, agent):
+			return false
+		case errors.Is(err, app.ErrUnknownOperation):
+			agent.CheckAgain(err)
+			return false
+		case !complained:
+			slog.Error("a machine does not say how an operation goes", "machine", machine.Name, "operation", operation.ID, "error", err)
+			complained = true
 		}
-		if !m.end(ctx, operation, *progress.Outcome) {
-			return // the agent offers the result again when the server starts again
-		}
-		if err := m.agents.Confirm(ctx, machine.Fingerprint, operation.ID); err != nil && ctx.Err() == nil {
-			slog.Error("could not tell a machine that the server has the result of an operation",
-				"machine", machine.Name, "operation", operation.ID, "error", err)
-		}
-		return
+	}
+}
+
+// isConnected reports whether the server uses this agent for a machine.
+func (m *Manager) isConnected(machine store.Machine, agent Agent) bool {
+	now, err := m.agents.Of(machine.Fingerprint)
+	return err == nil && now == agent
+}
+
+// close tells an agent that an operation ended for the server. If the agent does not
+// hear it, the next connection tells it again.
+func (m *Manager) close(ctx context.Context, agent Agent, operation Operation) {
+	if err := agent.CloseOperation(ctx, operation.ID); err != nil && ctx.Err() == nil {
+		slog.Error("could not tell a machine that an operation ended", "machine", operation.App.Machine.Name, "operation", operation.ID, "error", err)
 	}
 }
 
@@ -153,23 +245,35 @@ func wait(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// end records how an operation ended, with what it leaves of the app, and reports
-// whether it could.
-func (m *Manager) end(ctx context.Context, operation Operation, outcome app.Outcome) bool {
-	err := m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) error {
-		if err := settle(ctx, change, outcome); err != nil {
-			return err
+// record changes an operation, and tries again until it works. It reports whether it
+// did, which it cannot if the operation ended, or if the server is stopping.
+func (m *Manager) record(ctx context.Context, operation Operation, change func(*store.OperationChange) error) bool {
+	for complained := false; ; wait(ctx, retryInterval) {
+		err := m.control.ChangeOperation(ctx, operation.ID, change)
+		switch {
+		case err == nil:
+			return true
+		case errors.Is(err, store.ErrNotFound) || ctx.Err() != nil:
+			return false
+		case !complained:
+			slog.Error("could not record how an operation goes", "operation", operation.ID, "error", err)
+			complained = true
 		}
-		return change.End(ctx, outcome.Result, outcome.Reason)
-	})
-	if err != nil {
-		logUnrecorded(ctx, operation, err)
 	}
-	return err == nil
+}
+
+// end ends an operation, and changes what the server keeps of the app to what the
+// operation left.
+func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	if err := settle(ctx, change, outcome); err != nil {
+		return err
+	}
+	return change.End(ctx, outcome.Result, outcome.Reason)
 }
 
 // settle changes what the server keeps of the app to what an operation left. Each
-// action decides here what its outcomes mean.
+// action decides here what its outcomes mean. Nobody knows what an abandoned
+// operation left, so its outcome says that it was applied, without an image.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
@@ -178,12 +282,6 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		}
 		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
 	default:
-		return errors.New("nobody knows what the action of the operation leaves")
-	}
-}
-
-func logUnrecorded(ctx context.Context, operation Operation, err error) {
-	if ctx.Err() == nil {
-		slog.Error("could not record how an operation goes", "operation", operation.ID, "error", err)
+		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}
 }

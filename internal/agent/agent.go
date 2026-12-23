@@ -112,8 +112,7 @@ func prepare(ctx context.Context, config Config) (membership, error) {
 }
 
 // connect connects to the server until ctx is done, the connection ends or
-// connected fails. A machine whose Podman does not work does not connect. The server
-// can use apps, unless it is nil.
+// connected fails. A machine whose Podman does not work does not connect.
 func (m membership) connect(ctx context.Context, apps link.Apps, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
@@ -137,7 +136,7 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 			"Join it again with the command that nori machine add prints", err, m.Server)
 	case errors.Is(err, link.ErrAnotherAgent):
 		return fmt.Errorf("%w. If nobody started a second one here, someone has a copy of %s", err, filepath.Dir(m.path))
-	case errors.Is(err, link.ErrOldNumber):
+	case errors.Is(err, link.ErrOldNumber), errors.Is(err, link.ErrMissingOperation):
 		return fmt.Errorf("%w. This agent is a copy, or this machine or the server was restored from a backup. "+
 			"An administrator who knows that it is the right one can let it in: nori machine accept %s", err, m.Name)
 	default:
@@ -148,8 +147,12 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 // tryToConnect returns why the server does not accept the machine, or nothing if
 // it does.
 func (m membership) tryToConnect(ctx context.Context) error {
+	kept, err := openOperations(filepath.Dir(m.path), nil)
+	if err != nil {
+		return err
+	}
 	errAccepted := errors.New("accepted") // ends the connection
-	err := m.connect(ctx, nil, func(Machine) error { return errAccepted })
+	err = m.connect(ctx, onlyKept{kept}, func(Machine) error { return errAccepted })
 	if errors.Is(err, errAccepted) {
 		return nil
 	}

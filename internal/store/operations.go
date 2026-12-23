@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,7 @@ type Operation struct {
 	Document app.Document // the one that the operation gives to the app
 	Steps    []BegunStep
 	Result   app.Result
-	Reason   string // why it failed, if it did
+	Reason   string // why it failed or was abandoned, if it was
 	// Allowed says that the machine may have changed something.
 	Allowed   bool
 	CreatedAt time.Time
@@ -91,6 +92,16 @@ func (s *Store) UnfinishedOperations(ctx context.Context) ([]Operation, error) {
 	return operations(ctx, s.db, `operations.ended_at IS NULL`)
 }
 
+// UnfinishedOperationsOf returns every operation that did not end on the machine whose
+// certificate has a fingerprint, the oldest first.
+func (s *Store) UnfinishedOperationsOf(ctx context.Context, fingerprint [sha256.Size]byte) ([]Operation, error) {
+	return unfinishedOperationsOf(ctx, s.db, fingerprint)
+}
+
+func unfinishedOperationsOf(ctx context.Context, db querier, fingerprint [sha256.Size]byte) ([]Operation, error) {
+	return operations(ctx, db, `operations.ended_at IS NULL AND machines.fingerprint = ?`, fingerprint[:])
+}
+
 // accepted is the result in the first entry of an operation in the audit log. The
 // other entry has the one of the operation.
 const accepted = "accepted"
@@ -123,12 +134,16 @@ type OperationChange struct {
 // changes if that is an error.
 func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		operation, err := findOperation(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
-		if err != nil {
-			return err
-		}
-		return do(&OperationChange{tx, operation})
+		return changeOperation(ctx, tx, id, do)
 	})
+}
+
+func changeOperation(ctx context.Context, tx *sql.Tx, id string, do func(*OperationChange) error) error {
+	operation, err := findOperation(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
+	if err != nil {
+		return err
+	}
+	return do(&OperationChange{tx, operation})
 }
 
 // Allow records that the machine can change something from now on.
@@ -137,10 +152,11 @@ func (c *OperationChange) Allow(ctx context.Context) error {
 	return err
 }
 
-// Begin records that the operation began these steps, after the ones that it has.
-func (c *OperationChange) Begin(ctx context.Context, steps ...app.Step) error {
+// Begin records which steps the operation began until now. It keeps the ones that it
+// has, and when they began.
+func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 	all := c.Operation.Steps
-	for _, step := range steps {
+	for _, step := range steps[min(len(all), len(steps)):] {
 		all = append(all, BegunStep{step, time.Now().Unix()})
 	}
 	written, err := json.Marshal(all)
@@ -170,7 +186,7 @@ func (c *OperationChange) RemoveApp(ctx context.Context) error {
 	return err
 }
 
-// End records how the operation ended, and why if it failed. The entry that it adds
+// End records how the operation ended, and why if it did not succeed. The entry that it adds
 // to the audit log is of whoever started the operation.
 func (c *OperationChange) End(ctx context.Context, result app.Result, reason string) error {
 	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, reason = ?, ended_at = unixepoch() WHERE id = ?`,

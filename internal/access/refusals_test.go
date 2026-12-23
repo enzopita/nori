@@ -298,7 +298,7 @@ func (c control) joinAndRemove(t *testing.T, name string) trust.Fingerprint {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.RemoveMachine(t.Context(), admin, name); err != nil {
+	if err := c.RemoveMachine(t.Context(), admin, name, nil); err != nil {
 		t.Fatal(err)
 	}
 	return sha256.Sum256(certificate)

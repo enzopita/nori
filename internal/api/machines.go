@@ -146,7 +146,7 @@ func (r routes) registerMachines() {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
 	) error {
-		return r.control.RemoveMachine(ctx, by, string(request.Name))
+		return r.projects.RemoveMachine(ctx, by, string(request.Name))
 	})
 
 	accepted := func(agent access.AcceptedAgent) AcceptedAgent {
@@ -162,7 +162,7 @@ func (r routes) registerMachines() {
 		Body Acceptance
 	},
 	) (access.AcceptedAgent, error) {
-		return r.control.AcceptAgent(ctx, by, string(request.Name), request.Body.Refusal)
+		return r.projects.AcceptMachine(ctx, by, string(request.Name), request.Body.Refusal)
 	})
 
 	created := func(token access.NewJoinToken) CreatedJoinToken {

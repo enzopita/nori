@@ -27,34 +27,71 @@ var readyTime = "10s"
 // checkInterval is how often Nori looks at an app that has to become ready.
 const checkInterval = 500 * time.Millisecond
 
+// Journal is where an operation writes down how far it is, before it goes on. If Nori
+// stops in the middle, the operation goes on from there when it begins again.
+type Journal interface {
+	// Begin writes down that a step begins. It does nothing if the step began before.
+	Begin(step app.Step) error
+	// Image returns the exact version of the image that the app has, or nothing while
+	// the app does not exist on the machine.
+	Image() (string, error)
+	// KeepImage writes down that the app exists, and which version it has.
+	KeepImage(image string) error
+}
+
+// ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
+// an operation would have ended.
+var ErrInterrupted = errors.New("nori or the machine is stopping")
+
 // Create creates the app of an order, which was checked, and waits until the app is
-// ready. It calls begin before each step, and gives up if begin fails.
+// ready. It goes on from what the journal says, and fails only if it was interrupted.
 //
-// Until the container starts for the first time, a failure leaves nothing. From then
-// on the app exists: if it does not become ready, it stays stopped, also when the
-// machine starts again.
-func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
-	image, err := a.prepare(ctx, order, begin)
+// Until the app exists, a failure leaves nothing of it. The app exists from just
+// before its container starts for the first time: if it does not become ready then, it
+// stays stopped, also when the machine starts again.
+func (a *Apps) Create(ctx context.Context, order app.Order, journal Journal) (app.Outcome, error) {
+	image, err := journal.Image()
 	if err != nil {
-		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
+		return app.Outcome{}, err
 	}
-	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: image}
-	if err := a.startFirst(ctx, order.App, image, begin); err != nil {
-		outcome.Result, outcome.Reason = app.Failed, app.Printable(err.Error())
-		if ctx.Err() != nil {
-			return outcome // the agent is stopping, and the app can still become ready
+	if image == "" {
+		if image, err = a.prepare(ctx, order, journal); err != nil {
+			if interrupted(ctx) {
+				return app.Outcome{}, ErrInterrupted
+			}
+			err = errors.Join(err, a.clear(ctx, order.App))
+			return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}, nil
+		}
+	}
+	if err := a.startFirst(ctx, order.App, image, journal); err != nil {
+		if interrupted(ctx) {
+			return app.Outcome{}, ErrInterrupted
 		}
 		if _, err := systemd.Control(ctx, "stop", service(order.App.ID)); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
 		}
+		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error()), Applied: true, Image: image}, nil
 	}
-	return outcome
+	return app.Outcome{Result: app.Succeeded, Applied: true, Image: image}, nil
+}
+
+// interrupted reports whether Nori or the machine is stopping. systemd stops the apps
+// at the same time as Nori, so an app can end before Nori hears that it has to.
+func interrupted(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	state, err := systemd.Control(ctx, "show", "--property=SystemState", "--value")
+	if err != nil {
+		slog.Error("could not find out whether the machine is stopping", "error", err)
+	}
+	return state == "stopping" || ctx.Err() != nil
 }
 
 // prepare does all that comes before the container, and returns the exact version of
-// the image. If it fails, the machine is as it was, except for the image.
-func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (image string, err error) {
-	if err := begin(app.Downloading); err != nil {
+// the image. It can run again after an interruption.
+func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (image string, err error) {
+	if err := journal.Begin(app.Downloading); err != nil {
 		return "", err
 	}
 	image, err = download(ctx, order.Document.Image)
@@ -67,34 +104,45 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	created, err := reserve(ctx, order.App)
-	if err != nil {
+	if err := reserve(ctx, order.App); err != nil {
 		return "", err
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
-		// Whatever stopped the agent must not leave half of an app.
-		unstoppable := context.WithoutCancel(ctx)
-		err = errors.Join(err, removeUnit(unstoppable, order.App.ID))
-		if created {
-			_, removeErr := run(unstoppable, "network", "rm", networkName(order.App.Project.ID))
-			err = errors.Join(err, removeErr)
-		}
 		return "", err
 	}
-	return image, nil
+	return image, journal.KeepImage(image)
+}
+
+// clear removes what prepare left of an app that will not exist, except for the image.
+func (a *Apps) clear(ctx context.Context, of app.App) error {
+	a.reserving.Lock()
+	defer a.reserving.Unlock()
+	written, err := units()
+	if err != nil {
+		return err
+	}
+	for _, unit := range written {
+		if unit.labels[appLabel] != of.ID {
+			continue
+		}
+		if err := removeUnit(ctx, of.ID); err != nil {
+			return err
+		}
+	}
+	return removeUnusedNetwork(ctx, of.Project)
 }
 
 // startFirst starts the container of a new app, and returns why the app did not
 // become ready, if it did not. The app starts with the machine only once it is.
-func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin func(app.Step) error) error {
-	if err := begin(app.Starting); err != nil {
+func (a *Apps) startFirst(ctx context.Context, of app.App, image string, journal Journal) error {
+	if err := journal.Begin(app.Starting); err != nil {
 		return err
 	}
 	if _, err := systemd.Control(ctx, "start", service(of.ID)); err != nil {
 		slog.Error("could not start the container of an app", "app", of.ID, "error", err)
 		return fmt.Errorf("the container could not start, and the machine says why: journalctl --user --unit %s", service(of.ID))
 	}
-	if err := begin(app.Checking); err != nil {
+	if err := journal.Begin(app.Checking); err != nil {
 		return err
 	}
 	if err := waitUntilReady(ctx, of.ID); err != nil {

@@ -155,6 +155,9 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+	// The operations that the agent that was refused last had no permission for, as a
+	// list of IDs in JSON.
+	`ALTER TABLE machines ADD COLUMN refused_without TEXT;`,
 	// What a request with a key did, and what the server answered. The content and the
 	// intent are digests that need the key of the data, because they can have a secret
 	// that is easy to guess. The project is NULL if the change belongs to none, and the
