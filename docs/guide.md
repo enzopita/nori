@@ -64,20 +64,24 @@ nori agent install --server 100.64.0.1:6674 --join-token nori_...
 
 The join token works once, within one hour. The machine joins with its host name, or with the one that you add to the command with `--name`. The agent opens no port: it connects to the server and stays connected.
 
-### 5. See your containers
+### 5. Create your first app
+
+An app belongs to a project, so create one first:
 
 ```sh
 nori machine list
-nori container list
+nori project create blog
+nori app create blog/web --image nginx:1.29 --machine web
+nori app list
 ```
 
 ## Use it
 
 The list of machines shows which ones are online, and when the others were last seen. A machine that loses the network shows as offline within 20 seconds, and comes back on its own.
 
-The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. Nori did not create any of them, so it marks them all as unmanaged, and never changes them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
+The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. It says which app each one belongs to. The ones that Nori did not create are unmanaged, and Nori never changes them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
 
-A project is for apps that belong together, such as a site and its database. Nori does not create apps yet, so a project is empty for now. An administrator of the installation creates one, and everyone sees the ones that their access token covers:
+A project is for apps that belong together, such as a site and its database. An administrator of the installation creates one, and everyone sees the ones that their access token covers:
 
 ```sh
 nori project create blog
@@ -85,7 +89,36 @@ nori project list
 nori project show blog
 ```
 
-The name of a project has up to 63 characters: lowercase letters, digits, `-` and `_`, starting with a letter or a digit. Each project has its own range of 65,536 user IDs, the same on every machine, which will keep its apps apart from the ones of other projects. That is why there can be at most 256 projects.
+The name of a project has up to 63 characters: lowercase letters, digits, `-` and `_`, starting with a letter or a digit. Each project has its own range of 65,536 user IDs, the same on every machine, which keeps its apps apart from the ones of other projects. That is why there can be at most 256 projects.
+
+### Apps
+
+An app is one image that runs as one container on one machine. Creating one needs `admin` over its project:
+
+```sh
+nori app create blog/web --image nginx:1.29
+```
+
+If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet. Private images do not work yet either.
+
+The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
+
+```sh
+journalctl --user --unit nori-app-<id>
+```
+
+Creating an app is an operation, which goes on even if you close the terminal or the connection fails. Ctrl+C stops only the watching, and `--no-wait` does not watch at all. Both print how to follow the operation, which anyone who can read the project can do:
+
+```sh
+nori operation watch <id>
+nori operation show <id>
+```
+
+The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address. Nothing outside the machine reaches an app yet.
+
+`nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
+
+An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container or its network by hand. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 
@@ -101,11 +134,11 @@ An access token covers the whole installation, unless you name the projects that
 nori token create client --permission admin --project blog --project shop
 ```
 
-It sees the names and the state of all machines, but no container that belongs to none of its projects, and that includes the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
+It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
-The audit log shows who did what, with which access token and when, including what was denied. Nori offers no way to edit or delete its entries:
+The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Nori offers no way to edit or delete its entries:
 
 ```sh
 nori audit list
@@ -171,7 +204,7 @@ The server gives up on a tool that stalls. A request has 10 seconds to arrive as
 
 ## Keep it running
 
-The server is the service `nori-server`, and the agent of each machine is `nori-agent`. They belong to the systemd of the user `nori`. They start with the machine, with nobody logged in, and again if they fail. Your containers do not depend on them, and go on while they stop, start or change.
+The server is the service `nori-server`, and the agent of each machine is `nori-agent`. They belong to the systemd of the user `nori`. They start with the machine, with nobody logged in, and again if they fail. Your apps and containers do not depend on them, and go on while they stop, start or change.
 
 Read their logs, which never have a token or a key:
 
