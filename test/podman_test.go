@@ -72,6 +72,14 @@ func newPodmanMachine(t *testing.T) *podmanMachine {
 	return m
 }
 
+// in returns the same machine for a subtest, which fails on its own.
+func (m *podmanMachine) in(t *testing.T) *podmanMachine {
+	t.Helper()
+	other := *m
+	other.computer = m.computer.in(t)
+	return &other
+}
+
 // run runs a program of the machine that the test needs to go on, and returns
 // what it printed.
 func (m *podmanMachine) run(command string, args ...string) string {
