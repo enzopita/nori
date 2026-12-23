@@ -365,6 +365,11 @@ func (c configuration) unit() ([]byte, error) {
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
+	if stopTime != 0 {
+		// systemd would end the container after a time of its own, which can be shorter.
+		// Podman needs a while after the app ended.
+		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
+	}
 	if c.document.Job {
 		// Nothing starts a job again, and it can run for as long as it wants. With the
 		// second line, systemd remembers that the job ended well until Nori knows it.
@@ -379,11 +384,6 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("RestartSec", "1")
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
-	if stopTime != 0 {
-		// systemd would end the container after a time of its own, which can be shorter.
-		// Podman needs a while after the app ended.
-		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
-	}
 	return u.content()
 }
 
