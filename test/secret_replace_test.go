@@ -412,6 +412,55 @@ func TestSecretIsReplacedOnceByWhoeverConfirmedTheSame(t *testing.T) {
 	}
 }
 
+// The server records each step of each app, and each of these requests writes too.
+func TestSecretIsReplacedWhileManyOthersWrite(t *testing.T) {
+	t.Parallel()
+	const apps, others = 3, 20
+	s, admin, web := startServerWithMachine(t)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	ids := map[string]string{}
+	for i := range apps {
+		name := fmt.Sprintf("web-%d", i)
+		ids[name] = admin.createdApp("blog/"+name, "-e", "A="+asSecret("PASSWORD")).ID
+	}
+
+	tool, bearer := newTool(t, s), "Bearer "+s.token()
+	replaced := make(chan struct{})
+	var requests sync.WaitGroup
+	for other := range others {
+		requests.Go(func() {
+			for i := 0; ; i++ {
+				select {
+				case <-replaced:
+					return
+				default:
+				}
+				body := fmt.Sprintf(`{"name":"TOKEN_%d_%d","value":"of someone else"}`, other, i)
+				status, answer := tool.sendWithKey(change{"POST", "/api/v1/projects/blog/secrets", body}, bearer, fmt.Sprintf("key-%d-%d", other, i))
+				if status != http.StatusCreated {
+					t.Errorf("the server answered %d to another request: %s", status, answer)
+					return
+				}
+			}
+		})
+	}
+	r := admin.replaceSecret("PASSWORD", newSecretValue)
+	close(replaced)
+	requests.Wait()
+
+	if r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	for name, id := range ids {
+		if got := web.variablesInSecrets(id)["A"]; got != newSecretValue {
+			t.Errorf("%s receives %q, want the new value", name, got)
+		}
+		if got := web.containersOf(id); got != 2 {
+			t.Errorf("%s had %d containers in all, want one from before and one with the new value", name, got)
+		}
+	}
+}
+
 // Whatever starts using a secret while it is replaced would have the value from before, or
 // nobody would know which one.
 func TestNothingStartsUsingASecretWhileItIsReplaced(t *testing.T) {
