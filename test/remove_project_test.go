@@ -2,6 +2,7 @@ package test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
@@ -97,6 +98,39 @@ func TestServerForgetsTheCredentialsOfARemovedProject(t *testing.T) {
 	}
 	if got := countInData(t, data, `SELECT count(*) FROM registry_credentials`); got != 1 {
 		t.Errorf("the server has %d credentials, want only the one of the other project", got)
+	}
+}
+
+func TestAppsThatOthersDependOnAreRemovedWithTheRest(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/db")
+	admin.createdApp("blog/api", "--depends-on", "db")
+	admin.createdApp("blog/web", "--depends-on", "api")
+	if r := admin.change("remove", "blog/db"); r.exitCode != exitConflict {
+		t.Fatalf("removing only blog/db exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+
+	if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if !admin.removedAll(web) {
+		t.Error("the project was not removed")
+	}
+}
+
+func TestPortsOfARemovedProjectAreFree(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	port := fmt.Sprintf("%d:80", freePort(t))
+	admin.createdApp("blog/web", "--port", port)
+	if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	admin.createProject("shop")
+	if r := admin.createApp("shop/web", "--image", "nginx:1.29", "--port", port); r.exitCode != 0 {
+		t.Errorf("an app of another project with the same port exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
 
