@@ -52,7 +52,8 @@ func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step)
 }
 
 // prepare does all that comes before the container, and returns what the unit of the
-// app says. If it fails, the machine is as it was, except for the image.
+// app says. If it fails, the machine is as it was, except for the image and the
+// settings that all apps share.
 func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
@@ -80,7 +81,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 }
 
 // install writes the unit of a new app, once the machine has a place for the app. If
-// it fails, the machine is as it was.
+// it fails, the machine is as it was, except for the settings that all apps share.
 func (a *Apps) install(ctx context.Context, of app.App, unit []byte) error {
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
