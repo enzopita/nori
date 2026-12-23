@@ -71,7 +71,7 @@ type Operation struct {
 	AppID     string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
 	Document  *app.Document   `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
-	Ports     []OpenPort      `json:"ports" doc:"Ports of the document that are open on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
+	Ports     []OpenPort      `json:"ports" doc:"Ports that the document opens on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
 	Revision  int64           `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
 	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason    string          `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`

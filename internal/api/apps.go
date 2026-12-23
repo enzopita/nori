@@ -125,6 +125,15 @@ type ChangedApp struct {
 	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
 }
 
+// whyNotStarted is why an operation with a document did not start. If a port of the
+// document is not free, it says which one.
+func whyNotStarted(err error) error {
+	if inUse, ok := errors.AsType[project.PortInUseError](err); ok {
+		return portInUse.inField("body.document."+inUse.Option, inUse.Reason)
+	}
+	return err
+}
+
 func (r routes) registerApps() {
 	type listResponse struct{ Body Apps }
 	register(r.api, huma.Operation{
@@ -196,11 +205,8 @@ func (r routes) registerApps() {
 		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
-		if inUse, ok := errors.AsType[project.PortInUseError](err); ok {
-			return nil, portInUse.inField("body.document."+inUse.Option, inUse.Reason)
-		}
 		if err != nil {
-			return nil, err
+			return nil, whyNotStarted(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
@@ -216,7 +222,7 @@ func (r routes) registerApps() {
 			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline, portInUse}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -228,7 +234,7 @@ func (r routes) registerApps() {
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
 		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
 		if err != nil {
-			return nil, err
+			return nil, whyNotStarted(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})

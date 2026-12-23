@@ -36,8 +36,8 @@ type Agent interface {
 	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
-	// UsedPorts returns which of these ports of app.Loopback a new app cannot have,
-	// because something of the machine has them now.
+	// UsedPorts returns which of these ports of app.Loopback something of the machine
+	// has now.
 	UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error)
 	States(ctx context.Context) (app.Statuses, error)
 	// Logs returns lines of the log of an app of the machine. It returns
@@ -410,11 +410,17 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		}
 		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
 	case app.Change:
-		if !outcome.Applied || outcome.Result == app.Abandoned {
-			return nil // of an abandoned one, only the revision from before is known
+		if outcome.Result == app.Abandoned {
+			return nil // only the revision from before is known, and the machine can have the ports of both
+		}
+		if !outcome.Applied {
+			return change.KeepPorts(ctx, change.Operation.App.Document)
 		}
 		tried := change.Operation.App.ShouldRun
-		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
+		if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+			return err
+		}
+		return change.KeepPorts(ctx, *change.Operation.Document)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil

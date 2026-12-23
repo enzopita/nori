@@ -2,77 +2,114 @@ package store
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/enzopita/nori/internal/app"
 )
 
 // PortTakenError means that an app cannot have the port of the machine that its
-// document asks for, because another app has it.
+// document asks for, because an app has it.
 type PortTakenError struct {
 	Index int    // of the port in the document
-	App   string // full name of the other app, or empty if the access token does not cover it
+	App   string // full name of the app that has it, or empty if the access token does not cover it
+	// ChosenFor is another port of the container, if Nori chose the port of the machine
+	// for that one, and the document of the same app still has it. Otherwise it is 0.
+	ChosenFor int
 }
 
-func (PortTakenError) Error() string { return "another app has the port of the machine" }
+func (PortTakenError) Error() string { return "an app has the port of the machine" }
 
 // ErrNoFreePort means that every port that was offered belongs to another app.
 var ErrNoFreePort = errors.New("no port is free")
 
-// reservePorts gives an app the ports of its machine that a document has, and one of
-// the free ones wherever the document leaves that to Nori. No two apps of a machine
-// ever have the same one, whether they run or not. It returns a PortTakenError or
-// ErrNoFreePort.
-func (c *ProjectChange) reservePorts(ctx context.Context, appID string, machine int64, document app.Document, free []int) error {
+// ReservePorts gives the app of an operation that this change started the ports of its
+// machine that the document of the operation has, and one of the free ones wherever the
+// document leaves that to Nori. The app keeps the ones that it has, also the ones that
+// only its current revision needs, until KeepPorts. No two apps of a machine ever have
+// the same one, whether they run or not. It returns the operation with the ports, or a
+// PortTakenError or ErrNoFreePort.
+func (c *ProjectChange) ReservePorts(ctx context.Context, started Operation, free []int) (Operation, error) {
 	reserve := func(port int, of app.Port) (bool, error) {
-		return changesRow(ctx, c.tx, `INSERT INTO ports (machine_id, port, app_id, container_port, chosen_by_nori) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT (machine_id, port) DO NOTHING`, machine, port, appID, of.Container, of.Machine == 0)
+		return changesRow(ctx, c.tx, `INSERT INTO ports (machine_id, port, app_id, container_port, chosen_by_nori)
+			SELECT machine_id, ?, id, ?, ? FROM apps WHERE id = ? ON CONFLICT (machine_id, port) DO NOTHING`,
+			port, of.Container, of.Machine == 0, started.App.ID)
 	}
 	// The ones that a person chose come first, so that Nori chooses none of them.
-	for i, port := range document.Ports {
+	for i, port := range started.Document.Ports {
 		if port.Machine == 0 {
 			continue
 		}
 		reserved, err := reserve(port.Machine, port)
 		if err != nil {
-			return err
+			return Operation{}, err
 		}
-		if !reserved {
-			taken := PortTakenError{Index: i}
-			if taken.App, err = c.appWithPort(ctx, machine, port.Machine); err != nil {
-				return err
-			}
-			return taken
+		if reserved {
+			continue
+		}
+		if err := c.whoHasPort(ctx, started, i); err != nil {
+			return Operation{}, err
 		}
 	}
-	for _, port := range document.Ports {
-		for reserved := port.Machine != 0; !reserved; {
+	for _, port := range started.Document.Ports {
+		_, reserved := started.App.ChosenPorts[port.Container]
+		for reserved = reserved || port.Machine != 0; !reserved; {
 			if len(free) == 0 {
-				return ErrNoFreePort
+				return Operation{}, ErrNoFreePort
 			}
 			var err error
 			if reserved, err = reserve(free[0], port); err != nil {
-				return err
+				return Operation{}, err
 			}
 			free = free[1:]
 		}
 	}
-	return nil
+	return findOperation(ctx, c.tx, `operations.id = ?`, started.ID)
 }
 
-// appWithPort returns the full name of the app that has a port of a machine, or
-// nothing if the access token does not cover it.
-func (c *ProjectChange) appWithPort(ctx context.Context, machine int64, port int) (string, error) {
-	var project, name string
-	err := c.tx.QueryRowContext(ctx, `SELECT projects.name, apps.name FROM ports JOIN apps ON apps.id = ports.app_id
-		JOIN projects ON projects.id = apps.project_id WHERE ports.machine_id = ?2 AND ports.port = ?3 AND `+coveredByToken,
-		c.by, machine, port).Scan(&project, &name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+// whoHasPort returns a PortTakenError for a port of the document of an operation that
+// an app has already, unless it is the same app and can use it like that.
+func (c *ProjectChange) whoHasPort(ctx context.Context, started Operation, index int) error {
+	port := started.Document.Ports[index].Machine
+	for container, chosen := range started.App.ChosenPorts {
+		leavesItToNori := func(p app.Port) bool { return p.Container == container && p.Machine == 0 }
+		if chosen == port && slices.ContainsFunc(started.Document.Ports, leavesItToNori) {
+			return PortTakenError{Index: index, App: started.App.FullName(), ChosenFor: container}
+		}
 	}
+	var id, project, name string
+	var covered bool
+	err := c.tx.QueryRowContext(ctx, `SELECT apps.id, projects.name, apps.name, `+coveredByToken+` FROM ports JOIN apps ON apps.id = ports.app_id
+		JOIN projects ON projects.id = apps.project_id
+		WHERE ports.port = ?2 AND ports.machine_id = (SELECT machine_id FROM apps WHERE id = ?3)`,
+		c.by, port, started.App.ID).Scan(&id, &project, &name, &covered)
+	switch {
+	case err != nil:
+		return err
+	case id == started.App.ID:
+		return nil
+	case !covered:
+		return PortTakenError{Index: index}
+	default:
+		return PortTakenError{Index: index, App: app.FullName(project, name)}
+	}
+}
+
+// KeepPorts frees the ports of the app that a person chose, except the ones of a
+// document, which is the one that the app has once the operation ends.
+func (c *OperationChange) KeepPorts(ctx context.Context, document app.Document) error {
+	kept := []int{}
+	for _, port := range document.Ports {
+		if port.Machine != 0 {
+			kept = append(kept, port.Machine)
+		}
+	}
+	list, err := json.Marshal(kept)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return app.FullName(project, name), nil
+	_, err = c.tx.ExecContext(ctx, `DELETE FROM ports WHERE app_id = ? AND NOT chosen_by_nori AND port NOT IN (SELECT value FROM json_each(?))`,
+		c.Operation.App.ID, string(list))
+	return err
 }

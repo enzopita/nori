@@ -27,7 +27,7 @@ func (p publishedPort) conflictsWith(port int) bool {
 }
 
 // UsedPorts returns which of these ports of app.Loopback something of the machine has
-// now, with the name of the container, if one of this user does.
+// now, with the container and the app, if one of this user does.
 func UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
 	used := []app.UsedPort{}
 	for _, port := range ports {
@@ -46,7 +46,7 @@ func UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
 		for _, c := range containers {
 			has := func(p publishedPort) bool { return p.conflictsWith(used[i].Port) }
 			if c.State == "running" && slices.ContainsFunc(c.Ports, has) {
-				used[i].Container = c.name()
+				used[i].Container, used[i].App = c.name(), c.appID()
 				break
 			}
 		}
@@ -54,16 +54,27 @@ func UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
 	return used, nil
 }
 
-// checkPorts returns why an app cannot open its ports now, if it cannot.
-func checkPorts(ports []app.Port) error {
+// checkPorts returns why an app cannot open its ports now, if it cannot. The ones that
+// its own container has open are no reason.
+func checkPorts(ctx context.Context, appID string, ports []app.Port) error {
+	var taken []int
 	for _, port := range ports {
 		err := tryPort(port.Machine)
 		switch {
 		case err == nil:
 		case errors.Is(err, unix.EADDRINUSE):
-			return fmt.Errorf("the port %d of the machine is not free anymore: something else took it", port.Machine)
+			taken = append(taken, port.Machine)
 		default:
 			return fmt.Errorf("the machine does not let Nori open the port %d: %w. Run nori doctor on it as the user nori, which says how to solve that", port.Machine, err)
+		}
+	}
+	used, err := UsedPorts(ctx, taken)
+	if err != nil {
+		return err
+	}
+	for _, port := range used {
+		if port.App != appID {
+			return fmt.Errorf("the port %d of the machine is not free anymore: something else took it", port.Port)
 		}
 	}
 	return nil

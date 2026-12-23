@@ -115,7 +115,7 @@ func (f *documentFlags) change(document *app.Document) error {
 	if err != nil {
 		return err
 	}
-	document.Ports = append(document.Ports, ports...)
+	document.Ports = withPorts(document.Ports, ports)
 	if f.flags.Changed("ready-timeout") {
 		document.ReadyTimeout = f.timeout
 	}
@@ -127,7 +127,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed []string
+	var removed, closed []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -140,6 +140,10 @@ on as it was. If the app does not become ready, Nori goes back to the revision t
 had, and the command exits with 7. Going back restores the configuration and the
 image, never data. With --stay-after-failure, the app stays at the new revision, and
 the machine goes on starting it.
+
+The app keeps each port that it has on its machine. With --port 8080:80, the port 80
+of the app moves to the 8080 of the machine. A port that something else has is
+refused before anything changes.
 
 If someone else changes the app at the same time, nothing changes, and the command
 exits with 8.
@@ -162,6 +166,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				}
 				delete(change.Document.Variables, variable)
 			}
+			if change.Document.Ports, err = withoutPorts(change.Document.Ports, closed); err != nil {
+				return err
+			}
 			if err := options.change(&change.Document); err != nil {
 				return err
 			}
@@ -174,6 +181,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
+	command.Flags().StringArrayVar(&closed, "remove-port", nil, "port of the app that does not open on its machine anymore, such as 80 (repeat it for each one)")
 	following.addTo(command)
 	return command
 }

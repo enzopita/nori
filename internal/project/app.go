@@ -239,7 +239,7 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 				return err
 			}
 			// An app of Nori has its port here too, so this comes after the store named it.
-			if refusal := ports.check(by, wanted.Document); refusal != nil {
+			if refusal := ports.check(by, wanted.Document, started.App.ChosenPorts); refusal != nil {
 				return access.RefusedError{Reason: refusal}
 			}
 			return nil
@@ -296,20 +296,65 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // ChangeApp starts the operation that gives an app another document, as StartApp does.
 // It needs admin permission over the project, and the revision from which whoever asks
 // made the document. If the app is not at that one, it returns an OtherRevisionError.
-// If the app has that document already, the operation ended when it returns, and did
-// nothing.
+// If something of the machine has a port that the document adds, it returns a
+// PortInUseError. If the app has that document already, the operation ended when it
+// returns, and did nothing.
 func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (Operation, error) {
+	// As in CreateApp, the caller learns what this found only if they can change the app.
+	ports, unusable := m.portsForChange(ctx, by, project, name, document)
 	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
-			if err == nil && document.Is(found.Document) {
+			if err != nil {
+				return Operation{}, err
+			}
+			if document.Is(found.Document) {
 				return change.EndAtOnce(ctx, started)
 			}
-			return started, err
+			if unusable != nil {
+				return Operation{}, unusable
+			}
+			started, err = change.ReservePorts(ctx, started, ports.free)
+			if refusal := portRefusal(err); refusal != nil {
+				return Operation{}, access.RefusedError{Reason: refusal}
+			}
+			if err != nil {
+				return Operation{}, err
+			}
+			if refusal := ports.check(by, document, started.App.ChosenPorts); refusal != nil {
+				return Operation{}, access.RefusedError{Reason: refusal}
+			}
+			return started, nil
 		})
+}
+
+// portsForChange returns what the machine of an app says of the ports that a document
+// adds to it, or why it says nothing. It finds nothing for an app that does not exist,
+// or that whoever asks does not see.
+func (m *Manager) portsForChange(ctx context.Context, by access.Identity, project, name string, document app.Document) (machinePorts, error) {
+	view := m.control.View(by)
+	of, err := view.Project(ctx, project)
+	if errors.Is(err, store.ErrProjectNotFound) {
+		return machinePorts{}, nil
+	}
+	if err != nil {
+		return machinePorts{}, err
+	}
+	found, err := view.App(ctx, of.ID, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return machinePorts{}, nil
+	}
+	if err != nil {
+		return machinePorts{}, err
+	}
+	ports, err := m.askForPorts(ctx, found.Machine, found, document)
+	if err != nil {
+		return machinePorts{}, access.RefusedError{Reason: err}
+	}
+	return ports, nil
 }
 
 // seenOf is what someone knows who sees an app now.
@@ -384,7 +429,7 @@ func (m *Manager) machineFor(ctx context.Context, machines []access.Machine, wan
 	if !machine.Online {
 		return access.Machine{}, machinePorts{}, access.RefusedError{Reason: ErrMachineOffline}
 	}
-	ports, err := m.askForPorts(ctx, machine, wanted.Document)
+	ports, err := m.askForPorts(ctx, machine.Machine, store.App{}, wanted.Document)
 	if err != nil {
 		return access.Machine{}, machinePorts{}, access.RefusedError{Reason: err}
 	}

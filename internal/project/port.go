@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"slices"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
@@ -39,26 +38,34 @@ func (e PortInUseError) Error() string { return fmt.Sprintf("%s: %s", ErrPortInU
 // Is reports whether the error is ErrPortInUse.
 func (PortInUseError) Is(target error) bool { return target == ErrPortInUse }
 
-// machinePorts are what a machine says of the ports that a new app can have.
+// machinePorts are what a machine says of the ports that a document adds to an app.
 type machinePorts struct {
 	inUse map[int]app.UsedPort // by the port
 	free  []int                // ones that Nori can choose, in no order
 }
 
-// askForPorts asks a machine which of the ports that a document can have are free.
-// The answer can be old when it arrives, so the machine looks again before it opens
-// a port. It asks nothing if the document has no port, and returns ErrMachineOffline
-// if the machine does not answer.
-func (m *Manager) askForPorts(ctx context.Context, machine access.Machine, document app.Document) (machinePorts, error) {
-	if len(document.Ports) == 0 {
-		return machinePorts{}, nil
+// askForPorts asks a machine which of the ports that a document can add to an app are
+// free. The app is empty if it does not exist yet. The answer can be old when it
+// arrives, so the machine looks again before it opens a port. It asks nothing if the
+// document adds no port, and returns ErrMachineOffline if the machine does not answer.
+func (m *Manager) askForPorts(ctx context.Context, machine store.Machine, of store.App, document app.Document) (machinePorts, error) {
+	has := map[int]bool{}
+	for _, port := range of.Document.WithPorts(of.ChosenPorts).Ports {
+		has[port.Machine] = true
 	}
-	considered := portsToChooseFrom(document)
-	asked := slices.Clone(considered)
-	for _, port := range document.Ports {
-		if port.Machine != 0 {
+	var asked []int
+	toChoose := 0
+	for _, port := range document.WithPorts(of.ChosenPorts).Ports {
+		switch {
+		case port.Machine == 0:
+			toChoose++
+		case !has[port.Machine]:
 			asked = append(asked, port.Machine)
 		}
+	}
+	considered := portsToChooseFrom(toChoose)
+	if asked = append(asked, considered...); len(asked) == 0 {
+		return machinePorts{}, nil
 	}
 	agent, err := m.agents.Of(machine.Fingerprint)
 	if err != nil {
@@ -73,7 +80,10 @@ func (m *Manager) askForPorts(ctx context.Context, machine access.Machine, docum
 	}
 	found := machinePorts{inUse: make(map[int]app.UsedPort, len(used))}
 	for _, port := range used {
-		found.inUse[port.Port] = port
+		// The machine can have the app as an operation that was abandoned left it.
+		if port.App == "" || port.App != of.ID {
+			found.inUse[port.Port] = port
+		}
 	}
 	for _, port := range considered {
 		if _, inUse := found.inUse[port]; !inUse {
@@ -83,16 +93,10 @@ func (m *Manager) askForPorts(ctx context.Context, machine access.Machine, docum
 	return found, nil
 }
 
-// portsToChooseFrom returns the ports that Nori considers for a document. They are in
-// no order, so that an app rarely gets one that another app had, whose address
+// portsToChooseFrom returns the ports that Nori considers when it needs some. They are
+// in no order, so that an app rarely gets one that another app had, whose address
 // someone may still use.
-func portsToChooseFrom(document app.Document) []int {
-	needed := 0
-	for _, port := range document.Ports {
-		if port.Machine == 0 {
-			needed++
-		}
-	}
+func portsToChooseFrom(needed int) []int {
 	if needed == 0 {
 		return nil
 	}
@@ -104,20 +108,25 @@ func portsToChooseFrom(document app.Document) []int {
 }
 
 // check returns a PortInUseError if something of the machine that is not an app of
-// Nori has a port that a person chose. It names only what whoever asks can see.
-func (p machinePorts) check(by access.Identity, document app.Document) error {
-	for i, port := range document.Ports {
+// Nori has a port of a document. The ones that Nori chose are in chosen, some of them
+// since before. It names only what whoever asks can see.
+func (p machinePorts) check(by access.Identity, document app.Document, chosen map[int]int) error {
+	for i, port := range document.WithPorts(chosen).Ports {
 		used, inUse := p.inUse[port.Machine]
-		switch {
-		case !inUse:
+		if !inUse {
 			continue
-		case !by.Scope.Installation:
-			return portInUse(i, errSomethingHasPort)
-		case used.Container != "":
-			return portInUse(i, fmt.Errorf("the container %s has it", used.Container))
-		default:
-			return portInUse(i, errProgramHasPort)
 		}
+		reason := errProgramHasPort
+		switch {
+		case !by.Scope.Installation:
+			reason = errSomethingHasPort
+		case used.Container != "":
+			reason = fmt.Errorf("the container %s has it", used.Container)
+		}
+		if document.Ports[i].Machine == 0 { // so the person does not know which one it is
+			reason = fmt.Errorf("the app had %d before, and %w", port.Machine, reason)
+		}
+		return portInUse(i, reason)
 	}
 	return nil
 }
@@ -143,6 +152,8 @@ func portRefusal(err error) error {
 	switch {
 	case !ok:
 		return nil
+	case taken.ChosenFor != 0:
+		return portInUse(taken.Index, fmt.Errorf("the app has it already, for its port %d", taken.ChosenFor))
 	case taken.App == "":
 		return portInUse(taken.Index, errSomethingHasPort)
 	default:

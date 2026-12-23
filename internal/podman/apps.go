@@ -176,7 +176,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := checkPorts(order.Document.Ports); err != nil {
+	if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
 		return "", err
 	}
 	if err := reserve(ctx, order.App); err != nil {

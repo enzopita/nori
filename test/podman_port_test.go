@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,5 +164,46 @@ func TestPodmanAppComesBackOnceItsPortIsFree(t *testing.T) {
 	}
 	if got, err := get(t.Context(), address); err != nil || got != "hello" {
 		t.Errorf("%s answers %q (%v), want hello", address, got, err)
+	}
+}
+
+func TestPodmanPortsChangeWithTheApp(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	first := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "hello"}}), "--port", "8080").Ports[0]
+	second := openPort(freePort(t), 8080)
+	check := func(after string, open appPort, closed ...appPort) {
+		t.Helper()
+		if now := admin.appNow().Ports; !slices.Equal(now, []appPort{open}) {
+			t.Errorf("after %s, the app has the ports %+v, want %+v", after, now, open)
+		}
+		if got, err := get(t.Context(), open.Address); err != nil || got != "hello" {
+			t.Errorf("after %s, %s answers %q (%v), want hello", after, open.Address, got, err)
+		}
+		for _, port := range closed {
+			if got, err := get(t.Context(), port.Address); err == nil {
+				t.Errorf("after %s, %s answers %q, want nothing", after, port.Address, got)
+			}
+		}
+	}
+
+	admin.changed("change", "blog/web", "--variable", "A=1") // while its own container has the port
+	check("a change of something else", first)
+	admin.changed("change", "blog/web", "--port", fmt.Sprintf("%d:8080", second.Machine))
+	check("moving the port", second, first)
+
+	third := openPort(freePort(t), 8080)
+	r := admin.change("change", "blog/web", "--image", registry.push("2", appImage{command: []string{"fail", "no such file"}}),
+		"--port", fmt.Sprintf("%d:8080", third.Machine), "--ready-timeout", "15s", "--json")
+	checkFailure(t, r, "undone")
+	check("going back", second, first, third)
+
+	admin.changed("change", "blog/web", "--port", "8080")
+	check("leaving the choice to Nori again", first, second)
+	admin.changed("change", "blog/web", "--remove-port", "8080")
+	if got, err := get(t.Context(), first.Address); err == nil {
+		t.Errorf("without ports, the app answers %q at %s", got, first.Address)
 	}
 }

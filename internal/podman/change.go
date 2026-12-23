@@ -76,6 +76,11 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
+	if !order.Stopped { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
+	}
 	unit, err := readUnit(order.App.ID)
 	if err != nil {
 		return err

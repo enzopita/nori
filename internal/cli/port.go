@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,6 +36,39 @@ func readPorts(texts []string) ([]app.Port, error) {
 		ports = append(ports, port)
 	}
 	return ports, nil
+}
+
+// withPorts returns the ports of an app with others. One of the container that the app
+// opens already stays where it was, with the new port of the machine.
+func withPorts(ports, others []app.Port) []app.Port {
+	changed, replaced := slices.Clone(ports), map[int]bool{}
+	for _, other := range others {
+		i := slices.IndexFunc(ports, func(p app.Port) bool { return p.Container == other.Container })
+		if i >= 0 && !replaced[other.Container] {
+			changed[i], replaced[other.Container] = other, true
+		} else {
+			changed = append(changed, other) // the server refuses the same one twice
+		}
+	}
+	return changed
+}
+
+// withoutPorts returns the ports of an app without some, which a command names by the
+// port of the container.
+func withoutPorts(ports []app.Port, texts []string) ([]app.Port, error) {
+	left := slices.Clone(ports)
+	for _, text := range texts {
+		number, err := strconv.Atoi(text)
+		if err != nil {
+			return nil, usageError{errors.New("a port to remove is written as the app has it, such as 80")}
+		}
+		i := slices.IndexFunc(left, func(p app.Port) bool { return p.Container == number })
+		if i < 0 {
+			return nil, usageError{fmt.Errorf("the app does not open its port %d", number)}
+		}
+		left = slices.Delete(left, i, i+1)
+	}
+	return left, nil
 }
 
 // shownPorts is how a list shows the ports of an app.
@@ -78,7 +112,7 @@ func tunnel(machine api.MachineName, ports []api.OpenPort) (command string, addr
 	return fmt.Sprintf("%s %s", text.String(), machine), addresses
 }
 
-// howToOpen says how to reach the ports of an app, for whoever just created it.
+// howToOpen says how to reach the ports of an app, for whoever just created or changed it.
 func howToOpen(machine api.MachineName, ports []api.OpenPort) string {
 	if len(ports) == 0 {
 		return ""

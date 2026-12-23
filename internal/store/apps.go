@@ -177,8 +177,9 @@ func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha
 	if !added {
 		return Operation{}, ErrNameTaken
 	}
-	if err := c.reservePorts(ctx, id, machineID, document, free); err != nil {
+	started, err := c.StartOperation(ctx, id, app.Create, &document)
+	if err != nil {
 		return Operation{}, err
 	}
-	return c.StartOperation(ctx, id, app.Create, &document)
+	return c.ReservePorts(ctx, started, free)
 }

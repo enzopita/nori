@@ -87,6 +87,7 @@ func PortOption(index int) string { return fmt.Sprintf("ports[%d]", index) }
 type UsedPort struct {
 	Port      int    `json:"port"`
 	Container string `json:"container,omitempty"` // name of the one that has it, if a container does
+	App       string `json:"app,omitempty"`       // ID of the app of Nori whose container that is, if it is one
 }
 
 // Check returns why what a machine says of the port is not safe to show, if it is
@@ -94,6 +95,9 @@ type UsedPort struct {
 func (p UsedPort) Check() error {
 	if p.Container != Printable(p.Container) {
 		return errors.New("the machine has a port in a container whose name is not safe to show")
+	}
+	if p.App != "" && !IsID(p.App) {
+		return errors.New("the machine has a port in an app with an ID that Nori does not create")
 	}
 	return nil
 }

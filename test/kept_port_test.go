@@ -10,29 +10,33 @@ import (
 	"github.com/enzopita/nori/test/hostile"
 )
 
-// checkPortsOf checks that the app blog/web has these ports, that its machine opens
-// them, and that no other app can have one.
-func (i *interruption) checkPortsOf(created app, after string) {
-	i.t.Helper()
-	if now := i.admin.appNow(); !slices.Equal(now.Ports, created.Ports) {
-		i.t.Errorf("after %s, the app has the ports %+v, want %+v", after, now.Ports, created.Ports)
+// checkPorts checks that the app blog/web has these ports, that its machine web opens
+// them and no other, and that no other app can have one.
+func (c *computer) checkPorts(web *computer, ports []appPort, after string) {
+	c.t.Helper()
+	now := c.appNow()
+	if !slices.Equal(now.Ports, ports) {
+		c.t.Errorf("after %s, the app has the ports %+v, want %+v", after, now.Ports, ports)
 	}
-	unit := i.web.unitOfApp(created.ID)
-	for _, port := range created.Ports {
+	unit := web.unitOfApp(now.ID)
+	if got := strings.Count(unit, "\nPublishPort="); got != len(ports) {
+		c.t.Errorf("after %s, the unit of the app opens %d ports, want %d:\n%s", after, got, len(ports), unit)
+	}
+	for _, port := range ports {
 		if want := fmt.Sprintf("\nPublishPort=%s:%d\n", port.Address, port.Container); !strings.Contains(unit, want) {
-			i.t.Errorf("after %s, the unit of the app does not have %q:\n%s", after, want, unit)
+			c.t.Errorf("after %s, the unit of the app does not have %q:\n%s", after, want, unit)
 		}
-		i.checkTaken(port.Machine, after)
+		c.checkTaken(port.Machine, after)
 	}
 }
 
 // checkTaken checks that a port of the machine web is the one of blog/web, so that no
 // other app can have it.
-func (i *interruption) checkTaken(port int, after string) {
-	i.t.Helper()
-	r := i.admin.createApp("blog/other", "--image", "nginx:1.29", "--port", fmt.Sprintf("%d:80", port))
+func (c *computer) checkTaken(port int, after string) {
+	c.t.Helper()
+	r := c.createApp("blog/other", "--image", "nginx:1.29", "--port", fmt.Sprintf("%d:80", port))
 	if want := "the app blog/web has it"; r.exitCode != exitConflict || !strings.Contains(r.stderr, want) {
-		i.t.Errorf("after %s, creating another app with the port %d exited with %d and printed %q, want %d and %q", after, port, r.exitCode, r.stderr, exitConflict, want)
+		c.t.Errorf("after %s, creating another app with the port %d exited with %d and printed %q, want %d and %q", after, port, r.exitCode, r.stderr, exitConflict, want)
 	}
 }
 
@@ -44,17 +48,17 @@ func TestAppKeepsItsPortsWhileItExists(t *testing.T) {
 	if len(created.Ports) != 2 {
 		t.Fatalf("the app has the ports %+v, want two", created.Ports)
 	}
-	for _, action := range []string{"stop", "start", "restart"} {
-		i.admin.changed(action, "blog/web")
-		i.checkPortsOf(created, "app "+action)
+	for _, action := range []string{"stop", "start", "restart", "change"} {
+		i.admin.changed(action, "blog/web", argumentsOf[action]...)
+		i.admin.checkPorts(i.web, created.Ports, "app "+action)
 	}
 	i.killAgent()
-	i.checkPortsOf(created, "another start of the agent")
+	i.admin.checkPorts(i.web, created.Ports, "another start of the agent")
 	i.killServer()
-	i.checkPortsOf(created, "another start of the server")
+	i.admin.checkPorts(i.web, created.Ports, "another start of the server")
 	i.admin.changed("stop", "blog/web")
 	i.admin.changed("start", "blog/web")
-	i.checkPortsOf(created, "all of that")
+	i.admin.checkPorts(i.web, created.Ports, "all of that")
 }
 
 func TestRemovedAppFreesItsPorts(t *testing.T) {
@@ -76,7 +80,8 @@ func TestRemovedAppFreesItsPorts(t *testing.T) {
 	}
 }
 
-// checkFree checks that another app of the machine web can have all of these ports.
+// checkFree checks that another app of the machine web can have all of these ports. That
+// app does not stay.
 func (c *computer) checkFree(ports []appPort) {
 	c.t.Helper()
 	var flags []string
@@ -86,6 +91,7 @@ func (c *computer) checkFree(ports []appPort) {
 	if other := c.createdApp("blog/other", flags...); len(ports) == 0 || !slices.Equal(other.Ports, ports) {
 		c.t.Errorf("the other app has the ports %+v, want %+v", other.Ports, ports)
 	}
+	c.changed("remove", "blog/other")
 }
 
 func TestRemovalThatWasInterruptedFreesThePorts(t *testing.T) {
@@ -100,7 +106,7 @@ func TestRemovalThatWasInterruptedFreesThePorts(t *testing.T) {
 			created := i.admin.createdApp("blog/web", "--port", "80", "--port", fmt.Sprintf("%d:443", freePort(t)))
 			i.removesHalf(created)
 			for _, port := range created.Ports {
-				i.checkTaken(port.Machine, "a part of the removal")
+				i.admin.checkTaken(port.Machine, "a part of the removal")
 			}
 
 			interrupt(i)
@@ -205,7 +211,7 @@ func TestAppKeepsItsPortsAfterAnOperationWasAbandoned(t *testing.T) {
 			if now := i.admin.appNow(); !slices.Equal(now.Ports, ports) || len(now.Ports) != 1 {
 				t.Fatalf("the app has the ports %+v, want %+v", now.Ports, ports)
 			}
-			i.checkTaken(ports[0].Machine, name+" was abandoned")
+			i.admin.checkTaken(ports[0].Machine, name+" was abandoned")
 			i.admin.changed("remove", "blog/web")
 			i.admin.checkFree(ports)
 		})

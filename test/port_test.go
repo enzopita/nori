@@ -265,17 +265,23 @@ func TestTwoAppsNeverGetTheSamePort(t *testing.T) {
 	}
 }
 
-// usesPort takes a port of this computer, as another program of the machine would, until
-// the test ends or calls stop.
+// usesPort takes a free port of this computer, as takePort does.
 func usesPort(t *testing.T, address string) (port int, stop func()) {
 	t.Helper()
 	port = freePort(t)
+	return port, takePort(t, address, port)
+}
+
+// takePort takes a port of this computer, as another program of the machine would, until
+// the test ends or calls stop.
+func takePort(t *testing.T, address string, port int) (stop func()) {
+	t.Helper()
 	listener, err := net.Listen("tcp", fmt.Sprintf("%s:%d", address, port))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	return port, func() {
+	return func() {
 		listener.Close()
 		waitUntil(t, "nothing has the port anymore", func() bool { return isFree(t, port) })
 	}
@@ -363,11 +369,7 @@ func TestPortThatWasTakenMeanwhileLeavesNoApp(t *testing.T) {
 	if want := []appPort{{80, port, fmt.Sprintf("127.0.0.1:%d", port)}}; !slices.Equal(started.Ports, want) {
 		t.Errorf("the operation has the ports %+v, want %+v", started.Ports, want)
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
+	takePort(t, "127.0.0.1", port)
 
 	release()
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })

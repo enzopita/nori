@@ -203,7 +203,16 @@ A port that something else has is refused before anything changes, and the answe
 sudo ss -ltnp
 ```
 
-An app has its ports until you remove it, also while it is stopped, so no other app gets them. If another program takes one meanwhile, the app does not start until the port is free again.
+An app keeps its ports until you change or remove it, also while it is stopped, so no other app gets them. If another program takes one meanwhile, the app does not start until the port is free again.
+
+A change can open a port, move one to another port of the machine, and close one, which you name as the app has it:
+
+```sh
+nori app change blog/web --port 443 --port 8080:80
+nori app change blog/web --remove-port 443
+```
+
+If the change does not work and Nori goes back, the app has the ports from before. Once the change works, another app can have the ones that you chose and the app does not use anymore. The ones that Nori chose stay with the app until you remove it, so opening the same port of the app later finds the same address.
 
 ### Health checks
 
