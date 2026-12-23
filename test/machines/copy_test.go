@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ func (m *machine) backUp(t *testing.T, name string) (path string) {
 	t.Helper()
 	path = "/home/nori/" + name + ".tar"
 	m.must(t, "sudo -iu nori tar --create --file "+path+" --directory "+agentData+" .")
-	t.Cleanup(func() { m.run(t, "sudo rm -f "+path) })
+	m.cleanUp(t, "sudo rm -f "+path)
 	return path
 }
 
@@ -36,7 +37,19 @@ func (m *machine) startCopy(t *testing.T, of *machine, backup string) {
 		t.Fatalf("cannot copy the agent: %s", r.stderr)
 	}
 	m.must(t, "sudo systemd-run --quiet --user --machine nori@.host --unit nori-copy nori agent --data "+data)
-	t.Cleanup(func() { m.run(t, userSystemctl+"stop nori-copy; sudo rm -rf "+data) })
+	m.cleanUp(t, userSystemctl+"stop nori-copy; sudo rm -rf "+data)
+}
+
+// cleanUp runs a shell command when the test ends, after its context was canceled.
+func (m *machine) cleanUp(t *testing.T, command string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
+		defer cancel()
+		if _, err := m.execute(ctx, command, nil, nil); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
@@ -51,14 +64,18 @@ func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
 	i.waitForMachine(t, other, true)
 	home.startCopy(t, other, old)
 
-	// checkNothingDenied checks that no agent was refused since the audit log had
-	// this many entries.
-	checkNothingDenied := func(t *testing.T, start int) {
+	// refusals counts the agents that the server refused. The audit log counts the
+	// ones that repeat only once an hour, and when the server stops.
+	refusals := func(t *testing.T) int {
 		t.Helper()
-		for _, entry := range i.auditLog(t)[start:] {
-			if entry.Result == "denied" {
-				t.Errorf("the audit log has %+v", entry)
-			}
+		log := home.logOf(t, "nori-server")
+		return strings.Count(log, "another agent of the machine is connected") +
+			strings.Count(log, "does not have the number of the last connection")
+	}
+	checkNothingRefused := func(t *testing.T, before int) {
+		t.Helper()
+		if now := refusals(t); now != before {
+			t.Errorf("the server refused %d agents", now-before)
 		}
 	}
 
@@ -68,6 +85,9 @@ func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
 		})
 		if !i.isListed(t, other, true) {
 			t.Errorf("%s is offline", other.system)
+		}
+		if refusals(t) == 0 {
+			t.Error("the log of the server does not say that it refused the copy")
 		}
 		list := answerOf[containerList](t, home, "container list")
 		if want := other.podmanContainers(t); !slices.Equal(list.Containers, want) {
@@ -87,11 +107,9 @@ func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
 		r := home.run(t, "nori machine list")
 		t.Logf("nori machine list printed:\n%s%s", r.stdout, r.stderr)
 
-		start := len(i.auditLog(t))
 		other.must(t, userSystemctl+"start nori-agent")
 		i.waitForMachine(t, other, true)
 		home.must(t, userSystemctl+"stop nori-copy")
-		checkNothingDenied(t, start)
 	})
 	t.Run("and an agent restored from before the last connection, until it is accepted", func(t *testing.T) {
 		other.restore(t, old)
@@ -108,56 +126,56 @@ func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
 		t.Logf("online %v after it was accepted", time.Since(began).Round(time.Second))
 	})
 	t.Run("but not one restored from during the last connection", func(t *testing.T) {
-		start := len(i.auditLog(t))
+		before := refusals(t)
 		other.restore(t, other.backUp(t, "current"))
 		i.waitForMachine(t, other, true)
-		checkNothingDenied(t, start)
+		checkNothingRefused(t, before)
 	})
 	t.Run("nor one whose first connection broke without a trace", func(t *testing.T) {
-		start := len(i.auditLog(t))
-		other.must(t, "sudo ip route add blackhole "+home.private)
+		before := refusals(t)
+		silent := func() int { return strings.Count(home.logOf(t, "nori-server"), "this one gave no sign of life") }
+		noticed := silent()
+		// Only the packets of this connection are lost, so the server does not hear
+		// that it ended, and the next one works.
+		other.must(t, `port=$(sudo ss --no-header --tcp --numeric state established '( dport = :6674 )' | awk '{sub(/.*:/, "", $3); print $3}')
+			sudo ip rule add pref 1 ipproto tcp sport "$port" blackhole`)
+		other.cleanUp(t, "sudo ip rule delete pref 1")
 		other.must(t, "sudo kill -KILL "+other.property(t, "nori-agent", "MainPID"))
-		if !i.isListed(t, other, true) {
-			t.Error("the server noticed already that the connection broke")
-		}
-		other.must(t, "sudo ip route delete blackhole "+home.private)
-		waitUntil(t, "the agent connects again", func() bool {
-			log := other.must(t, "sudo journalctl --output cat --no-pager _SYSTEMD_INVOCATION_ID="+other.property(t, "nori-agent", "InvocationID"))
-			return strings.Contains(log, "is connected to")
-		})
+		waitUntil(t, "the server gives up on the first connection", func() bool { return silent() > noticed })
 		i.waitForMachine(t, other, true)
-		checkNothingDenied(t, start)
+		checkNothingRefused(t, before)
 	})
 	t.Run("nor one that ends at any moment, or whose server does", func(t *testing.T) {
-		start := len(i.auditLog(t))
+		before := refusals(t)
 		for round := range 10 {
 			// The agent connects some moments after it starts.
 			moment := fmt.Sprintf("sleep %.2f; ", 0.05*float64(round))
 			other.must(t, userSystemctl+"restart nori-agent; "+moment+userSystemctl+"kill --signal KILL nori-agent")
 			i.waitForMachine(t, other, true)
+			home.must(t, userSystemctl+"restart nori-agent") // an agent that lost its server many times waits longer
 			home.must(t, userSystemctl+"restart nori-server; "+moment+userSystemctl+"kill --signal KILL nori-server")
 			waitUntil(t, "the server answers", func() bool { return home.run(t, "nori whoami").exitCode == 0 })
 			for _, m := range pair {
 				i.waitForMachine(t, m, true)
 			}
 		}
-		checkNothingDenied(t, start)
+		checkNothingRefused(t, before)
 	})
 	t.Run("nor one whose machine loses power right after the number changed", func(t *testing.T) {
-		start := len(i.auditLog(t))
+		before := refusals(t)
 		for range 2 {
-			before := other.must(t, "sudo cat "+agentData+"/last-connection.json")
+			number := other.must(t, "sudo cat "+agentData+"/last-connection.json")
 			other.must(t, userSystemctl+"restart nori-agent")
 			waitUntil(t, "the number changes", func() bool {
-				return other.must(t, "sudo cat "+agentData+"/last-connection.json") != before
+				return other.must(t, "sudo cat "+agentData+"/last-connection.json") != number
 			})
 			other.losePower(t)
 			i.waitForMachine(t, other, true)
 		}
-		checkNothingDenied(t, start)
+		checkNothingRefused(t, before)
 	})
 	t.Run("nor one whose connection breaks while the number changes", func(t *testing.T) {
-		start := len(i.auditLog(t))
+		before := refusals(t)
 		other.must(t, userSystemctl+"stop nori-agent")
 		i.waitForMachine(t, other, false)
 		taken := other.takeOver(t)
@@ -169,9 +187,9 @@ func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				taken.HangsUp = moment
 				disconnected := func() int { return strings.Count(home.logOf(t, "nori-server"), "an agent was disconnected") }
-				before := disconnected()
+				count := disconnected()
 				stop := other.connectHostile(t, home, taken)
-				waitUntil(t, "the server notices", func() bool { return disconnected() > before })
+				waitUntil(t, "the server notices", func() bool { return disconnected() > count })
 				stop()
 
 				taken.HangsUp = hostile.Never
@@ -181,7 +199,7 @@ func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
 				i.waitForMachine(t, other, false)
 			})
 		}
-		checkNothingDenied(t, start)
+		checkNothingRefused(t, before)
 	})
 	t.Run("and asks in a terminal before it accepts one", func(t *testing.T) {
 		other.must(t, userSystemctl+"start nori-agent") // the number changed without it
