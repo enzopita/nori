@@ -88,7 +88,8 @@ func TestPodmanAppGoesBackToItsRelaxedProtections(t *testing.T) {
 	created := admin.createdApp("blog/web", "--image", image, "--add-capability", "NET_ADMIN", "--gain-new-privileges")
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 
-	r := client.change("change", "blog/web", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false", "--json", "--", "end", "3", "0s")
+	r := client.change("change", "blog/web", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false",
+		"--ready-timeout", "15s", "--json", "--", "end", "3", "0s")
 	checkFailure(t, r, "undone", "went back to the revision that it had, and it runs")
 	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
 
