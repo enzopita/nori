@@ -60,6 +60,12 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 				return steps[len(steps)-1].Step
 			}
 		}
+		losePower := func(t *testing.T) {
+			t.Helper()
+			m.losePower(t)
+			waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
+			i.waitForMachine(t, m, true)
+		}
 		const password = " -e POSTGRES_PASSWORD=x"
 
 		t.Run("right after Podman downloaded it", func(t *testing.T) {
@@ -68,8 +74,7 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 			waitUntil(t, "the job runs", func() bool { return job() == "running" })
 			waits, waiting := start(t, m.create("waits", largeImage)+password+" --depends-on "+m.system+"-endless=ended-well")
 			waitUntil(t, "the operation has the image", func() bool { return waiting() == "waiting" })
-			m.losePower(t)
-			i.waitForMachine(t, m, true)
+			losePower(t)
 			i.wantEnd(t, waits, "failed") // because the job was interrupted
 
 			m.must(t, m.create("after", largeImage)+password)
@@ -90,8 +95,7 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 			if now := step(); now != "downloading" {
 				t.Fatalf("the operation is %s, want downloading", now)
 			}
-			m.losePower(t)
-			i.waitForMachine(t, m, true)
+			losePower(t)
 			i.wantEnd(t, halfway, "succeeded")
 			m.checkImage(t, "halfway")
 		})
