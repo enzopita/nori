@@ -156,7 +156,9 @@ func (v View) Revisions(ctx context.Context, appID string) ([]MadeRevision, erro
 // Revision returns the revision with a number of the app with an ID. It returns
 // ErrNotFound if there is none, or if its project is not covered.
 func (v View) Revision(ctx context.Context, appID string, number int64) (WholeRevision, error) {
-	return wholeRevision(ctx, v.db, coveredByToken, v.by, appID, number)
+	return atOneMoment(ctx, v.db, func(db querier) (WholeRevision, error) {
+		return wholeRevision(ctx, db, coveredByToken, v.by, appID, number)
+	})
 }
 
 // Revision returns the revision with a number of the app with an ID, or ErrNotFound if

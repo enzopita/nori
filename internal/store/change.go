@@ -94,6 +94,27 @@ type View struct {
 // View returns what the access token with the id by covers.
 func (s *Store) View(by int64) View { return View{s.db, s.sealer, by} }
 
+// AtOneMoment calls read with a view in which everything is as it was at one moment. Whoever
+// puts more than one read together needs it, or the answer can say what was never true. The
+// function read must not wait for anything outside the store.
+func (v View) AtOneMoment[T any](ctx context.Context, read func(View) (T, error)) (T, error) {
+	return atOneMoment(ctx, v.db, func(db querier) (T, error) { return read(View{db, v.sealer, v.by}) })
+}
+
+// InProject is AtOneMoment for what reads something of the project with a name, which
+// exists at that moment. It returns ErrProjectNotFound if no project has the name, or if it
+// is not covered.
+func (v View) InProject[T any](ctx context.Context, name string, read func(View, Project) (T, error)) (T, error) {
+	return v.AtOneMoment(ctx, func(view View) (T, error) {
+		project, err := view.Project(ctx, name)
+		if err != nil {
+			var nothing T
+			return nothing, err
+		}
+		return read(view, project)
+	})
+}
+
 // Projects returns every project that is covered and was not removed, by name.
 func (v View) Projects(ctx context.Context) ([]Project, error) {
 	rows, err := v.db.QueryContext(ctx, `SELECT `+projectColumns+` FROM projects

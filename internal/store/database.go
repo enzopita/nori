@@ -76,6 +76,25 @@ func (d *database) QueryRowContext(ctx context.Context, query string, args ...an
 	return d.reading.QueryRowContext(ctx, query, args...)
 }
 
+// atOneMoment calls read with a transaction in which everything is as it was at one moment,
+// whatever others write meanwhile. A read with more than one query needs it, or its answer
+// can mix two moments, and so say what was never true. It needs no turn, and no write waits
+// for it. But the second file of SQLite grows with what is written until read returns, so
+// read must not wait for anything. In a transaction, read is called with that one.
+func atOneMoment[T any](ctx context.Context, db querier, read func(querier) (T, error)) (T, error) {
+	d, isDatabase := db.(*database)
+	if !isDatabase {
+		return read(db)
+	}
+	tx, err := d.reading.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		var nothing T
+		return nothing, err
+	}
+	defer tx.Rollback() //nolint:errcheck // there is nothing to undo
+	return read(tx)
+}
+
 // ExecContext runs a statement in a transaction of its own.
 func (d *database) ExecContext(ctx context.Context, statement string, args ...any) (sql.Result, error) {
 	var result sql.Result

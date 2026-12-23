@@ -54,18 +54,22 @@ func usersOf(using []store.App, machines []access.Machine) []SecretUser {
 // SecretUses describes which apps use a secret. It needs what replacing the secret needs,
 // and fails as that does.
 func (m *Manager) SecretUses(ctx context.Context, by access.Identity, project, name string) (SecretUses, error) {
-	found, err := m.control.ProjectNeeding(ctx, by, permissions[app.ReplaceSecret], access.ActionReplaceSecret, project, secretTarget(project, name))
-	if err != nil {
+	target := secretTarget(project, name)
+	if _, err := m.control.ProjectNeeding(ctx, by, permissions[app.ReplaceSecret], access.ActionReplaceSecret, project, target); err != nil {
 		return SecretUses{}, err
 	}
-	secret, err := m.control.View(by).Secret(ctx, found.ID, name)
+	var using []store.App
+	secret, err := m.control.InProject(ctx, by, access.ActionReplaceSecret, project, target, func(view store.View, found store.Project) (Secret, error) {
+		secret, err := view.Secret(ctx, found.ID, name)
+		if err != nil {
+			return Secret{}, err
+		}
+		using, err = view.AppsUsing(ctx, project, name)
+		return secret, err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return SecretUses{}, ErrSecretNotFound
 	}
-	if err != nil {
-		return SecretUses{}, err
-	}
-	using, err := m.control.View(by).AppsUsing(ctx, project, name)
 	if err != nil {
 		return SecretUses{}, err
 	}

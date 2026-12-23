@@ -60,8 +60,7 @@ func digestOf(things []string) string {
 // project needs, and fails as that does. The audit log has it as an attempt to remove the
 // project if it was denied.
 func (m *Manager) ContentsOf(ctx context.Context, by access.Identity, name string) (Contents, error) {
-	found, err := m.control.Project(ctx, by, access.ActionRemoveProject, name, name)
-	if err != nil {
+	if _, err := m.control.Project(ctx, by, access.ActionRemoveProject, name, name); err != nil {
 		return Contents{}, err
 	}
 	if err := m.control.AskInstallation(ctx, by, access.ActionRemoveProject, name); err != nil {
@@ -71,11 +70,13 @@ func (m *Manager) ContentsOf(ctx context.Context, by access.Identity, name strin
 	if err != nil {
 		return Contents{}, err
 	}
-	stored, err := m.control.View(by).Contents(ctx, found)
-	if err != nil {
-		return Contents{}, err
-	}
-	return contentsOf(found, stored, machines), nil
+	return m.control.InProject(ctx, by, access.ActionRemoveProject, name, name, func(view store.View, found store.Project) (Contents, error) {
+		stored, err := view.Contents(ctx, found)
+		if err != nil {
+			return Contents{}, err
+		}
+		return contentsOf(found, stored, machines), nil
+	})
 }
 
 func contentsOf(project store.Project, stored store.Contents, machines []access.Machine) Contents {
