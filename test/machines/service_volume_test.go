@@ -98,8 +98,11 @@ func TestVolumesKeepTheirData(t *testing.T) {
 		other := machines[1]
 		const refused = 1
 		r := home.run(t, other.create("late", webImage)+" --volume "+home.system+"-shared:/shared")
-		if want := "is on the machine " + home.system; r.exitCode != refused || !strings.Contains(r.stderr, want) {
-			t.Errorf("an app on another machine exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, refused, want)
+		if r.exitCode != refused {
+			t.Errorf("an app on another machine exited with %d, want %d: %s", r.exitCode, refused, r.stderr)
+		}
+		if want := "is on the machine " + home.system; !strings.Contains(r.stderr, want) {
+			t.Errorf("an app on another machine printed %q, want it to say %q", r.stderr, want)
 		}
 	})
 	step(t, "after the machine starts again", func(t *testing.T, m *machine) {

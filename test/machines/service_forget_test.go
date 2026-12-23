@@ -17,8 +17,11 @@ func (i *interrupted) forgets(t *testing.T, things ...string) {
 	}
 	forgot := i.home.must(t, "nori machine forget "+i.on.system+" --yes")
 	for _, thing := range things {
-		if !strings.Contains(refused.stderr, thing) || !strings.Contains(forgot, thing) {
-			t.Errorf("machine remove printed %q, and machine forget %q, want both to name %s", refused.stderr, forgot, thing)
+		if !strings.Contains(refused.stderr, thing) {
+			t.Errorf("machine remove printed %q, want it to say %q", refused.stderr, thing)
+		}
+		if !strings.Contains(forgot, thing) {
+			t.Errorf("machine forget printed %q, want it to say %q", forgot, thing)
 		}
 	}
 	if left := i.machines(t); len(left) != 1 || left[0].Name != i.home.system {
@@ -43,8 +46,14 @@ func (i *interrupted) comesBack(t *testing.T, appID string) {
 	listed := answerOf[containerList](t, i.home, "container list --machine "+i.on.system).Containers
 	if at := slices.IndexFunc(listed, func(c listedContainer) bool { return c.Name == name }); at < 0 {
 		t.Errorf("the list has the containers %+v, want %s", listed, name)
-	} else if c := listed[at]; c.Kind != "unmanaged" || c.State != "running" {
-		t.Errorf("the container is %+v, want it to be running and unmanaged", c)
+	} else {
+		c := listed[at]
+		if c.Kind != "unmanaged" {
+			t.Errorf("the container is %+v, want it to be unmanaged", c)
+		}
+		if c.State != "running" {
+			t.Errorf("the container is %+v, want it to be running", c)
+		}
 	}
 	if now := i.on.property(t, name, "MainPID"); now != process {
 		t.Errorf("the app ran as the process %s, and runs as %s since the machine joined", process, now)
@@ -100,11 +109,18 @@ func TestMachineThatIsOffIsForgotten(t *testing.T) {
 		i.waitUntilUnknown(t, r.operation)
 
 		i.forgets(t, "blog/"+db, r.operation.ID)
-		if o := i.operation(t, r.operation.ID); o.Result != "abandoned" || o.EndedAt == "" {
-			t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+		o := i.operation(t, r.operation.ID)
+		if o.Result != "abandoned" {
+			t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
 		}
-		if there, here := r.part(t, other), r.part(t, home); there.Result != "abandoned" || here.Result != "succeeded" {
-			t.Errorf("the parts are %+v and %+v, want abandoned on %s, and succeeded on %s", there, here, other.system, home.system)
+		if o.EndedAt == "" {
+			t.Error("the operation did not end")
+		}
+		if there := r.part(t, other); there.Result != "abandoned" {
+			t.Errorf("the part of %s has %s, want abandoned", other.system, there.Result)
+		}
+		if here := r.part(t, home); here.Result != "succeeded" {
+			t.Errorf("the part of %s has %s, want succeeded", home.system, here.Result)
 		}
 		said := home.must(t, "nori project remove blog --yes")
 		if want := "Removed the project blog\n"; !strings.HasSuffix(said, want) {
@@ -138,11 +154,17 @@ func TestMachineThatIsOffIsForgotten(t *testing.T) {
 		}
 
 		refused := home.run(t, "nori project remove blog --yes --delete-volumes")
-		if refused.exitCode != notDone || !strings.Contains(refused.stderr, "nori-app-"+app) {
-			t.Errorf("project remove exited with %d, want %d, and that it names the app from before: %s", refused.exitCode, notDone, refused.stderr)
+		if refused.exitCode != notDone {
+			t.Errorf("project remove exited with %d, want %d: %s", refused.exitCode, notDone, refused.stderr)
 		}
-		if !other.hasVolume(t, volume.ID) || !other.hasVolume(t, created.ID) {
-			t.Error("project remove deleted a volume, although it was refused there")
+		if !strings.Contains(refused.stderr, "nori-app-"+app) {
+			t.Errorf("project remove printed %q, want it to say %q", refused.stderr, "nori-app-"+app)
+		}
+		if !other.hasVolume(t, volume.ID) {
+			t.Error("project remove deleted the volume of the forgotten app, although it was refused there")
+		}
+		if !other.hasVolume(t, created.ID) {
+			t.Error("project remove deleted the volume of the new app, although it was refused there")
 		}
 		other.deleteApp(t, app)
 		home.must(t, "nori project remove blog --yes --delete-volumes")

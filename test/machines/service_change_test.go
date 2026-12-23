@@ -47,8 +47,11 @@ func TestAppsAreChangedOnEverySystem(t *testing.T) {
 		log := m.logOfWeb(t)
 		m.must(t, m.change("web", "--image "+otherWebImage+" -e CHANGED=1"))
 		now := m.app(t, "web")
-		if now.State != "healthy" || now.Image == before.Image {
-			t.Errorf("the app is %+v, want it healthy with another image than %s", now, before.Image)
+		if now.State != "healthy" {
+			t.Errorf("the app is %s, want healthy", now.State)
+		}
+		if now.Image == before.Image {
+			t.Errorf("the app has the image %s, want another one than %s", now.Image, before.Image)
 		}
 		if got := m.variable(t, now, "CHANGED"); got != "1" {
 			t.Errorf("the app received %q, want 1", got)
@@ -58,8 +61,11 @@ func TestAppsAreChangedOnEverySystem(t *testing.T) {
 	step(t, "or go back", func(t *testing.T, m *machine) {
 		before := m.app(t, "web")
 		r := m.run(t, m.change("web", "--image "+endsAtOnce+" -e CHANGED=2 --ready-timeout 15s --json"))
-		if r.exitCode != notDone || !strings.Contains(r.stderr, `"undone"`) {
+		if r.exitCode != notDone {
 			t.Errorf("a change that does not work exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
+		}
+		if want := `"undone"`; !strings.Contains(r.stderr, want) {
+			t.Errorf("a change that does not work printed %q, want it to say %q", r.stderr, want)
 		}
 		if now := m.app(t, "web"); !reflect.DeepEqual(now, before) {
 			t.Errorf("the app is %+v, want %+v", now, before)

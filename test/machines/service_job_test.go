@@ -73,14 +73,25 @@ func (j *jobsOf) check(t *testing.T, m *machine) {
 		t.Errorf("the operation of the job that was interrupted exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
 	}
 	ended := answerOf[listedOperation](t, m, "operation show "+j.operation.ID)
-	if want := "its machine started again while it ran"; ended.Result != "failed" || !strings.Contains(ended.Reason, want) {
-		t.Errorf("the operation has %s (%s), want failed because %s", ended.Result, ended.Reason, want)
+	if ended.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", ended.Result, ended.Reason)
 	}
-	if now := m.job(t, "running"); now.State != "failed" || now.LastRun.Operation != j.operation.ID {
-		t.Errorf("the job that was interrupted is %+v, want it failed in the operation %s", now, j.operation.ID)
+	if want := "its machine started again while it ran"; !strings.Contains(ended.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", ended.Reason, want)
 	}
-	if now := m.job(t, "ended"); !reflect.DeepEqual(now, j.ended) || now.State != "finished" {
-		t.Errorf("the job that had ended is %+v, want finished, and still %+v", now, j.ended)
+	now := m.job(t, "running")
+	if now.State != "failed" {
+		t.Errorf("the job that was interrupted is %s, want failed", now.State)
+	}
+	if now.LastRun.Operation != j.operation.ID {
+		t.Errorf("the last run of the job that was interrupted is of the operation %q, want %q", now.LastRun.Operation, j.operation.ID)
+	}
+	shown := m.job(t, "ended")
+	if !reflect.DeepEqual(shown, j.ended) {
+		t.Errorf("the job that had ended is %+v, want still %+v", shown, j.ended)
+	}
+	if shown.State != "finished" {
+		t.Errorf("the job that had ended is %s, want finished", shown.State)
 	}
 
 	// Neither what comes back nor someone who starts it again runs a job.

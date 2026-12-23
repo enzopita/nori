@@ -311,12 +311,19 @@ func TestInterruptedImportRunsItsJobOnce(t *testing.T) {
 	stepOnEach(t, "the import ends without running the job again", func(t *testing.T, m *machine) {
 		p := projects[m]
 		p.wantEnd(t, notDone)
-		if job, want := p.part(t, "migrate"), "its machine started again while it ran"; job.Result != "failed" || !strings.Contains(job.Reason, want) {
-			t.Errorf("the job has %s (%s), want failed because %s", job.Result, job.Reason, want)
+		job := p.part(t, "migrate")
+		if job.Result != "failed" {
+			t.Errorf("the job has %s (%s), want failed", job.Result, job.Reason)
+		}
+		if want := "its machine started again while it ran"; !strings.Contains(job.Reason, want) {
+			t.Errorf("the job has the reason %q, want it to say %q", job.Reason, want)
 		}
 		web := p.app(t, "web")
-		if state := m.property(t, "nori-app-"+web.ID, "ActiveState"); web.State != "stopped" || state != "inactive" {
-			t.Errorf("the app that needs the job is %s, and its service is %s, want them stopped", web.State, state)
+		if web.State != "stopped" {
+			t.Errorf("the app that needs the job is %s, want stopped", web.State)
+		}
+		if state := m.property(t, "nori-app-"+web.ID, "ActiveState"); state != "inactive" {
+			t.Errorf("the service of the app that needs the job is %s, want inactive", state)
 		}
 		waitUntil(t, "the database is healthy", func() bool { return p.app(t, "db").State == "healthy" })
 		p.checkStarts(t, "migrate", p.starts)

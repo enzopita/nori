@@ -42,8 +42,12 @@ func (m *machine) usesOwnStore(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), patience)
 		defer cancel()
 		r, err := m.execute(ctx, stopsPodman+"\n"+remove, nil, nil)
-		if err != nil || r.exitCode != 0 {
-			t.Errorf("cannot remove the own store of %s: %v: %s", m.system, err, r.stderr)
+		if err != nil {
+			t.Errorf("cannot ask %s to remove its own store: %v", m.system, err)
+			return
+		}
+		if r.exitCode != 0 {
+			t.Errorf("cannot remove the own store of %s: exit code %d: %s", m.system, r.exitCode, r.stderr)
 		}
 	})
 	m.must(t, stopsPodman+"\n"+remove+`
@@ -201,8 +205,15 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 		m.damages(t)
 
 		i.checkDamaged(t, m)
-		if now := m.shown(t, "db"); now.State != "unknown" || now.Reason != "podman-database-damaged" || len(now.Drift) != 0 {
-			t.Errorf("the app is %+v, want it unknown because of the damage, without drift", now)
+		now := m.shown(t, "db")
+		if now.State != "unknown" {
+			t.Errorf("the app is %s, want unknown", now.State)
+		}
+		if now.Reason != "podman-database-damaged" {
+			t.Errorf("the app has the reason %q, want podman-database-damaged", now.Reason)
+		}
+		if len(now.Drift) != 0 {
+			t.Errorf("the app has the drift %+v, want none", now.Drift)
 		}
 		m.refuses(t, "nori app restart blog/"+m.system+"-db", saysDamaged)
 		if now := m.property(t, service, "MainPID"); now != process {
@@ -210,8 +221,12 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 		}
 		m.refuses(t, m.create("late", webImage), saysDamaged)
 		m.must(t, "nori app stop blog/"+m.system+"-web")
-		if now := m.shown(t, "web"); now.State != "stopped" || now.Reason != "" {
-			t.Errorf("the app that someone stopped is %+v, want it stopped without a reason", now)
+		shown := m.shown(t, "web")
+		if shown.State != "stopped" {
+			t.Errorf("the app that someone stopped is %s, want stopped", shown.State)
+		}
+		if shown.Reason != "" {
+			t.Errorf("the app that someone stopped has the reason %q, want none", shown.Reason)
 		}
 	})
 	step(t, "the machine starts again", func(t *testing.T, m *machine) { m.restart(t) }) // the one of the server too
@@ -221,11 +236,19 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 		i.waitForMachine(t, m, true)
 		waitUntil(t, "systemd tries again to start an app", func() bool { return m.shown(t, "db").State == "restarting" })
 		i.checkDamaged(t, m)
-		if now := m.shown(t, "db"); now.Reason != "podman-database-damaged" || len(now.Drift) != 0 {
-			t.Errorf("the app is %+v, want it to have the damage as its reason, without drift", now)
+		now := m.shown(t, "db")
+		if now.Reason != "podman-database-damaged" {
+			t.Errorf("the app has the reason %q, want podman-database-damaged", now.Reason)
 		}
-		if now := m.shown(t, "web"); now.State != "stopped" || now.Reason != "" {
-			t.Errorf("the app that someone stopped is %+v, want it stopped without a reason", now)
+		if len(now.Drift) != 0 {
+			t.Errorf("the app has the drift %+v, want none", now.Drift)
+		}
+		shown := m.shown(t, "web")
+		if shown.State != "stopped" {
+			t.Errorf("the app that someone stopped is %s, want stopped", shown.State)
+		}
+		if shown.Reason != "" {
+			t.Errorf("the app that someone stopped has the reason %q, want none", shown.Reason)
 		}
 		m.refuses(t, m.create("late", webImage), saysDamaged)
 		m.refuses(t, "nori volume delete --yes blog/"+m.system+"-unused", saysDamaged)
@@ -251,8 +274,12 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 		i.waitForMachine(t, m, true)
 		for name, state := range map[string]string{"db": "running", "writer": "running", "web": "stopped"} {
 			waitUntil(t, "the app "+name+" is "+state, func() bool { return m.shown(t, name).State == state })
-			if now := m.shown(t, name); now.Reason != "" || len(now.Drift) != 0 {
-				t.Errorf("the app %s is %+v, want neither a reason nor drift", name, now)
+			now := m.shown(t, name)
+			if now.Reason != "" {
+				t.Errorf("the app %s has the reason %q, want none", name, now.Reason)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the app %s has the drift %+v, want none", name, now.Drift)
 			}
 		}
 		for name, app := range map[string]listedApp{"db": *databases[m], "writer": *writers[m]} {
@@ -289,8 +316,11 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 			before[m] = m.volumeFolders(t)
 		}
 		r := machines[0].run(t, "nori project remove --yes --delete-volumes blog")
-		if r.exitCode != notDone || !strings.Contains(r.stderr, saysLost) {
-			t.Errorf("project remove exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, notDone, saysLost)
+		if r.exitCode != notDone {
+			t.Errorf("project remove exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
+		}
+		if !strings.Contains(r.stderr, saysLost) {
+			t.Errorf("project remove printed %q, want it to say %q", r.stderr, saysLost)
 		}
 		for _, m := range machines {
 			if now := m.volumeFolders(t); !slices.Equal(now, before[m]) {

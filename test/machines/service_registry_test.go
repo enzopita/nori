@@ -121,8 +121,11 @@ func (m *machine) checkOnlyNewHave(t *testing.T, password string) {
 	for place := range strings.Lines(m.findPassword(t, password)) {
 		path, ofProcess := strings.CutPrefix(place, "/proc/")
 		process, _, _ := strings.Cut(path, "/")
-		if !ofProcess || startOf(process) < agent {
+		if !ofProcess {
 			t.Errorf("%s still has the password in %s", m.system, place)
+		}
+		if startOf(process) < agent {
+			t.Errorf("%s has the password in %s, which is older than its agent", m.system, place)
 		}
 	}
 }
