@@ -140,7 +140,8 @@ func (m *machine) prepareToTest() error {
 // Linux does not do by itself. In Multipass for Windows, the kernel of Ubuntu
 // 26.04 (7.0.0-48) panics in about 1 of 100 starts, less than a second after it
 // begins and before it has a network. Multipass does not notice: it goes on
-// saying that the machine runs, without an address.
+// saying that the machine runs, without an address. The first start of a machine
+// comes before this, so createMachine deals with that one.
 func (m *machine) surviveKernelPanics(ctx context.Context) error {
 	if m.system != "ubuntu" {
 		return nil
