@@ -155,7 +155,7 @@ Removing an app removes its container and what Nori created for it. The image st
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
-An app that ends by itself is `restarting`, and `nori app list` says how many times it failed. The machine starts it again after 1 second, then after about twice as long each time, up to 1 minute. It never gives up, so an app comes back by itself after a database that it needs does. Once the app ran for 10 minutes in a row, the count and the wait start over. `nori app start` tries again at once, and `nori app stop` ends the attempts.
+An app that ends by itself is `restarting`, and `nori app list` says how many times it failed. The machine starts it again after 1 second, then after about twice as long each time, up to 1 minute. It never gives up, so an app comes back by itself after a database that it needs does. You can also give apps [an order](#apps-that-need-others). Once the app ran for 10 minutes in a row, the count and the wait start over. `nori app start` tries again at once, and `nori app stop` ends the attempts.
 
 Read what an app wrote to its standard output and to its standard error, and follow what it writes from now on:
 
@@ -192,6 +192,23 @@ What a health check prints counts as a log, because it can have a secret too. It
 ```sh
 podman inspect --format '{{json .State.Health}}' nori-app-<id>
 ```
+
+### Apps that need others
+
+If an app needs another one to start, such as its database, say so when you create or change it:
+
+```sh
+nori app create blog/web --image ghcr.io/octocat/site:1 --depends-on db=healthy --depends-on cache
+nori app change blog/web --depends-on db --remove-dependency cache
+```
+
+With `db=healthy`, the app waits until the health check of `db` passes, so `db` needs one. With `db=started`, or only `db`, it waits until the container of `db` runs. Both apps have to be in the same project and on the same machine. Nori refuses an app that depends on itself, on one that does not exist, or on others that already wait for it. Some health checks are in the image, and only the machine finds those out, once it has the image.
+
+Creating, starting, restarting and changing an app then wait for the others, each one for as long as it has to become ready. An app that you restart or change goes on running meanwhile, and one that already runs does not wait. If one of the others is stopped, keeps failing or takes too long, the operation fails, says which one it was, and leaves your app as it was. Nori never starts an app because another one needs it: start that one yourself.
+
+What happens to the database later does not touch the app: stopping, restarting or changing `db` leaves `web` running. An app that ends by itself starts again without waiting. When the machine starts, it starts the apps in this order, also while the server and the agent are stopped. It does not wait until the others are healthy then, and it starts the app even if one of them is stopped or fails.
+
+An app that others depend on cannot be removed. The code is `in-use`, and the error names them: remove those first, or take the dependency from them.
 
 ### Private images
 
