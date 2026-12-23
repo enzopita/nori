@@ -150,6 +150,8 @@ func TestProgressThatNoAgentSendsIsRefused(t *testing.T) {
 		}}, false},
 		"that was undone":                {app.Progress{Outcome: &app.Outcome{Result: app.Undone, Reason: "no"}}, true},
 		"that was undone and is applied": {app.Progress{Outcome: &app.Outcome{Result: app.Undone, Applied: true, Image: image}}, false},
+		"that could not be undone":       {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "no", Unrestored: true}}, true},
+		"that was undone and was not":    {app.Progress{Outcome: &app.Outcome{Result: app.Undone, Reason: "no", Unrestored: true}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

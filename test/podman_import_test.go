@@ -151,7 +151,7 @@ func TestPodmanImportGoesOnAfterItsAgentWasKilled(t *testing.T) {
 				release := i.registry.hold()
 				defer release()
 				i.starts()
-				waitUntil(t, "the machine downloads", i.registry.makesWait)
+				i.registry.waitForDownload()
 				i.m.restartAgent(i.agent)
 				release()
 			} else {
@@ -203,7 +203,7 @@ func TestPodmanImportIsCancelled(t *testing.T) {
 	release := i.registry.hold()
 	defer release()
 	i.starts()
-	waitUntil(t, "the machine downloads", i.registry.makesWait)
+	i.registry.waitForDownload()
 	if r := i.admin.cancel(i.id); r.exitCode != 0 {
 		t.Fatalf("during the downloads, operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}

@@ -212,6 +212,9 @@ type Outcome struct {
 	// although it was not applied, because the app had them for a while. They can have
 	// data. If it was applied, they are always there.
 	KeepsVolumes bool `json:"keeps_volumes,omitempty"`
+	// Unrestored says that a change failed, and that the app can still have the unit or the
+	// container of it, because the machine could not give it back what it had.
+	Unrestored bool `json:"unrestored,omitempty"`
 	// DataFolders are the ones where the image keeps data, and where the order had no
 	// volume. The agent created the DataVolume of each one, if the volumes are there.
 	DataFolders []string `json:"data_folders,omitempty"`
@@ -295,6 +298,9 @@ func (p Progress) Check() error {
 	case Cancelled, Failed:
 	default:
 		return errors.New("the operation ended with a result that no operation ends with")
+	}
+	if p.Outcome.Unrestored && (p.Outcome.Result != Failed || p.Outcome.Applied) {
+		return errors.New("the operation did not fail, and left the app without what it had")
 	}
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")

@@ -92,10 +92,11 @@ func read(ctx context.Context, query Query, options []string, each func(Entry) e
 		_ = command.Wait() //nolint:errcheck // it was killed
 		return err
 	}
-	if err := command.Wait(); err != nil {
-		if ctx.Err() != nil {
-			return context.Cause(ctx)
-		}
+	err = command.Wait()
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil && !errors.Is(err, exec.ErrWaitDelay): // it ended well then, and all that it printed was read
 		return fmt.Errorf("journalctl: %w: %s", err, bytes.TrimSpace(complaint.Bytes()))
 	}
 	return nil

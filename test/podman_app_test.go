@@ -166,7 +166,7 @@ func TestPodmanDownloadThatIsCancelledLeavesNothing(t *testing.T) {
 	release := registry.hold()
 	defer release()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-	waitUntil(t, "Podman waits for the image", registry.makesWait)
+	registry.waitForDownload()
 
 	if r := admin.cancel(started.ID); r.exitCode != 0 {
 		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
@@ -420,7 +420,7 @@ func TestPodmanContainerWithTheNameOfAnAppIsNotReplaced(t *testing.T) {
 	id := m.run("podman", "run", "--detach", "--name", name, m.createImage(), "sleep", "infinity")
 
 	release()
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	ended := admin.operation(started.ID)
 	if want := "failed"; ended.Result != want {
 		t.Errorf("the operation has %s, want %s", ended.Result, want)

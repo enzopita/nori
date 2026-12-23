@@ -49,7 +49,7 @@ func reasonOf(ctx context.Context, err error) string {
 			reason = failed.Cause.reason()
 		case causeIn(cause) == Damaged:
 			reason = damagedReason
-		case said != "" && unlisted != nil:
+		case (said != "" || errors.Is(cause, errNoAnswer)) && unlisted != nil:
 			reason = unlisted.Cause.reason()
 		case said != "" && told[said]:
 			continue

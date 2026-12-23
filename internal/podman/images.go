@@ -311,7 +311,7 @@ func deleteImage(ctx context.Context, image listedImage) error {
 	} else {
 		command = append(command, image.ID)
 	}
-	if _, err := run(ctx, command...); err != nil {
+	if err := act(ctx, nil, command...); err != nil {
 		return fmt.Errorf("cannot delete the image %s: %w", image.ID, err)
 	}
 	return nil

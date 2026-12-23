@@ -75,8 +75,8 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 	if readErr != nil {
 		return app.Outcome{}, readErr
 	}
-	// Otherwise, the app can still need what the change gave it.
-	if now.Restored || !now.Replaced && hasUnit(o.order.App.ID, now.Unit) {
+	isAsBefore := now.Restored || !now.Replaced && hasUnit(o.order.App.ID, now.Unit)
+	if isAsBefore { // otherwise, the app can still need what the change gave it
 		cleanAfter(ctx, o.order, ofOperation(o.order))
 	}
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
@@ -87,7 +87,7 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 			return app.Outcome{}, interruption
 		}
 	}
-	outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+	outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, !isAsBefore
 	return outcome, nil
 }
 

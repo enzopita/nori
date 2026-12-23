@@ -90,7 +90,7 @@ func TestPodmanAppGoesOnThroughAChangeThatIsCancelled(t *testing.T) {
 	defer release()
 	args := []string{"app", "change", "blog/web", "--image", second, "--variable", "SECRET=b" + notInUnits}
 	started := readJSON[appOperation](admin, append(args, "--no-wait")...)
-	waitUntil(t, "Podman waits for the image", registry.makesWait)
+	registry.waitForDownload()
 
 	if r := admin.cancel(started.ID); r.exitCode != 0 {
 		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
@@ -369,7 +369,7 @@ func TestPodmanAgentGoesBackWithoutTheServer(t *testing.T) {
 			created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "before"}}))
 			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--no-wait", "--ready-timeout", "15s",
 				"--image", registry.push("2", appImage{command: []string{"fail", "no such file"}}))
-			admin.waitForStep(started.ID, "checking")
+			admin.waitLongerForStep(started.ID, "checking")
 			kill(agent.cmd)
 			<-agent.exited
 			s.stop()
@@ -411,7 +411,7 @@ func TestPodmanRestoredAgentLeavesTheAppAsItIs(t *testing.T) {
 	created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "first"}}))
 	second := readJSON[appOperation](admin, "app", "change", "blog/web", "--no-wait",
 		"--image", registry.push("2", appImage{command: []string{"serve", "second"}}))
-	admin.waitForStep(second.ID, "checking") // which writes nothing for 10 seconds
+	admin.waitLongerForStep(second.ID, "checking") // which writes nothing for 10 seconds
 	backup := t.TempDir()
 	if err := os.CopyFS(backup, os.DirFS(m.data)); err != nil {
 		t.Fatal(err)
