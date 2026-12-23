@@ -43,14 +43,14 @@ func (i *interruption) checkOutdated(name string, want ...string) {
 
 // If the change did not work, going back would start the app with the value from before, which
 // someone may have replaced because it leaked.
-func TestOutdatedAppThatShouldRunIsNotChanged(t *testing.T) {
+func TestOutdatedAppThatShouldRunIsNotChanged(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	i := startsInterruption(t)
 	created := i.hasOutdatedApp()
 	before, unit, traces := i.admin.appNow(), i.web.unitOfApp(created.ID), i.web.traces()
 	containers, downloads := i.web.containersOf(created.ID), i.web.downloads()
 
-	for _, args := range [][]string{
+	for _, args := range [][]string{ //nolint:paralleltest // the cases share a server
 		{"change", "-e", "B=2"},
 		{"change", "--remove-variable", "A"}, // the only one with the secret
 		{"change", "-e", "B=2", "--stay-after-failure"},
@@ -60,23 +60,26 @@ func TestOutdatedAppThatShouldRunIsNotChanged(t *testing.T) {
 		{"go-back", "1"},
 		{"go-back", "1", "--no-wait"},
 	} {
-		said, start := strings.Join(args, " "), len(i.admin.auditLog())
-		r := i.admin.change(args[0], "blog/web", append(slices.Clone(args[1:]), "--json")...)
-		if r.exitCode != exitConflict {
-			t.Errorf("app %s exited with %d, want %d: %s", said, r.exitCode, exitConflict, r.stderr)
-		}
-		refused := parseFailure(t, r.stderr)
-		if refused.Code != "app-outdated" {
-			t.Errorf("app %s was refused with the code %q, want app-outdated", said, refused.Code)
-		}
-		if refused.Status != 409 {
-			t.Errorf("app %s was refused with the status %d, want 409", said, refused.Status)
-		}
-		if refused.Detail != saysOutdated {
-			t.Errorf("app %s was refused because %q, want %q", said, refused.Detail, saysOutdated)
-		}
-		checkEntries(t, i.admin.auditLog()[start:], []entry{
-			{User: "admin", AccessTokenName: "first", Action: args[0] + "-app", Target: "blog/web", Result: "denied"},
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			admin := i.admin.in(t)
+			start := len(admin.auditLog())
+			r := admin.change(args[0], "blog/web", append(slices.Clone(args[1:]), "--json")...)
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != "app-outdated" {
+				t.Errorf("refused with the code %q, want app-outdated", refused.Code)
+			}
+			if refused.Status != 409 {
+				t.Errorf("refused with the status %d, want 409", refused.Status)
+			}
+			if refused.Detail != saysOutdated {
+				t.Errorf("refused because %q, want %q", refused.Detail, saysOutdated)
+			}
+			checkEntries(t, admin.auditLog()[start:], []entry{
+				{User: "admin", AccessTokenName: "first", Action: args[0] + "-app", Target: "blog/web", Result: "denied"},
+			})
 		})
 	}
 
@@ -128,20 +131,22 @@ func TestOutdatedAppThatIsStartedAgainAndAgainIsNotChanged(t *testing.T) {
 	}
 }
 
-func TestOutdatedAppIsNotRefusedWhatChangesNothing(t *testing.T) {
+func TestOutdatedAppIsNotRefusedWhatChangesNothing(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	i := startsInterruption(t)
 	created := i.hasOutdatedApp()
 	containers := i.web.containersOf(created.ID)
 
-	for _, args := range [][]string{{"change", "-e", "B=1"}, {"go-back", "2"}} {
-		r := i.admin.change(args[0], "blog/web", args[1:]...)
-		if r.exitCode != 0 {
-			t.Errorf("app %q exited with %d: %s", args, r.exitCode, r.stderr)
-		}
-		if want := "nothing changed"; !strings.Contains(r.stdout, want) {
-			t.Errorf("app %q printed %q, want it to say %q", args, r.stdout, want)
-		}
+	for _, args := range [][]string{{"change", "-e", "B=1"}, {"go-back", "2"}} { //nolint:paralleltest // the cases share a server
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			r := i.admin.in(t).change(args[0], "blog/web", args[1:]...)
+			if r.exitCode != 0 {
+				t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "nothing changed"; !strings.Contains(r.stdout, want) {
+				t.Errorf("printed %q, want it to say %q", r.stdout, want)
+			}
+		})
 	}
 	i.checkOutdated("blog/web", "PASSWORD")
 	if got := i.web.containersOf(created.ID); got != containers {

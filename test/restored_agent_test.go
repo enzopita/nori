@@ -186,8 +186,12 @@ func TestRestoredAgentKeepsTheSecretsThatWereReplacedSince(t *testing.T) {
 
 	i.restoresAgent(backup)
 	i.server.stop()
-	i.web.startAgentOffline().waitForMessage("not connected to the server")
-	time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
+	agent := i.web.startAgentOffline()
+	agent.waitForMessage("not connected to the server") // which it prints after it began what it does alone
+	if agent.said(saysGoesOn) {
+		t.Errorf("without the server, the agent printed %q, want it to wait", agent.stderr.String())
+		i.web.waitForRecord(first.ID, `"outcome"`) // so that the rest of the test sees what it did
+	}
 	if len(secrets) != 1 {
 		t.Errorf("before the backup was restored, the machine had the secrets %v, want only the one that the app uses", secrets)
 	}
@@ -294,7 +298,7 @@ func TestAgentThatWasAcceptedGoesOnWithoutTheServerAgain(t *testing.T) {
 	i.stopsBothSides()
 	release()
 
-	i.web.startAgentOffline()
+	i.web.startAgentOffline().waitForMessage(saysGoesOn)
 	i.checkEndsAlone(started.ID, created, "succeeded")
 }
 
