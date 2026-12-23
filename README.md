@@ -13,7 +13,7 @@ Nori creates apps from images, but does not change, update, or remove them yet, 
 
 ## What works today
 
-Create an app from an image with one command, on the machine that you choose. Nori downloads the image, starts the app, and tells you whether it keeps running. You see the state of your apps on every machine. They come back on their own when a machine restarts, even if Nori is stopped. Apps of the same project reach each other by name, and those of another project cannot reach them.
+Create an app from an image with one command, on the machine that you choose. Nori downloads the image, starts the app, and tells you whether it keeps running. You see the state of your apps on every machine. They come back on their own when a machine restarts, even if Nori is stopped. Their data stays in volumes, and a database gets one even if you did not mention it. Apps of the same project reach each other by name, and those of another project cannot reach them.
 
 See every machine, whether it is online, and when an offline machine was last seen. Nori shows the containers that run under its own user on all of them, including stopped ones. The ones that root or other users run do not show up. You can give each person or tool its own access with only the permissions it needs, then revoke that access at any time. The audit log shows who did what and when, including actions Nori refused. It cannot be edited or deleted through Nori.
 

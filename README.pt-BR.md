@@ -13,7 +13,7 @@ O Nori já cria apps a partir de imagens, mas ainda não altera, atualiza nem re
 
 ## O que já funciona
 
-Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando uma máquina reinicia, mesmo com o Nori parado. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
+Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando uma máquina reinicia, mesmo com o Nori parado. Os dados deles ficam em volumes, e um banco de dados ganha o seu mesmo que você não tenha pedido. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
 
 Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
 

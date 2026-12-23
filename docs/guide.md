@@ -99,7 +99,7 @@ An app is one image that runs as one container on one machine. Creating one need
 nori app create blog/web --image nginx:1.29
 ```
 
-If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet. Private images do not work yet either.
+If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused. Private images do not work yet either.
 
 The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
 
@@ -119,6 +119,34 @@ The name of an app follows the rule of the names of projects, but it cannot be `
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container or its network by hand. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Volumes
+
+An app loses what it writes in its container each time that it starts. What has to stay goes in a volume, which you name with the folder of the app:
+
+```sh
+nori app create blog/db --image redis:8.2 --volume data:/data
+```
+
+Nori creates the volume when an app first names it, empty or with the files that the image has in that folder, and the answer says so. Repeat `--volume` for more folders. The name follows the rule of Docker, with up to 64 characters. It is never a folder of the machine.
+
+A volume belongs to the project, and is on one machine. Other apps of the project on that machine can use it at the same time, with the same option. An app on another machine is refused, and an app of another project cannot read it, even if its volume has the same name.
+
+Many images, such as those of databases, declare the folders where they keep data. If you mention no volume for one of them, Nori creates it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
+
+The list shows where each volume is, which apps use it, and which one used it last if none does now:
+
+```sh
+nori volume list
+```
+
+A volume stays until someone deletes it, which needs `admin` over the project. It deletes all the data, and nothing brings it back, so it shows the volume and asks first. In a script, add `--yes`:
+
+```sh
+nori volume delete blog/data
+```
+
+It is refused while an app uses the volume, even if the app is stopped or still being created. A new volume with the same name is another one, and starts without the old data.
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 
