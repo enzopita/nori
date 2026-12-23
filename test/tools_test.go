@@ -253,10 +253,17 @@ func (tool *tool) call(method, path, authorization string) *http.Response {
 
 func (tool *tool) send(method, path, authorization string, body io.Reader) *http.Response {
 	tool.t.Helper()
+	return tool.sendWith(http.Header{}, method, path, authorization, body)
+}
+
+// sendWith makes a request with these headers too.
+func (tool *tool) sendWith(headers http.Header, method, path, authorization string, body io.Reader) *http.Response {
+	tool.t.Helper()
 	request, err := http.NewRequestWithContext(tool.t.Context(), method, "https://"+tool.server.address+path, body)
 	if err != nil {
 		tool.t.Fatal(err)
 	}
+	maps.Copy(request.Header, headers)
 	request.Header.Set("Authorization", authorization)
 	response, err := tool.http.Do(request)
 	if err != nil {
@@ -319,7 +326,14 @@ type openAPIDocument struct {
 
 // operation is what an OpenAPI document says about one method of a path.
 type operation struct {
-	Responses map[string]any `json:"responses"` // by status
+	Responses  map[string]any `json:"responses"` // by status
+	Parameters []parameter    `json:"parameters"`
+}
+
+// parameter is what a request has besides its body.
+type parameter struct {
+	In   string `json:"in"`
+	Name string `json:"name"`
 }
 
 func (tool *tool) openAPIDocument(authorization string) openAPIDocument {

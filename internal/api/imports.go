@@ -182,9 +182,8 @@ type PlannedVariable struct {
 
 // PlannedMount is a volume in a folder of an app.
 type PlannedMount struct {
-	Volume   string `json:"volume" doc:"Name of the volume"`
-	Folder   string `json:"folder" doc:"Folder in the container"`
-	ReadOnly bool   `json:"read_only,omitempty" doc:"Whether the app cannot write in it"`
+	Volume string `json:"volume" doc:"Name of the volume"`
+	Folder string `json:"folder" doc:"Folder in the container"`
 }
 
 // PlannedFile is a configuration file of an app.
@@ -397,7 +396,7 @@ func plannedAppOf(a *compose.App) PlannedApp {
 		planned.Variables = append(planned.Variables, PlannedVariable{Name: v.Name, Value: v.Value.Shown()})
 	}
 	for _, m := range d.Volumes {
-		planned.Volumes = append(planned.Volumes, PlannedMount{Volume: m.Volume, Folder: m.Folder.Shown(), ReadOnly: m.ReadOnly})
+		planned.Volumes = append(planned.Volumes, PlannedMount{Volume: m.Volume, Folder: m.Folder.Shown()})
 	}
 	for _, f := range d.Files {
 		planned.Files = append(planned.Files, PlannedFile{Path: f.Path.Shown(), From: f.From.Shown(), Executable: f.Executable})

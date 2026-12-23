@@ -26,6 +26,8 @@ type Document struct {
 	Image string `json:"image" maxLength:"1024" doc:"Image of the app, written as for Docker, such as nginx:1.29 or ghcr.io/owner/site:2. Without a registry it is of Docker Hub, and without a tag it is latest"`
 	// Variables are as a person wrote them. Environment says what the app receives.
 	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that $${ becomes ${. Any other ${ is refused, because it is kept for secrets. A variable has at most 128 KiB, with its name, and all of them have at most 1 MiB together"`
+	// Volumes can be more than one in different folders, also the same one twice.
+	Volumes []UsedVolume `json:"volumes,omitempty" doc:"Volumes of the project that the app uses, each one in a folder of its own. A volume outlives the app, and other apps of the project on the same machine can use it too"`
 	// HealthCheck is nil if nobody chose anything about it.
 	HealthCheck *HealthCheck `json:"health_check,omitempty" doc:"How the machine finds out whether the app works. Without it, the app has the health check of its image, if Podman finds one there"`
 	// ReadyTimeout is as a person wrote it. ReadyTime reads it.
@@ -67,7 +69,10 @@ func (d Document) Check() error {
 	if err := d.checkJob(); err != nil {
 		return err
 	}
-	return checkDependencies(d.Dependencies)
+	if err := checkDependencies(d.Dependencies); err != nil {
+		return err
+	}
+	return CheckVolumes(d.Volumes)
 }
 
 var (

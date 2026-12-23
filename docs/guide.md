@@ -99,7 +99,7 @@ An app is one image that runs as one container on one machine. Creating one need
 nori app create blog/web --image nginx:1.29
 ```
 
-If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet.
+If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused.
 
 Give the app variables with `--variable`, or `-e`, once for each one:
 
@@ -121,6 +121,14 @@ nori operation show <id>
 ```
 
 The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. If the agent or the machine stops in the middle, the operation goes on when they are back and the server says that it still counts. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
+
+While the image is still downloading, you can cancel the operation, with the permission that starting it needs:
+
+```sh
+nori operation cancel <id>
+```
+
+Nothing of a new app stays, and its name is free again. An app that you were changing goes on as it was, without an interruption. Once Nori begins to change the container, or a stopped app, it is too late: the command exits with 8, and the operation goes on. Starting, stopping, restarting and removing an app, and deleting a volume, download nothing, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with the download.
 
 The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address. Nothing outside the machine reaches an app yet.
 
@@ -151,7 +159,7 @@ nori app remove blog/web
 
 An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready in time, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it. The image stays on the machine, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
+Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. The image stays on the machine too, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
@@ -174,6 +182,43 @@ The logs stay in the journal of the machine, also after it restarts, for as long
 Everyone whose access token covers the project can read them, also with `read`. An app can write a secret to its own log, such as a password in an error, so look at what your app writes before you give someone access.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Volumes
+
+An app loses what it writes in its container each time that it starts. What has to stay goes in a volume, which you name with the folder of the app:
+
+```sh
+nori app create blog/db --image redis:8.2 --volume data:/data
+```
+
+Nori creates the volume when an app first names it, empty or with the files that the image has in that folder, and the answer says so. Repeat `--volume` for more folders. The name follows the rule of Docker, with up to 64 characters. It is never a folder of the machine.
+
+A volume belongs to the project, and is on one machine. Other apps of the project on that machine can use it at the same time, with the same option. An app on another machine is refused, and an app of another project cannot read it, even if its volume has the same name.
+
+Many images, such as those of databases, declare the folders where they keep data. If you mention no volume for one of them, Nori creates it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
+
+A change gives an app more volumes, or another one in the same folder, and takes one out by its folder:
+
+```sh
+nori app change blog/db --volume data2:/data --volume files:/files
+nori app change blog/db --remove-volume /files
+```
+
+What you do not name stays as it is. The volume that Nori created because of the image stays too, also with a new version or with another image, unless you put yours in its folder. If the app does not become ready and goes back, it has the volumes from before again, with whatever the new version wrote in them. The new volumes stay as well, without an app, because the new version may have written there, and the command names them. A volume that an app does not use anymore keeps its data, and `--volume` gives it to an app again.
+
+The list shows where each volume is, which apps use it, and which one used it last if none does now:
+
+```sh
+nori volume list
+```
+
+A volume stays until someone deletes it, also when its app is removed. Deleting it needs `admin` over the project. That deletes all the data, and nothing brings it back, so it shows the volume and asks first. In a script, add `--yes`:
+
+```sh
+nori volume delete blog/data
+```
+
+It is refused while an app uses the volume, even if the app is stopped or still being created. A new volume with the same name is another one, and starts without the old data.
 
 ### Health checks
 
@@ -278,7 +323,7 @@ It sees the names and the state of all machines, but only the apps and the conta
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
-The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Nori offers no way to edit or delete its entries:
+The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Cancelling it adds another one, of whoever did it. Nori offers no way to edit or delete its entries:
 
 ```sh
 nori audit list
@@ -306,7 +351,15 @@ Your session has your access token, in `~/.config/nori/session.json`. If other u
 
 Every command answers in JSON with `--json`. There, only `nori login` and `nori whoami` have the warning about your session.
 
-When a command fails, its exit code says what a script can do about it, and `nori --help` lists them. With `--json`, the error also has a `code`, such as `machine-not-found`, which never changes, unlike its text. If the connection breaks before the answer to a change, the code is `answer-lost`, and `nori` exits with 10: the change may have been made, so look before you repeat it.
+When a command fails, its exit code says what a script can do about it, and `nori --help` lists them. With `--json`, the error also has a `code`, such as `machine-not-found`, which never changes, unlike its text.
+
+If the connection breaks before the answer to a change, the code is `answer-lost`, and `nori` exits with 10: the change may have been made or not. Each change has a key, which the error has too, as `request_key` in JSON. To find out, repeat the same command with the key:
+
+```sh
+nori app create blog/web --image nginx:1.29 --request-key <key>
+```
+
+It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token or a join token is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
 
 An error names the field that is wrong, and never repeats what you wrote there, because it can be a password in the wrong place.
 
@@ -334,6 +387,13 @@ Then call the API:
 
 ```sh
 curl --cacert nori-ca.pem --header @header.txt https://100.64.0.1:6674/api/v1/machines
+```
+
+A request that changes something can have a key too, in the header `Request-Key`: up to 64 letters, digits, dots, hyphens and underscores, and another one for each change. If the tool loses the answer, it sends the same request with the same key again. The server then gives the same answer and changes nothing, except for an access token or a join token, which only the first answer has. The same key with something else is refused with `request-key-reused`. `GET /api/v1/request-keys/<key>` says what the request did, and answers `request-key-not-found` if it changed nothing. A key belongs to the access token that used it, and lasts 7 days.
+
+```sh
+curl --cacert nori-ca.pem --header @header.txt --header 'Request-Key: shop-1' \
+  --json '{"name":"shop"}' https://100.64.0.1:6674/api/v1/projects
 ```
 
 This works at every address of the machine where the server listens. If a tool uses a name, or an address that belongs to something in front of the machine, such as a NAT, tell the server, as the user `nori`:

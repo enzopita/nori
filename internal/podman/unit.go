@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ const (
 	appLabel     = "nori.app"      // ID of the app
 	projectLabel = "nori.project"  // ID of the project
 	rangeLabel   = "nori.id-range" // number of the range of user IDs
+	// ID of the operation that created it
+	operationLabel = "nori.operation"
 )
 
 // LastIDRange is the number of the last range of user IDs that a project can have
@@ -137,16 +140,24 @@ type configuration struct {
 	// imageHasCheck is for the server. The unit does not say it.
 	imageHasCheck bool
 	variables     []variable
-	document      app.Document // for the options that need nothing else
+	mounts        []app.Mount
+	// dataFolders are the ones whose mounts are there only because of the image.
+	dataFolders []string
+	document    app.Document // for the options that need nothing else
 	// dependencies are the apps for which this one waits.
 	dependencies []app.Awaited
 }
 
-// configurationOf returns what an order asks for with an exact version of its image.
-func configurationOf(order app.Order, image string, variables []variable) configuration {
+// configurationOf is what an order gives to an app, with the version of the image and
+// the folders where it keeps data and the order has no volume.
+func configurationOf(order app.Order, image string, dataFolders []string, variables []variable) configuration {
+	mounts := slices.Clone(order.Volumes)
+	for _, folder := range dataFolders {
+		mounts = append(mounts, app.Mount{Volume: app.DataVolume(order.Operation, folder), Folder: folder, New: true})
+	}
 	return configuration{
 		app: order.App, operation: order.Operation, image: image, variables: variables,
-		document: *order.Document, dependencies: order.Dependencies,
+		mounts: mounts, dataFolders: dataFolders, document: *order.Document, dependencies: order.Dependencies,
 	}
 }
 
@@ -184,6 +195,9 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
+	for _, mount := range c.mounts {
+		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
+	}
 	for _, v := range c.variables {
 		if v.secret != "" {
 			u.set("Secret", v.secret+",type=env,target="+v.name)

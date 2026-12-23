@@ -35,12 +35,16 @@ const (
 	// AppsPath is where the apps of every project are listed. The ones of a project
 	// are created and listed in its own path.
 	AppsPath = "/api/v1/apps"
+	// VolumesPath is where the volumes of every project are listed.
+	VolumesPath = "/api/v1/volumes"
 	// OperationsPath is where operations are followed.
 	OperationsPath = "/api/v1/operations"
 	// ImportPlansPath is where a Compose file becomes a plan. It creates nothing.
 	ImportPlansPath = "/api/v1/import-plans"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
+	// RequestKeysPath is where a caller learns what a request with a key did.
+	RequestKeysPath = "/api/v1/request-keys"
 	// JoinTokensPath is where join tokens are created.
 	JoinTokensPath = "/api/v1/join-tokens" //nolint:gosec // G101: a path, not a credential
 	// JoinPath is where a machine joins, with a join token.
@@ -80,10 +84,12 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerApps()
 	r.registerLogs()
 	r.registerFollowLogs()
+	r.registerVolumes()
 	r.registerRegistryCredentials()
 	r.registerOperations()
 	r.registerImports()
 	r.registerContainers()
+	r.registerRequestKeys()
 	r.registerCertificateAuthority()
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {

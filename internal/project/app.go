@@ -38,12 +38,12 @@ var (
 	// ErrRevisionChanged means that an app is not as whoever asked for something knew
 	// it. An OtherRevisionError says how it is.
 	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
-	// ErrBusy means that an app has an operation that did not end. A BusyError says
-	// which one.
-	ErrBusy = errors.New("another operation did not end yet")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
+	// ErrBusy means that another operation has to end first. A BusyError says which
+	// one.
+	ErrBusy = errors.New("another operation did not end yet")
 	// ErrJob means that an app is a job, which does not go on.
 	ErrJob = errors.New("the app is a job, which runs once and ends, and nothing changed. To run it: nori app run")
 	// ErrNotJob means that an app is not a job, and goes on instead.
@@ -56,7 +56,7 @@ var (
 
 // BusyError is ErrBusy with the ID of the operation that did not end.
 type BusyError struct {
-	What      string // the app
+	What      string // the app, or the volume data
 	Operation string
 }
 
@@ -64,6 +64,7 @@ func (e BusyError) Error() string {
 	return e.What + " has another operation that did not end yet, and nothing changed"
 }
 
+// Unwrap returns ErrBusy.
 func (BusyError) Unwrap() error { return ErrBusy }
 
 // Seen is the revision of an app that whoever asks for something knows.
@@ -247,39 +248,40 @@ func stateOfJob(a store.App) app.State {
 // such project that the access token covers, ErrAppNameTaken if the project has
 // another app with the name, access.ErrMachineNotFound if no machine has the one
 // that was chosen, ErrMachineRequired if none was chosen and the server has not
-// exactly one, and ErrMachineOffline if the machine is not connected. It records in
-// the audit log what it accepted or denied.
+// exactly one, ErrMachineOffline if the machine is not connected, ErrVolumeElsewhere
+// if a volume of the document is on another machine, and a BusyError if another
+// operation is creating or deleting one. The operation creates the volumes that the
+// project does not have. The audit log has what was accepted or denied.
 func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project string, wanted NewApp) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return Operation{}, err
 	}
-	var started Operation
-	err = m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionCreateApp, project, app.FullName(project, wanted.Name),
-		func(change *store.ProjectChange) error {
+	started, err := m.control.ChangeProject(ctx, by, permissions[app.Create], access.ActionCreateApp, project, app.FullName(project, wanted.Name),
+		func(change *store.ProjectChange) (Operation, error) {
 			machine, err := choose(machines, wanted.Machine)
 			if err != nil {
-				return err
+				return Operation{}, err
 			}
 			if !machine.Online {
-				return access.RefusedError{Reason: ErrMachineOffline}
+				return Operation{}, access.RefusedError{Reason: ErrMachineOffline}
 			}
-			started, err = change.CreateApp(ctx, wanted.Name, machine.Fingerprint, wanted.Document)
+			started, err := change.CreateApp(ctx, wanted.Name, machine.Fingerprint, wanted.Document)
 			switch {
 			case errors.Is(err, store.ErrNameTaken):
-				return access.RefusedError{Reason: ErrAppNameTaken}
+				return Operation{}, access.RefusedError{Reason: ErrAppNameTaken}
 			case errors.Is(err, store.ErrNotFound):
-				return access.ErrMachineNotFound
+				return Operation{}, access.ErrMachineNotFound
 			case err != nil:
-				return err
+				return Operation{}, volumeRefusal(err)
 			}
 			if wanted.Document.Job {
 				if started, err = change.RunJob(ctx, started); err != nil {
-					return err
+					return Operation{}, err
 				}
 			}
 			started.Awaited, err = awaitedBy(ctx, change, started)
-			return err
+			return started, err
 		})
 	if err != nil {
 		return Operation{}, err
@@ -301,19 +303,19 @@ func (m *Manager) begin(started Operation) {
 // BusyError if the app has an operation that did not end, and ErrMachineOffline if the
 // machine is not connected. It records in the audit log what it accepted or denied.
 func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, project, name, unlessJob(plainly(app.Start)))
+	return m.changeApp(ctx, by, app.Start, access.ActionStartApp, project, name, unlessJob(plainly(app.Start)))
 }
 
 // StopApp starts the operation that makes an app stay stopped until someone starts
 // it, as StartApp does.
 func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStopApp, project, name, plainly(app.Stop))
+	return m.changeApp(ctx, by, app.Stop, access.ActionStopApp, project, name, plainly(app.Stop))
 }
 
 // RestartApp starts the operation that stops an app, if it runs, and starts it
 // again, as StartApp does.
 func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, project, name, unlessJob(plainly(app.Restart)))
+	return m.changeApp(ctx, by, app.Restart, access.ActionRestartApp, project, name, unlessJob(plainly(app.Restart)))
 }
 
 // unlessJob returns ErrJob for a job, which only RunApp starts, and otherwise does what
@@ -330,7 +332,7 @@ func unlessJob(start starting) starting {
 // RunApp starts the operation that runs a job once, as StartApp does. It returns
 // ErrNotJob if the app is not a job.
 func (m *Manager) RunApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRunApp, project, name,
+	return m.changeApp(ctx, by, app.Run, access.ActionRunApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if !found.Document.Job {
 				return Operation{}, access.RefusedError{Reason: ErrNotJob}
@@ -353,7 +355,7 @@ func startRun(ctx context.Context, change *store.ProjectChange, job store.App, a
 // app has another one now, or another app has the name, it returns an
 // OtherRevisionError.
 func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name string, confirmed Seen) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionRemoveApp, project, name,
+	return m.changeApp(ctx, by, app.Remove, access.ActionRemoveApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != confirmed {
 				return Operation{}, OtherRevisionError{confirmed, current}
@@ -374,7 +376,7 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // A job runs with its new document only if runs says so, and then also if it has that
 // document already. For an app that is not a job, runs is refused with ErrRunsOnlyJob.
 func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document, runs bool) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionChangeApp, project, name,
+	return m.changeApp(ctx, by, app.Change, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
@@ -392,10 +394,13 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 				return startRun(ctx, change, found, app.Change, &document)
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
-			if err == nil && document.Is(found.Document) {
+			if err != nil {
+				return Operation{}, err
+			}
+			if document.Is(found.Document) {
 				return change.EndAtOnce(ctx, started)
 			}
-			return started, err
+			return change.PlaceVolumes(ctx, started)
 		})
 }
 
@@ -418,42 +423,41 @@ func plainly(action app.Action) starting {
 	}
 }
 
-// changeApp starts an operation on an app that exists. The audit log has it under the
-// name audited.
-func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs access.Permission, audited, project, name string, start starting) (Operation, error) {
+// changeApp starts an operation with an action on an app that exists. The audit log has
+// it under the name audited.
+func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, start starting) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return Operation{}, err
 	}
-	var started Operation
-	err = m.control.ChangeProject(ctx, by, needs, audited, project, app.FullName(project, name), func(change *store.ProjectChange) error {
+	started, err := m.control.ChangeProject(ctx, by, permissions[action], audited, project, app.FullName(project, name), func(change *store.ProjectChange) (Operation, error) {
 		found, err := change.App(ctx, name)
 		if errors.Is(err, store.ErrNotFound) {
-			return ErrAppNotFound
+			return Operation{}, ErrAppNotFound
 		}
 		if err != nil {
-			return err
+			return Operation{}, err
 		}
-		started, err = start(ctx, change, found)
+		started, err := start(ctx, change, found)
 		if busy, ok := errors.AsType[store.BusyError](err); ok {
-			return access.RefusedError{Reason: BusyError{What: "the app", Operation: busy.Operation}}
+			return Operation{}, access.RefusedError{Reason: BusyError{What: "the app", Operation: busy.Operation}}
 		}
 		if errors.Is(err, ErrRevisionChanged) {
-			return access.RefusedError{Reason: err}
+			return Operation{}, access.RefusedError{Reason: err}
 		}
 		if err != nil {
-			return err
+			return Operation{}, volumeRefusal(err)
 		}
 		if !started.EndedAt.IsZero() {
-			return nil
+			return started, nil
 		}
 		if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
-			return err
+			return Operation{}, err
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
-			return access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
+			return Operation{}, access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
 		}
-		return nil
+		return started, nil
 	})
 	if err != nil {
 		return Operation{}, err

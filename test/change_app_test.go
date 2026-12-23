@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -119,6 +121,74 @@ func TestChangeFromAnOldRevisionIsRefused(t *testing.T) {
 				{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Result: "denied"},
 			})
 		})
+	}
+}
+
+func TestTwoChangesFromTheSameRevisionDoNotOverwriteEachOther(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	read := admin.createdApp("blog/web")
+	tool := newTool(t, s)
+
+	const callers = 8
+	answers := make([]string, callers)
+	statuses := make([]int, callers)
+	var calling sync.WaitGroup
+	for i := range callers {
+		calling.Go(func() {
+			response := tool.replace(read, fmt.Sprintf(`{"image":"nginx:1.29","variables":{"CALLER":"%d"}}`, i))
+			statuses[i], answers[i] = response.StatusCode, readAll(t, response)
+		})
+	}
+	calling.Wait()
+	accepted := slices.Index(statuses, http.StatusAccepted)
+	if accepted < 0 {
+		t.Fatalf("the server accepted no change: %v", answers)
+	}
+	waitForSuccess(t, admin, answers[accepted])
+	for i := range callers {
+		if i == accepted {
+			continue
+		}
+		// It depends on whether the change that was accepted ended before this one came.
+		if code := parseFailure(t, answers[i]).Code; statuses[i] != http.StatusConflict || code != "operation-running" && code != "revision-changed" {
+			t.Errorf("the server answered %d to another change: %s", statuses[i], answers[i])
+		}
+	}
+	now := admin.appNow()
+	if want := strconv.Itoa(accepted); now.Revision.Number != 2 || now.Document.Variables["CALLER"] != want {
+		t.Errorf("the app is %+v, want the revision 2, of the caller %s", now, want)
+	}
+	if got := web.containersOf(read.ID); got != 2 {
+		t.Errorf("the app had %d containers, want the one from before and the one of the change", got)
+	}
+}
+
+func TestRepeatedChangeOfAnAppAnswersTheSameAfterTheNextOne(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	read := admin.createdApp("blog/web")
+	replace := func(variable string) change {
+		return change{"PUT", "/api/v1/projects/blog/apps/web", fmt.Sprintf(`{"id":%q,"revision":1,"document":{"image":"nginx:1.29","variables":{"A":%q}}}`, read.ID, variable)}
+	}
+	tool, bearer := newTool(t, s), "Bearer "+s.token()
+	first := tool.changeWithKey(replace("1"), bearer)
+	waitForSuccess(t, admin, first)
+	args := []string{"--variable", "A=2", "--request-key", "key-2"}
+	command := admin.change("change", "blog/web", args...)
+	admin.changed("change", "blog/web", "--variable", "A=3")
+
+	if again := tool.changeWithKey(replace("1"), bearer); again != first {
+		t.Errorf("the second time, the server answered\n%s\nwant\n%s", again, first)
+	}
+	status, answer := tool.sendWithKey(replace("4"), bearer, "key-1")
+	checkRefused(t, status, answer, http.StatusUnprocessableEntity, "request-key-reused")
+	again := admin.change("change", "blog/web", args...)
+	if want := "Changed the app blog/web on web to the revision 3, and it is running\n"; command.stdout != want || again.exitCode != 0 || again.stdout != want {
+		t.Errorf("app change printed %q, and then exited with %d and printed %q, want %q both times", command.stdout, again.exitCode, again.stdout, want)
+	}
+	if now := admin.appNow(); now.Revision.Number != 4 || now.Document.Variables["A"] != "3" {
+		t.Errorf("the app is %+v, want it as the last change left it", now)
 	}
 }
 

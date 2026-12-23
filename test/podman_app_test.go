@@ -140,6 +140,35 @@ func idOnMachine(t *testing.T, ids string, id int) int {
 	return 0
 }
 
+func TestPodmanDownloadThatIsCancelledLeavesNothing(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	image := registry.push("1", appImage{command: []string{"serve", "hello"}})
+	release := registry.hold()
+	defer release()
+	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
+	waitUntil(t, "Podman waits for the image", registry.makesWait)
+
+	if r := admin.cancel(started.ID); r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if o := admin.operation(started.ID); o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if left := m.traces(m.projects[0]); left != "" {
+		t.Errorf("the machine still has\n%s", left)
+	}
+	if left := m.images(); len(left) != 0 {
+		t.Errorf("the machine downloaded %v", left)
+	}
+	release()
+	if created := admin.createdApp("blog/web", "--image", image); created.State != "running" {
+		t.Errorf("the next app with the name is %s, want running", created.State)
+	}
+}
+
 // Podman takes the network from all the containers of a user when the first one that
 // started ends, unless something holds it. This test is not parallel, so that its app is
 // the first one on a machine without other containers.
@@ -233,10 +262,9 @@ func TestPodmanImageThatAnAppCannotUseIsRefused(t *testing.T) {
 		image  *appImage // nil if the registry does not have it
 		reason string
 	}{
-		"because it does not exist":                    {nil, "does not exist"},
-		"because it is for another architecture":       {&appImage{architecture: other}, "has no version for " + runtime.GOARCH},
-		"because no version is for this architecture":  {&appImage{architecture: other, inIndex: true}, "has no version for " + runtime.GOARCH},
-		"because it keeps data, and nori has no place": {&appImage{volume: "/data"}, "keeps data in a volume"},
+		"because it does not exist":                   {nil, "does not exist"},
+		"because it is for another architecture":      {&appImage{architecture: other}, "has no version for " + runtime.GOARCH},
+		"because no version is for this architecture": {&appImage{architecture: other, inIndex: true}, "has no version for " + runtime.GOARCH},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

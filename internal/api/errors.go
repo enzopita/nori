@@ -107,7 +107,14 @@ var (
 	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
 	machineOffline             = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
+	volumeNotFound             = failure{status: http.StatusNotFound, code: "volume-not-found", cause: project.ErrVolumeNotFound}
+	volumeInUse                = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrVolumeInUse}
+	volumeChanged              = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherVolume}
+	volumeElsewhere            = failure{status: http.StatusConflict, code: "volume-on-another-machine", cause: project.ErrVolumeElsewhere}
 	machineNameTaken           = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
+	tooLateToCancel            = failure{status: http.StatusConflict, code: "too-late-to-cancel", cause: project.ErrTooLate}
+	requestKeyNotFound         = failure{status: http.StatusNotFound, code: "request-key-not-found", cause: access.ErrRequestKeyNotFound}
+	requestKeyReused           = failure{status: http.StatusUnprocessableEntity, code: "request-key-reused", cause: access.ErrRequestKeyReused}
 )
 
 // The failures of every operation, which none has to name.

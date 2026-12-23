@@ -79,7 +79,7 @@ func runAgain(ctx context.Context, order app.Order, journal Journal) (applied bo
 // Whatever the job then does, the change stays.
 func changeJob(ctx context.Context, order app.Order, made Made, journal Journal) (app.Outcome, error) {
 	if made.Tried.IsZero() {
-		if err := configureJob(ctx, order, made); err != nil {
+		if err := configureJob(ctx, order, made, journal); err != nil {
 			return outcomeOf(ctx, false, err)
 		}
 	}
@@ -91,21 +91,23 @@ func changeJob(ctx context.Context, order app.Order, made Made, journal Journal)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image, outcome.ImageHasCheck = made.Image, made.ImageHasCheck
+	outcome.Image, outcome.ImageHasCheck, outcome.DataFolders = made.Image, made.ImageHasCheck, made.DataFolders
 	return outcome, nil
 }
 
 // configureJob gives a job that does not run its new unit. If it fails, the job has the
 // one from before, unless something interrupted that too.
-func configureJob(ctx context.Context, order app.Order, made Made) error {
+func configureJob(ctx context.Context, order app.Order, made Made, journal Journal) error {
 	content, err := changedUnit(order, made)
 	if err != nil {
 		return err
 	}
+	if err := journal.Commit(); err != nil {
+		return err
+	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		if !interrupted(ctx) {
-			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(made.Unit)))
-			cleanAfter(ctx, order, ofOperation(order))
+			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(made.Unit)), clearChange(ctx, order))
 		}
 		return err
 	}

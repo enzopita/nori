@@ -25,7 +25,7 @@ const databaseName = "nori.db"
 
 // firstVersion is the version of the data that the first migration makes. Nori
 // does not read the ones before it, which no release had.
-const firstVersion = 11
+const firstVersion = 20
 
 // migrations bring a database from any version since the first one to the current
 // one. A released migration never changes: add a new one instead.
@@ -111,11 +111,23 @@ var migrations = []string{
 		FOREIGN KEY (id, revision) REFERENCES revisions (app_id, number)
 	) STRICT;
 	CREATE UNIQUE INDEX app_names ON apps (project_id, name) WHERE removed_at IS NULL;
-	-- An operation is allowed once its machine wrote it down, and only from then on
-	-- can the machine change anything. The steps are a list in JSON.
+	-- A volume belongs to a project, and not to the apps that use it.
+	CREATE TABLE volumes (
+		id         TEXT PRIMARY KEY,
+		project_id TEXT NOT NULL REFERENCES projects (id),
+		machine_id INTEGER NOT NULL REFERENCES machines (id),
+		name       TEXT NOT NULL,
+		removed_at INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX volume_names ON volumes (project_id, name) WHERE removed_at IS NULL;
+	-- An operation is about an app, or about the volume that it deletes. It is allowed
+	-- once its machine wrote it down, and only from then on can the machine change
+	-- anything. The document is null if the operation gives none to the app. The steps
+	-- are a list. Both are in JSON.
 	CREATE TABLE operations (
 		id         TEXT PRIMARY KEY,
-		app_id     TEXT NOT NULL REFERENCES apps (id),
+		app_id     TEXT REFERENCES apps (id),
+		volume_id  TEXT REFERENCES volumes (id),
 		action     TEXT NOT NULL,
 		document   TEXT NOT NULL,
 		steps      TEXT NOT NULL,
@@ -123,10 +135,24 @@ var migrations = []string{
 		reason     TEXT NOT NULL,
 		created_at INTEGER NOT NULL,
 		allowed_at INTEGER,
-		ended_at   INTEGER
+		ended_at   INTEGER,
+		CHECK ((app_id IS NULL) <> (volume_id IS NULL))
 	) STRICT;
 	CREATE INDEX operations_of_apps ON operations (app_id);
 	CREATE INDEX unfinished_operations ON operations (id) WHERE ended_at IS NULL;
+	CREATE INDEX deletions_of_volumes ON operations (volume_id) WHERE volume_id IS NOT NULL;
+	-- An operation reserves these volumes while it runs, each one in a folder of its
+	-- app. Afterwards, the revision that it made has them. They are kept by their IDs,
+	-- so that no old revision ever has another volume that got the same name.
+	CREATE TABLE operation_volumes (
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		folder       TEXT NOT NULL,
+		volume_id    TEXT NOT NULL REFERENCES volumes (id),
+		created      INTEGER NOT NULL, -- whether the operation created it
+		from_image   INTEGER NOT NULL, -- whether it is there only because the image keeps data in the folder
+		PRIMARY KEY (operation_id, folder)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX operations_of_volumes ON operation_volumes (volume_id);
 	-- The image is the exact version. A revision that is not ready never worked.
 	CREATE TABLE revisions (
 		app_id       TEXT NOT NULL REFERENCES apps (id),
@@ -172,6 +198,26 @@ var migrations = []string{
 		sealed_password BLOB NOT NULL,
 		PRIMARY KEY (project_id, registry)
 	) STRICT, WITHOUT ROWID;`,
+
+	// What a request with a key did, and what the server answered. The content and the
+	// intent are digests that need the key of the data, because they can have a secret
+	// that is easy to guess. The project is NULL if the change belongs to none, and the
+	// operation is empty if it started none.
+	`CREATE TABLE request_keys (
+		access_token_id INTEGER NOT NULL REFERENCES access_tokens (id),
+		key             TEXT NOT NULL,
+		content         BLOB NOT NULL,
+		intent          BLOB NOT NULL,
+		project_id      TEXT REFERENCES projects (id),
+		action          TEXT NOT NULL,
+		target          TEXT NOT NULL,
+		operation_id    TEXT NOT NULL,
+		answer          TEXT NOT NULL,
+		used_at         INTEGER NOT NULL,
+		PRIMARY KEY (access_token_id, key)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
+	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
 
 	// A revision of an app that was stopped was not tried until the app starts.
 	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;

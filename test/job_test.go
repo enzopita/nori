@@ -28,9 +28,9 @@ func (c *computer) ended(id string) appOperation {
 	return c.operation(id)
 }
 
-// checkRefused fails the test if a command was not refused with a code, and with a text
+// checkFailureSays fails the test if a command was not refused with a code, and with a text
 // that says something.
-func checkRefused(t *testing.T, r result, code, says string) {
+func checkFailureSays(t *testing.T, r result, code, says string) {
 	t.Helper()
 	refused := parseFailure(t, r.stderr)
 	if refused.Code != code {
@@ -181,7 +181,7 @@ func TestRunningAJobNeedsOperate(t *testing.T) {
 	job := admin.createdApp("blog/migrate", "--job")
 	reader := signedInWith(t, admin.createProjectToken("client", "read", "blog"), s)
 
-	checkRefused(t, reader.change("run", "blog/migrate", "--json"), "permission-denied", "operate")
+	checkFailureSays(t, reader.change("run", "blog/migrate", "--json"), "permission-denied", "operate")
 	if got := web.containersOf(job.ID); got != 1 {
 		t.Errorf("the job had %d containers, want only the one of its creation", got)
 	}
@@ -196,7 +196,7 @@ func TestActionOfAnotherKindOfAppIsRefused(t *testing.T) {
 		{"restart", "blog/migrate", "app-is-job", "nori app run"},
 		{"run", "blog/web", "app-is-not-job", "nori app start"},
 	} {
-		checkRefused(t, admin.change(test.action, test.name, "--json"), test.code, test.says)
+		checkFailureSays(t, admin.change(test.action, test.name, "--json"), test.code, test.says)
 	}
 	for _, id := range []string{job.ID, goesOn.ID} {
 		if got := web.containersOf(id); got != 1 {

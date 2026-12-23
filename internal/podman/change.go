@@ -17,7 +17,8 @@ import (
 //
 // Until its container is replaced, a failure leaves the app as it was. If the app does
 // not become ready after that, it gets its unit from before again, once. The journal
-// has that unit, so that the machine can go on or go back after an interruption.
+// has that unit, so that the machine can go on or go back after an interruption. The
+// volumes that the change created then stay, because the app can have written in them.
 func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -28,7 +29,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order))))
+			return outcomeOf(ctx, false, errors.Join(err, clearChange(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -41,7 +42,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {
 			cleanBefore(ctx, order)
-			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, ImageHasCheck: made.ImageHasCheck}, nil
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, ImageHasCheck: made.ImageHasCheck, DataFolders: made.DataFolders}, nil
 		}
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
@@ -55,22 +56,28 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	if made.Replaced && order.Document.StayAfterFailure {
 		cleanBefore(ctx, order)
-		return app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true, Image: made.Image, ImageHasCheck: made.ImageHasCheck}, nil
+		return app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true, Image: made.Image, ImageHasCheck: made.ImageHasCheck, DataFolders: made.DataFolders}, nil
 	}
 	err = goBack(ctx, order, made, journal)
 	if err != nil && interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
 	cleanAfter(ctx, order, ofOperation(order))
+	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
-		return outcomeOf(ctx, false, fmt.Errorf("%s. Going back did not work either: %w", made.Failure, err))
+		var interruption error
+		outcome, interruption = outcomeOf(ctx, false, fmt.Errorf("%s. Going back did not work either: %w", made.Failure, err))
+		if interruption != nil {
+			return app.Outcome{}, interruption
+		}
 	}
-	return app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}, nil
+	outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+	return outcome, nil
 }
 
 // prepareChange does all that comes before the container of an app is replaced. It
 // changes nothing that the app has, and can run again after an interruption. If it
-// fails, what is left are the image and the secrets of the operation.
+// fails, what is left are the image, the secrets and the volumes of the operation.
 func prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
@@ -83,7 +90,15 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) { m.Image, m.ImageHasCheck, m.Unit = prepared.image, prepared.imageHasCheck, unit })
+	return journal.Keep(func(m *Made) {
+		m.Image, m.ImageHasCheck, m.DataFolders, m.Unit = prepared.image, prepared.imageHasCheck, prepared.dataFolders, unit
+	})
+}
+
+// clearChange removes what prepareChange left of a change that will not happen, except
+// for the image. The app has its unit from before.
+func clearChange(ctx context.Context, order app.Order) error {
+	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation))
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
@@ -94,6 +109,9 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 		return err
 	}
 	if order.Stopped {
+		if err := journal.Commit(); err != nil {
+			return err
+		}
 		return writeUnit(ctx, order.App.ID, content)
 	}
 	if !made.Replaced {
@@ -121,7 +139,7 @@ func changedUnit(order app.Order, made Made) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return configurationOf(order, made.Image, variables).unit()
+	return configurationOf(order, made.Image, made.DataFolders, variables).unit()
 }
 
 // goBack gives an app its unit from before a change again, and waits until it is

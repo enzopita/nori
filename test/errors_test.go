@@ -17,9 +17,11 @@ type failure struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
-	// Operation is the ID of the one that the error is about, only from nori.
+	// Operation is the ID of the one that the error is about.
 	Operation string `json:"operation"`
-	Errors    []struct {
+	// RequestKey is the one of a change whose answer was lost, only from nori.
+	RequestKey string `json:"request_key"`
+	Errors     []struct {
 		Location string `json:"location"`
 		Message  string `json:"message"`
 	} `json:"errors"`
@@ -223,7 +225,7 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		"delete /api/v1/access-tokens/{name} 404": {"access-token-not-found"},
 		"delete /api/v1/access-tokens/{name} 409": {"last-admin-token"},
 		"post /api/v1/access-tokens 409":          {"access-token-name-taken"},
-		"post /api/v1/access-tokens 422":          {"invalid-request"},
+		"post /api/v1/access-tokens 422":          {"request-key-reused", "invalid-request"},
 		"post /api/v1/access-tokens 404":          {"project-not-found"},
 		"get /api/v1/projects/{project} 404":      {"project-not-found"},
 		"post /api/v1/machines/{name}/accept 404": {"machine-not-found"},

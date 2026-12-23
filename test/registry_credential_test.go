@@ -571,23 +571,6 @@ func TestReasonWhyARegistryGivesNoImageHasNothingThatTheRegistryWrote(t *testing
 	}
 }
 
-func TestReasonWhyAnImageWithAVolumeIsRefusedHasNothingThatTheImageSays(t *testing.T) {
-	t.Parallel()
-	_, admin, web := startServerWithMachine(t)
-	web.hasImagesWithVolume("/walrus")
-
-	r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2")
-	if r.exitCode != exitNotDone {
-		t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
-	}
-	if want := "the image ghcr.io/owner/site:2 keeps data in a volume"; !strings.Contains(r.stderr, want) {
-		t.Errorf("printed %q, want it to say %q", r.stderr, want)
-	}
-	if strings.Contains(r.stderr, "walrus") {
-		t.Errorf("printed %q, which has the name that the image gives to the volume", r.stderr)
-	}
-}
-
 func TestCredentialOfAProjectGivesNothingToAnother(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

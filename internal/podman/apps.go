@@ -40,8 +40,12 @@ const checkInterval = 500 * time.Millisecond
 // Journal is where an operation writes down how far it is, before it goes on. If Nori
 // stops in the middle, the operation goes on from there when it begins again.
 type Journal interface {
-	// Begin writes down that a step begins. It does nothing if the step began before.
+	// Begin writes down that a step begins. It does nothing if the step began before. If
+	// someone cancelled the operation, it fails, and the step must not happen.
 	Begin(step app.Step) error
+	// Commit does what Begin does for a step that replaces what runs, for an operation
+	// that changes an app without any such step: from here on, it is too late to cancel.
+	Commit() error
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
 	// Keep changes what Made returns.
@@ -67,6 +71,8 @@ type Made struct {
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// Waited says that the apps for which this one waits were ready.
 	Waited bool `json:"waited,omitempty"`
+	// DataFolders are the ones of app.Outcome.
+	DataFolders []string `json:"data_folders,omitempty"`
 	// Unit is the one that the app had before a change.
 	Unit string `json:"unit,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
@@ -116,8 +122,26 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
+	case app.DeleteVolume:
+		applied, err := deleteVolume(ctx, order.App.Project, order.Volume, journal)
+		return outcomeOf(ctx, applied, err)
 	default:
 		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
+	}
+}
+
+// Undo makes the machine be as it was before an order that was cancelled, which began
+// no step that replaces what runs. It can run again after an interruption.
+func (a *Apps) Undo(ctx context.Context, order app.Order) error {
+	switch order.Action {
+	case app.Create:
+		return a.clear(ctx, order)
+	case app.Change:
+		return clearChange(ctx, order)
+	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume:
+		return nil // they change nothing before a step that is too late to cancel
+	default:
+		return errors.New("the machine does not know the action of the operation")
 	}
 }
 
@@ -161,7 +185,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order.App)))
+			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -179,7 +203,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image, outcome.ImageHasCheck = made.Image, made.ImageHasCheck
+	outcome.Image, outcome.ImageHasCheck, outcome.DataFolders = made.Image, made.ImageHasCheck, made.DataFolders
 	if err != nil && !order.Document.Job {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
@@ -208,13 +232,15 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) { m.Image, m.ImageHasCheck = prepared.image, prepared.imageHasCheck })
+	return journal.Keep(func(m *Made) {
+		m.Image, m.ImageHasCheck, m.DataFolders = prepared.image, prepared.imageHasCheck, prepared.dataFolders
+	})
 }
 
 // obtain downloads the image of an order, waits for the apps that it depends on, and gives
 // Podman what the unit of the app needs besides the image. It changes nothing that runs,
-// and can run again after an interruption. If it fails, what is left are the image and
-// secrets of the operation.
+// and can run again after an interruption. If it fails, what is left are the image,
+// secrets and volumes of the operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
@@ -223,26 +249,35 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	if err := journal.Begin(app.Downloading); err != nil {
 		return configuration{}, err
 	}
-	got, err := download(ctx, order, confidential.Registry)
+	image, err := download(ctx, order, confidential.Registry)
 	if err != nil {
 		return configuration{}, err
 	}
+	// The app would lose what it keeps in a folder of the image each time that it
+	// starts, so each one of them has a volume.
+	dataFolders := slices.DeleteFunc(image.folders, func(folder string) bool {
+		return slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+	})
 	// The registry was asked whether the project can still have the version that the
 	// app keeps, which can have two digests.
-	c := configurationOf(order, cmp.Or(order.Image, got.exact), variables)
-	c.imageHasCheck = got.hasCheck
+	c := configurationOf(order, cmp.Or(order.Image, image.exact), dataFolders, variables)
+	c.imageHasCheck = image.hasCheck
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
 	if err := waitForDependencies(ctx, order, journal); err != nil {
 		return configuration{}, err
 	}
-	return c, createSecrets(ctx, order.App, variables)
+	if err := createSecrets(ctx, order.App, variables); err != nil {
+		return configuration{}, err
+	}
+	return c, createVolumes(ctx, order, c.mounts)
 }
 
-// clear removes what prepare left of an app that will not exist, except for the image.
-// It goes on after a failure, so that as little as possible stays.
-func (a *Apps) clear(ctx context.Context, of app.App) error {
+// clear removes what prepare left of the app of an order, which will not exist, except
+// for the image. It goes on after a failure, so that as little as possible stays.
+func (a *Apps) clear(ctx context.Context, order app.Order) error {
+	of := order.App
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
 	written, err := units()
@@ -253,7 +288,7 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
-	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeVolumesOf(ctx, order.Operation), removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -276,6 +311,13 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 		if now, err = look(ctx, appID); err != nil { // which can be long after the first time
 			return false, err
 		}
+	}
+	step := app.Starting
+	if now.phase == running {
+		step = app.Checking
+	}
+	if err := journal.Begin(step); err != nil { // from here on, it is too late to cancel
+		return false, err
 	}
 	if _, err := startWithMachine(ctx, appID, true); err != nil {
 		return false, err
@@ -340,8 +382,8 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 }
 
 // remove removes an app with all that Nori created for it, and the network of its
-// project with the last app. The image stays. Doing it again after it failed removes
-// what is left.
+// project with the last app. The image and the volumes stay. Doing it again after it
+// failed removes what is left.
 func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err

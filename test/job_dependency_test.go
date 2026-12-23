@@ -241,6 +241,6 @@ func TestWhatAnAppWaitsForDependsOnWhetherTheOtherIsAJob(t *testing.T) {
 		"db=ended-well":   "the app is not a job, so it never ends well. Wait until it started or is healthy",
 	} {
 		r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", needs, "--json")
-		checkRefused(t, r, "invalid-request", says+" (body.document.dependencies[0].until)")
+		checkFailureSays(t, r, "invalid-request", says+" (body.document.dependencies[0].until)")
 	}
 }

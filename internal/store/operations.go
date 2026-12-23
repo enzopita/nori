@@ -14,11 +14,15 @@ import (
 
 // Operation is what the store keeps of an operation.
 type Operation struct {
-	ID       string
-	Action   app.Action
-	App      App           // as it is now
-	Document *app.Document // the one that the operation gives to the app, if it does
-	Revision int64         // number of the one that the operation made, or 0 if it made none
+	ID     string
+	Action app.Action
+	// App is as it is now. An operation that deletes a volume is about no app, and has
+	// here only the project and the machine of the volume.
+	App      App
+	Document *app.Document  // the one that the operation gives to the app, if it does
+	Volumes  []PlacedVolume // the ones that the operation gives to the app
+	Deletes  VolumeName     // the volume that the operation deletes, if it does
+	Revision int64          // number of the one that the operation made, or 0 if it made none
 	// Run is the number of the time that a job runs because of the operation, or 0 if no
 	// job does. A later one has a higher number.
 	Run    int64
@@ -27,6 +31,9 @@ type Operation struct {
 	Reason string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
 	Allowed bool
+	// CancelRequested says that someone cancelled it, and that it did not end since. It ends
+	// as app.Cancelled only if the machine hears that in time.
+	CancelRequested bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
 	// are here only until the operation is given to the machine, right after it was
 	// accepted, because the machine has them from then on.
@@ -41,12 +48,20 @@ type BegunStep struct {
 	At   int64    `json:"at"` // seconds since 1970, when the server learned it
 }
 
-const operationColumns = appColumns + `, operations.id, operations.action, operations.document,
-	coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
-	coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0), operations.steps, operations.result,
-	operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at`
-
-const operationTables = appTables + ` JOIN operations ON operations.app_id = apps.id`
+const (
+	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
+		operations.reason, operations.allowed_at IS NOT NULL,
+		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
+		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
+		coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0),
+		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
+	operationTables = `operations
+		LEFT JOIN apps ON apps.id = operations.app_id
+		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
+		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id)
+		JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id)
+		` + lastOfApps
+)
 
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
@@ -58,14 +73,16 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps string
+		var document, steps, volumes string
 		var createdAt int64
 		var endedAt sql.NullInt64
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &o.Revision, &o.Run, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
+			&o.Run, &o.Deletes.ID, &o.Deletes.Name)
 		if err != nil {
 			return nil, err
 		}
-		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps)); err != nil {
+		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
+			json.Unmarshal([]byte(volumes), &o.Volumes)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -125,9 +142,8 @@ func (e BusyError) Error() string {
 }
 
 // StartOperation starts an operation on the app of the project with an ID. A
-// document is only for an operation that gives one to the app. The entry of the
-// change in the audit log then names the operation, and says that it was accepted.
-// It returns a BusyError if the app has an operation that did not end.
+// document is only for an operation that gives one to the app, which then needs
+// PlaceVolumes too. It returns a BusyError if the app has an operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
@@ -147,8 +163,14 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 		}
 		return Operation{}, BusyError{busy.ID}
 	}
-	c.entry.Operation, c.entry.Result = id, accepted
-	return findOperation(ctx, c.tx, `operations.id = ?`, id)
+	return c.accept(ctx, id)
+}
+
+// accept returns the operation that the change started. The entry of the change in the
+// audit log then names it, and says that it was accepted.
+func (c *ProjectChange) accept(ctx context.Context, operation string) (Operation, error) {
+	c.entry.Operation, c.entry.Result = operation, accepted
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
 }
 
 // RunJob records that an operation that this change started runs its app, which is a job.
@@ -209,6 +231,30 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 		return err
 	}
 	return do(&OperationChange{tx, sealer, operation})
+}
+
+// ChangeOperation changes an operation on an app of the project because someone asked
+// for it, as Store.ChangeOperation does. It returns ErrNotFound also for an operation of
+// another project. The entry of the change in the audit log then names the operation, and
+// says that it was accepted. It returns the operation as it is after that.
+func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
+	c.entry.Operation, c.entry.Result = id, accepted
+	err := changeOperation(ctx, c.tx, c.sealer, id, func(change *OperationChange) error {
+		if change.Operation.App.Project.ID != c.Project.ID {
+			return ErrNotFound
+		}
+		return do(change)
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, id)
+}
+
+// Cancel records that someone cancelled the operation, for the machine to hear.
+func (c *OperationChange) Cancel(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET cancelled_at = coalesce(cancelled_at, unixepoch()) WHERE id = ?`, c.Operation.ID)
+	return err
 }
 
 // Allow records that the machine can change something from now on.

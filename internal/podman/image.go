@@ -18,10 +18,11 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// downloaded is what the machine got of an image.
+// downloaded is an image that the machine has.
 type downloaded struct {
-	exact    string // the version
-	hasCheck bool   // whether the image has a health check of its own
+	exact    string   // the version that the machine got
+	hasCheck bool     // whether the image has a health check of its own
+	folders  []string // where it keeps data, in order
 }
 
 // download downloads the image of an order. It fails if an app cannot run it here. If
@@ -61,14 +62,23 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 	if found[0].OS != runtime.GOOS || found[0].Architecture != runtime.GOARCH {
 		return downloaded{}, noVersion(full)
 	}
-	if len(found[0].Config.Volumes) > 0 { // their names are not in the reason, because the registry wrote them
-		return downloaded{}, fmt.Errorf("the image %s keeps data in a volume, and Nori has no volumes yet: the app would lose that data each time that it starts", full)
+	var folders []string
+	for written := range found[0].Config.Volumes {
+		folder, err := app.DataFolder(written)
+		if err != nil {
+			return downloaded{}, fmt.Errorf("the image %s %w", full, err)
+		}
+		folders = append(folders, folder)
 	}
+	slices.Sort(folders)
 	// An image for several architectures has a digest, and each of its versions has
 	// another. This is one of the two, as the version of Podman prefers. Neither ever
 	// means another image, but two digests can mean the same one.
 	exact, err := app.ExactImage(full, found[0].Digest)
-	return downloaded{exact: exact, hasCheck: found[0].Healthcheck.exists()}, err
+	if err != nil {
+		return downloaded{}, err
+	}
+	return downloaded{exact: exact, hasCheck: found[0].Healthcheck.exists(), folders: slices.Compact(folders)}, nil
 }
 
 // pull downloads an image, and returns its ID.

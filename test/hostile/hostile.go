@@ -48,6 +48,9 @@ type Machine struct {
 	// Progress is what the machine says of every operation. It accepts them all, unless
 	// this is empty.
 	Progress string
+	// Asked runs before the machine answers what the server asks of an operation, unless
+	// it is nil. The path ends with the ID of the operation, or has what follows it.
+	Asked func(method, path string)
 	// WritesLog writes what the machine says while the server follows a log, until it
 	// returns. It is nil for a machine whose apps write nothing.
 	WritesLog func(server io.Writer)
@@ -92,6 +95,9 @@ func (m *Machine) Connect(server net.Conn) (stop func()) {
 }
 
 func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Server) {
+	if m.Asked != nil && strings.HasPrefix(r.URL.Path, operations) {
+		m.Asked(r.Method, strings.TrimPrefix(r.URL.Path, operations))
+	}
 	switch {
 	case r.URL.Path == number && r.Method == http.MethodGet:
 		io.WriteString(w, cmp.Or(m.LastConnection, "{}")) //nolint:errcheck // it fails when the server hangs up on the agent

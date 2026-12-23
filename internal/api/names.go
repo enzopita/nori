@@ -25,6 +25,8 @@ const (
 	shortMaxLength = 64
 	// projectMaxLength is the one of an app. Their names follow the same rule.
 	projectMaxLength = app.MaxName
+	// intentMaxLength is enough for a hash of 512 bits in hexadecimal.
+	intentMaxLength = 128
 	// podmanMaxLength is far more than the name or the image of a container takes.
 	// Podman itself does not limit the name.
 	podmanMaxLength = 1024
@@ -57,6 +59,7 @@ var namePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 const nameDescription = "made of letters, digits, dots, hyphens and underscores, and to start with a letter or a digit"
 
+// Nori creates the IDs, so no person types them.
 var idPattern = regexp.MustCompile("^[a-z0-9]+$")
 
 const idDescription = "made of lowercase letters and digits"
@@ -66,8 +69,10 @@ var (
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
 	projectNameRule     = textRule{"the name of a project", app.NamePattern, app.NameDescription, projectMaxLength}
 	appNameRule         = textRule{"the name of an app", app.NamePattern, app.NameDescription, projectMaxLength}
+	volumeNameRule      = textRule{"the name of a volume", app.VolumeNames, nameDescription, app.VolumeNameMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
 	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
+	volumeIDRule        = textRule{"the ID of a volume", idPattern, idDescription, shortMaxLength}
 	logPositionRule     = textRule{"a position in a log", app.LogPositionPattern, "one that the answer to a request for a log has", 256}
 	registryNameRule    = textRule{
 		"a registry",
@@ -78,6 +83,8 @@ var (
 		"the user of a registry",
 		regexp.MustCompile(`^[\x21-\x39\x3b-\x7e]+$`), "made of ASCII characters that can be printed, without spaces and colons", userMaxLength,
 	}
+	requestKeyRule    = textRule{"the key of a request", namePattern, nameDescription, shortMaxLength}
+	requestIntentRule = textRule{"what stands for what a caller wanted", namePattern, nameDescription, intentMaxLength}
 	podmanVersionRule = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
