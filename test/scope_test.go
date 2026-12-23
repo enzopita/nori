@@ -89,8 +89,28 @@ func TestAccessTokenForSomeProjectsListsOnlyThose(t *testing.T) {
 
 	client := signedInWith(t, admin.createProjectToken("client", "read", "blog", "shop"), s)
 	admin.createProject("later")
+	blog.IDRange, shop.IDRange = 0, 0 // the numbers would tell that there are others
 	if listed, want := client.projects(), []project{blog, shop}; !reflect.DeepEqual(listed, want) {
 		t.Errorf("the projects are %+v, want only %+v", listed, want)
+	}
+}
+
+// The server gives the ranges in order, so the one of a project tells how many others there
+// were before it.
+func TestOnlyWhoCoversTheInstallationSeesTheRangeOfAProject(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("internal")
+	admin.createProject("blog")
+	reader := signedInWith(t, admin.createToken("reader", "read"), s)
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	for _, args := range [][]string{{"project", "list", "--json"}, {"project", "show", "blog", "--json"}} {
+		if shown := reader.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog","id_range":1,`) {
+			t.Errorf("%v printed %q to who covers the installation, want the range 1", args, shown)
+		}
+		if shown := client.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog"`) || strings.Contains(shown, "id_range") {
+			t.Errorf("%v printed %q to who covers only the project, want it without the range", args, shown)
+		}
 	}
 }
 
@@ -218,7 +238,7 @@ func TestProjectShowsWhatItHas(t *testing.T) {
 	if shown := readJSON[project](admin, "project", "show", "blog"); !reflect.DeepEqual(shown, blog) {
 		t.Errorf("project show answered %+v, want %+v", shown, blog)
 	}
-	if got, want := admin.nori("", "project", "show", "blog").stdout, "Name:     blog\nID:       "+blog.ID+"\nApps:     -\nMachines: -\n"; got != want {
+	if got, want := admin.nori("", "project", "show", "blog").stdout, "Name:     blog\nID:       "+blog.ID+"\nState:    active\nApps:     -\nMachines: -\n"; got != want {
 		t.Errorf("project show printed %q, want %q", got, want)
 	}
 }
@@ -268,30 +288,6 @@ func TestMissingProjectIsNotRecordedAsDeniedToWhoCoversAll(t *testing.T) {
 		t.Errorf("the code is %q, want %q", got, want)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{})
-}
-
-func TestNewProjectWithAnOldNameIsNotCovered(t *testing.T) {
-	t.Parallel()
-	admin, data := newComputer(t), t.TempDir()
-	s := admin.startServer("--data", data, "--listen", ownAddress())
-	admin.signIn(s)
-	admin.createProject("blog")
-	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
-	s.stop()
-	changeData(t, data, `UPDATE projects SET removed_at = 100`) // no command removes a project yet
-	admin.startServer("--data", data, "--listen", s.address)
-	admin.createProject("blog")
-
-	if listed := client.projects(); len(listed) != 0 {
-		t.Errorf("the access token lists %+v", listed)
-	}
-	r := client.nori("", "project", "show", "blog", "--json")
-	if got, want := parseFailure(t, r.stderr).Code, "project-not-found"; got != want {
-		t.Errorf("the code is %q, want %q", got, want)
-	}
-	if covered, want := client.scope(), scopeOver(); !reflect.DeepEqual(covered, want) {
-		t.Errorf("the access token covers %+v, want %+v", covered, want)
-	}
 }
 
 func TestAccessTokenIsRefusedAProjectThatDoesNotExist(t *testing.T) {
@@ -419,6 +415,8 @@ var operationUsers = map[string]struct{ who, body string }{
 	"get /api/v1/containers":                             {forAnyone, ""}, // only the ones of its projects
 	"get /api/v1/projects":                               {forAnyone, ""}, // only its projects
 	"get /api/v1/projects/{project}":                     {forProject, ""},
+	"get /api/v1/projects/{project}/contents":            {forProject, ""},
+	"delete /api/v1/projects/{project}":                  {forProject, "?seen=" + strings.Repeat("0", 64)},
 	"get /api/v1/apps":                                   {forAnyone, ""}, // only the ones of its projects
 	"get /api/v1/projects/{project}/apps":                {forProject, ""},
 	"post /api/v1/projects/{project}/apps":               {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
@@ -427,6 +425,7 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/apps/{app}/start":   {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/run":     {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/apply":   {forProject, ""},
 	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, "?id=aaaaaaaaaaaa&revision=1"},
 	"post /api/v1/projects/{project}/apps/{app}/go-back": {forProject, `{"id":"aaaaaaaaaaaa","revision":2,"back_to":1}`},

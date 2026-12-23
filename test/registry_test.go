@@ -311,6 +311,7 @@ type appImage struct {
 	command      []string
 	entrypoint   string   // appProgram, if it is empty
 	arguments    []string // of the entrypoint, before the command
+	noEntrypoint bool     // whether the command begins with the program
 	volume       string
 	variables    []string // each one as name=value
 	inIndex      bool     // whether an index lists the image, with its architecture
@@ -415,9 +416,13 @@ func (r *registry) push(tag string, image appImage) string {
 	if image.entrypoint == "" {
 		image.entrypoint = appProgram
 	}
+	entrypoint := append([]string{"/" + image.entrypoint}, image.arguments...)
+	if image.noEntrypoint {
+		entrypoint = nil
+	}
 	config := map[string]any{
 		// The label gives each test an image of its own, which it can remove.
-		"Entrypoint": append([]string{"/" + image.entrypoint}, image.arguments...), "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
+		"Entrypoint": entrypoint, "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
 	}
 	if image.variables != nil {
 		config["Env"] = image.variables

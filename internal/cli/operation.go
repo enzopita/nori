@@ -16,7 +16,7 @@ import (
 )
 
 func newOperationCommand() *cobra.Command {
-	return newGroupCommand("operation", "Follow what Nori does to apps and volumes", newOperationShowCommand(), newOperationWatchCommand(), newOperationCancelCommand())
+	return newGroupCommand("operation", "Follow what Nori does to apps, volumes and projects", newOperationShowCommand(), newOperationWatchCommand(), newOperationCancelCommand())
 }
 
 func newOperationShowCommand() *cobra.Command {
@@ -29,22 +29,26 @@ func newOperationShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			steps, ended, result := make([]string, 0, len(o.Steps)), "-", string(o.Result)
+			ended, result := "-", string(o.Result)
 			if o.CancelRequested {
 				result += " (someone cancelled it, and the machine did not say yet whether that was in time)"
 			}
-			for _, step := range o.Steps {
-				steps = append(steps, string(step.Step))
+			if o.StopRequested {
+				result += " (someone stopped the job, and the machine did not say yet how it ended)"
 			}
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
-			kind := "App:   "
-			if o.App == "" {
-				kind = "Volume:"
+			kind := "App:    "
+			switch {
+			case o.Volume != "":
+				kind = "Volume: "
+			case o.App == "":
+				kind = "Project:"
 			}
-			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s  %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
-				o.ID, o.Action, kind, subject(o), o.Machine, result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
+			machines, steps := partsText(o)
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
+				o.ID, o.Action, kind, subject(o), machines, result, cmp.Or(o.Reason, "-"), steps,
 				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
 		}),
 	}
@@ -74,13 +78,13 @@ func newOperationCancelCommand() *cobra.Command {
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "cancel <id>",
-		Short: "Cancel an operation that is still downloading, or waiting for other apps",
-		Long: `Cancel an operation that is still downloading, or waiting for other apps, and wait
-until it ends.
+		Short: "Cancel an operation that did not change its app yet",
+		Long: `Cancel an operation that did not change its app yet, and wait until it ends.
 
-An operation can be cancelled until it begins to replace the container of the app.
-After that, it goes on, and the command exits with 8. It needs the permission that
-starting the operation needs.
+An operation can be cancelled while it downloads the image or waits for other apps,
+until it begins to replace the container of the app. After that, it goes on, and the
+command exits with 8. An operation that only runs a job can be cancelled until the job
+ends. It needs the permission that starting the operation needs.
 
 If the machine does not answer, the command stops with the exit code 10. The
 machine is told once it is back, and cancels what it did not begin meanwhile.`,
@@ -128,6 +132,29 @@ func (f *followFlags) follow(command *cobra.Command, c *client.Client, _ []strin
 	return watch(command, c, started)
 }
 
+// followStoppedJob answers a command that stopped the job of an operation, which someone
+// started before.
+func (f *followFlags) followStoppedJob(command *cobra.Command, c *client.Client, o api.Operation) error {
+	if f.noWait && o.EndedAt == nil {
+		return answer(command, o, fmt.Sprintf("The machine is told to stop the job %s. To follow the operation that runs it: %s\n", subject(o), watchCommand(o)))
+	}
+	o, err := waitForEnd(command, c, o)
+	if err != nil {
+		return err
+	}
+	switch o.Result {
+	case api.OperationSucceeded:
+		return answer(command, o, fmt.Sprintf("The job %s ended well before its machine could stop it\n", subject(o)))
+	case api.OperationUnknown:
+		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer. Once it is back, it is told to stop the job %s. "+
+			"To see how its operation ends: %s", o.Machine, subject(o), watchCommand(o))}
+	case api.OperationAbandoned:
+		return answerWithResult(command, o)
+	default:
+		return answer(command, o, fmt.Sprintf("Stopped the job %s on %s. The operation %s, which ran it, has the result %s\n", subject(o), o.Machine, o.ID, o.Result))
+	}
+}
+
 func watchCommand(o api.Operation) string { return "nori operation watch " + o.ID }
 
 // watchInterval is how often a command asks how an operation goes.
@@ -151,8 +178,8 @@ func answerWithResult(command *cobra.Command, o api.Operation) error {
 	case api.OperationCancelled:
 		return operationError{api.Code(o.Result), o.ID, failedText(o) + ": someone cancelled the operation"}
 	case api.OperationUnknown:
-		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
-			"To follow it once the machine is back: %s", o.Machine, watchCommand(o))}
+		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s, so nobody knows how the operation goes, and it may go on there. "+
+			"To follow it once the machine is back: %s", silenceText(o), watchCommand(o))}
 	case api.OperationAbandoned:
 		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. %s", o.Reason, afterAbandonedText(o))}
 	default:
@@ -170,12 +197,17 @@ func answerWithResult(command *cobra.Command, o api.Operation) error {
 // waitForEnd shows the progress of an operation until it ends, or until nobody can say
 // how it goes, and returns it then.
 func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.Operation, error) {
-	ctx, shown, waited := command.Context(), 0, ""
+	ctx, waited := command.Context(), ""
+	shown := map[string]int{} // how many steps of the operation and of each part, by ID
 	for {
-		for _, step := range o.Steps[min(shown, len(o.Steps)):] {
+		for _, step := range newSteps(shown, o.ID, o.Steps) {
 			report(command, stepText(o, step.Step))
 		}
-		shown = max(shown, len(o.Steps))
+		for _, part := range o.Parts {
+			for _, step := range newSteps(shown, part.ID, part.Steps) {
+				report(command, partStepText(part, step.Step))
+			}
+		}
 		switch o.Result {
 		case api.OperationRunning:
 			if o.Reason != "" && o.Reason != waited {
@@ -201,6 +233,13 @@ func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.
 		}
 		o = next
 	}
+}
+
+// newSteps returns the steps that were not shown yet, and remembers that they were.
+func newSteps(shown map[string]int, id string, steps []api.BegunStep) []api.BegunStep {
+	steps = steps[min(shown[id], len(steps)):]
+	shown[id] += len(steps)
+	return steps
 }
 
 // operationError says that an operation did not work, or that its result is not
@@ -247,6 +286,8 @@ func stepText(o api.Operation, step api.OperationStep) string {
 		return "Starting the container"
 	case api.StepChecking:
 		return "Waiting until the app is ready"
+	case api.StepRunning:
+		return "Waiting until the job ends"
 	case api.StepGoingBack:
 		return "The app did not become ready. Going back to the revision that it had"
 	case api.StepDeleting:
@@ -259,27 +300,39 @@ func stepText(o api.Operation, step api.OperationStep) string {
 // doneText and failedText say how an operation ended. A new action has words of its
 // own in both.
 func doneText(o api.Operation) string {
-	where := fmt.Sprintf("the app %s on %s", subject(o), o.Machine)
+	kind := "app"
+	if o.Job {
+		kind = "job"
+	}
+	where := fmt.Sprintf("the %s %s on %s", kind, subject(o), o.Machine)
 	switch app.Action(o.Action) {
 	case app.Create:
+		if began(o, api.StepRunning) {
+			return "Created " + where + ", and it ended well\n" + createdVolumesText(o)
+		}
 		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Change:
 		if o.Revision == 0 {
 			name := subject(o)
 			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", name) + shownDrift(o.Drift, name)
 		}
-		if !began(o, api.StepStarting) {
-			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision) + createdVolumesText(o)
+		changed := fmt.Sprintf("Changed %s to the revision %d", where, o.Revision)
+		switch {
+		case !began(o, api.StepStarting):
+			return changed + untriedText(o) + createdVolumesText(o)
+		case began(o, api.StepRunning):
+			return changed + ", and it ended well\n" + createdVolumesText(o)
+		default:
+			return changed + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 		}
-		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.GoBack:
 		if o.Revision == 0 {
 			name := subject(o)
 			return fmt.Sprintf("The app %s is as its revision %d already, so nothing changed\n", name, o.BackTo) + shownDrift(o.Drift, name)
 		}
-		went := fmt.Sprintf("The app %s on %s went back to its revision %d, which is now also its revision %d", subject(o), o.Machine, o.BackTo, o.Revision)
+		went := fmt.Sprintf("The %s %s on %s went back to its revision %d, which is now also its revision %d", kind, subject(o), o.Machine, o.BackTo, o.Revision)
 		if !began(o, api.StepStarting) {
-			return went + ". It is stopped, so nobody tried that revision yet\n" + createdVolumesText(o)
+			return went + untriedText(o) + createdVolumesText(o)
 		}
 		return went + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.UpdateImage:
@@ -290,18 +343,26 @@ func doneText(o api.Operation) string {
 		if o.Revision == 0 {
 			return fmt.Sprintf("The app %s has the newest version of %s already, so nothing changed\n", subject(o), image)
 		}
-		has := fmt.Sprintf("The app %s on %s has the newest version of %s now, as its revision %d", subject(o), o.Machine, image, o.Revision)
+		has := fmt.Sprintf("The %s %s on %s has the newest version of %s now, as its revision %d", kind, subject(o), o.Machine, image, o.Revision)
 		if !began(o, api.StepStarting) {
-			return has + ". It is stopped, so nobody tried that revision yet\n" + createdVolumesText(o)
+			return has + untriedText(o) + createdVolumesText(o)
 		}
 		return has + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:
+		if len(o.Steps) == 0 { // which happens only to a job
+			return fmt.Sprintf("The job %s does not run, so nothing changed\n", subject(o))
+		}
 		return "Stopped " + where + ". It stays stopped until someone starts it\n"
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
+	case app.Run:
+		return "Ran " + where + ", and it ended well\n"
 	case app.Apply:
+		if o.Job {
+			return "Applied again what Nori recorded of " + where + ". It did not run because of that\n"
+		}
 		if !began(o, api.StepStarting) {
 			return "Applied again what Nori recorded of " + where + ". It stays stopped until someone starts it\n"
 		}
@@ -310,13 +371,29 @@ func doneText(o api.Operation) string {
 		return fmt.Sprintf("Removed the app %s from %s\n", subject(o), o.Machine)
 	case app.DeleteVolume:
 		return fmt.Sprintf("Deleted the volume %s from %s, with its data\n", subject(o), o.Machine)
+	case app.RemoveProject:
+		if len(o.Parts) == 0 {
+			return fmt.Sprintf("Removed the project %s\n", subject(o))
+		}
+		return fmt.Sprintf("Removed the project %s, with all that it had on %s\n", subject(o), machinesText(o))
 	default:
 		return fmt.Sprintf("Did what was asked of %s on %s\n", subject(o), o.Machine) // only a newer server knows what
 	}
 }
 
+// untriedText says that an app or a job got another revision and did not run with it.
+func untriedText(o api.Operation) string {
+	if o.Job {
+		return ". It did not run with it. To run it: nori app run " + subject(o) + "\n"
+	}
+	return ". It is stopped, so nobody tried that revision yet\n"
+}
+
 // subject is the full name of what an operation is about.
 func subject(o api.Operation) string {
+	if o.App == "" && o.Volume == "" {
+		return string(o.Project)
+	}
 	return app.FullName(string(o.Project), cmp.Or(string(o.App), string(o.Volume)))
 }
 
@@ -328,12 +405,14 @@ func began(o api.Operation, step api.OperationStep) bool {
 // ranApp reports whether an operation got as far as running the app. The app then
 // exists, with the volumes that the operation created.
 func ranApp(o api.Operation) bool {
-	return began(o, api.StepStarting) || began(o, api.StepChecking)
+	return began(o, api.StepStarting) || began(o, api.StepChecking) || began(o, api.StepRunning)
 }
 
 func failedText(o api.Operation) string {
 	name := subject(o)
 	switch action := app.Action(o.Action); {
+	case action == app.Create && began(o, api.StepRunning):
+		return fmt.Sprintf("the job %s was created, but it did not end well, and nothing runs it again by itself", name)
 	case action == app.Create && ranApp(o):
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	case action == app.Create:
@@ -344,6 +423,8 @@ func failedText(o api.Operation) string {
 	case action.Changes() && began(o, api.StepGoingBack):
 		return fmt.Sprintf("the app %s did not become ready, and the revision that it had did not either after Nori went back to it. "+
 			"That restored its configuration and its image, but no data. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action.Changes() && began(o, api.StepRunning):
+		return fmt.Sprintf("the job %s was changed to the revision %d, but it did not end well with it, and nothing runs it again or undoes it by itself", name, o.Revision)
 	case action.Changes() && o.Revision != 0:
 		return fmt.Sprintf("the app %s did not become ready with the revision %d, and stays at it, because it has the option stay_after_failure. "+
 			"Its machine goes on starting it, which nori app stop %[1]s ends", name, o.Revision)
@@ -355,6 +436,10 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not removed", name)
 	case action == app.DeleteVolume:
 		return fmt.Sprintf("the volume %s was not deleted", name)
+	case action == app.RemoveProject && !slices.ContainsFunc(o.Parts, func(p api.OperationPart) bool { return len(p.Steps) > 0 }):
+		return fmt.Sprintf("the project %s was not removed, and is as it was", name)
+	case action == app.RemoveProject:
+		return fmt.Sprintf("the project %s was removed only in part, and removing it again goes on with the rest", name)
 	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
 	case action == app.Apply && ranApp(o):
@@ -365,6 +450,12 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not started", name)
 	case action == app.Restart:
 		return fmt.Sprintf("the app %s was not restarted", name)
+	case action == app.Run && ranApp(o) && o.Result == api.OperationCancelled:
+		return fmt.Sprintf("the job %s was stopped before it ended", name)
+	case action == app.Run && ranApp(o):
+		return fmt.Sprintf("the job %s did not end well, and nothing runs it again by itself", name)
+	case action == app.Run:
+		return fmt.Sprintf("the job %s did not run", name)
 	default:
 		return fmt.Sprintf("the operation on %s failed", name)
 	}
@@ -373,8 +464,12 @@ func failedText(o api.Operation) string {
 // afterAbandonedText says what a person can do after an operation that nobody knows the
 // end of.
 func afterAbandonedText(o api.Operation) string {
-	if app.Action(o.Action) == app.DeleteVolume {
+	switch app.Action(o.Action) {
+	case app.DeleteVolume:
 		return "The volume may still have its data. To delete it again: nori volume delete " + subject(o)
+	case app.RemoveProject:
+		return "Something of the project may be left. To go on with the rest: nori project remove " + subject(o)
+	default:
+		return "To see what the app is now: nori app show " + subject(o)
 	}
-	return "To see what the app is now: nori app show " + subject(o)
 }

@@ -167,7 +167,7 @@ func (c *InstallationChange) RemoveMachine(ctx context.Context, name string, lea
 		return [sha256.Size]byte{}, err
 	}
 	for i := range unfinished {
-		if err := leave(&OperationChange{c.tx, c.sealer, unfinished[i]}); err != nil {
+		if err := leave(&OperationChange{tx: c.tx, sealer: c.sealer, Operation: unfinished[i]}); err != nil {
 			return [sha256.Size]byte{}, err
 		}
 	}
