@@ -71,13 +71,13 @@ func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
 
 	// While its machine is offline, an app keeps what it has.
 	agent.stop()
-	admin.waitForMachine(m.name, false)
+	admin.waitForMachine("web", false)
 	third := rand.Text()
 	if r := admin.replaceSecret("PASSWORD", third, "--skip-offline"); r.exitCode != 0 {
 		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
 	}
 	m.startAgent("agent", "--data", m.data)
-	admin.waitForMachine(m.name, true)
+	admin.waitForMachine("web", true)
 	check(second)
 	for _, name := range []string{"db", "web", "stopped"} {
 		if shown := admin.nori("", "app", "show", "blog/"+name).stdout; !strings.Contains(shown, "Outdated: ") {
