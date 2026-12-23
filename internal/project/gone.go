@@ -3,10 +3,10 @@ package project
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 )
 
@@ -75,23 +75,11 @@ func (m *Manager) AsNow(ctx context.Context, by access.Identity, o Operation) (E
 	return found, nil
 }
 
-// advice is a sentence of a reason in which a machine says what a person can do with a
-// command of nori, as in: To start it: nori app start blog/db. It has the name of the app, if
-// the command is about one, and otherwise the command is about the project. A period in it,
-// as in the name of a registry, has no space after it. A sentence that begins with This says
-// what the command does.
-var advice = regexp.MustCompile("\\. To [^.]*\\bnori [a-z]+ [a-z]+ `?[a-z0-9-]+(?:/([a-z0-9-]+))?(?:[^.]|\\.[^ ])*(?:\\. This (?:[^.]|\\.[^ ])*)?")
-
 // dropAdvice drops from the reasons of an operation the advice about each app that is not
 // among the ones with these names. The reason of a whole one has the ones of its parts.
 func dropAdvice(o *Operation, named map[string]bool) {
 	without := func(reason string) string {
-		return advice.ReplaceAllStringFunc(reason, func(sentence string) string {
-			if named[advice.FindStringSubmatch(sentence)[1]] {
-				return sentence
-			}
-			return ""
-		})
+		return app.WithoutAdvice(reason, func(name string) bool { return named[name] })
 	}
 	if len(o.Parts) == 0 {
 		o.Reason = without(o.Reason)
