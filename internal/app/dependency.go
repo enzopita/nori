@@ -35,9 +35,9 @@ func (c Condition) Check() error {
 	}
 }
 
-// maxDependencies is far more than an app needs, and as many as a machine looks at in a
-// moment.
-const maxDependencies = 100
+// MaxDependencies is on how many others an app can depend. That is far more than one needs,
+// and as many as a machine looks at in a moment.
+const MaxDependencies = 100
 
 var (
 	errDependencyTwice     = errors.New("the app is there twice, and another one can wait only for one thing of it")
@@ -47,7 +47,7 @@ var (
 // checkDependencies returns an InvalidError if no app can have the dependencies. Only the
 // server knows whether the other apps exist, and which ones they depend on.
 func checkDependencies(dependencies []Dependency) error {
-	if len(dependencies) > maxDependencies {
+	if len(dependencies) > MaxDependencies {
 		return InvalidError{"dependencies", errTooManyDependencies}
 	}
 	seen := map[string]bool{}

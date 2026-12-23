@@ -3,7 +3,11 @@
 // file names, and uses no variable of the environment that it runs in.
 package compose
 
-import "time"
+import (
+	"time"
+
+	"github.com/enzopita/nori/internal/app"
+)
 
 // Source is what a caller sends: the text of a Compose file, and what is beside it.
 type Source struct {
@@ -168,7 +172,7 @@ type Document struct {
 	SecretFiles      []SecretFile
 	Ports            []Port
 	HealthCheck      *HealthCheck
-	Dependencies     []Dependency
+	Dependencies     []app.Dependency
 	User             Text
 	WorkingDirectory Text
 	Memory           Number[int64]   // bytes, or 0 for no limit
@@ -240,21 +244,9 @@ type HealthCheck struct {
 	Retries                        Number[uint64]
 }
 
-// Dependency is an app that has to get somewhere before another one starts.
-type Dependency struct {
-	App   string
-	Until Condition
-}
-
-// Condition is what an app waits for.
-type Condition string
-
-// The conditions.
-const (
-	UntilStarted   Condition = "started"
-	UntilHealthy   Condition = "healthy"
-	UntilEndedWell Condition = "ended-well"
-)
+// UntilEndedWell waits until a job ended well. It moves to the app package with jobs, and
+// no app can wait for it until then.
+const UntilEndedWell app.Condition = "ended-well"
 
 // Tmpfs is a folder of an app in memory.
 type Tmpfs struct {

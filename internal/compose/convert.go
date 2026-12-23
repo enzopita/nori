@@ -329,7 +329,11 @@ func (c *converter) note(service string, text Text) {
 
 // finish puts in the plan what it lists, in an order that is always the same.
 func (c *converter) finish() {
-	for _, name := range c.inOrder() {
+	order, err := c.inOrder()
+	if err != nil {
+		order = c.names // the import is stopped, and the plan still shows the apps
+	}
+	for _, name := range order {
 		c.plan.Apps = append(c.plan.Apps, *c.apps[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.missing)) {

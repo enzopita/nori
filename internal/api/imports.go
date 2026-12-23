@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/compose"
 	"github.com/enzopita/nori/internal/project"
 )
@@ -41,7 +42,7 @@ type WaitCondition string
 
 // Schema lists the conditions.
 func (WaitCondition) Schema(huma.Registry) *huma.Schema {
-	return enumOf(compose.UntilStarted, compose.UntilHealthy, compose.UntilEndedWell)
+	return enumOf(app.UntilStarted, app.UntilHealthy, compose.UntilEndedWell)
 }
 
 // ImportSource is a Compose file with what is beside it, and what a person chose. The
