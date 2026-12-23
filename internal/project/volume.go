@@ -61,27 +61,26 @@ func (m *Manager) DeleteVolume(ctx context.Context, by access.Identity, project,
 	if err != nil {
 		return Operation{}, err
 	}
-	var started Operation
-	err = m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionDeleteVolume, project, app.FullName(project, name),
-		func(change *store.ProjectChange) error {
+	started, err := m.control.ChangeProject(ctx, by, permissions[app.DeleteVolume], access.ActionDeleteVolume, project, app.FullName(project, name),
+		func(change *store.ProjectChange) (Operation, error) {
 			volume, err := change.Volume(ctx, name)
 			if errors.Is(err, store.ErrNotFound) {
-				return ErrVolumeNotFound
+				return Operation{}, ErrVolumeNotFound
 			}
 			if err != nil {
-				return err
+				return Operation{}, err
 			}
 			if volume.ID != id {
-				return access.RefusedError{Reason: ErrOtherVolume}
+				return Operation{}, access.RefusedError{Reason: ErrOtherVolume}
 			}
-			started, err = change.DeleteVolume(ctx, volume)
+			started, err := change.DeleteVolume(ctx, volume)
 			if err != nil {
-				return volumeRefusal(err)
+				return Operation{}, volumeRefusal(err)
 			}
 			if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == volume.Machine.Fingerprint }) {
-				return access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
+				return Operation{}, access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
 			}
-			return nil
+			return started, nil
 		})
 	if err != nil {
 		return Operation{}, err

@@ -55,10 +55,11 @@ type NewAccessToken struct {
 	Scope      NewScope        `json:"scope" doc:"What the access token covers"`
 }
 
-// CreatedAccessToken is a new access token, along with its only copy.
+// CreatedAccessToken is a new access token, along with its only copy. A request that
+// repeats the one that created it does not get the copy.
 type CreatedAccessToken struct {
 	AccessToken
-	Secret string `json:"access_token" doc:"The access token itself. The server does not keep it, so it cannot be shown again"`
+	Secret string `json:"access_token,omitempty" doc:"The access token itself. The server does not keep it, so only the first answer to a request has it. If it was lost, revoke the access token and create another"`
 }
 
 // AccessTokens lists access tokens.
@@ -81,40 +82,35 @@ func (r routes) registerAccessTokens() {
 		return &listResponse{Body: AccessTokens{AccessTokens: each(tokens, accessTokenOf)}}, nil
 	})
 
-	type createResponse struct{ Body CreatedAccessToken }
-	register(r.api, huma.Operation{
+	created := func(token access.NewToken) CreatedAccessToken {
+		return CreatedAccessToken{AccessToken: accessTokenOf(token.Token), Secret: token.Secret}
+	}
+	registerChange(r, huma.Operation{
 		OperationID:   "create-access-token",
 		Method:        http.MethodPost,
 		Path:          AccessTokensPath,
 		Summary:       "Create an access token",
 		DefaultStatus: http.StatusCreated,
-	}, []failure{permissionDenied, projectNotFound, accessTokenNameTaken}, func(ctx context.Context, request *struct{ Body NewAccessToken }) (*createResponse, error) {
+	}, []failure{permissionDenied, projectNotFound, accessTokenNameTaken}, created, func(ctx context.Context, by access.Identity, request *struct{ Body NewAccessToken }) (access.NewToken, error) {
 		if err := request.Body.Scope.check(); err != nil {
-			return nil, err
+			return access.NewToken{}, err
 		}
-		token, secret, err := r.control.CreateToken(ctx, identityFrom(ctx), string(request.Body.Name), access.Grant{
+		return r.control.CreateToken(ctx, by, string(request.Body.Name), access.Grant{
 			Permission:   access.Permission(request.Body.Permission),
 			Installation: request.Body.Scope.Kind == ScopeInstallation,
 			Projects:     each(request.Body.Scope.Projects, func(name ProjectName) string { return string(name) }),
 		})
-		if err != nil {
-			return nil, err
-		}
-		return &createResponse{Body: CreatedAccessToken{AccessToken: accessTokenOf(token), Secret: secret}}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChangeWithoutAnswer(r, huma.Operation{
 		OperationID: "revoke-access-token",
 		Method:      http.MethodDelete,
 		Path:        AccessTokensPath + "/{name}",
 		Summary:     "Revoke an access token, which stops working at once",
-	}, []failure{permissionDenied, accessTokenNotFound, lastAdminToken}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, accessTokenNotFound, lastAdminToken}, func(ctx context.Context, by access.Identity, request *struct {
 		Name AccessTokenName `path:"name" doc:"Name of the access token"`
 	},
-	) (*struct{}, error) {
-		if err := r.control.RevokeToken(ctx, identityFrom(ctx), string(request.Name)); err != nil {
-			return nil, err
-		}
-		return nil, nil //nolint:nilnil // Huma answers that there is no content
+	) error {
+		return r.control.RevokeToken(ctx, by, string(request.Name))
 	})
 }

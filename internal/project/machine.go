@@ -11,7 +11,7 @@ import (
 // AcceptMachine lets in the agent of a machine that was refused, as
 // access.Control.AcceptAgent does. The operations that the agent has no permission for
 // end as abandoned, because nobody can find out what happened to them.
-func (m *Manager) AcceptMachine(ctx context.Context, by access.Identity, name, refusal string) error {
+func (m *Manager) AcceptMachine(ctx context.Context, by access.Identity, name, refusal string) (access.AcceptedAgent, error) {
 	return m.control.AcceptAgent(ctx, by, name, refusal, func(change *store.OperationChange) error {
 		return abandon(ctx, change, "the agent of the machine was accepted without a record of the operation")
 	})
