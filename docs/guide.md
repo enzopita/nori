@@ -141,7 +141,7 @@ nori app remove blog/web
 
 An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready within 2 minutes, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it. The image stays on the machine, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If another app got the name since you were asked, nothing is removed, and it asks again. Another app can then have the name.
+Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. The image stays on the machine too, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If another app got the name since you were asked, nothing is removed, and it asks again. Another app can then have the name.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
@@ -169,7 +169,7 @@ The list shows where each volume is, which apps use it, and which one used it la
 nori volume list
 ```
 
-A volume stays until someone deletes it, which needs `admin` over the project. It deletes all the data, and nothing brings it back, so it shows the volume and asks first. In a script, add `--yes`:
+A volume stays until someone deletes it, also when its app is removed. Deleting it needs `admin` over the project. That deletes all the data, and nothing brings it back, so it shows the volume and asks first. In a script, add `--yes`:
 
 ```sh
 nori volume delete blog/data
