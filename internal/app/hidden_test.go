@@ -22,8 +22,11 @@ func TestHiddenValueIsNotPrinted(t *testing.T) {
 			"in a map": fmt.Sprintf(format, map[string]app.Hidden{"password": value}),
 			"in error": fmt.Errorf("refused "+format, app.Hidden(value)).Error(),
 		} {
-			if strings.Contains(printed, value) || strings.Contains(printed, fmt.Sprintf("%x", value)) {
-				t.Errorf("%s, %s prints %q", name, format, printed)
+			if strings.Contains(printed, value) {
+				t.Errorf("%s with %s, it is printed as %q", name, format, printed)
+			}
+			if strings.Contains(printed, fmt.Sprintf("%x", value)) {
+				t.Errorf("%s with %s, its bytes are printed as %q", name, format, printed)
 			}
 		}
 	}

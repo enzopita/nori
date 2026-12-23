@@ -77,8 +77,11 @@ func TestVolumeWhereNoAppCanHaveOneStopsTheImport(t *testing.T) {
 			file := fmt.Sprintf("{services: {web: {image: nginx, volumes: ['/fine', 'data:%s']}}, volumes: {data: }}", folder)
 			plan := convert(t, source(file, nil), compose.Choices{})
 			want := finding{"web", "volumes", folder + ": it is not a folder where a volume can be", ""}
-			if want.isIn(plan.Stops) == isFine || len(plan.Stops) > 1 {
-				t.Errorf("the import is stopped by %+v, want that only if the folder is not fine", plan.Stops)
+			if want.isIn(plan.Stops) == isFine {
+				t.Errorf("the import is stopped by %+v, and whether the folder is fine is %t", plan.Stops, isFine)
+			}
+			if len(plan.Stops) > 1 {
+				t.Errorf("the import is stopped by %+v, want one reason at most", plan.Stops)
 			}
 		})
 	}

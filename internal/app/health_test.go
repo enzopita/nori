@@ -69,8 +69,15 @@ func TestProgramOfAHealthCheckIsOneThatPodmanRuns(t *testing.T) {
 			if command != nil {
 				t.Errorf("the machine runs %q, and also refuses it", command)
 			}
-			if invalid, ok := errors.AsType[app.InvalidError](err); !ok || invalid.Option != "health_check.test" || strings.Contains(invalid.Error(), "hunter2") {
-				t.Errorf("the machine says %v, want it to name the option and not the secret", err)
+			invalid, ok := errors.AsType[app.InvalidError](err)
+			if !ok {
+				t.Fatalf("the machine says %v, want an error about an option", err)
+			}
+			if want := "health_check.test"; invalid.Option != want {
+				t.Errorf("the machine blames the option %q, want %q", invalid.Option, want)
+			}
+			if want := "hunter2"; strings.Contains(invalid.Error(), want) {
+				t.Errorf("the machine says %q, which has the secret", invalid.Error())
 			}
 		})
 	}
@@ -84,8 +91,15 @@ func TestSizeOfAHealthCheckCountsItsSecrets(t *testing.T) {
 		t.Errorf("with 16 KiB, the health check is refused: %v", err)
 	}
 	err := document.CheckSecrets(map[string]int{"A": (most-len("ask "))/2 + 1})
-	if invalid, ok := errors.AsType[app.InvalidError](err); !ok || invalid.Option != "health_check.test" || !strings.Contains(invalid.Error(), "16 KiB") {
-		t.Errorf("with more than 16 KiB, the health check gives %v, want it refused for its size", err)
+	invalid, ok := errors.AsType[app.InvalidError](err)
+	if !ok {
+		t.Fatalf("with more than 16 KiB, the health check gives %v, want an error about an option", err)
+	}
+	if want := "health_check.test"; invalid.Option != want {
+		t.Errorf("with more than 16 KiB, it blames the option %q, want %q", invalid.Option, want)
+	}
+	if want := "16 KiB"; !strings.Contains(invalid.Error(), want) {
+		t.Errorf("with more than 16 KiB, it says %q, want it to say %q", invalid.Error(), want)
 	}
 }
 

@@ -115,8 +115,15 @@ func TestAPortOverUDPStopsTheImport(t *testing.T) {
 			if len(plan.Stops) != 1 {
 				t.Fatalf("%d things stop the import, want 1: %.500v", len(plan.Stops), plan.Stops)
 			}
-			if stop := plan.Stops[0]; stop.Service != "dns" || stop.Key != "ports" || stop.Text != overUDP {
-				t.Errorf("the import is stopped by %+v, want %q in the ports of dns", stop, overUDP)
+			stop := plan.Stops[0]
+			if stop.Service != "dns" {
+				t.Errorf("the import is stopped by the service %q, want dns", stop.Service)
+			}
+			if stop.Key != "ports" {
+				t.Errorf("the import is stopped by the key %q, want ports", stop.Key)
+			}
+			if stop.Text != overUDP {
+				t.Errorf("the import is stopped because of %q, want %q", stop.Text, overUDP)
 			}
 			if got := portsOf(t, plan, "dns"); got != test.want {
 				t.Errorf("the ports of dns are %q, want only the ones over TCP, %q", got, test.want)
