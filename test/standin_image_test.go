@@ -86,6 +86,7 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	[ -e "$HOME/after-pull.sh" ] && . "$HOME/after-pull.sh"
 	echo "$id" ;;
 "image inspect "*)
+	waitForDownloads
 	id=$3 digest=
 	case "$3" in
 	*@*)
@@ -113,6 +114,7 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	version=$(sed 's/"Digest":"[^"]*"/"Digest":"'"$digest"'"/' "$HOME/images/$id/version")
 	echo "[{\"Id\":\"$id\",\"RepoDigests\":[$(repoDigests "$HOME/images/$id")],${version#??}" ;;
 "image ls --all --format json")
+	waitForDownloads
 	list=
 	for version in "$HOME"/images/*/version; do
 		[ -e "$version" ] || continue
@@ -121,6 +123,7 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	done
 	echo "[${list#,}]" ;;
 "rmi --no-prune "*)
+	waitForDownloads
 	shift 2
 	for name; do
 		image="$HOME/images/$name"
@@ -140,7 +143,11 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	done ;;`
 
 // imageFunctions are what podmanForImages uses.
-const imageFunctions = `repoDigests() { # of the folder of an image: each repository that it has a name of, with each digest
+const imageFunctions = `waitForDownloads() { # each one takes its name from every image before it gives it to one
+	exec 9>"$HOME/images.lock"
+	flock --shared 9
+}
+repoDigests() { # of the folder of an image: each repository that it has a name of, with each digest
 	sed 's/@.*//; s/:[^:/]*$//' "$1/names" | sort -u | while read -r repository; do
 		sed "s|.*|\"$repository@&\"|" "$1/digests"
 	done | paste -sd, -
