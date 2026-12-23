@@ -100,6 +100,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04 # a system that Nori supports, with the Podman that comes with it
+    env:
+      # The tests that call needNamespaces. The first step fails if one is missing here.
+      NEEDS_NAMESPACES: ^TestPodmanDoctorFindsAJournalThatTheUserCannotRead$
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -108,9 +111,12 @@ jobs:
           sudo usermod --add-subuids 1000000-17777215 --add-subgids 1000000-17777215 "$USER"
           podman system migrate
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
-      - name: Let a test hide the journal without root
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: mise run test:podman
+      - name: Test Nori on Ubuntu as it comes
+        run: mise run test:podman -skip "$NEEDS_NAMESPACES"
+      - name: Test what Ubuntu lets no user prepare
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          mise run test:podman -run "$NEEDS_NAMESPACES"
 
   build:
     needs: changes

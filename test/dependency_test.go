@@ -233,7 +233,6 @@ func TestNoAppDependsOnOneThatIsBeingRemoved(t *testing.T) {
 	_, admin, web := startServerWithMachine(t)
 	admin.createdApp("blog/db")
 	release := web.makesSystemd("reloads-held")
-	defer release()
 	removal := readJSON[appOperation](admin, "app", "remove", "blog/db", "--yes", "--no-wait")
 
 	refused := parseFailure(t, admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", "db", "--json").stderr)
@@ -246,6 +245,8 @@ func TestNoAppDependsOnOneThatIsBeingRemoved(t *testing.T) {
 	if want := "the app db has another operation that did not end yet, and nothing changed"; !strings.HasPrefix(refused.Error, want) {
 		t.Errorf("printed %q, want it to begin with %q", refused.Error, want)
 	}
+	release()
+	admin.waitForResult(removal.ID, "succeeded") // or the machine would still write in the folder of the test
 }
 
 func TestTwoChangesAtTheSameTimeDoNotMakeACircle(t *testing.T) {
