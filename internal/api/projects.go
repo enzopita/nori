@@ -23,7 +23,7 @@ func (n ProjectName) Check() error { return projectNameRule.check(string(n)) }
 type Project struct {
 	ID       string        `json:"id" doc:"Text that no other project ever has, not even one that gets the name of this one once it is removed"`
 	Name     ProjectName   `json:"name" doc:"Name that tells the project apart from the others"`
-	IDRange  int           `json:"id_range" minimum:"0" maximum:"255" doc:"Number of the range of user IDs of the project, the same on every machine. A range has 65,536 IDs, and starts 65,536 times this number after the first ID that the system of the machine gives to the user nori. The group IDs are the same"`
+	IDRange  *int          `json:"id_range,omitempty" minimum:"0" maximum:"255" doc:"Number of the range of user IDs of the project, the same on every machine. A range has 65,536 IDs, and starts 65,536 times this number after the first ID that the system of the machine gives to the user nori. The group IDs are the same. It is missing if the access token covers only some projects"`
 	Apps     []AppName     `json:"apps" doc:"Names of the apps of the project"`
 	Machines []MachineName `json:"machines" doc:"Names of the machines where the project has apps"`
 }

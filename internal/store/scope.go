@@ -60,7 +60,11 @@ func (s scannedScope) scope() (Scope, error) {
 	}
 }
 
+// coversInstallation is the condition for the access token with the ID ?1 to cover the
+// whole installation.
+const coversInstallation = `EXISTS (SELECT 1 FROM access_tokens WHERE id = ?1 AND scope = 'installation')`
+
 // coveredByToken is the condition for the access token with the ID ?1 to cover a
 // project.
-const coveredByToken = `(EXISTS (SELECT 1 FROM access_tokens WHERE id = ?1 AND scope = 'installation')` +
+const coveredByToken = `(` + coversInstallation +
 	` OR projects.id IN (SELECT project_id FROM access_token_projects WHERE access_token_id = ?1))`
