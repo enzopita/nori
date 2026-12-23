@@ -177,7 +177,7 @@ A port that something else has is refused before anything changes, and the answe
 sudo ss -ltnp
 ```
 
-An app has its ports also while it is stopped. If something else takes one meanwhile, the app cannot start.
+An app has its ports until you remove it, also while it is stopped, so no other app gets them. If another program takes one meanwhile, the app does not start until the port is free again.
 
 ### Private images
 
