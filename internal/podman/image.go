@@ -77,6 +77,16 @@ func keptImage(ctx context.Context, order app.Order) (kept image, found bool, er
 	return image{on.ID, order.Image}, true, nil
 }
 
+// isSame reports whether an image of the machine is an exact version, which can have
+// another digest there. If the machine does not have that version, it is another one.
+func isSame(ctx context.Context, got image, exact string) bool {
+	if got.exact == exact {
+		return true
+	}
+	other, err := inspect(ctx, exact)
+	return err == nil && other.ID == got.id
+}
+
 // inspected is what Podman says of an image.
 type inspected struct {
 	ID           string `json:"Id"`

@@ -134,18 +134,21 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 		ended  bool   // whether the machine did all of it
 		state  string // after the operation was abandoned
 		again  string // the state after the same change once more
+		number int    // of the revision then. The server never had one of the abandoned operation
 	}{
 		// An app that has to run and does not is failed, and otherwise it is stopped.
-		"a start that did not begin":        {"start", false, "failed", "running"},
-		"a start that ended":                {"start", true, "running", "running"},
-		"a stop that began":                 {"stop", false, "running", "stopped"},
-		"a stop that ended":                 {"stop", true, "stopped", "stopped"},
-		"a restart that only stopped it":    {"restart", false, "failed", "running"},
-		"a restart that ended":              {"restart", true, "running", "running"},
-		"a change that was not ready yet":   {"change", false, "running", "running"},
-		"a change that ended":               {"change", true, "running", "running"},
-		"a removal that did not begin":      {"remove", false, "running", removed},
-		"a removal that left nothing of it": {"remove", true, "failed", removed},
+		"a start that did not begin":        {"start", false, "failed", "running", 1},
+		"a start that ended":                {"start", true, "running", "running", 1},
+		"a stop that began":                 {"stop", false, "running", "stopped", 1},
+		"a stop that ended":                 {"stop", true, "stopped", "stopped", 1},
+		"a restart that only stopped it":    {"restart", false, "failed", "running", 1},
+		"a restart that ended":              {"restart", true, "running", "running", 1},
+		"a change that was not ready yet":   {"change", false, "running", "running", 2},
+		"a change that ended":               {"change", true, "running", "running", 2},
+		"an update that was not ready yet":  {"update-image", false, "running", "running", 2},
+		"an update that ended":              {"update-image", true, "running", "running", 2},
+		"a removal that did not begin":      {"remove", false, "running", removed, 0},
+		"a removal that left nothing of it": {"remove", true, "failed", removed, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -186,6 +189,9 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 				t.Errorf("after app %s once more, the app is %s, want %s", test.action, state, test.again)
 			}
 			if test.again != removed {
+				if now := i.admin.appNow().Revision.Number; now != test.number {
+					t.Errorf("after app %s once more, the app is at the revision %d, want %d", test.action, now, test.number)
+				}
 				return
 			}
 			if traces := i.web.traces(); len(traces) > 0 {

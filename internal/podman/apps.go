@@ -213,14 +213,8 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil {
 		return configuration{}, err
 	}
-	if order.Action == app.UpdateImage {
-		unit, err := readUnit(order.App.ID)
-		if err != nil {
-			return configuration{}, err
-		}
-		if got.id == labelsIn(unit)[imageLabel] || got.exact == order.Image {
-			return configuration{}, errNoNewerImage
-		}
+	if order.Action == app.UpdateImage && isSame(ctx, got, order.Image) {
+		return configuration{}, errNoNewerImage
 	}
 	c := configuration{app: order.App, operation: order.Operation, image: got, variables: variables, document: *order.Document}
 	if _, err := c.unit(); err != nil {
