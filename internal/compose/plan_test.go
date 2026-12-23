@@ -468,16 +468,26 @@ services:
 func TestProtectionsThatAFileRelaxesAreWarnings(t *testing.T) {
 	t.Parallel()
 	for key, service := range map[string]string{
-		"cap_add":      "cap_add: [NET_ADMIN]",
+		"cap_add":      "cap_add: [CHOWN, NET_ADMIN]",
 		"security_opt": "security_opt: ['no-new-privileges:false']",
 	} {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 			plan := planOf(t, source("services: {web: {image: nginx, "+service+"}}", nil), compose.Choices{})
-			if want := (finding{"web", key, "protection", ""}); !want.isIn(plan.Warnings) {
+			if want := (finding{"web", key, "needs admin permission over the whole installation", ""}); !want.isIn(plan.Warnings) {
 				t.Errorf("the warnings are %+v, want %+v", plan.Warnings, want)
 			}
 		})
+	}
+}
+
+func TestCapabilitiesOfEveryAppRelaxNoProtection(t *testing.T) {
+	t.Parallel()
+	plan := planOf(t, source("services: {web: {image: nginx, cap_drop: [ALL], cap_add: [chown, SETUID]}}", nil), compose.Choices{})
+	for _, warning := range plan.Warnings {
+		if warning.Service != "" {
+			t.Errorf("the plan warns of %+v", warning)
+		}
 	}
 }
 

@@ -132,6 +132,15 @@ The app can read the file and not change it, and reads exactly what you wrote: n
 
 An option that Nori does not know, or a value that makes no sense, is refused before anything changes. So is a limit that the machine cannot apply, which Podman would ignore without a word: `--memory`, `--cpus` and `--processes` need what `nori doctor` checks, and `--ulimit` cannot give more than the user `nori` has. With `--read-only`, the app can still write in memory: in the folders of `--tmpfs`, and in `/tmp`, `/var/tmp`, `/run` and `/dev/shm`. When the whole machine stops, an app has only as long as systemd gives to all of them, even if its `--stop-timeout` is longer.
 
+An app has the capabilities of Linux that Podman gives by default, and none of its programs can gain more privileges than the app started with. `--add-capability` and `--drop-capability` give it more or less, and `--gain-new-privileges` lets a program such as `sudo` work:
+
+```sh
+nori app create blog/job --image alpine:3.22 --drop-capability ALL -- sleep infinity
+nori app change blog/web --add-capability NET_ADMIN --gain-new-privileges
+```
+
+More than the usual capabilities, or new privileges, relaxes a protection, which puts every project of the machine at risk. So it needs `admin` over the whole installation, again on each new revision of the app: also when you only name another image, ask for the newest version of the one that it has, or go back to a revision that had it. Whoever has `admin` only over the project can still change the app by putting the protections back in the same change, with `--remove-capability NET_ADMIN` and `--gain-new-privileges=false`. Starting, stopping, restarting, [applying again](#an-app-that-is-not-as-nori-recorded-it) and removing the app need the same as for any other. If a change fails, Nori still goes back to such a revision by itself. No option opens the network of a project to others, or changes its range of user IDs.
+
 The command shows what happens, and ends when the app is ready, which is when its [health check](#health-checks) passes. An app without one is ready once it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready, or as long as you say with `--ready-timeout 5m`. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
 
 Creating an app is an operation, which goes on even if you close the terminal or the connection fails. Ctrl+C stops only the watching, and `--no-wait` does not watch at all. Both print how to follow the operation, which anyone who can read the project can do:
@@ -169,7 +178,7 @@ The options of how the app runs change in the same way, and what follows `--` is
 nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /cache
 ```
 
-The app has its config files as they were when you gave them, so give a file again after you change it.
+The app has its config files as they were when you gave them, so give a file again after you change it. Going back brings back the ones from before too.
 
 The app keeps the exact version of its image until you name another image or ask for the newest version, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
 
@@ -483,6 +492,7 @@ nori import --without traefik --folder conf=files --not-secret KEYBOARD
 - **Secrets:** a variable becomes one if its name has `PASSWORD`, `PASSWD`, `SECRET`, `TOKEN`, `KEY` or `CREDENTIAL`. Change that with `--secret` and `--not-secret`. The plan never shows the value of a secret, or of anything that comes from the `.env`, also with `--json`: it shows the name, as in `${DB_PASSWORD}`. It points out each secret inside a command or a health check: every user of the machine who can list its processes can read it there, as with Docker.
 - **Files and folders:** a file becomes a configuration file, and a folder that is empty or not there becomes a volume. A folder with something in it stops the import until `--folder` says whether it becomes files or a volume. Every volume starts without the data that you have in Docker.
 - **Ports:** they open only on `127.0.0.1` of the machine. The plan keeps the port of the file if it is free, and is 80 or more. If not, it shows the new one, and why. To choose another one, change `ports` in the Compose file. An app opens each of its ports once, and only over TCP, so a port of UDP stops the import.
+- **Protections:** the plan warns about each `cap_add` and `no-new-privileges:false` that gives an app more than the others have. A service with `privileged: true` or `network_mode: host` stops the import.
 - **Jobs:** a service that another one waits for until it ends well, or that has `restart: "no"`, becomes a job, which runs once. Change that with `--job` and `--not-job`.
 
 If something stops the import, the command exits with 1 after it shows the plan. With `--json`, the code is `import-stopped`, or `missing-values`.
@@ -503,11 +513,11 @@ An access token covers the whole installation, unless you name the projects that
 nori token create client --permission admin --project blog --project shop
 ```
 
-It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, remove a project, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
+It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, remove a project, accept or remove a machine, [relax a protection of an app](#apps), or read the audit log: that needs `admin` over the whole installation. It does not see the range of user IDs of its projects either, because the number of the range can tell that others exist. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
-The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Cancelling it adds another one, of whoever did it. Nori offers no way to edit or delete its entries:
+The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Cancelling it adds another one, of whoever did it. If a change relaxes a protection of an app, or was denied because it does, its entries say which one. Nori offers no way to edit or delete its entries:
 
 ```sh
 nori audit list

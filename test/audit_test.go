@@ -22,8 +22,17 @@ type entry struct {
 	Action          string    `json:"action"`
 	Target          string    `json:"target"`
 	Operation       string    `json:"operation"`
+	Relaxed         writtenAs `json:"relaxed"`
 	Result          string    `json:"result"`
 	Repeats         int       `json:"repeats"`
+}
+
+// writtenAs is a value of an answer, as its JSON has it.
+type writtenAs string
+
+func (w *writtenAs) UnmarshalJSON(value []byte) error {
+	*w = writtenAs(value)
+	return nil
 }
 
 // auditLog returns the audit log as the person signed in on the computer sees

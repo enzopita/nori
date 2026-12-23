@@ -48,6 +48,10 @@ them does not get there, the app is not created.
 A port of the app opens only on 127.0.0.1 of its machine, and the answer has the
 command that opens it on another computer.
 
+A capability that other apps do not have, or --gain-new-privileges, relaxes a
+protection. That needs admin permission over the whole installation, now and each
+time that the app changes.
+
 If the app does not become ready within 2 minutes, or within its --ready-timeout, it
 stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
@@ -186,6 +190,10 @@ name in the app, and --remove-file, --remove-tmpfs and so on take one out. What 
 -- is the new command of the app. The app has its config files as they were when you
 gave them, until you give them again.
 
+If the app has a capability that others do not have, or --gain-new-privileges, each
+change needs admin permission over the whole installation. With admin permission over
+only its project, take that out in the same change.
+
 The machine downloads the image, and waits for the apps that this one depends on,
 before it stops anything. If one of the two fails, the app goes on as it was. If the
 app does not become ready, Nori goes back to the revision that it had, and the command
@@ -323,6 +331,9 @@ give it to the app if the app has another one. Everything else stays as it is.
 An app keeps the exact version of its image until you use this command, or name
 another image with nori app change. If there is no newer one, nothing changes, and the
 command says so.
+
+If the app has a capability that others do not have, or --gain-new-privileges, this
+needs admin permission over the whole installation, as any new revision of it does.
 
 If the app does not become ready, it ends as nori app change does. If someone else
 changes the app at the same time, nothing changes, and the command exits with 8.

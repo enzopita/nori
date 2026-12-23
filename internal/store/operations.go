@@ -187,7 +187,8 @@ func (e BusyError) Error() string {
 
 // StartOperation starts an operation on the app of the project with an ID. A
 // document is only for an operation that gives one to the app, which then needs
-// PlaceVolumes too. It returns a BusyError if the app has an operation that did not end.
+// PlaceVolumes too. What it relaxes is then in Relaxed. It returns a BusyError if the app
+// has an operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
@@ -206,6 +207,9 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 			return Operation{}, err
 		}
 		return Operation{}, BusyError{cmp.Or(busy.PartOf, busy.ID)}
+	}
+	if document != nil && document.Relaxed().Any() { // one that relaxes nothing hides no other
+		c.relax(document.Relaxed())
 	}
 	return c.accept(ctx, id)
 }
@@ -237,6 +241,7 @@ func (c *change) EndAtOnce(ctx context.Context, operation Operation) (Operation,
 		return Operation{}, err
 	}
 	c.entry.Result = string(app.Succeeded)
+	c.relax(app.Relaxed{}) // the app is as it was
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
@@ -410,9 +415,9 @@ func (c *OperationChange) End(ctx context.Context, result app.Result, reason str
 		return nil
 	}
 	var entry AuditEntry
-	if err := c.tx.QueryRowContext(ctx, `SELECT user_name, access_token_name, access_token_id, access_token_scope, action, target
+	if err := c.tx.QueryRowContext(ctx, `SELECT user_name, access_token_name, access_token_id, access_token_scope, action, target, coalesce(relaxed, '')
 		FROM audit_log WHERE operation_id = ? ORDER BY id LIMIT 1`, c.Operation.ID).
-		Scan(&entry.User, &entry.AccessTokenName, &entry.AccessTokenID, &entry.AccessTokenScope, &entry.Action, &entry.Target); err != nil {
+		Scan(&entry.User, &entry.AccessTokenName, &entry.AccessTokenID, &entry.AccessTokenScope, &entry.Action, &entry.Target, &entry.Relaxed); err != nil {
 		return err
 	}
 	entry.Operation, entry.Result = c.Operation.ID, string(result)

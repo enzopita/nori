@@ -26,6 +26,8 @@ type optionFlags struct {
 	user, workingDirectory                        string
 	memory, cpus, processes, shmSize              string
 	init, readOnly                                bool
+	addCapabilities, dropCapabilities             []string
+	gainNewPrivileges                             bool
 	stopSignal, stopTimeout                       string
 }
 
@@ -43,6 +45,9 @@ func (o *optionFlags) addTo(command *cobra.Command) {
 	flags.StringArrayVar(&o.ulimits, "ulimit", nil, "limit of each process, as name=soft:hard, such as nofile=1024:2048 or core=0, where -1 is no limit (repeat it for each one)")
 	flags.BoolVar(&o.init, "init", false, "run a small program first, which passes signals to the app and collects the processes that end")
 	flags.BoolVar(&o.readOnly, "read-only", false, "let the app write only to its volumes and in memory")
+	flags.StringArrayVar(&o.addCapabilities, "add-capability", nil, "capability of Linux that the app has besides the ones of every app, such as NET_ADMIN, or ALL (repeat it for each one)")
+	flags.StringArrayVar(&o.dropCapabilities, "drop-capability", nil, "capability of Linux that the app does not have, such as CHOWN, or ALL (repeat it for each one)")
+	flags.BoolVar(&o.gainNewPrivileges, "gain-new-privileges", false, "let the programs of the app gain privileges, as sudo does")
 	flags.StringArrayVar(&o.extraHosts, "extra-host", nil, "host that the app reaches by a name, as name:address, where the address "+app.HostGateway+" is the machine (repeat it for each one)")
 	flags.StringVar(&o.stopSignal, "stop-signal", "", "signal that asks the app to stop, such as SIGINT")
 	flags.StringVar(&o.stopTimeout, "stop-timeout", "", "how long the app has to stop, such as 1m30s (10s without this)")
@@ -76,6 +81,13 @@ func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words 
 		{"ulimit", func() error { return readAllInto(&document.Ulimits, "ulimits", o.ulimits, readUlimit, limitOf) }},
 		{"init", func() error { document.Init = o.init; return nil }},
 		{"read-only", func() error { document.ReadOnly = o.readOnly; return nil }},
+		{"add-capability", func() error {
+			return readAllInto(&document.AddCapabilities, "add_capabilities", o.addCapabilities, readCapability, itself)
+		}},
+		{"drop-capability", func() error {
+			return readAllInto(&document.DropCapabilities, "drop_capabilities", o.dropCapabilities, readCapability, itself)
+		}},
+		{"gain-new-privileges", func() error { document.GainNewPrivileges = o.gainNewPrivileges; return nil }},
 		{"extra-host", func() error {
 			return readAllInto(&document.ExtraHosts, "extra_hosts", o.extraHosts, readExtraHost, hostOf)
 		}},
@@ -100,6 +112,7 @@ func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words 
 type removalFlags struct {
 	entrypoint, command               bool
 	tmpfs, files, ulimits, extraHosts []string
+	capabilities                      []string
 }
 
 func (r *removalFlags) addTo(command *cobra.Command) {
@@ -109,6 +122,7 @@ func (r *removalFlags) addTo(command *cobra.Command) {
 	flags.StringArrayVar(&r.tmpfs, "remove-tmpfs", nil, "folder that is not in memory anymore (repeat it for each one)")
 	flags.StringArrayVar(&r.files, "remove-file", nil, "place in the app of a config file that it does not have anymore, such as /etc/nginx/nginx.conf (repeat it for each one)")
 	flags.StringArrayVar(&r.ulimits, "remove-ulimit", nil, "name of a limit that is the one of the machine again, such as nofile (repeat it for each one)")
+	flags.StringArrayVar(&r.capabilities, "remove-capability", nil, "capability that the app does not add or drop anymore, such as NET_ADMIN (repeat it for each one)")
 	flags.StringArrayVar(&r.extraHosts, "remove-extra-host", nil, "name of a host that the app does not reach by it anymore (repeat it for each one)")
 }
 
@@ -135,6 +149,7 @@ func (r *removalFlags) apply(document *app.Document) error {
 		folders = append(folders, cleanFolder(folder))
 	}
 	return cmp.Or(
+		removeCapabilities(document, r.capabilities),
 		removeFrom(&document.Tmpfs, folders, "tmpfs", folderOf),
 		removeFrom(&document.Files, r.files, "config file", pathOf),
 		removeFrom(&document.Ulimits, r.ulimits, "ulimit", limitOf),
@@ -150,6 +165,22 @@ func removeFrom[T any](option *[]T, names []string, what string, nameOf func(T) 
 			return usageError{fmt.Errorf("the app has no %s %q", what, name)}
 		}
 		*option = kept
+	}
+	return nil
+}
+
+// removeCapabilities takes capabilities out of the ones that an app adds, or out of the
+// ones that it drops. None is in both.
+func removeCapabilities(document *app.Document, names []string) error {
+	for _, text := range names {
+		name := app.CapabilityName(text)
+		option := &document.AddCapabilities
+		if slices.Contains(document.DropCapabilities, name) {
+			option = &document.DropCapabilities
+		}
+		if err := removeFrom(option, []string{name}, "capability", itself); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -225,6 +256,7 @@ func folderOf(t app.Tmpfs) string   { return t.Folder }
 func pathOf(f app.File) string      { return f.Path }
 func limitOf(u app.Ulimit) string   { return u.Name }
 func hostOf(h app.ExtraHost) string { return h.Name }
+func itself(name string) string     { return name }
 
 // asWritten reads a text that the document has as it is.
 func asWritten(text string) (string, error) { return text, nil }
@@ -244,6 +276,9 @@ func readCPUs(text string) (float64, error) {
 	}
 	return cpus, nil
 }
+
+// readCapability reads a capability by the name that a document has.
+func readCapability(text string) (string, error) { return app.CapabilityName(text), nil }
 
 func readTmpfs(text string) (app.Tmpfs, error) {
 	errTmpfs := errors.New("it is not a folder with its options, as in /tmp:size=64m,mode=1777")
@@ -376,6 +411,13 @@ func shownOptions(d app.Document) string {
 	}
 	show("init", "true", d.Init)
 	show("read_only", "true", d.ReadOnly)
+	for _, name := range d.AddCapabilities {
+		show("add_capabilities", name, true)
+	}
+	for _, name := range d.DropCapabilities {
+		show("drop_capabilities", name, true)
+	}
+	show("gain_new_privileges", "true", d.GainNewPrivileges)
 	for _, host := range d.ExtraHosts {
 		show("extra_hosts", host.Name+":"+host.Address, true)
 	}
