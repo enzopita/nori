@@ -1,8 +1,6 @@
 package test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -43,7 +41,7 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 // hasRead reports whether systemd read the unit of an app that does not start with the
 // machine.
 func (s systemd) hasRead(appID string) bool {
-	loaded, err := os.ReadFile(filepath.Join(s.state("loaded"), appPrefix+appID+".service"))
+	loaded, err := s.loadedUnit(appPrefix + appID)
 	return err == nil && len(loaded) > 0 && !strings.Contains(string(loaded), "\n[Install]\n")
 }
 

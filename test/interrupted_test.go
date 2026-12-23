@@ -53,6 +53,62 @@ func TestOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	}
 }
 
+func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
+	t.Parallel()
+	for moment, test := range map[string]struct {
+		step       string
+		meanwhile  func(web *computer, appID string) // until the agent is back
+		result     string
+		containers int // that the operation starts in all
+	}{
+		"while the container starts":            {"starting", func(*computer, string) {}, "succeeded", 1},
+		"while it waits until the app is ready": {"checking", func(*computer, string) {}, "succeeded", 1},
+		"before the app ended by itself":        {"checking", func(web *computer, id string) { web.endsApp(id, 1) }, "failed", 1},
+		"before the machine started again":      {"checking", (*computer).losesApp, "succeeded", 2},
+	} {
+		for _, action := range []string{"create", "start", "restart"} {
+			t.Run(action+" "+moment, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				args, before := []string{"app", action, "blog/web", "--no-wait"}, 0
+				if action == "create" {
+					args = append(args, "--image", "nginx:1.29")
+				} else {
+					before = i.web.containersOf(i.admin.createdApp("blog/web").ID)
+				}
+				if action == "start" {
+					i.admin.changed("stop", "blog/web")
+				}
+				starts := i.web.holdsStarts()
+				started := readJSON[appOperation](i.admin, args...)
+				i.admin.waitForStep(started.ID, "starting")
+				release := starts
+				if test.step == "checking" {
+					release = i.web.holdsChecks()
+					starts()
+					i.admin.waitForStep(started.ID, "checking")
+				}
+
+				kill(i.agent.cmd)
+				<-i.agent.exited
+				release()
+				waitUntil(t, "systemd has the container", func() bool {
+					return i.web.systemd().appState(appPrefix+started.AppID).Active == "active"
+				})
+				test.meanwhile(i.web, started.AppID)
+				i.web.startAgent("agent")
+				waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+				if o := i.admin.operation(started.ID); o.Result != test.result {
+					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+				}
+				if got := i.web.containersOf(started.AppID) - before; got != test.containers {
+					t.Errorf("the operation started %d containers, want %d", got, test.containers)
+				}
+			})
+		}
+	}
+}
+
 func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)

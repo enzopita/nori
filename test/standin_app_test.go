@@ -24,14 +24,18 @@ import (
 // digestOfImage is of every image that the stand-in for Podman downloads.
 const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
+// askToDownload is how nori begins to ask Podman for an image.
+const askToDownload = "--events-backend none pull "
+
 // podmanForApps is the part of the stand-in for Podman that creates and removes apps. A test
 // changes what a download does with pull.sh, which has the file with the credentials
 // in $4 and the image in $5.
-const podmanForApps = `"pull --quiet --authfile "*)
+const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
+	shift 2
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":null}}]' ;;
+	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$(cat "$HOME/volumes.json" 2>/dev/null || echo null)"'}}]' ;;
 "secret create --replace --label "*)
 	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
 	shift 9
@@ -108,7 +112,7 @@ func runningApp(restarts int) appState {
 // endedApp is an app that ended by itself this many times, whose service says what
 // to do then.
 func (s systemd) endedApp(unit string, times, exitCode int) appState {
-	content, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	content, err := s.loadedUnit(unit)
 	if err != nil || !strings.Contains(string(content), "\nRestart=always\n") {
 		return appState{Active: "failed", Sub: "failed", ExitCode: exitCode}
 	}
@@ -131,6 +135,27 @@ func (s systemd) keepAppState(unit string, state appState) error {
 	return os.WriteFile(s.state(unit), content, 0o600)
 }
 
+// countContainer remembers that the app of a unit has one more container.
+func (s systemd) countContainer(unit string) error {
+	file, err := os.OpenFile(s.state("containers-of-"+unit), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString("+")
+	return errors.Join(err, file.Close())
+}
+
+// containersOf returns how many containers the app with an ID had since it was created,
+// without the ones that systemd started again by itself.
+func (c *computer) containersOf(id string) int {
+	c.t.Helper()
+	counted, err := os.ReadFile(c.systemd().state("containers-of-" + appPrefix + id))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return len(counted)
+}
+
 // waitWhile waits as long as a test makes systemd behave in a way.
 func (s systemd) waitWhile(behavior string) {
 	for _, err := os.Stat(s.state(behavior)); err == nil; _, err = os.Stat(s.state(behavior)) {
@@ -142,7 +167,7 @@ func (s systemd) runForApp(command, unit string) error {
 	if properties, found := strings.CutPrefix(command, "show --property="); found {
 		return s.showApps(strings.Split(properties, ","), unit)
 	}
-	if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
+	if _, err := s.loadedUnit(unit); err != nil {
 		return fmt.Errorf("Failed to %s %s.service: Unit %[2]s.service not loaded", command, unit)
 	}
 	switch command {
@@ -150,6 +175,9 @@ func (s systemd) runForApp(command, unit string) error {
 		s.waitWhile("starts-held")
 		if s.appState(unit).Active == "active" {
 			return nil
+		}
+		if err := s.countContainer(unit); err != nil {
+			return err
 		}
 		if _, err := os.Stat(s.state("apps-fail")); err == nil {
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
@@ -246,7 +274,7 @@ func (c *computer) downloads() int {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return strings.Count(string(asked), "\npull ")
+	return strings.Count(string(asked), "\n"+askToDownload)
 }
 
 // runsAppsAgain undoes failsToRunApps, for the next time that an app starts.
@@ -275,10 +303,27 @@ func (c *computer) startsAppAgain(id string, times int) {
 	}
 }
 
+// losesApp leaves the app with an ID as it is right after its machine started again,
+// before systemd starts anything.
+func (c *computer) losesApp(id string) {
+	c.t.Helper()
+	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // pullsWith runs a script each time that Podman downloads an image.
 func (c *computer) pullsWith(script string) {
 	c.t.Helper()
 	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// hasImagesWithVolume gives a volume to every image that Podman downloads.
+func (c *computer) hasImagesWithVolume(folder string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "volumes.json"), []byte(`{"`+folder+`":{}}`), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }

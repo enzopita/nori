@@ -66,11 +66,13 @@ func startPrivateRegistry(t *testing.T, home *machine, on []*machine) *privateRe
 	return r
 }
 
-// findPassword lists where a machine has the password of octocat: files of the user
-// nori and temporary ones, processes with their open files in memory, and the log.
+// findPassword lists where a machine has the start of the password of octocat, as it
+// is or as a registry receives it: files of the user nori and temporary ones, processes
+// with their open files in memory, and the log. What repeats a password can cut it.
 func (m *machine) findPassword(t *testing.T, password string) string {
 	t.Helper()
-	return m.findTexts(t, password, strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("octocat:"+password)), "="))
+	encoded := base64.StdEncoding.EncodeToString([]byte("octocat:" + password[:4]))
+	return m.findTexts(t, password[:12], encoded)
 }
 
 // findTexts lists where a machine has one of these texts, as findPassword says.
