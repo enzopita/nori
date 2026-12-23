@@ -2,7 +2,6 @@ package test
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -49,7 +49,11 @@ func TestPodmanDoctorFindsAJournalThatTheUserCannotRead(t *testing.T) {
 	nori := m.command(ctx, "doctor", "--json")
 	cmd := exec.CommandContext(ctx, "unshare", slices.Concat(
 		[]string{"--map-root-user", "--mount", "sh", "-ec", hideJournal, "sh", strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}, nori.Args)...)
-	cmd.Env = nori.Env
+	// Only Podman is not the real one. It cannot give anyone IDs in this namespace, and it would
+	// delete the file that leads the Podman of whoever runs the tests to its own namespace.
+	programs := t.TempDir()
+	m.write(filepath.Join(programs, "podman"), "#!/bin/sh\ncase \"$*\" in *--version) echo podman version 5.4.0 ;; esac\n", 0o700)
+	cmd.Env = slices.Concat(nori.Env, []string{"PATH=" + programs + ":" + m.path})
 
 	r := runToEnd(ctx, t, cmd)
 	found := parseProblems(t, r.stdout)
@@ -64,67 +68,104 @@ func TestPodmanDoctorFindsAJournalThatTheUserCannotRead(t *testing.T) {
 	}
 }
 
-// ownStore is what makes Podman keep everything in a new folder, apart from what the
-// user has, by the name of the variable.
-func (m *podmanMachine) ownStore() (folder string, environment []string) {
+// podmanStore is where Podman keeps everything with an environment.
+type podmanStore struct {
+	database, configuration string
+	environment             []string
+}
+
+// ownStore returns a store in a new folder, apart from what the user has, so that a test can
+// damage it. It stops the test if Podman uses anything else.
+func (m *podmanMachine) ownStore() podmanStore {
 	m.t.Helper()
-	folder = m.t.TempDir()
-	storage, engine := filepath.Join(folder, "storage.conf"), filepath.Join(folder, "containers.conf")
-	m.write(storage, fmt.Sprintf("[storage]\ndriver = \"overlay\"\ngraphroot = %q\nrunroot = %q\n",
-		filepath.Join(folder, "data"), filepath.Join(folder, "run")), 0o600)
-	m.write(engine, fmt.Sprintf("[engine]\ntmp_dir = %q\n", filepath.Join(folder, "tmp")), 0o600)
-	return folder, []string{"CONTAINERS_STORAGE_CONF=" + storage, "CONTAINERS_CONF=" + engine}
+	folder := m.t.TempDir()
+	data, settings, runtime := filepath.Join(folder, "data"), filepath.Join(folder, "config"), filepath.Join(folder, "run")
+	if err := os.Mkdir(runtime, 0o700); err != nil {
+		m.t.Fatal(err)
+	}
+	store, running := filepath.Join(data, "containers", "storage"), filepath.Join(runtime, "containers")
+	own := podmanStore{
+		database:      filepath.Join(store, "db.sql"),
+		configuration: filepath.Join(settings, "containers", "storage.conf"),
+		// Not CONTAINERS_STORAGE_CONF, because Podman 5.4 then goes on using the store of the user.
+		environment: []string{"XDG_DATA_HOME=" + data, "XDG_CONFIG_HOME=" + settings, "XDG_RUNTIME_DIR=" + runtime},
+	}
+
+	ctx, cancel := context.WithTimeout(m.t.Context(), 3*patience)
+	defer cancel()
+	info := exec.CommandContext(ctx, "podman", "info", "--format", "{{.Store.GraphRoot}} {{.Store.RunRoot}}")
+	info.Env = append(os.Environ(), own.environment...)
+	r := runToEnd(ctx, m.t, info)
+	m.t.Cleanup(func() { // the process that keeps the namespaces of this store goes on after each command
+		content, err := os.ReadFile(filepath.Join(runtime, "libpod", "tmp", "pause.pid"))
+		if err != nil {
+			m.t.Error(err)
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(content)))
+		if err == nil {
+			err = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		if err != nil {
+			m.t.Error(err)
+		}
+	})
+	if got, want := strings.TrimSpace(r.stdout), store+" "+running; got != want {
+		m.t.Fatalf("Podman uses %q, want only the new folder, %q: %s", got, want, r.stderr)
+	}
+	if _, err := os.Stat(own.database); err != nil {
+		m.t.Fatalf("Podman does not keep its database in the new folder: %v", err)
+	}
+	return own
 }
 
 func TestPodmanDoctorSaysWhyPodmanCannotListContainers(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		breaks func(m *podmanMachine, folder string)
+		breaks func(m *podmanMachine, store podmanStore)
 		want   problem
 	}{
 		"the database is damaged": {
-			func(m *podmanMachine, folder string) {
-				database := filepath.Join(folder, "data", "db.sql")
-				content, err := os.ReadFile(database)
+			func(m *podmanMachine, store podmanStore) {
+				content, err := os.ReadFile(store.database)
 				if err != nil {
 					m.t.Fatal(err)
 				}
 				const page = 4096
-				m.write(database, string(content[:page])+strings.Repeat("U", len(content)-page), 0o600)
+				m.write(store.database, string(content[:page])+strings.Repeat("U", len(content)-page), 0o600)
 			}, damagedStore,
 		},
 		"the user cannot read the database": {
-			func(m *podmanMachine, folder string) {
-				database := filepath.Join(folder, "data", "db.sql")
-				if err := os.Remove(database); err != nil {
+			func(m *podmanMachine, store podmanStore) {
+				if err := os.Remove(store.database); err != nil {
 					m.t.Fatal(err)
 				}
-				if err := os.Symlink("/etc/shadow", database); err != nil { // which only root reads
+				if err := os.Symlink("/etc/shadow", store.database); err != nil { // which only root reads
 					m.t.Fatal(err)
 				}
 			}, deniedStore,
 		},
 		"the configuration is not valid": {
-			func(m *podmanMachine, folder string) {
-				m.write(filepath.Join(folder, "storage.conf"), "this is not a setting\n", 0o600)
+			func(m *podmanMachine, store podmanStore) {
+				m.write(store.configuration, "this is not a setting\n", 0o600)
 			}, badConfiguration,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := newPodmanMachine(t)
-			folder, environment := m.ownStore()
+			store := m.ownStore()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*patience)
 			defer cancel()
 			examine := func() result {
 				nori := m.command(ctx, "doctor", "--json")
-				nori.Env = append(nori.Env, environment...)
+				nori.Env = append(nori.Env, store.environment...)
 				return runToEnd(ctx, t, nori)
 			}
 			if r := examine(); r.exitCode != 0 {
 				t.Fatalf("with an empty store, doctor exited with %d: %s%s", r.exitCode, r.stdout, r.stderr)
 			}
-			test.breaks(m, folder)
+			test.breaks(m, store)
 			r := examine()
 			if r.exitCode != 6 {
 				t.Errorf("exited with %d, want 6: %s", r.exitCode, r.stderr)
