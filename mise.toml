@@ -50,8 +50,7 @@ run = [
   'mise run "build:$(go env GOARCH)"', # an app is ready after 10 seconds only in the binary that is released
   # One test needs a nori that forgets failures sooner. test/machines/podman.go builds the same.
   'go build -ldflags "-X github.com/enzopita/nori/internal/podman.stableTime=20s" -o "dist/nori-short-linux-$(go env GOARCH)" ./cmd/nori',
-  # CI takes 10 minutes, which is when go test gives up by itself.
-  "go test -count=1 -v -parallel 8 -timeout 20m -run '^TestPodman' ./test",
+  "go test -count=1 -v -timeout 20m -parallel 8 -run '^TestPodman' ./test", # it takes more than the default of 10 minutes in CI
 ]
 
 [tasks."test:podman:machine"]
