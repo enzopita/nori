@@ -222,7 +222,7 @@ func TestChangeThatDoesNotWorkGoesBack(t *testing.T) {
 	r := admin.change("change", "blog/web", "--image", "nginx:1.30", "--variable", "BAD=1", "--json")
 	refused := checkFailure(t, r, "undone",
 		"the app blog/web did not become ready, so Nori went back to the revision that it had, and it runs",
-		"but no data", "It ended by itself once, with the exit code 3")
+		saysWhatGoesBack, "It ended by itself once, with the exit code 3")
 	if undone := admin.operation(refused.Operation); undone.Result != "undone" || undone.Made != 0 {
 		t.Errorf("the operation is %+v, want it undone, without a revision", undone)
 	}
@@ -261,7 +261,7 @@ func TestChangeThatCannotGoBackFails(t *testing.T) {
 	r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
 	refused := checkFailure(t, r, "failed",
 		"the app blog/web did not become ready, and the revision that it had did not either after Nori went back to it",
-		"Its machine goes on starting it", "but no data")
+		"Its machine goes on starting it", saysWhatGoesBack)
 	if failed := admin.operation(refused.Operation); failed.Result != "failed" || failed.Made != 0 {
 		t.Errorf("the operation is %+v, want it failed, without a revision", failed)
 	}

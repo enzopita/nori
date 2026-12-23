@@ -208,9 +208,9 @@ only its project, take that out in the same change.
 The machine downloads the image, and waits for the apps that this one depends on,
 before it stops anything. If one of the two fails, the app goes on as it was. If the
 app does not become ready, Nori goes back to the revision that it had, and the command
-exits with 7. Going back restores the configuration and the image, never data. With
---stay-after-failure, the app stays at the new revision, and the machine goes on
-starting it.
+exits with 7. Going back restores the configuration and image using current secret
+values. It never restores data. With --stay-after-failure, the app stays at the new
+revision, and the machine goes on starting it.
 
 The app keeps each port that it has on its machine. With --port 8080:80, the port 80
 of the app moves to the 8080 of the machine. A port that something else has is

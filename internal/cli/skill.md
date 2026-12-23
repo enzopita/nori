@@ -85,7 +85,7 @@ nori app create blog/web --image nginx:1.29 --port 80 --depends-on db=healthy --
 
 The API takes the revision that you read, and refuses the change if the app has another one: send `id`, `revision` and the whole `document` with `PUT /api/v1/projects/blog/apps/web`. `/api/openapi.json` describes it, and `nori ca` prints the certificates that verify the server.
 
-If the app does not become ready, Nori goes back to the revision from before, and the code is `undone`. That restores the configuration, and never data. To undo a change that worked, go back to a revision with `nori app go-back blog/web 3 --if-revision "$id:$number" --json`.
+If the app does not become ready, Nori goes back to the revision from before, and the code is `undone`. Going back restores the configuration and image using current secret values. It never restores data. To undo a change that worked, go back to a revision with `nori app go-back blog/web 3 --if-revision "$id:$number" --json`.
 
 A command waits until the app is ready, which can take minutes. If your shell has a time limit, add `--no-wait`, take the `id` of the answer, and follow it:
 
