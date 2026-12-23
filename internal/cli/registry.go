@@ -45,8 +45,8 @@ that has several lines, such as a key of Google Cloud.`,
 			return "", err
 		}
 		return readRegistryPassword(command, user, registry)
-	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, password app.Hidden) (api.RegistryCredential, error) {
-		return with.AddRegistryCredential(command.Context(), args[0], api.NewRegistryCredential{
+	}, func(r changeRun, args []string, password app.Hidden) (api.RegistryCredential, error) {
+		return r.change.AddRegistryCredential(r.command.Context(), args[0], api.NewRegistryCredential{
 			Registry: api.RegistryName(args[1]), User: api.RegistryUser(user), Password: password,
 		})
 	}, func(command *cobra.Command, _ *client.Client, args []string, added api.RegistryCredential) error {
@@ -118,8 +118,8 @@ registry add does. The user stays, unless you give another one.`,
 			}
 		}
 		return readRegistryPassword(command, user, registry)
-	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, password app.Hidden) (api.RegistryCredential, error) {
-		return with.ReplaceRegistryCredential(command.Context(), args[0], args[1], api.RegistryCredentialReplacement{
+	}, func(r changeRun, args []string, password app.Hidden) (api.RegistryCredential, error) {
+		return r.change.ReplaceRegistryCredential(r.command.Context(), args[0], args[1], api.RegistryCredentialReplacement{
 			User: api.RegistryUser(user), Password: password,
 		})
 	}, func(command *cobra.Command, _ *client.Client, args []string, replaced api.RegistryCredential) error {
@@ -136,8 +136,8 @@ start again without it. Creating or changing one that uses a private image there
 fails from then on.`,
 		Example: "  nori registry remove blog ghcr.io",
 		Args:    cobra.ExactArgs(2),
-	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (struct{}, error) {
-		return struct{}{}, with.RemoveRegistryCredential(command.Context(), args[0], args[1])
+	}, func(r changeRun, args []string) (struct{}, error) {
+		return struct{}{}, r.change.RemoveRegistryCredential(r.command.Context(), args[0], args[1])
 	}, func(command *cobra.Command, _ *client.Client, args []string, _ struct{}) error {
 		return answer(command, struct {
 			Project  string `json:"project"`

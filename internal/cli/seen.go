@@ -64,3 +64,16 @@ func (f *seenFlag) check(now api.SeenApp) error {
 	}
 	return api.RevisionChanged(f.app, now)
 }
+
+// appAsSeen returns an app as it is now. It fails if that is not the revision that someone
+// read.
+func (r changeRun) appAsSeen(project, name string, seen seenFlag) (api.App, error) {
+	found, err := r.client.App(r.command.Context(), project, name)
+	if err != nil {
+		return api.App{}, err
+	}
+	if err := seen.check(found.Seen()); err != nil {
+		return api.App{}, err
+	}
+	return found, nil
+}

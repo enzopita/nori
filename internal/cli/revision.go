@@ -305,7 +305,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	seen.addTo(command)
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changes(command, func(r changeRun, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
@@ -314,19 +314,16 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err != nil {
 			return api.Operation{}, err
 		}
-		found, err := c.App(command.Context(), project, name)
+		found, err := r.appAsSeen(project, name, seen)
 		if err != nil {
 			return api.Operation{}, err
 		}
-		if err := seen.check(found.Seen()); err != nil {
-			return api.Operation{}, err
-		}
-		old, err := c.Revision(command.Context(), project, name, to)
+		old, err := r.client.Revision(r.command.Context(), project, name, to)
 		if err != nil {
 			return api.Operation{}, err
 		}
-		warn(command, exposedSecretsWarning(old.Document))
-		return with.GoBack(command.Context(), project, name, api.BackToRevision{SeenApp: found.Seen(), BackTo: to})
+		warn(r.command, exposedSecretsWarning(old.Document))
+		return r.change.GoBack(r.command.Context(), project, name, api.BackToRevision{SeenApp: found.Seen(), BackTo: to})
 	}, following.follow)
 }
 

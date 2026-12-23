@@ -30,8 +30,8 @@ nori container list shows what it still has as unmanaged.`,
 		Args:    cobra.ExactArgs(1),
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "forget the machine without asking")
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.ForgottenMachine, error) {
-		return forgetMachine(command, c, with, args[0], yes)
+	return changes(command, func(r changeRun, args []string) (api.ForgottenMachine, error) {
+		return r.forgetMachine(args[0], yes)
 	}, func(command *cobra.Command, _ *client.Client, _ []string, forgotten api.ForgottenMachine) error {
 		return answer(command, forgotten, fmt.Sprintf("Forgot the machine %s. Its containers go on running, but Nori does not manage what it has anymore:\n%s",
 			forgotten.Name, machineContentsText(forgotten.Apps, forgotten.Volumes, forgotten.Operations)))
@@ -40,18 +40,18 @@ nori container list shows what it still has as unmanaged.`,
 
 // forgetMachine shows what projects have on a machine, and forgets it if the person says
 // so.
-func forgetMachine(command *cobra.Command, c *client.Client, with *client.Change, name string, yes bool) (api.ForgottenMachine, error) {
+func (r changeRun) forgetMachine(name string, yes bool) (api.ForgottenMachine, error) {
 	for {
-		found, err := c.MachineContents(command.Context(), name)
+		found, err := r.client.MachineContents(r.command.Context(), name)
 		if err != nil {
 			return api.ForgottenMachine{}, err
 		}
-		if err := consent(command, yes, nil, forgettingText(name, found)+"\nForget it?"); err != nil {
+		if err := consent(r.command, yes, nil, forgettingText(name, found)+"\nForget it?"); err != nil {
 			return api.ForgottenMachine{}, err
 		}
-		forgotten, err := with.ForgetMachine(command.Context(), name, found.Seen)
+		forgotten, err := r.change.ForgetMachine(r.command.Context(), name, found.Seen)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
-			fmt.Fprintln(command.ErrOrStderr(), "Nothing was forgotten: meanwhile, the machine got or lost something.") //nolint:errcheck // the question that follows fails too
+			fmt.Fprintln(r.command.ErrOrStderr(), "Nothing was forgotten: meanwhile, the machine got or lost something.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
 		return forgotten, err
