@@ -250,7 +250,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
 		for _, variable := range removed {
 			if _, exists := change.Document.Variables[variable]; !exists {
-				return api.Operation{}, usageError{fmt.Errorf("the app has no variable %q", variable)}
+				return api.Operation{}, doesNotHave("remove-variable", "a variable")
 			}
 			delete(change.Document.Variables, variable)
 		}

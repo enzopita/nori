@@ -22,7 +22,7 @@ func readDependencies(texts []string) ([]app.Dependency, error) {
 			return nil, usageError{errors.New("a dependency needs the name of an app, as in --depends-on db or --depends-on db=healthy")}
 		}
 		if indexOfDependency(dependencies, name) >= 0 {
-			return nil, usageError{fmt.Errorf("the app %q is there twice, and another one can wait only for one thing of it", name)}
+			return nil, usageError{errors.New("--depends-on names the same app twice, and another one can wait only for one thing of it")}
 		}
 		dependencies = append(dependencies, app.Dependency{App: name, Until: app.Condition(until)})
 	}
@@ -50,7 +50,7 @@ func removeDependencies(document *app.Document, names []string) error {
 	for _, name := range names {
 		i := indexOfDependency(document.Dependencies, name)
 		if i < 0 {
-			return usageError{fmt.Errorf("the app does not depend on %q", name)}
+			return doesNotHave("remove-dependency", "a dependency")
 		}
 		document.Dependencies = slices.Delete(document.Dependencies, i, i+1)
 	}

@@ -135,7 +135,7 @@ func withoutVolumes(current []app.UsedVolume, folders []string) ([]app.UsedVolum
 	for _, folder := range folders {
 		i := slices.IndexFunc(current, func(v app.UsedVolume) bool { return v.Folder == cleanFolder(folder) })
 		if i < 0 {
-			return nil, usageError{fmt.Errorf("the app has no volume of its document in %q", folder)}
+			return nil, usageError{errors.New("--remove-volume names a folder where the document of the app has no volume")}
 		}
 		current = slices.Delete(current, i, i+1)
 	}
