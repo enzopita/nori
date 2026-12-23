@@ -153,8 +153,9 @@ const (
 	// maxWithDocument is how many bytes a request with the document of an app can have:
 	// a whole document, and room for what is beside it.
 	maxWithDocument = app.MaxDocument + 16<<10
-	// documentTimeout is how long a document can take to arrive. The server ends the
-	// connection 30 seconds after the request began, and has to answer before that.
+	// documentTimeout is how long a document, or the files of an import, can take to arrive.
+	// The server ends the connection 30 seconds after the request began, and has to answer
+	// before that.
 	documentTimeout = 20 * time.Second
 )
 

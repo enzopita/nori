@@ -246,20 +246,22 @@ func (b *slowBody) Read(p []byte) (int, error) {
 // A document of 8 MiB takes 13 seconds from a home that sends 5 Mbit/s.
 func TestAPIWaitsForALargeDocument(t *testing.T) {
 	t.Parallel()
-	s, admin, _ := startServerWithMachine(t)
+	s, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	for name, test := range map[string]struct{ method, path, body string }{
-		"of a new app": {http.MethodPost, "", `{"name":"slow","document":{"image":"nginx:1.29"}}`},
+	for name, test := range map[string]change{
+		"of a new app": {http.MethodPost, "/api/v1/projects/blog/apps", `{"name":"slow","document":{"image":"nginx:1.29"}}`},
 		"of a change": {
-			http.MethodPut, "/web", fmt.Sprintf(`{"id":%q,"revision":1,"document":{"image":"nginx:1.30"}}`, created.ID),
+			http.MethodPut, "/api/v1/projects/blog/apps/web", fmt.Sprintf(`{"id":%q,"revision":1,"document":{"image":"nginx:1.30"}}`, created.ID),
 		},
+		"of a plan":    {http.MethodPost, "/api/v1/import-plans", `{"file":"services: {web: {image: nginx}}","folder":"shop"}`},
+		"of an import": changes["post /api/v1/imports"](t, admin, web),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			// Nothing tells that the server still waits, except for what it does after the pause.
-			request, err := http.NewRequestWithContext(ctx, test.method, "https://"+s.address+"/api/v1/projects/blog/apps"+test.path,
+			request, err := http.NewRequestWithContext(ctx, test.method, "https://"+s.address+test.path,
 				&slowBody{strings.NewReader(test.body[:20]), strings.NewReader(test.body[20:]), 13 * time.Second})
 			if err != nil {
 				t.Fatal(err)
@@ -275,10 +277,13 @@ func TestAPIWaitsForALargeDocument(t *testing.T) {
 			}
 			defer response.Body.Close()
 			answered := readAll(t, response)
-			if response.StatusCode != http.StatusAccepted {
-				t.Fatalf("the server answered %s: %s", response.Status, answered)
+			switch response.StatusCode {
+			case http.StatusOK: // a plan starts nothing
+			case http.StatusAccepted:
+				waitForSuccess(t, admin.in(t), answered)
+			default:
+				t.Errorf("the server answered %s: %s", response.Status, answered)
 			}
-			waitForSuccess(t, admin.in(t), answered)
 		})
 	}
 }
