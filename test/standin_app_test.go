@@ -299,6 +299,17 @@ func (c *computer) secretsOfPodman() []string {
 	return found
 }
 
+// hasReady reports whether an app of the computer became ready, which is when Nori
+// makes its unit start with the machine.
+func (c *computer) hasReady(appID string) bool {
+	c.t.Helper()
+	unit, err := os.ReadFile(filepath.Join(c.systemd().quadlets(), appPrefix+appID+".container"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.t.Fatal(err)
+	}
+	return strings.Contains(string(unit), "\n[Install]\n")
+}
+
 // traces returns what Nori created on the computer for its apps: units, networks
 // and secrets.
 func (c *computer) traces() []string {

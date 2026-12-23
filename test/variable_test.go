@@ -70,15 +70,14 @@ func (tool *tool) createWith(name, document string) *http.Response {
 		strings.NewReader(`{"name":"`+name+`","document":`+document+`}`))
 }
 
-// waitForSuccess waits until the operation that the API answered with succeeds. A
-// large document takes longer than the rest if nori looks for data races.
+// waitForSuccess waits until the operation that the API answered with succeeds.
 func waitForSuccess(t *testing.T, admin *computer, answered string) {
 	t.Helper()
 	var started appOperation
 	if err := json.Unmarshal([]byte(answered), &started); err != nil {
 		t.Fatal(err)
 	}
-	waitAtMost(t, 6*patience, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	if ended := admin.operation(started.ID); ended.Result != "succeeded" {
 		t.Fatalf("the operation has %s: %s", ended.Result, ended.Reason)
 	}
@@ -338,7 +337,7 @@ func largeVariables(character string, extra int) map[string]string {
 
 func TestSizeOfVariablesHasALimit(t *testing.T) {
 	t.Parallel()
-	s, admin, _ := startServerWithMachine(t)
+	s, _, web := startServerWithMachine(t)
 	many := func(amount int) map[string]string {
 		variables := map[string]string{}
 		for i := range amount {
@@ -359,13 +358,20 @@ func TestSizeOfVariablesHasALimit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			response := newTool(t, s).createWith(strings.ReplaceAll(name, " ", "-"), documentOf(t, "nginx:1.29", test.variables))
+			tool := newTool(t, s)
+			tool.http.Timeout = answerLimit // a large document is slow if nori looks for data races
+			response := tool.createWith(strings.ReplaceAll(name, " ", "-"), documentOf(t, "nginx:1.29", test.variables))
 			answered := readAll(t, response)
 			if test.reason == "" {
 				if response.StatusCode != http.StatusAccepted {
 					t.Fatalf("the server answered %s: %s", response.Status, answered)
 				}
-				waitForSuccess(t, admin.in(t), answered)
+				var started appOperation
+				if err := json.Unmarshal([]byte(answered), &started); err != nil {
+					t.Fatal(err)
+				}
+				// Each answer about the operation would have the whole document.
+				waitAtMost(t, answerLimit, "the app is ready", func() bool { return web.in(t).hasReady(started.AppID) })
 				return
 			}
 			refused := parseFailure(t, answered)
