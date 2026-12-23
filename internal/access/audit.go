@@ -24,8 +24,17 @@ const (
 	ActionReadProject   = "read-project"
 	ActionCreateApp     = "create-app"
 	ActionReadApp       = "read-app"
+	ActionStartApp      = "start-app"
+	ActionStopApp       = "stop-app"
+	ActionRestartApp    = "restart-app"
+	ActionRemoveApp     = "remove-app"
 	ActionReadOperation = "read-operation"
 	ActionPlanImport    = "plan-import"
+
+	ActionAddRegistryCredential     = "add-registry-credential" //nolint:gosec // G101: an action, not a credential
+	ActionListRegistryCredentials   = "list-registry-credentials"
+	ActionReplaceRegistryCredential = "replace-registry-credential"
+	ActionRemoveRegistryCredential  = "remove-registry-credential"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

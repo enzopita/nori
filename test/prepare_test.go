@@ -42,6 +42,10 @@ func TestTheScriptAndNoriDoctorNeedTheSame(t *testing.T) {
 			func(s *system) { s.programs["podman"] = "podman version 1.0.0" },
 			"Nori needs " + findInScript(t, `^needed_podman=(\S+)`) + " or later",
 		},
+		"version of systemd": {
+			func(s *system) { s.programs["systemctl"] = "systemd 200 (200)" },
+			"Nori needs " + findInScript(t, `^needed_systemd=(\S+)`) + " or later",
+		},
 		"number of IDs": {
 			func(s *system) { s.files["/etc/subuid"], s.files["/etc/subgid"] = "", "" },
 			"Nori needs " + findInScript(t, `^needed_ids=(\S+)`) + " of each",

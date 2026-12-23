@@ -7,19 +7,27 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
+	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/trust"
 )
 
 var errNoToken = errors.New("no access token was given")
 
-// readToken reads an access token from the terminal, without showing it, or
-// from standard input when a script provides it. It is never an argument,
-// because arguments stay in the shell history.
+// readToken reads an access token, as readHidden does.
 func readToken(command *cobra.Command) (string, error) {
-	input, err := readInput(command)
-	if err != nil {
+	const longest = 4096 // bytes, which is far more than an access token has
+	input, err := readHidden(command, "Access token: ", longest)
+	switch {
+	case errors.Is(err, errNothingGiven):
+		return "", errNoToken
+	case errors.Is(err, errTooLong), errors.Is(err, errNotText):
+		return "", trust.ErrNotCredential
+	case err != nil:
 		return "", err
 	}
 	token := strings.TrimSpace(string(input))
@@ -27,6 +35,41 @@ func readToken(command *cobra.Command) (string, error) {
 		return "", errNoToken
 	}
 	return token, nil
+}
+
+// What is wrong with a value that a person or a script gave, without the value.
+var (
+	errNothingGiven = errors.New("nothing was given")
+	errTooLong      = errors.New("it is too long")
+	errNotText      = errors.New("it is not text in UTF-8")
+)
+
+// readHidden asks for a value that nobody else may see, such as a password, in the
+// terminal, without showing what is typed. When a script provides the value, it
+// reads the whole standard input. A line break at the end, which echo and most
+// editors add, is not part of the value.
+//
+// The value is never an argument: arguments stay in the shell history, and other
+// users can see the ones of a program that runs. A command checks all that it can
+// before it asks.
+//
+// It returns errNothingGiven, errTooLong if the value has more bytes than the limit,
+// or errNotText, because JSON would change what is not text.
+func readHidden(command *cobra.Command, question string, limit int) (app.Hidden, error) {
+	input, err := readInput(command, question, limit+len("\r\n"))
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSuffix(strings.TrimSuffix(string(input), "\n"), "\r")
+	switch {
+	case text == "":
+		return "", errNothingGiven
+	case len(text) > limit:
+		return "", fmt.Errorf("%w: it has more than %d bytes", errTooLong, limit)
+	case !utf8.ValidString(text):
+		return "", errNotText
+	}
+	return app.Hidden(text), nil
 }
 
 var (
@@ -54,32 +97,49 @@ func confirm(command *cobra.Command, question string) (bool, error) {
 	return answer == "y" || answer == "yes", nil
 }
 
-// maxInput is far more than an access token takes, and far less than what
-// would fill the memory.
-const maxInput = 4096
+// typedLimit is how many characters a terminal takes, with the end of the line. It drops
+// the ones after them without a word.
+const typedLimit = 4096
 
-func readInput(command *cobra.Command) ([]byte, error) {
+// checkTyped returns errTooLong if the terminal may have dropped a part of a line.
+func checkTyped(line string) error {
+	if utf8.RuneCountInString(line) >= typedLimit-1 {
+		return fmt.Errorf("%w to type it", errTooLong)
+	}
+	return nil
+}
+
+// readInput returns what a person types after a question, or the standard input if
+// it is not a terminal. If that has more bytes than the limit, it returns one more
+// than the limit.
+func readInput(command *cobra.Command, question string, limit int) ([]byte, error) {
 	stdin := command.InOrStdin()
 	file, ok := stdin.(*os.File)
 	if !ok || !term.IsTerminal(int(file.Fd())) {
-		return waitFor(command.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, maxInput)) })
+		return waitFor(command.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, int64(limit)+1)) })
 	}
-	input, err := readHiddenLine(command, file, "Access token: ")
-	if errors.Is(err, io.EOF) {
-		return nil, errNoToken // Ctrl+C or Ctrl+D
+	line, err := readHiddenLine(command, file, question)
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil, errNothingGiven // Ctrl+C or Ctrl+D
+	case errors.Is(err, errTooLong):
+		return nil, fmt.Errorf("%w: use standard input", err)
+	case err != nil:
+		return nil, err
+	default:
+		return []byte(line), nil
 	}
-	return input, err
 }
 
 // readHiddenLine asks the person at a terminal for a line, without showing it. It returns
-// io.EOF if they gave up, with Ctrl+C or Ctrl+D.
-func readHiddenLine(command *cobra.Command, file *os.File, question string) ([]byte, error) {
+// io.EOF if they gave up, with Ctrl+C or Ctrl+D, or errTooLong.
+func readHiddenLine(command *cobra.Command, file *os.File, question string) (string, error) {
 	// The terminal stops showing what is typed before it asks, and shows it
 	// again however the reading ends.
 	terminal := int(file.Fd())
 	before, err := term.MakeRaw(terminal)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	stderr := command.ErrOrStderr()
 	prompt := term.NewTerminal(struct {
@@ -96,31 +156,41 @@ func readHiddenLine(command *cobra.Command, file *os.File, question string) ([]b
 		if err != nil && !errors.Is(err, term.ErrPasteIndicator) {
 			return nil, err
 		}
+		if err := checkTyped(line); err != nil {
+			return nil, err
+		}
 		return []byte(line), nil
 	})
 	if restoreErr := term.Restore(terminal, before); restoreErr != nil {
-		return nil, errors.Join(err, restoreErr)
+		return "", errors.Join(err, restoreErr)
 	}
 	if err != nil {
 		// The error goes below what was asked, and matters more than this line.
 		fmt.Fprintln(stderr) //nolint:errcheck // see above
-		return nil, err
+		return "", err
 	}
-	return input, nil
+	return string(input), nil
 }
 
-// readLine asks the person at a terminal for a line. It returns io.EOF if they gave up,
-// with Ctrl+D.
+// readLine asks the person at a terminal for a line, which it shows. It returns io.EOF if
+// they gave up, with Ctrl+D, or errTooLong.
 func readLine(command *cobra.Command, file *os.File, question string) (string, error) {
 	if _, err := io.WriteString(command.ErrOrStderr(), question); err != nil {
 		return "", err
 	}
-	line, err := waitFor(command.Context(), func() ([]byte, error) {
-		line := make([]byte, maxInput)
-		n, err := file.Read(line) // a terminal gives one line at a time
+	input, err := waitFor(command.Context(), func() ([]byte, error) {
+		line := make([]byte, 4*typedLimit) // each character has up to 4 bytes
+		n, err := file.Read(line)          // a terminal gives one line at a time
 		return line[:n], err
 	})
-	return strings.TrimRight(string(line), "\r\n"), err
+	if err != nil {
+		return "", err
+	}
+	line := strings.TrimRight(string(input), "\r\n")
+	if err := checkTyped(line); err != nil {
+		return "", err
+	}
+	return line, nil
 }
 
 // waitFor returns what read returns, or why ctx ended before it did. A read

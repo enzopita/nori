@@ -14,6 +14,9 @@ import (
 // own directory, as they do in the repository.
 const remote = "/srv/nori"
 
+// shortNoriFile is a nori that forgets the failures of an app after 20 seconds.
+const shortNoriFile = "nori-short"
+
 // testPodman runs the tests that use the real Podman and systemd on a new
 // machine, as the user nori, and deletes the machine.
 func testPodman(ctx context.Context, testFlags []string) (err error) {
@@ -33,6 +36,9 @@ func testPodman(ctx context.Context, testFlags []string) (err error) {
 	go func() {
 		built <- errors.Join(
 			buildNori(ctx, filepath.Join(files, noriFile)),
+			// The task test:podman of mise.toml says why, and builds the same.
+			build(ctx, "linux", "build", "-ldflags", "-X github.com/enzopita/nori/internal/podman.stableTime=20s",
+				"-o", filepath.Join(files, shortNoriFile), "github.com/enzopita/nori/cmd/nori"),
 			build(ctx, "linux", "test", "-c", "-o", filepath.Join(files, "tests"), "github.com/enzopita/nori/test"),
 		)
 	}()
@@ -73,6 +79,7 @@ func (m *machine) prepareForPodman(ctx context.Context) error {
 	}
 	for _, file := range []struct{ source, command string }{
 		{filepath.Join(m.files, noriFile), "sudo install -D /dev/stdin " + remote + "/dist/nori-linux-" + runtime.GOARCH},
+		{filepath.Join(m.files, shortNoriFile), "sudo install -D /dev/stdin " + remote + "/dist/nori-short-linux-" + runtime.GOARCH},
 		{filepath.Join(m.files, "tests"), "sudo install -D /dev/stdin " + remote + "/test/tests"},
 		{"scripts/prepare-machine.sh", "cat >prepare-machine.sh && sudo sh prepare-machine.sh --yes"},
 	} {

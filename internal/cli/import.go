@@ -187,10 +187,6 @@ func besideOf(sent api.ImportSource, folder string) ([]api.BesideFile, error) {
 	return collect(folder, len(sent.File), compose.Paths(source, choices), uses)
 }
 
-// typedLimit is about how many characters a terminal takes in a line. It drops the ones
-// after them without a word.
-const typedLimit = 4095
-
 // askValue asks the person at a terminal for the value of a variable.
 func askValue(command *cobra.Command, terminal *os.File, missing api.MissingValue) (api.GivenValue, error) {
 	given := api.GivenValue{Name: missing.Name}
@@ -200,19 +196,17 @@ func askValue(command *cobra.Command, terminal *os.File, missing api.MissingValu
 	}
 	var err error
 	if missing.Secret {
-		var typed []byte
-		typed, err = readHiddenLine(command, terminal, question+", hidden, or Enter for a new password: ")
-		given.Value = string(typed)
+		given.Value, err = readHiddenLine(command, terminal, question+", hidden, or Enter for a new password: ")
 	} else {
 		given.Value, err = readLine(command, terminal, question+": ")
 	}
 	switch {
 	case errors.Is(err, io.EOF):
 		return api.GivenValue{}, errGaveUp
+	case errors.Is(err, errTooLong):
+		return api.GivenValue{}, fmt.Errorf("%s: %w: put it in the .env beside the Compose file", printable(missing.Name), err)
 	case err != nil:
 		return api.GivenValue{}, err
-	case utf8.RuneCountInString(given.Value) >= typedLimit:
-		return api.GivenValue{}, fmt.Errorf("the value of %s is too long to type: put it in the .env beside the Compose file", printable(missing.Name))
 	case !utf8.ValidString(given.Value):
 		return api.GivenValue{}, fmt.Errorf("the value of %s is not text in UTF-8", printable(missing.Name))
 	case missing.Secret && given.Value == "":

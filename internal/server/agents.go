@@ -150,71 +150,61 @@ func (a *connectedAgents) Containers(ctx context.Context, machine access.Machine
 	return containers, true
 }
 
-// of returns the agent that the server uses for a machine, or
+// Of returns the agent that the server uses for a machine, or
 // project.ErrMachineOffline.
-func (a *connectedAgents) of(machine trust.Fingerprint) (*connectedAgent, error) {
+func (a *connectedAgents) Of(machine trust.Fingerprint) (project.Agent, error) {
 	agent := a.accepted(machine)
 	if agent == nil {
 		return nil, project.ErrMachineOffline
 	}
-	return agent, nil
+	select {
+	case <-agent.Disconnected():
+		return nil, project.ErrMachineOffline // it leaves once the server kept when it saw it
+	default:
+		return agent, nil
+	}
 }
 
-// Accept gives an order to the agent of a machine, which writes it down.
-func (a *connectedAgents) Accept(ctx context.Context, machine trust.Fingerprint, order app.Order) error {
-	agent, err := a.of(machine)
-	if err != nil {
-		return err
-	}
-	return briefly(agent.Accept(ctx, order))
+// The errors of these methods are for the log.
+
+func (a *connectedAgent) Accept(ctx context.Context, order app.Order) error {
+	return briefly(a.Agent.Accept(ctx, order))
 }
 
-// Allow lets the agent of a machine carry out an order that it accepted.
-func (a *connectedAgents) Allow(ctx context.Context, machine trust.Fingerprint, operation string) error {
-	agent, err := a.of(machine)
-	if err != nil {
-		return err
-	}
-	return briefly(agent.Allow(ctx, operation))
+func (a *connectedAgent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
+	return briefly(a.Agent.Allow(ctx, operation, confidential))
 }
 
-// Progress asks the agent of a machine how far it is with an operation.
-func (a *connectedAgents) Progress(ctx context.Context, machine trust.Fingerprint, operation string, seen int) (app.Progress, error) {
-	agent, err := a.of(machine)
-	if err != nil {
-		return app.Progress{}, err
-	}
-	progress, err := agent.Progress(ctx, operation, seen)
+func (a *connectedAgent) Progress(ctx context.Context, operation string, seen int) (app.Progress, error) {
+	progress, err := a.Agent.Progress(ctx, operation, seen)
 	return progress, briefly(err)
 }
 
-// Confirm tells the agent of a machine that the server has the result of an
-// operation.
-func (a *connectedAgents) Confirm(ctx context.Context, machine trust.Fingerprint, operation string) error {
-	agent, err := a.of(machine)
-	if err != nil {
-		return err
-	}
-	return briefly(agent.Confirm(ctx, operation))
+func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) error {
+	return briefly(a.Agent.CloseOperation(ctx, operation))
 }
 
-// States asks the agent of a machine for the states of its apps.
-func (a *connectedAgents) States(ctx context.Context, machine trust.Fingerprint) (app.States, error) {
-	agent, err := a.of(machine)
-	if err != nil {
-		return nil, err
-	}
-	states, err := agent.States(ctx)
-	return states, briefly(err)
+func (a *connectedAgent) States(ctx context.Context) (app.Statuses, error) {
+	statuses, err := a.Agent.States(ctx)
+	return statuses, briefly(err)
 }
 
-// briefly returns an error that says of another one what brief does, for whoever
-// writes it to the log later.
+// CheckAgain ends the connection, which the agent then opens again.
+func (a *connectedAgent) CheckAgain(why error) { a.end(why) }
+
+// briefError says of another error what brief does.
+type briefError struct{ error }
+
+func (e briefError) Error() string { return brief(e.error) }
+
+func (e briefError) Unwrap() error { return e.error }
+
+// briefly returns an error for whoever writes it to the log later.
 func briefly(err error) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(brief(err))
+	return briefError{err}
 }
 
 // brief is what the log says of an error that an agent can have a part in. Someone

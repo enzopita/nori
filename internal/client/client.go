@@ -218,14 +218,11 @@ func (c *Client) Apps(ctx context.Context) (api.Apps, error) {
 
 // App returns the app with a name of a project.
 func (c *Client) App(ctx context.Context, project, name string) (api.App, error) {
-	path, err := appsOf(project)
+	path, err := pathOfApp(project, name)
 	if err != nil {
 		return api.App{}, err
 	}
-	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
-		return api.App{}, err
-	}
-	return fetch[api.App](ctx, c, http.MethodGet, path+"/"+url.PathEscape(name), nil)
+	return fetch[api.App](ctx, c, http.MethodGet, path, nil)
 }
 
 // CreateApp starts the operation that creates an app in a project.
@@ -235,6 +232,107 @@ func (c *Client) CreateApp(ctx context.Context, project string, app api.NewApp) 
 		return api.Operation{}, err
 	}
 	return fetch[api.Operation](ctx, c, http.MethodPost, path, app)
+}
+
+// StartApp starts the operation that starts an app.
+func (c *Client) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "start")
+}
+
+// StopApp starts the operation that stops an app.
+func (c *Client) StopApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "stop")
+}
+
+// RestartApp starts the operation that stops an app and starts it again.
+func (c *Client) RestartApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "restart")
+}
+
+// RemoveApp starts the operation that removes an app. It fails with the code
+// revision-changed if the app with the name is not the one with this ID.
+func (c *Client) RemoveApp(ctx context.Context, project, name, id string) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+}
+
+func (c *Client) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/"+action, nil)
+}
+
+// pathOfApp returns the path of an app of a project.
+func pathOfApp(project, name string) (string, error) {
+	path, err := appsOf(project)
+	if err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(name), nil
+}
+
+// RegistryCredentials lists the registry credentials of a project.
+func (c *Client) RegistryCredentials(ctx context.Context, project string) (api.RegistryCredentials, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return api.RegistryCredentials{}, err
+	}
+	return fetch[api.RegistryCredentials](ctx, c, http.MethodGet, path, nil)
+}
+
+// AddRegistryCredential gives a project the credential of a registry.
+func (c *Client) AddRegistryCredential(ctx context.Context, project string, credential api.NewRegistryCredential) (api.RegistryCredential, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return api.RegistryCredential{}, err
+	}
+	return fetch[api.RegistryCredential](ctx, c, http.MethodPost, path, credential)
+}
+
+// ReplaceRegistryCredential replaces the credential of a project for a registry.
+func (c *Client) ReplaceRegistryCredential(ctx context.Context, project, registry string, replacement api.RegistryCredentialReplacement) (api.RegistryCredential, error) {
+	path, err := registryCredentialOf(project, registry)
+	if err != nil {
+		return api.RegistryCredential{}, err
+	}
+	return fetch[api.RegistryCredential](ctx, c, http.MethodPut, path, replacement)
+}
+
+// RemoveRegistryCredential deletes the credential of a project for a registry.
+func (c *Client) RemoveRegistryCredential(ctx context.Context, project, registry string) error {
+	path, err := registryCredentialOf(project, registry)
+	if err != nil {
+		return err
+	}
+	return c.call(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// registryCredentialOf returns the path of the credential of a project for a registry.
+func registryCredentialOf(project, registry string) (string, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.registry", api.RegistryName(registry).Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(registry), nil
+}
+
+// registryCredentialsOf returns the path of the registry credentials of a project.
+func registryCredentialsOf(project string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(project) + "/registry-credentials", nil
 }
 
 // appsOf returns the path of the apps of a project.
@@ -375,6 +473,11 @@ func (c *Client) refusal(response *http.Response) error {
 		return explainedError{fmt.Sprintf("the server refused the access token: %s does not know it, or it was revoked", c.address), refused}
 	case http.StatusForbidden:
 		return explainedError{"the permission is not enough: " + refused.Error(), refused}
+	case http.StatusConflict:
+		if refused.Operation == "" {
+			return refused
+		}
+		return explainedError{refused.Error() + ". To follow that one: nori operation watch " + refused.Operation, refused}
 	default:
 		return refused
 	}

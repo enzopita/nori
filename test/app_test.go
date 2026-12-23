@@ -20,8 +20,10 @@ type app struct {
 	Name     string `json:"name"`
 	Machine  string `json:"machine"`
 	State    string `json:"state"`
+	Failures int    `json:"failures"`
 	Document struct {
-		Image string `json:"image"`
+		Image     string            `json:"image"`
+		Variables map[string]string `json:"variables"`
 	} `json:"document"`
 	Image    string `json:"image"`
 	Revision *struct {
@@ -62,17 +64,23 @@ func (c *computer) apps() []app {
 	}](c, "app", "list").Apps
 }
 
-// creationPatience is how long creating an app can take: the released nori waits
-// for 10 seconds to say that it is ready.
-const creationPatience = time.Minute
+// operationPatience is how long an operation can take: the released nori gives an app
+// 2 minutes to become ready.
+const operationPatience = 3 * time.Minute
 
-// createApp runs nori app create to its end, which can take longer than the other
-// commands.
+// operate runs a command that waits for an operation to its end, which can take
+// longer than the other commands.
+func (c *computer) operate(args ...string) result {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), operationPatience)
+	defer cancel()
+	return runToEnd(ctx, c.t, c.command(ctx, args...))
+}
+
+// createApp runs nori app create to its end.
 func (c *computer) createApp(args ...string) result {
 	c.t.Helper()
-	ctx, cancel := context.WithTimeout(c.t.Context(), creationPatience)
-	defer cancel()
-	return runToEnd(ctx, c.t, c.command(ctx, append([]string{"app", "create"}, args...)...))
+	return c.operate(append([]string{"app", "create"}, args...)...)
 }
 
 // createdApp creates an app from an image that works, and returns it.
@@ -97,10 +105,11 @@ func (c *computer) operation(id string) appOperation {
 	return readJSON[appOperation](c, "operation", "show", id)
 }
 
-// holdsDownloads makes every download wait until the test calls release.
+// holdsDownloads makes every download wait until the test calls release. One that
+// still waits when the test ends, and takes its folder away, fails.
 func (c *computer) holdsDownloads() (release func()) {
 	c.t.Helper()
-	c.pullsWith(`while [ ! -e "$HOME/go-on" ]; do sleep 0.02; done`)
+	c.pullsWith(`until [ -e "$HOME/go-on" ]; do [ -e "$HOME/pull.sh" ] || exit 1; sleep 0.02; done`)
 	return func() {
 		c.t.Helper()
 		if err := os.WriteFile(filepath.Join(c.home, "go-on"), nil, 0o600); err != nil {
@@ -390,7 +399,7 @@ func TestAppThatEndsAtOnceFails(t *testing.T) {
 	if want := "failed"; refused.Code != want {
 		t.Errorf("the code is %q, want %q", refused.Code, want)
 	}
-	if want := "ended by itself with the exit code 3"; !strings.Contains(refused.Error, want) {
+	if want := "It ended by itself once, with the exit code 3"; !strings.Contains(refused.Error, want) {
 		t.Errorf("printed %q, want it to say %q", refused.Error, want)
 	}
 	failed := readJSON[app](admin, "app", "show", "blog/web")
@@ -408,16 +417,49 @@ func TestAppThatEndsAtOnceFails(t *testing.T) {
 	}
 }
 
-func TestAppThatEndsLaterIsShownAsFailed(t *testing.T) {
+func TestAppThatKeepsFailingIsRestarting(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	web.endsApp(created.ID)
+	web.endsApp(created.ID, 4)
 
 	checkLines(t, admin.nori("", "app", "list").stdout,
 		`^NAME +MACHINE +STATE +IMAGE$`,
-		`^blog/web +web +failed +nginx:1\.29$`,
+		`^blog/web +web +restarting \(failed 4 times\) +nginx:1\.29$`,
 	)
+	if text, want := admin.nori("", "app", "show", "blog/web").stdout, "State:    restarting (failed 4 times)\n"; !strings.Contains(text, want) {
+		t.Errorf("app show printed %q, want it to say %q", text, want)
+	}
+	failing := readJSON[app](admin, "app", "show", "blog/web")
+	if want := "restarting"; failing.State != want {
+		t.Errorf("the app is %s, want %s", failing.State, want)
+	}
+	if failing.Failures != 4 {
+		t.Errorf("the app failed %d times, want 4", failing.Failures)
+	}
+}
+
+func TestFailuresAreForgottenOnceTheAppRanForLongEnough(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	if created.Failures != 0 {
+		t.Errorf("a new app failed %d times, want none", created.Failures)
+	}
+	web.startsAppAgain(created.ID, 4)
+
+	var now app
+	waitUntil(t, "the app is running", func() bool {
+		now = readJSON[app](admin, "app", "show", "blog/web")
+		return now.State == "running"
+	})
+	if now.Failures != 4 {
+		t.Errorf("the app failed %d times right after it runs again, want 4", now.Failures)
+	}
+	waitUntil(t, "the failures are forgotten", func() bool { return readJSON[app](admin, "app", "show", "blog/web").Failures == 0 })
+	if now := readJSON[app](admin, "app", "show", "blog/web"); now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
 }
 
 func TestAppsOfEveryMachineAreListed(t *testing.T) {

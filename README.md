@@ -9,11 +9,11 @@
 
 Nori is being built as one place to run and look after your apps across one or more Linux machines. When apps are spread around, you end up connecting to each machine just to find what is running. Existing platforms can demand root access everywhere, use a large share of a small machine's memory, and leave little record of who changed what.
 
-Nori creates apps from images, but does not change, update, or remove them yet, and there is no web interface. Today it gives you a command line view of your machines, their apps and containers, access, and activity.
+Nori creates apps from images, and starts, stops, and removes them, but does not configure or update them yet, and there is no web interface. Today it gives you a command line view of your machines, their apps and containers, access, and activity.
 
 ## What works today
 
-Create an app from an image with one command, on the machine that you choose. Nori downloads the image, starts the app, and tells you whether it keeps running. You see the state of your apps on every machine. They come back on their own when a machine restarts, even if Nori is stopped. Apps of the same project reach each other by name, and those of another project cannot reach them.
+Create an app from an image with one command, on the machine that you choose. Nori downloads the image, starts the app, and tells you whether it keeps running. You see the state of your apps on every machine. They come back on their own when they fail or when a machine restarts, even if Nori is stopped. One that you stopped stays stopped until you start it. Apps of the same project reach each other by name, and those of another project cannot reach them.
 
 Show Nori a Docker Compose file, and see the project that it would create before anything exists: the apps, what is different from Docker, and everything that has to change first. Nori cannot import the file yet.
 
@@ -29,7 +29,7 @@ Nori is designed to leave the memory for your apps, and its tests fail when it u
 
 ## What's next
 
-The next work is configuring, updating and controlling apps, first from the command line and then through a web interface. After that come publishing apps on your own domain with automatic HTTPS and updates that keep them online, deploying straight from a Git repository, backups, and letting AI assistants work with Nori within the access you grant.
+The next work is configuring and updating apps, and reading their logs, first from the command line and then through a web interface. After that come publishing apps on your own domain with automatic HTTPS and updates that keep them online, deploying straight from a Git repository, backups, and letting AI assistants work with Nori within the access you grant.
 
 ## Learn more
 

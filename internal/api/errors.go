@@ -31,6 +31,8 @@ type Error struct {
 	Code   Code         `json:"code" doc:"What went wrong, for a tool. It never changes, unlike the text"`
 	Detail string       `json:"detail" doc:"What went wrong, for a person"`
 	Errors []FieldError `json:"errors,omitempty" doc:"What is wrong with each field, if the request is not valid"`
+	// Operation has the name that it has in the errors of the command.
+	Operation string `json:"operation,omitempty" doc:"ID of the operation that has to end first, if the code is operation-running"`
 }
 
 // FieldError says what is wrong with a field of a request.
@@ -78,21 +80,25 @@ type failure struct {
 
 // The failures that the operations find.
 var (
-	permissionDenied     = failure{status: http.StatusForbidden, code: "permission-denied", cause: access.ErrDenied}
-	accessTokenNotFound  = failure{status: http.StatusNotFound, code: "access-token-not-found", cause: access.ErrTokenNotFound}
-	accessTokenNameTaken = failure{status: http.StatusConflict, code: "access-token-name-taken", cause: access.ErrTokenNameTaken}
-	lastAdminToken       = failure{status: http.StatusConflict, code: "last-admin-token", cause: access.ErrLastAdminToken}
-	machineNotFound      = failure{status: http.StatusNotFound, code: "machine-not-found", cause: access.ErrMachineNotFound}
-	projectNotFound      = failure{status: http.StatusNotFound, code: "project-not-found", cause: access.ErrProjectNotFound}
-	refusalChanged       = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
-	projectNameTaken     = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
-	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
-	appNotFound          = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
-	appNameTaken         = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
-	operationNotFound    = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
-	machineRequired      = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
-	machineOffline       = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
-	machineNameTaken     = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
+	permissionDenied           = failure{status: http.StatusForbidden, code: "permission-denied", cause: access.ErrDenied}
+	accessTokenNotFound        = failure{status: http.StatusNotFound, code: "access-token-not-found", cause: access.ErrTokenNotFound}
+	accessTokenNameTaken       = failure{status: http.StatusConflict, code: "access-token-name-taken", cause: access.ErrTokenNameTaken}
+	lastAdminToken             = failure{status: http.StatusConflict, code: "last-admin-token", cause: access.ErrLastAdminToken}
+	machineNotFound            = failure{status: http.StatusNotFound, code: "machine-not-found", cause: access.ErrMachineNotFound}
+	projectNotFound            = failure{status: http.StatusNotFound, code: "project-not-found", cause: access.ErrProjectNotFound}
+	refusalChanged             = failure{status: http.StatusConflict, code: "refusal-changed", cause: access.ErrOtherRefusal}
+	projectNameTaken           = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
+	tooManyProjects            = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
+	appNotFound                = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
+	appNameTaken               = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
+	appChanged                 = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherApp}
+	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
+	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
+	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
+	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
+	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
+	machineOffline             = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
+	machineNameTaken           = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
 )
 
 // The failures of every operation, which none has to name.
@@ -109,7 +115,7 @@ var (
 
 // The failures of every operation that takes a body.
 var (
-	malformedRequest     = failure{status: http.StatusBadRequest, code: "malformed-request", detail: "the request needs a body, in JSON that is valid"}
+	malformedRequest     = failure{status: http.StatusBadRequest, code: "malformed-request", detail: "the request needs a body, in JSON that is valid, with its text in Unicode, and no name twice in the same object"}
 	requestTimeout       = failure{status: http.StatusRequestTimeout, code: "request-timeout", detail: "the request took too long to arrive"}
 	requestTooLarge      = failure{status: http.StatusRequestEntityTooLarge, code: "request-too-large", detail: "the request is too large"}
 	unsupportedMediaType = failure{status: http.StatusUnsupportedMediaType, code: "unsupported-media-type", detail: "the body needs to be in JSON"}
@@ -126,6 +132,9 @@ func (f failure) answer(err error) *Error {
 	answer := &Error{Status: f.status, Code: f.code, Detail: f.detail}
 	if answer.Detail == "" {
 		answer.Detail = err.Error()
+	}
+	if busy, ok := errors.AsType[project.BusyError](err); ok {
+		answer.Operation = busy.Operation
 	}
 	return answer
 }

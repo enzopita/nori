@@ -45,6 +45,7 @@ type podmanMachine struct {
 	*computer
 	name     string
 	projects []string // the IDs of the ones whose apps the machine has
+	data     string   // directory of the agent, once it joined
 }
 
 // newPodmanMachine returns the computer that runs the tests, for one of them.
@@ -119,6 +120,25 @@ func (m *podmanMachine) units() string {
 	return filepath.Join(config, "containers", "systemd")
 }
 
+// useIptables makes the Podman of the user write the rules of the firewall with
+// iptables, as people who also have Docker are told to do. The other tests that run
+// get it too, and have to work with either.
+func (m *podmanMachine) useIptables() {
+	m.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(m.podmanSettings()), 0o700); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(m.podmanSettings(), []byte("[network]\nfirewall_driver = \"iptables\"\n"), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// podmanSettings is the file with what the test changes of the Podman of the user.
+func (m *podmanMachine) podmanSettings() string {
+	m.t.Helper()
+	return filepath.Join(filepath.Dir(m.units()), "containers.conf.d", m.name+".conf")
+}
+
 // startService starts a container as a service of the user, from a unit of
 // Quadlet, and returns the name that both have. It says "started" and runs until
 // something stops it.
@@ -164,7 +184,7 @@ func (m *podmanMachine) journal(service string) string {
 }
 
 // leftovers lists what the test created and the machine still has: services,
-// containers, images, networks, units and the settings of its registry.
+// containers, images, networks, units and the settings of its registry and of Podman.
 func (m *podmanMachine) leftovers() string {
 	m.t.Helper()
 	name := m.name
@@ -172,7 +192,7 @@ func (m *podmanMachine) leftovers() string {
 		m.run("podman", "ps", "--all", "--filter", "name="+name, "--format", "container {{.Names}}") +
 		m.run("podman", "images", "--filter", "reference="+name+"*", "--format", "image {{.Repository}}") +
 		m.run("podman", "network", "ls", "--filter", "name="+name, "--format", "network {{.Name}}")
-	for _, pattern := range []string{filepath.Join(m.units(), name+"*"), m.registrySettings()} {
+	for _, pattern := range []string{filepath.Join(m.units(), name+"*"), m.registrySettings(), m.podmanSettings()} {
 		files, err := filepath.Glob(pattern)
 		if err != nil {
 			m.t.Fatal(err)
@@ -191,13 +211,33 @@ func (m *podmanMachine) leftovers() string {
 }
 
 // traces lists what Nori created on the machine for the project with an ID: units,
-// containers and networks.
+// containers, networks and secrets.
 func (m *podmanMachine) traces(project string) string {
 	m.t.Helper()
 	found := m.run("podman", "ps", "--all", "--filter", "label=nori.project="+project, "--format", "container {{.Names}}") +
 		m.run("podman", "network", "ls", "--filter", "label=nori.project="+project, "--format", "network {{.Name}}")
 	for _, unit := range m.unitsOf(project) {
 		found += "unit " + unit + "\n"
+	}
+	for _, secret := range m.secretsOf(project) {
+		found += "secret " + secret + "\n"
+	}
+	return found
+}
+
+// secretsOf returns the names of the secrets that Nori created for the apps of a
+// project. Podman does not show the labels in the list.
+func (m *podmanMachine) secretsOf(project string) []string {
+	m.t.Helper()
+	var found []string
+	for id := range strings.FieldsSeq(m.run("podman", "secret", "ls", "--quiet")) {
+		text, err := m.try("podman", "secret", "inspect", "--format", `{{index .Spec.Labels "nori.project"}} {{.Spec.Name}}`, id)
+		if err != nil {
+			continue // another test removed it
+		}
+		if of, name, _ := strings.Cut(strings.TrimSpace(text), " "); of == project {
+			found = append(found, name)
+		}
 	}
 	return found
 }
@@ -238,7 +278,7 @@ func (m *podmanMachine) clean() {
 	for _, project := range m.projects {
 		services = append(services, m.unitsOf(project)...)
 	}
-	files := []string{m.registrySettings()}
+	files := []string{m.registrySettings(), m.podmanSettings()}
 	for _, service := range services {
 		try("systemctl", "--user", "stop", service)
 		files = append(files, filepath.Join(m.units(), service+".container"))
@@ -260,6 +300,9 @@ func (m *podmanMachine) clean() {
 	}
 	for _, project := range m.projects {
 		try("podman", "network", "rm", "--force", "nori-project-"+project)
+		for _, secret := range m.secretsOf(project) {
+			try("podman", "secret", "rm", "--ignore", secret)
+		}
 	}
 	try("podman", "network", "rm", "--force", m.name)
 	if left := m.leftovers(); left != "" {
@@ -270,7 +313,8 @@ func (m *podmanMachine) clean() {
 // join runs an agent on the machine that joins the server of admin, as web.
 func (m *podmanMachine) join(admin *computer) *process {
 	m.t.Helper()
-	return m.startAgent(append(admin.addMachine().arguments(m.t), "--name", "web", "--data", m.t.TempDir())...)
+	m.data = m.t.TempDir()
+	return m.startAgent(append(admin.addMachine().arguments(m.t), "--name", "web", "--data", m.data)...)
 }
 
 // containerNamed returns what "nori container list" says of a container, or
@@ -362,7 +406,7 @@ func TestPodmanFailure(t *testing.T) {
 	takenRanges.Store(255) // the test that runs this one counts from the other end
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	if r := admin.createApp("blog/web", "--image", image); r.exitCode != 0 {
+	if r := admin.createApp("blog/web", "--image", image, "-e", "SECRET=\uffff"); r.exitCode != 0 {
 		t.Fatal(r.stderr)
 	}
 	t.Fatalf("failed as asked, with the project %s, after\n%s", m.projects[0], m.leftovers())
@@ -384,7 +428,7 @@ func TestPodmanMachineIsCleanAfterATestFails(t *testing.T) {
 	}
 	failed.projects = []string{string(project[1])}
 	for _, created := range []string{
-		"container " + failed.name, "container " + appPrefix, "network nori-project-", "unit " + appPrefix, "image localhost/" + failed.name, "image [0-9a-f]{64}\\n",
+		"container " + failed.name, "container " + appPrefix, "network nori-project-", "unit " + appPrefix, "secret " + appPrefix, "image localhost/" + failed.name, "image [0-9a-f]{64}\\n",
 	} {
 		if !regexp.MustCompile(created).Match(output) {
 			t.Errorf("the test did not create a %s:\n%s", created, output)
