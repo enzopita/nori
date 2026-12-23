@@ -216,25 +216,9 @@ func TestStops(t *testing.T) {
 			file: "services: {web: {image: nginx}}\n---\nservices: {db: {image: postgres}}\n",
 			want: finding{"", "", "more than one YAML document", ""},
 		},
-		"a service to leave out that does not exist": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Without: []string{"wed"}},
-			want: finding{"", "", "no service", "--without wed"},
-		},
 		"every service left out": {
 			file: "services: {web: {image: nginx}}", choices: compose.Choices{Without: []string{"web"}},
 			want: finding{"", "services", "every service", ""},
-		},
-		"a job that does not exist": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Jobs: []string{"wed"}},
-			want: finding{"", "", "no service", "--job wed"},
-		},
-		"a secret that nothing uses": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Secrets: []string{"DB_PAS"}},
-			want: finding{"", "", "no service", "--secret DB_PAS"},
-		},
-		"a folder that nothing uses": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
-			want: finding{"", "", "no service", "--folder conf=files"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -245,6 +229,33 @@ func TestStops(t *testing.T) {
 			}
 			if len(plan.Stops) != 1 {
 				t.Errorf("%d things stop the import, want 1: %+v", len(plan.Stops), plan.Stops)
+			}
+		})
+	}
+}
+
+func TestAnOptionThatChangesNothingStops(t *testing.T) {
+	t.Parallel()
+	for want, choices := range map[string]compose.Choices{
+		"--without wed: the file has no service with this name":                    {Without: []string{"wed"}},
+		"--job wed: the plan has no service with this name":                        {Jobs: []string{"wed"}},
+		"--not-job wed: the plan has no service with this name":                    {NotJobs: []string{"wed"}},
+		"--not-job web: it would not become a job, so there is nothing to correct": {NotJobs: []string{"web"}},
+		"--secret DB_PAS: no service has or uses this variable":                    {Secrets: []string{"DB_PAS"}},
+		"--not-secret DB_PAS: no service has or uses this variable":                {NotSecrets: []string{"DB_PAS"}},
+		"--folder conf=files: no service has this folder, or it has nothing in it": {Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			stops := convert(t, source("services: {web: {image: nginx}}", nil), choices).Stops
+			if len(stops) != 1 {
+				t.Fatalf("the import is stopped by %+v, want one reason", stops)
+			}
+			if stops[0].Text != want {
+				t.Errorf("the reason is %q, want %q", stops[0].Text, want)
+			}
+			if len(stops[0].Options) != 0 {
+				t.Errorf("the plan names %q, which changes nothing", stops[0].Options)
 			}
 		})
 	}

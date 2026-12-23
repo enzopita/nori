@@ -58,7 +58,7 @@ func (c *converter) findJobs() {
 	}
 	for _, name := range c.choices.NotJobs {
 		if because[name] == "" && c.apps[name] != nil {
-			c.stop(name, "", "it would not become a job, so there is nothing to correct", "--not-job "+name)
+			c.stop("", "", "--not-job "+name+": it would not become a job, so there is nothing to correct")
 		}
 		delete(because, name)
 	}
@@ -176,7 +176,7 @@ func (c *converter) checkChoices() {
 	}{{"--secret", c.choices.Secrets}, {"--not-secret", c.choices.NotSecrets}} {
 		for _, name := range group.names {
 			if !c.used[name] {
-				c.stop("", "", "no service has or uses the variable of this option", group.option+" "+name)
+				c.stop("", "", fmt.Sprintf("%s %s: no service has or uses this variable", group.option, name))
 			}
 		}
 	}
@@ -186,13 +186,13 @@ func (c *converter) checkChoices() {
 	}{{"--job", c.choices.Jobs}, {"--not-job", c.choices.NotJobs}} {
 		for _, name := range group.names {
 			if c.services[name] == nil {
-				c.stop("", "", "the plan has no service with the name that this option has", group.option+" "+name)
+				c.stop("", "", fmt.Sprintf("%s %s: the plan has no service with this name", group.option, name))
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.choices.Folders)) {
 		if !c.usedFolders[name] {
-			c.stop("", "", "no service has the folder of this option, or it has nothing in it", fmt.Sprintf("--folder %s=%s", name, c.choices.Folders[name]))
+			c.stop("", "", fmt.Sprintf("--folder %s=%s: no service has this folder, or it has nothing in it", name, c.choices.Folders[name]))
 		}
 	}
 }

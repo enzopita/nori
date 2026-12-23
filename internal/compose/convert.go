@@ -266,7 +266,7 @@ func copyOfValue(value any) any {
 func (c *converter) leaveOut() {
 	for _, name := range c.choices.Without {
 		if _, exists := c.services[name]; !exists && !c.left[name] {
-			c.stop("", "", "the file has no service with the name that --without has", "--without "+name)
+			c.stop("", "", "--without "+name+": the file has no service with this name")
 			continue
 		}
 		c.left[name] = true
