@@ -29,6 +29,10 @@ func TestReplacementShowsTheAppsAndAsks(t *testing.T) {
 			site := admin.createdApp("blog/web", "--machine", "web", "-e", "A="+asSecret("PASSWORD"))
 			admin.createdApp("blog/plain", "--machine", "web")
 			admin.changed("stop", "blog/api")
+			admin.createdApp("blog/migrate", "--machine", "web", "--job", "-e", "A="+asSecret("PASSWORD"))
+			web.holdsJobs()
+			admin.waitForStep(readJSON[appOperation](admin, "app", "create", "blog/seed", "--image", "nginx", "--machine", "web", "--job",
+				"-e", "A="+asSecret("PASSWORD"), "--no-wait").ID, "running")
 
 			searchFor(t, newSecretValue)
 			term := admin.openTerminal("secret", "replace", "blog/PASSWORD")
@@ -42,6 +46,8 @@ func TestReplacementShowsTheAppsAndAsks(t *testing.T) {
 				"This replaces the secret PASSWORD of the project blog, in every app that uses it:",
 				"api on db: stopped, and gets the new value once it starts",
 				"web on web: gets a new container with the new value",
+				"migrate on web: a job, and gets the new value the next time that it runs",
+				"seed on web: a job that runs now, which goes on with the value from before, and gets the new value the next time that it runs",
 				"It does not change the password inside a database",
 			} {
 				if screen := term.screen.String(); !strings.Contains(screen, want) {

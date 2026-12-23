@@ -65,6 +65,11 @@ type Run struct {
 	EndedAt   time.Time // zero while the operation runs
 }
 
+// RunsJob reports whether the app is a job that runs now, as far as the server knows.
+func (a *App) RunsJob() bool {
+	return a.LastRun != nil && a.LastRun.Began && a.LastRun.EndedAt.IsZero()
+}
+
 // appColumns are what scanApp reads, of appTables. There is no app if they are of an
 // operation that is not about one, and no machine if it covers several.
 const (

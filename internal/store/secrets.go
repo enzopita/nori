@@ -140,12 +140,12 @@ func (c *ProjectChange) UseSecrets(ctx context.Context, operation string, names 
 	if err := c.refuseReplacing(ctx, operation); err != nil {
 		return nil, err
 	}
-	return c.sizesOfSecrets(ctx, operation)
+	return c.SizesOfSecrets(ctx, operation)
 }
 
-// sizesOfSecrets returns how many bytes the value of each secret has that an operation
+// SizesOfSecrets returns how many bytes the value of each secret has that an operation
 // uses, by its name.
-func (c *ProjectChange) sizesOfSecrets(ctx context.Context, operation string) (map[string]int, error) {
+func (c *ProjectChange) SizesOfSecrets(ctx context.Context, operation string) (map[string]int, error) {
 	rows, err := c.tx.QueryContext(ctx, `SELECT secrets.name, length(secrets.sealed_value)
 		FROM operation_secrets JOIN secrets ON secrets.id = operation_secrets.secret_id WHERE operation_secrets.operation_id = ?`, operation)
 	if err != nil {

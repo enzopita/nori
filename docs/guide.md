@@ -459,12 +459,12 @@ nori secret replace blog/TLS_KEY --yes <key.pem
 
 **This does not change the password inside a database**, or in any other service that checks it. Change it there too, or the apps cannot connect.
 
-The apps that run get a new container with the new value, each one after the [others that it needs](#apps-that-need-others). The ones that are stopped get it the next time that they start, and are not started now. In the end, the command says what happened to each app:
+The apps that run get a new container with the new value, each one after the [others that it needs](#apps-that-need-others). The ones that are stopped get it the next time that they start, and [jobs](#jobs) the next time that they run. Neither starts now. A job that runs now goes on with the value from before, and its machine keeps that value until the job runs again, or someone applies or removes it. In the end, the command says what happened to each app:
 
 | Result | The app |
 | --- | --- |
 | `updated` | runs with the new value |
-| `prepared` | is stopped, and gets the new value once it starts |
+| `prepared` | is stopped or a job, and gets the new value once it starts or runs |
 | `not-ready` | has the new value, and did not become ready with it. Its machine goes on starting it |
 | `outdated` | has the value from before |
 | `unknown` | nobody knows which value it has, because its machine did not say how it ended |
@@ -479,7 +479,7 @@ nori app apply blog/web
 
 All the machines of these apps have to be online. If one is not, nothing changes, the error names it, and the command exits with 9. With `--skip-offline`, the apps on those machines become outdated, and the others get the new value.
 
-It is also refused while one of the apps has a running operation, or has [drift](#an-app-that-is-not-as-nori-recorded-it). Until the replacement ends, nothing can start using the secret. If a machine stops answering in the middle, the others go on, and the result is `unknown` until it is back. A machine that never began receives nothing later, so its apps are outdated. `nori operation cancel` stops only what did not begin to change its app, and those apps are outdated too.
+It is also refused while one of the apps has a running operation, unless that runs a job that already started, or has [drift](#an-app-that-is-not-as-nori-recorded-it). Until the replacement ends, nothing can start using the secret, and a job that uses it cannot run. If a machine stops answering in the middle, the others go on, and the result is `unknown` until it is back. A machine that never began receives nothing later, so its apps are outdated. `nori operation cancel` stops only what did not begin to change its app, and those apps are outdated too.
 
 ### An app that is not as Nori recorded it
 

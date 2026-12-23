@@ -25,7 +25,8 @@ func newSecretReplaceCommand() *cobra.Command {
 create does, shows the apps, and asks first.
 
 The apps that run get a new container with the new value. The ones that are stopped
-get it the next time that they start.
+get it the next time that they start, and jobs the next time that they run. A job that
+runs now goes on with the value from before.
 
 This does not change the password inside a database, or in any other service that
 checks it. The apps cannot connect until both have the same one.
@@ -129,6 +130,10 @@ func usersText(apps []api.SecretUser) string {
 		switch {
 		case !a.Online:
 			happens = "offline, and keeps the value from before until someone applies it again"
+		case a.Running:
+			happens = "a job that runs now, which goes on with the value from before, and gets the new value the next time that it runs"
+		case a.Job:
+			happens = "a job, and gets the new value the next time that it runs"
 		case a.Runs:
 			happens = "gets a new container with the new value"
 		}
@@ -190,7 +195,7 @@ func replacedText(o api.Operation) string {
 		case api.SecretNotReady:
 			happened = "not ready. It has the new value, and its machine goes on starting it"
 		case api.SecretPrepared:
-			happened = "prepared. It is stopped, and gets the new value once it starts"
+			happened = "prepared: " + a.Reason
 		case api.SecretOutdated:
 			happened = "outdated. It has the value from before until someone applies it again: " + applyCommand(o, a)
 		case api.SecretUnknown:

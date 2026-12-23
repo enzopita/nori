@@ -361,7 +361,7 @@ func (c *OperationChange) RemoveCreatedVolumes(ctx context.Context) error {
 // an older one.
 func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) error {
 	of, made, placed := c.Operation.App, c.Operation.ID, c.Operation.Volumes
-	if c.Operation.Action.GivesAgain() {
+	if c.Operation.GivesAgain() {
 		made, placed = of.Revision.Operation, of.Volumes
 	}
 	for _, folder := range folders {

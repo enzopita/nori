@@ -15,6 +15,16 @@ import (
 	"github.com/enzopita/nori/internal/podman"
 )
 
+// runningAnew makes an order the one that runs a job and gives it its secrets again, with a
+// change.
+func runningAnew(change func(*app.Order)) func(*app.Order) {
+	return func(o *app.Order) {
+		o.Action, o.Run, o.Revision, o.Document = app.Run, 1, o.Operation, &app.Document{Image: "nginx", Job: true}
+		o.Recorded = &app.Unit{Digest: strings.Repeat("0", 64)}
+		change(o)
+	}
+}
+
 // A server of Nori never sends these orders. The agent refuses them because someone
 // else can control the server.
 func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
@@ -23,6 +33,11 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 	valid.App.Project.IDRange = podman.LastIDRange
 	if err := check(valid); err != nil {
 		t.Fatalf("refuses an order that the server sends: %v", err)
+	}
+	anew := valid
+	runningAnew(func(*app.Order) {})(&anew)
+	if err := check(anew); err != nil {
+		t.Fatalf("refuses an order to run a job that gets its secrets again: %v", err)
 	}
 	for name, change := range map[string]func(*app.Order){
 		"for an unknown action":              func(o *app.Order) { o.Action = "destroy" },
@@ -74,7 +89,17 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"that replaces a secret of an app without its configuration": func(o *app.Order) {
 			o.Action, o.Document, o.Revision = app.ReplaceSecret, nil, o.Operation
 		},
-		"that replaces a secret of an app and does not say its revision": func(o *app.Order) { o.Action = app.ReplaceSecret },
+		"that replaces a secret of an app and does not say its revision":       func(o *app.Order) { o.Action = app.ReplaceSecret },
+		"that runs a job with its configuration and does not say its revision": runningAnew(func(o *app.Order) { o.Revision = "" }),
+		"that runs a job with a revision and without its configuration":        runningAnew(func(o *app.Order) { o.Document = nil }),
+		"that runs a job without the number of the time":                       runningAnew(func(o *app.Order) { o.Run = 0 }),
+		"that runs a job and starts nothing":                                   runningAnew(func(o *app.Order) { o.Stopped = true }),
+		"that runs an app that is not a job": runningAnew(func(o *app.Order) {
+			o.Document = &app.Document{Image: "nginx"}
+		}),
+		"that runs a job with a folder of the machine": runningAnew(func(o *app.Order) {
+			o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}}
+		}),
 		"with a line in the name of a variable": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A=\nNetwork": "host"})
 		},

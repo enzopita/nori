@@ -458,11 +458,21 @@ func (m *Manager) RunApp(ctx context.Context, by access.Identity, project, name 
 		})
 }
 
-// startRun starts an operation that runs a job as it is.
+// startRun starts an operation that runs a job as it is. If someone replaced a secret while
+// the job ran, the job gets the new value first.
 func startRun(ctx context.Context, change *store.ProjectChange, job store.App) (Operation, error) {
 	started, err := change.StartOperation(ctx, job.ID, app.Run, nil)
 	if err != nil {
 		return Operation{}, err
+	}
+	needs, err := change.NeedsSecrets(ctx, job.ID)
+	if err != nil {
+		return Operation{}, err
+	}
+	if needs {
+		if err := change.UseSecretsAgain(ctx, started); err != nil {
+			return Operation{}, secretRefusal(err)
+		}
 	}
 	return change.RunJob(ctx, started)
 }

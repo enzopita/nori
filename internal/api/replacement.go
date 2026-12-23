@@ -36,13 +36,15 @@ type SecretUser struct {
 	Name    AppName     `json:"name" doc:"Name of the app"`
 	Machine MachineName `json:"machine" doc:"Name of the machine of the app"`
 	Online  bool        `json:"online" doc:"Whether the agent of the machine is connected to the server"`
-	Runs    bool        `json:"runs" doc:"Whether the app should run. It then gets a new container with the new value, and otherwise it gets the value the next time that it starts"`
+	Runs    bool        `json:"runs" doc:"Whether the app should run. It then gets a new container with the new value, and otherwise it gets the value the next time that it starts. It is false for a job"`
+	Job     bool        `json:"job" doc:"Whether the app is a job, which gets the new value the next time that it runs, and is not run because of it"`
+	Running bool        `json:"running" doc:"Whether it is a job that runs now. This run goes on with the value that it received"`
 }
 
 func secretUsesOf(u project.SecretUses) SecretUses {
 	return SecretUses{
 		Apps: each(u.Users, func(a project.SecretUser) SecretUser {
-			return SecretUser{ID: AppID(a.ID), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name), Online: a.Online, Runs: a.ShouldRun}
+			return SecretUser{ID: AppID(a.ID), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name), Online: a.Online, Runs: a.ShouldRun, Job: a.Document.Job, Running: a.RunsJob()}
 		}),
 		Seen: SeenUses(u.Seen()), Replacement: OperationID(u.Replacer),
 	}

@@ -209,7 +209,7 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
-		applied, err := runAgain(ctx, order, journal)
+		applied, err := a.runAgain(ctx, order, confidential, journal)
 		if errors.Is(err, errJobStopped) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
@@ -415,7 +415,7 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 // imageFor gets the image that an order gives to the app, from the registry unless the
 // app keeps it on the machine.
 func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
-	if order.Action == app.GoBack || order.Action.GivesAgain() {
+	if order.Action == app.GoBack || order.GivesAgain() {
 		kept, found, err := keptImage(ctx, order)
 		if err != nil || found {
 			return kept, err
@@ -428,7 +428,7 @@ func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.Re
 }
 
 // madeRevision returns the ID of the operation that made the revision that an order gives
-// to its app. It is another one than the operation of the order only if the action
+// to its app. It is another one than the operation of the order only if the order
 // GivesAgain.
 func madeRevision(order app.Order) string { return cmp.Or(order.Revision, order.Operation) }
 

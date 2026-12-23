@@ -366,12 +366,14 @@ func orderOf(operation Operation) app.Order {
 	case app.Start, app.Restart, app.Change, app.GoBack, app.UpdateImage:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
 	case app.Apply, app.ReplaceSecret: // which run no job
+		order.Stopped = !operation.App.ShouldRun
+	case app.Create, app.Run, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject: // no revision from before has to become ready
+	}
+	if operation.GivesAgain() {
 		of := operation.App
 		document := of.Document.WithPorts(of.ChosenPorts)
 		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
 		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
-		order.Stopped = !of.ShouldRun
-	case app.Create, app.Run, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject: // no revision from before has to become ready
 	}
 	if operation.Action.NeedsNoDrift() {
 		order.Recorded = &operation.App.Unit
@@ -459,7 +461,7 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		return app.Confidential{}, err
 	}
 	confidential := app.Confidential{Secrets: secrets}
-	if !operation.Action.Downloads() {
+	if !operation.Action.Downloads() && !operation.RunsAnew {
 		return confidential, nil
 	}
 	document := operation.Document
@@ -733,6 +735,11 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		if !outcome.Applied {
 			return nil
 		}
+		if change.Operation.RunsAnew && outcome.Result != app.Abandoned {
+			if err := keepGivenAgain(ctx, change, outcome); err != nil {
+				return err
+			}
+		}
 		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Stop:
 		if !outcome.Applied {
@@ -746,8 +753,7 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // the machine shows whether the app is as it was recorded, unless it has older secrets
 		}
-		if err := errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck),
-			change.KeepPorts(ctx), change.KeepSecrets(ctx)); err != nil {
+		if err := keepGivenAgain(ctx, change, outcome); err != nil {
 			return err
 		}
 		if !change.Operation.App.ShouldRun {
@@ -775,6 +781,12 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}
+}
+
+// keepGivenAgain records what an app has of the revision that an operation gave it again.
+func keepGivenAgain(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck),
+		change.KeepPorts(ctx), change.KeepSecrets(ctx))
 }
 
 // addRevision makes a revision of what an operation gave to its app, which was started

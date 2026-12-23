@@ -86,7 +86,7 @@ func TestReplacedSecretReachesEveryAppThatUsesIt(t *testing.T) {
 	want := "Replaced the secret PASSWORD of the project blog:\n" +
 		"  api on db: updated, and running with the new value\n" +
 		"  web on web: updated, and running with the new value\n" +
-		"  worker on web: prepared. It is stopped, and gets the new value once it starts\n"
+		"  worker on web: prepared: it is stopped, and gets the new value once it starts\n"
 	if r.stdout != want {
 		t.Errorf("secret replace printed:\n%s\nwant:\n%s", r.stdout, want)
 	}
@@ -470,10 +470,12 @@ func TestNothingStartsUsingASecretWhileItIsReplaced(t *testing.T) {
 func TestSecretOfAnAppWithARunningOperationIsNotReplaced(t *testing.T) {
 	t.Parallel()
 	for name, action := range map[string][]string{
-		"that creates one that uses it": {"create", "blog/api", "--image", "nginx", "-e", "A=" + asSecret("PASSWORD")},
-		"that makes one use it":         {"change", "blog/plain", "-e", "A=" + asSecret("PASSWORD")},
-		"that makes one stop using it":  {"change", "blog/web", "--remove-variable", "A"},
-		"of an app that uses it":        {"restart", "blog/web"},
+		"that creates one that uses it":  {"create", "blog/api", "--image", "nginx", "-e", "A=" + asSecret("PASSWORD")},
+		"that makes one use it":          {"change", "blog/plain", "-e", "A=" + asSecret("PASSWORD")},
+		"that makes one stop using it":   {"change", "blog/web", "--remove-variable", "A"},
+		"of an app that uses it":         {"restart", "blog/web"},
+		"that creates a job and runs it": {"create", "blog/seed", "--job", "--image", "nginx", "-e", "A=" + asSecret("PASSWORD")},
+		"that did not run a job yet":     {"run", "blog/migrate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -481,6 +483,7 @@ func TestSecretOfAnAppWithARunningOperationIsNotReplaced(t *testing.T) {
 			admin.createSecret("blog/PASSWORD", secretValue)
 			admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
 			admin.createdApp("blog/plain")
+			admin.createdApp("blog/migrate", "--job", "-e", "A="+asSecret("PASSWORD"))
 			release := web.holdsStarts()
 			running := readJSON[appOperation](admin, append(append([]string{"app"}, action...), "--no-wait")...)
 			admin.waitForStep(running.ID, "starting")

@@ -99,12 +99,13 @@ type StartedReplacement struct {
 
 // ReplaceSecret gives a secret another value, and starts the operation that gives it to
 // the apps that use the secret, which it returns. Each of them has a part of it. An app
-// that runs gets a new container, and one that is stopped gets the value for its next
-// start. It needs admin permission over the project.
+// that runs gets a new container, and one that is stopped, or a job, gets the value for its
+// next start. A job that runs has no part: it goes on with what it received, and gets the
+// value together with the order to run it again. It needs admin permission over the project.
 //
 // It returns access.ErrProjectNotFound and ErrSecretNotFound as Secret does, and changes
 // nothing if it returns an error: a BusyError if the secret is being replaced or if an app
-// that uses it has an operation that did not end, ErrSecretUsesChanged if something else
+// that uses it has an operation that did not end and does not run a job, ErrSecretUsesChanged if something else
 // than what was confirmed would happen, ErrMachineOffline if the machine of one is not
 // connected, a DriftError if one is not as Nori recorded it, and a ValueForAppError if the
 // value is too large for one. The audit log has what was accepted or denied.
@@ -148,15 +149,18 @@ func (m *Manager) replaceAsSeen(ctx context.Context, by access.Identity, project
 			if err := refuseReplacement(ctx, change, secret, users, wanted, seen); err != nil {
 				return StartedReplacement{}, err
 			}
-			var parts, others []store.App
+			var to store.Receivers
 			for i := range users {
-				if users[i].Online {
-					parts = append(parts, users[i].App)
-				} else {
-					others = append(others, users[i].App)
+				switch {
+				case !users[i].Online:
+					to.Outdated = append(to.Outdated, users[i].App)
+				case users[i].RunsJob():
+					to.Running = append(to.Running, users[i].App)
+				default:
+					to.Parts = append(to.Parts, users[i].App)
 				}
 			}
-			started, err := change.ReplaceSecret(ctx, secret, wanted.Value, parts, others)
+			started, err := change.ReplaceSecret(ctx, secret, wanted.Value, to)
 			if err != nil {
 				return StartedReplacement{}, err
 			}
@@ -184,6 +188,9 @@ func refuseReplacement(ctx context.Context, change *store.ProjectChange, secret 
 		return access.RefusedError{Reason: BusyError{What: "the secret " + secret.Name, Operation: secret.Replacer}}
 	}
 	for i := range users {
+		if users[i].RunsJob() {
+			continue // it received the secret, and does not need it anymore
+		}
 		unfinished, err := change.UnfinishedOperation(ctx, users[i].ID)
 		if err == nil {
 			return access.RefusedError{Reason: BusyError{What: "the app " + users[i].FullName(), Operation: cmp.Or(unfinished.PartOf, unfinished.ID)}}
@@ -202,7 +209,7 @@ func refuseReplacement(ctx context.Context, change *store.ProjectChange, secret 
 		return nil
 	}
 	for i := range users {
-		if !users[i].Online {
+		if !users[i].Online || users[i].RunsJob() {
 			continue
 		}
 		asked := slices.IndexFunc(seen, func(a App) bool { return a.ID == users[i].ID })
@@ -256,11 +263,24 @@ func (e ValueForAppError) Unwrap() error { return e.err }
 // one of the apps that use it.
 func checkFits(ctx context.Context, change *store.ProjectChange, using []store.App) error {
 	for i := range using {
-		sizes, err := change.SizesOfSecrets(ctx, using[i])
+		document, operation := &using[i].Document, ""
+		if using[i].Revision != nil {
+			operation = using[i].Revision.Operation
+		}
+		if using[i].RunsJob() {
+			running, err := change.UnfinishedOperation(ctx, using[i].ID)
+			if err != nil {
+				return err
+			}
+			if running.Document != nil { // which is the revision that the job has from then on
+				document, operation = running.Document, running.ID
+			}
+		}
+		sizes, err := change.SizesOfSecrets(ctx, operation)
 		if err != nil {
 			return err
 		}
-		err = using[i].Document.CheckSecrets(sizes)
+		err = document.CheckSecrets(sizes)
 		if _, ok := errors.AsType[app.InvalidError](err); ok {
 			return ValueForAppError{using[i].FullName(), err}
 		}
@@ -294,7 +314,7 @@ const (
 type ReplacedApp struct {
 	ID, Name, Machine string
 	Result            SecretResult
-	Reason            string // for a person, unless the app has the new value
+	Reason            string // for a person, unless the app runs with the new value
 }
 
 // ReplacedApps says what an operation that replaces a secret did to each app that used it
@@ -306,9 +326,21 @@ func ReplacedApps(o Operation) []ReplacedApp {
 	apps := make([]ReplacedApp, 0, len(o.Parts)+len(o.WithoutPart))
 	for i := range o.Parts {
 		part := &o.Parts[i]
-		apps = append(apps, ReplacedApp{part.App.ID, part.App.Name, part.App.Machine.Name, resultOfPart(*part), part.Reason})
+		replaced := ReplacedApp{part.App.ID, part.App.Name, part.App.Machine.Name, resultOfPart(*part), part.Reason}
+		switch {
+		case replaced.Result != SecretPrepared:
+		case part.App.Document.Job:
+			replaced.Reason = "it is a job, and gets the new value the next time that it runs"
+		default:
+			replaced.Reason = "it is stopped, and gets the new value once it starts"
+		}
+		apps = append(apps, replaced)
 	}
 	for _, a := range o.WithoutPart {
+		if a.Runs {
+			apps = append(apps, ReplacedApp{a.ID, a.Name, a.Machine, SecretPrepared, "it is a job that runs now with the value from before, and gets the new value the next time that it runs"})
+			continue
+		}
 		apps = append(apps, ReplacedApp{a.ID, a.Name, a.Machine, SecretOutdated, "its machine was offline"})
 	}
 	slices.SortFunc(apps, func(a, b ReplacedApp) int { return strings.Compare(a.Name, b.Name) })

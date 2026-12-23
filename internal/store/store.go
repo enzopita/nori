@@ -310,22 +310,30 @@ var migrations = []string{
 	CREATE TABLE replacements_without_part (
 		operation_id TEXT NOT NULL REFERENCES operations (id),
 		app_id       TEXT NOT NULL REFERENCES apps (id),
+		runs         INTEGER NOT NULL, -- whether it is a job that ran then, which gets the value later
 		PRIMARY KEY (operation_id, app_id)
 	) STRICT, WITHOUT ROWID;
 
-	-- Which version of each secret an app uses the next time that it starts. An app is
-	-- outdated while one is older than the secret.
+	-- Which version of each secret an app uses the next time that it starts, and which one its
+	-- machine has. An app is outdated while the first one is older than the secret. Both are
+	-- the same, unless someone replaced the secret of a job that ran: the machine then gets
+	-- the version for the next time together with the order to run the job.
 	CREATE TABLE app_secrets (
-		app_id    TEXT NOT NULL REFERENCES apps (id),
-		secret_id TEXT NOT NULL REFERENCES secrets (id),
-		version   INTEGER NOT NULL,
+		app_id     TEXT NOT NULL REFERENCES apps (id),
+		secret_id  TEXT NOT NULL REFERENCES secrets (id),
+		version    INTEGER NOT NULL,
+		on_machine INTEGER NOT NULL,
 		PRIMARY KEY (app_id, secret_id)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX apps_of_secrets ON app_secrets (secret_id);
-	INSERT INTO app_secrets SELECT apps.id, used.secret_id, used.version FROM apps
+	INSERT INTO app_secrets SELECT apps.id, used.secret_id, used.version, used.version FROM apps
 		JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
 		JOIN operation_secrets AS used ON used.operation_id = revisions.operation_id
-		WHERE apps.removed_at IS NULL;`,
+		WHERE apps.removed_at IS NULL;
+
+	-- The version for the next time, if someone replaced the secret while the operation ran a
+	-- job with the one that it received.
+	ALTER TABLE operation_secrets ADD COLUMN next_version INTEGER;`,
 }
 
 // Store is an open database.

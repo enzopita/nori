@@ -70,7 +70,7 @@ type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
 	App       App       `json:"app"`                // for DeleteVolume and RemoveProject, only its project
-	Document  *Document `json:"document,omitempty"` // only for Create, an action that Changes, and one that GivesAgain
+	Document  *Document `json:"document,omitempty"` // only for Create, an action that Changes, and an order that GivesAgain
 	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
 	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 	// Apps are the IDs of the apps that the server knows of the project, on the machine
@@ -82,8 +82,8 @@ type Order struct {
 	// Image is the exact version that the app will have. For Change, it is the one that
 	// the app has, and only if the document names the same image as before. For GoBack, it
 	// is the one of the older revision. For UpdateImage, it is the one that the app has,
-	// and keeps only if there is no newer one. For an action that GivesAgain, it is the one
-	// that the app has, if the server knows it. No other action has it.
+	// and keeps only if there is no newer one. For an order that GivesAgain, it is the one
+	// that the app has, if the server knows it. No other order has it.
 	Image string `json:"image,omitempty"`
 	// Stopped says that nobody wants the app to run, or that the job does not run now. It
 	// is only for an action that Changes or GivesAgain, which then starts nothing.
@@ -100,12 +100,20 @@ type Order struct {
 	// or give it a document.
 	Dependencies []Awaited `json:"dependencies,omitempty"`
 	// Revision is the ID of the operation that made the revision that the app has. It is
-	// only for Apply and ReplaceSecret, so that what the app writes goes on being of that
+	// only for an order that GivesAgain, so that what the app writes goes on being of that
 	// revision.
 	Revision string `json:"revision,omitempty"`
 	// Recorded is how the server recorded the unit of the app. It is only for an action
 	// that NeedsNoDrift, which does nothing if the app is not like that.
 	Recorded *Unit `json:"recorded,omitempty"`
+}
+
+// GivesAgain reports whether the order gives the app the revision that it has already, with
+// everything that it receives as that is now. Run does it only for a job of which the
+// machine has older secrets than the ones that it runs with, and the order has the document
+// then.
+func (o Order) GivesAgain() bool {
+	return o.Action.GivesAgain() || o.Action == Run && o.Document != nil
 }
 
 // NeedsNoDrift reports whether the action is refused for an app that is not as Nori

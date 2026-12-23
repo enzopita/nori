@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -72,15 +71,25 @@ func (c *ProjectChange) refuseReplacing(ctx context.Context, operation string) e
 	return busy
 }
 
+// Receivers are the apps that use a secret, by what replacing it does to them.
+type Receivers struct {
+	Parts []App // the ones whose machines get the new value now
+	// Running are the jobs that run with the value that they received, and get the new one
+	// the next time that they run.
+	Running []App
+	// Outdated are the ones that keep the value from before until someone applies them again.
+	Outdated []App
+}
+
 // ReplaceSecret gives a secret of the project another value, and starts the operation that
-// gives it to apps, with a part for each of these ones. It names the others, which have no
-// part, because no machine has to do anything for them now. From then on, nobody has the
-// value from before. If no app has a part, the operation ended when this returns.
+// gives it to apps, with a part for each one that has one. It names the others, for which no
+// machine has to do anything now. From then on, only the jobs that run have the value from
+// before. If no app has a part, the operation ended when this returns.
 //
 // It returns a BusySecretError if the secret is being replaced, a BusyError if an app that
 // gets a part has an operation that did not end, and ErrNotFound if the secret is not at
 // the version of the one that is given.
-func (c *ProjectChange) ReplaceSecret(ctx context.Context, secret Secret, value app.Hidden, parts, others []App) (Operation, error) {
+func (c *ProjectChange) ReplaceSecret(ctx context.Context, secret Secret, value app.Hidden, to Receivers) (Operation, error) {
 	whole := newID()
 	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, project_id, secret_id, action, document, steps, result, reason, created_at)
 		VALUES (?, ?, ?, ?, 'null', '[]', ?, '', unixepoch()) ON CONFLICT (secret_id) WHERE ended_at IS NULL DO NOTHING`,
@@ -101,8 +110,8 @@ func (c *ProjectChange) ReplaceSecret(ctx context.Context, secret Secret, value 
 	if !replaced {
 		return Operation{}, ErrNotFound
 	}
-	for i := range parts {
-		part, err := c.startOperation(ctx, parts[i].ID, app.ReplaceSecret, nil, whole)
+	for i := range to.Parts {
+		part, err := c.startOperation(ctx, to.Parts[i].ID, app.ReplaceSecret, nil, whole)
 		if err != nil {
 			return Operation{}, err
 		}
@@ -110,34 +119,56 @@ func (c *ProjectChange) ReplaceSecret(ctx context.Context, secret Secret, value 
 			return Operation{}, err
 		}
 	}
-	for i := range others {
-		if _, err := c.tx.ExecContext(ctx, `INSERT INTO replacements_without_part (operation_id, app_id) VALUES (?, ?)`, whole, others[i].ID); err != nil {
+	for i := range to.Running {
+		if err := c.prepareNextRun(ctx, to.Running[i].ID, secret.ID, version); err != nil {
+			return Operation{}, err
+		}
+		if err := c.nameWithoutPart(ctx, whole, to.Running[i].ID, true); err != nil {
+			return Operation{}, err
+		}
+	}
+	for i := range to.Outdated {
+		if err := c.nameWithoutPart(ctx, whole, to.Outdated[i].ID, false); err != nil {
 			return Operation{}, err
 		}
 	}
 	operation, err := c.accept(ctx, whole)
-	if err != nil || len(parts) > 0 {
+	if err != nil || len(to.Parts) > 0 {
 		return operation, err
 	}
 	return c.EndAtOnce(ctx, operation)
 }
 
-// SizesOfSecrets returns how many bytes the value of each secret has that the current
-// revision of an app uses, by its name.
-func (c *ProjectChange) SizesOfSecrets(ctx context.Context, a App) (map[string]int, error) {
-	if a.Revision == nil {
-		return nil, fmt.Errorf("the app %s has no revision yet", a.ID)
-	}
-	return c.sizesOfSecrets(ctx, a.Revision.Operation)
+func (c *ProjectChange) nameWithoutPart(ctx context.Context, whole, appID string, runs bool) error {
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO replacements_without_part (operation_id, app_id, runs) VALUES (?, ?, ?)`, whole, appID, runs)
+	return err
 }
 
-// KeepSecrets records that the app has the secrets of the operation from now on, as they
-// are now, and no others.
+// prepareNextRun records that a job that runs uses another version of a secret the next time.
+// The revision that it has can be another one than the one that its operation makes.
+func (c *ProjectChange) prepareNextRun(ctx context.Context, jobID, secretID string, version int64) error {
+	if _, err := c.tx.ExecContext(ctx, `UPDATE app_secrets SET version = ? WHERE app_id = ? AND secret_id = ?`, version, jobID, secretID); err != nil {
+		return err
+	}
+	_, err := c.tx.ExecContext(ctx, `UPDATE operation_secrets SET next_version = ? WHERE secret_id = ?
+		AND operation_id IN (SELECT id FROM operations WHERE app_id = ? AND ended_at IS NULL)`, version, secretID, jobID)
+	return err
+}
+
+// NeedsSecrets reports whether the machine of a job has an older version of a secret than
+// the one that the job uses the next time that it runs.
+func (c *ProjectChange) NeedsSecrets(ctx context.Context, jobID string) (needs bool, err error) {
+	err = c.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM app_secrets WHERE app_id = ? AND on_machine < version)`, jobID).Scan(&needs)
+	return needs, err
+}
+
+// KeepSecrets records that the app has the secrets of the operation from now on, and no
+// others. They are as they are now, unless someone replaced one while the operation ran a job.
 func (c *OperationChange) KeepSecrets(ctx context.Context) error {
 	if _, err := c.tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE app_id = ?`, c.Operation.App.ID); err != nil {
 		return err
 	}
-	_, err := c.tx.ExecContext(ctx, `INSERT INTO app_secrets (app_id, secret_id, version)
-		SELECT ?, secret_id, version FROM operation_secrets WHERE operation_id = ?`, c.Operation.App.ID, c.Operation.ID)
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO app_secrets (app_id, secret_id, version, on_machine)
+		SELECT ?, secret_id, coalesce(next_version, version), version FROM operation_secrets WHERE operation_id = ?`, c.Operation.App.ID, c.Operation.ID)
 	return err
 }

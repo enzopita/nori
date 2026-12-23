@@ -210,10 +210,10 @@ func check(order app.Order) error {
 	if err := api.ProjectName(order.App.Project.Name).Check(); err != nil {
 		return err
 	}
-	if !order.Action.Changes() && !order.Action.GivesAgain() && (order.Image != "" || order.Stopped) {
+	if !order.Action.Changes() && !order.GivesAgain() && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses, or applying it again")
 	}
-	if order.Action.GivesAgain() != (order.Revision != "") {
+	if order.GivesAgain() != (order.Revision != "") {
 		return errors.New("the server sent an order that says which operation made the revision although its action does not need it, or the opposite")
 	}
 	if order.Revision != "" && !app.IsID(order.Revision) {
@@ -230,7 +230,7 @@ func check(order app.Order) error {
 	if (order.Action == app.GoBack || order.Action == app.UpdateImage) && order.Image == "" {
 		return errors.New("the server sent an order to go back or to update an image without the version of one")
 	}
-	runs := order.Action == app.Run || order.Document != nil && order.Document.Job && !order.Stopped
+	runs := (order.Action == app.Run || order.Document != nil && order.Document.Job) && !order.Stopped
 	if runs != (order.Run > 0) || order.Run < 0 {
 		return errors.New("the server sent an order that does not say clearly whether a job runs")
 	}
@@ -240,7 +240,7 @@ func check(order app.Order) error {
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
-	hasDocument := order.Action == app.Create || order.Action.Changes() || order.Action.GivesAgain()
+	hasDocument := order.Action == app.Create || order.Action.Changes() || order.GivesAgain()
 	if !hasDocument && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
@@ -268,20 +268,24 @@ func check(order app.Order) error {
 	if err := api.AppName(order.App.Name).Check(); err != nil {
 		return err
 	}
-	switch order.Action {
-	case app.Create, app.Change, app.GoBack, app.UpdateImage, app.Apply, app.ReplaceSecret:
-		if order.Document == nil {
-			return errors.New("the server sent an order to create, change or apply an app without its configuration")
-		}
-		if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
-			return errors.New("the server sent an order with a port that it did not choose")
-		}
-		return errors.Join(order.Document.Check(), order.CheckMounts(), checkDependencies(order))
-	case app.Start, app.Stop, app.Restart, app.Run, app.Remove:
-		return checkDependencies(order)
-	default:
-		return errors.New("the server sent an order for an action that this agent does not know")
+	if order.Action == app.Run && hasDocument && !order.Document.Job {
+		return errors.New("the server sent an order to run an app that is not a job")
 	}
+	if !hasDocument {
+		switch order.Action {
+		case app.Start, app.Stop, app.Restart, app.Run, app.Remove:
+			return checkDependencies(order)
+		default:
+			return errors.New("the server sent an order for an action that this agent does not know")
+		}
+	}
+	if order.Document == nil {
+		return errors.New("the server sent an order to create, change or apply an app without its configuration")
+	}
+	if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
+		return errors.New("the server sent an order with a port that it did not choose")
+	}
+	return errors.Join(order.Document.Check(), order.CheckMounts(), checkDependencies(order))
 }
 
 var errWrongID = errors.New("the server sent an order with an ID that it does not create")

@@ -42,11 +42,14 @@ type Operation struct {
 	Revision int64 // number of the one that the operation made, or 0 if it made none
 	// Run is the number of the time that a job runs because of the operation, or 0 if no
 	// job does. A later one has a higher number.
-	Run    int64
-	BackTo *OldRevision // the one that the operation goes back to, if it does
-	Steps  []BegunStep
-	Result app.Result
-	Reason string // why it did not succeed, or why it does not go on now while it runs
+	Run int64
+	// RunsAnew says that the job gets its secrets again before it runs, because its machine
+	// has an older version of one.
+	RunsAnew bool
+	BackTo   *OldRevision // the one that the operation goes back to, if it does
+	Steps    []BegunStep
+	Result   app.Result
+	Reason   string // why it did not succeed, or why it does not go on now while it runs
 	// Allowed says that the machine may have changed something.
 	Allowed bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
@@ -69,7 +72,12 @@ type AppWithoutPart struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Machine string `json:"machine"`
+	// Runs says that it is a job that ran then, and not an app of a machine that was offline.
+	Runs bool `json:"runs"`
 }
+
+// GivesAgain is the one of app.Order.
+func (o *Operation) GivesAgain() bool { return o.Action.GivesAgain() || o.RunsAnew }
 
 // OldRevision is a revision that an app had before.
 type OldRevision struct {
@@ -91,12 +99,13 @@ const (
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
 		coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0),
+		operations.action = '` + string(app.Run) + `' AND EXISTS (SELECT 1 FROM operation_secrets WHERE operation_secrets.operation_id = operations.id),
 		operations.ended_at IS NULL AND EXISTS (SELECT 1 FROM job_runs WHERE job_runs.operation_id = operations.id AND job_runs.stopped_at IS NOT NULL),
 		coalesce(deleted.id, ''), coalesce(deleted.name, ''),
 		(SELECT json_group_array(removed.id ORDER BY removed.id) FROM apps AS removed
 			WHERE removed.project_id = operations.project_id AND removed.machine_id = operations.machine_id AND removed.removed_at IS NULL),
 		coalesce(operations.deletes_volumes, FALSE), coalesce(operations.part_of, ''), coalesce(replaced.id, ''), coalesce(replaced.name, ''),
-		(SELECT json_group_array(json_object('id', named.id, 'name', named.name, 'machine', of_named.name) ORDER BY named.name)
+		(SELECT json_group_array(json_object('id', named.id, 'name', named.name, 'machine', of_named.name, 'runs', json(iif(left_out.runs, 'true', 'false'))) ORDER BY named.name)
 			FROM replacements_without_part AS left_out JOIN apps AS named ON named.id = left_out.app_id JOIN machines AS of_named ON of_named.id = named.machine_id
 			WHERE left_out.operation_id = operations.id),
 		operations.back_to, older.image, older.image_has_check IS FALSE`
@@ -143,7 +152,7 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 		var oldImage sql.NullString
 		var oldLacksCheck bool
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf,
+			&o.Run, &o.RunsAnew, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf,
 			&o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
