@@ -1,0 +1,98 @@
+package test
+
+import (
+	"crypto/rand"
+	"maps"
+	"strings"
+	"testing"
+)
+
+// checkGone checks that neither Podman nor anything else of the machine has a value of a
+// secret anymore.
+func (m *podmanMachine) checkGone(value string) {
+	m.t.Helper()
+	m.checkKeepsNothing(value)
+	for _, name := range m.secretsOf(m.projects[0]) {
+		if strings.Contains(m.run("podman", "secret", "inspect", "--showsecret", "--format", "{{.SecretData}}", name), value) {
+			m.t.Errorf("the secret %s of Podman still has a value from before", name)
+		}
+	}
+}
+
+func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, agent := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	plain := registry.push("plain", appImage{command: []string{"serve", "hello"}})
+	first := rand.Text()
+	admin.createSecret("blog/PASSWORD", first)
+	admin.createSecret("blog/OTHER", secretValue)
+	db := admin.createdApp("blog/db", "-e", "A="+asSecret("PASSWORD"), "--image", registry.push("db", appImage{
+		command: []string{"serve", "hello"}, healthCheck: []string{"CMD", "/" + appProgram, "check"}, ofDocker: true,
+	}))
+	web := admin.createdApp("blog/web", "--image", plain, "--depends-on", "db=healthy", "-e", "URL=db://me:"+asSecret("PASSWORD")+"@db",
+		"-e", "B="+asSecret("OTHER"), "--secret-file", "PASSWORD:/run/secrets/password")
+	stopped := admin.createdApp("blog/stopped", "--image", plain, "-e", "A="+asSecret("PASSWORD"))
+	admin.changed("stop", "blog/stopped")
+	apart := admin.createdApp("blog/apart", "--image", plain, "-e", "B="+asSecret("OTHER"))
+	container := m.container(apart)
+	check := func(value string) {
+		t.Helper()
+		m.checkEnvironment(db, map[string]string{"A": value})
+		m.checkEnvironment(web, map[string]string{"URL": "db://me:" + value + "@db", "B": secretValue})
+		if _, got := m.fileOf(web, "/run/secrets/password"); got != value {
+			t.Errorf("the file of web has another value than %q", value)
+		}
+		m.checkShowsNoSecret(web)
+	}
+	check(first)
+
+	second := rand.Text()
+	if r := admin.replaceSecret("PASSWORD", second); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	o := admin.operation(admin.lastReplacement())
+	if want := map[string]string{"db": "updated", "web": "updated", "stopped": "prepared"}; !maps.Equal(o.results(), want) {
+		t.Errorf("the apps are %v, want %v", o.results(), want)
+	}
+	check(second)
+	m.checkGone(first)
+	if now := m.container(apart); now != container {
+		t.Errorf("the app that does not use the secret has the container %q, want still %q", now, container)
+	}
+	m.run("systemctl", "--user", "restart", appPrefix+web.ID)
+	check(second)
+	if state := m.property(stopped, "ActiveState"); state != "inactive" {
+		t.Errorf("the app that someone stopped is %s", state)
+	}
+	admin.changed("start", "blog/stopped")
+	m.checkEnvironment(stopped, map[string]string{"A": second})
+
+	// While its machine is offline, an app keeps what it has.
+	agent.stop()
+	admin.waitForMachine(m.name, false)
+	third := rand.Text()
+	if r := admin.replaceSecret("PASSWORD", third, "--skip-offline"); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	m.startAgent("agent", "--data", m.data)
+	admin.waitForMachine(m.name, true)
+	check(second)
+	for _, name := range []string{"db", "web", "stopped"} {
+		if shown := admin.nori("", "app", "show", "blog/"+name).stdout; !strings.Contains(shown, "Outdated: ") {
+			t.Errorf("app show does not say that %s is outdated:\n%s", name, shown)
+		}
+		admin.changed("apply", "blog/"+name)
+	}
+	check(third)
+	m.checkGone(second)
+	for _, a := range admin.apps() {
+		if a.State != "running" || len(a.Drift) != 0 {
+			t.Errorf("%s is %s with the drift %+v, want it to run without any", a.Name, a.State, a.Drift)
+		}
+	}
+	if got := admin.nori("", "secret", "list", "blog").stdout; strings.Contains(got, "outdated") {
+		t.Errorf("once each app was applied again, secret list prints:\n%s", got)
+	}
+}
