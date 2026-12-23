@@ -16,10 +16,11 @@ import (
 	_ "modernc.org/sqlite" // to prepare data that only another version of Nori would write
 )
 
-// changeData runs a statement on the data of a server that is not running.
+// changeData runs a statement on the data of a server. If the server is running, it may
+// be writing, so the statement waits for its turn.
 func changeData(t *testing.T, dir, statement string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nori.db"))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nori.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
