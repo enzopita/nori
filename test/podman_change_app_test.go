@@ -37,7 +37,10 @@ func (m *podmanMachine) answer(of app) string {
 func (m *podmanMachine) checkSecrets(of app) {
 	m.t.Helper()
 	secrets := m.secretsOf(m.projects[0])
-	if len(secrets) == 0 || slices.ContainsFunc(secrets, func(name string) bool { return !strings.Contains(name, of.Revision.Operation) }) {
+	if len(secrets) == 0 {
+		m.t.Error("the machine has no secrets")
+	}
+	if slices.ContainsFunc(secrets, func(name string) bool { return !strings.Contains(name, of.Revision.Operation) }) {
 		m.t.Errorf("the machine has the secrets %q, want only the ones of the operation %s", secrets, of.Revision.Operation)
 	}
 }
@@ -96,8 +99,14 @@ func TestPodmanAppGoesOnThroughAChangeThatIsCancelled(t *testing.T) {
 		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
 	}
 	now := admin.appNow()
-	if now.State != "running" || *now.Revision != *before.Revision || now.Image != before.Image {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+	}
+	if now.Image != before.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
 	}
 	if got := m.container(now); got != container {
 		t.Errorf("the app has the container %q, want still %q", got, container)
@@ -169,8 +178,14 @@ func TestPodmanChangeThatDoesNotWorkGoesBack(t *testing.T) {
 				"--variable", "BROKEN=1", "--variable", "SECRET=b"+notInUnits, "--json")
 			checkFailure(t, r, "undone", "went back to the revision that it had, and it runs", test.reason)
 			now := admin.appNow()
-			if now.State != test.state || *now.Revision != *before.Revision || now.Image != before.Image {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			if now.State != test.state {
+				t.Errorf("the app is %s, want %s", now.State, test.state)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if now.Image != before.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
 			}
 			if got := m.answer(now); got != "before" {
 				t.Errorf("the app answers %q, want before", got)
@@ -202,12 +217,26 @@ func TestPodmanAppStaysAtARevisionThatDoesNotWork(t *testing.T) {
 	r := admin.change("change", "blog/web", "--image", registry.push("2", appImage{command: []string{"fail", "no such file"}}),
 		"--ready-timeout", "10s", "--stay-after-failure", "--json")
 	checkFailure(t, r, "failed", "stays at it", "with the exit code 1")
-	if now := admin.appNow(); now.State != "restarting" || now.Revision.Number != 2 || now.Revision.Ready {
-		t.Errorf("the app is %+v, want it to be restarting at the revision 2, not ready", now)
+	now := admin.appNow()
+	if now.State != "restarting" {
+		t.Errorf("the app is %s, want restarting", now.State)
+	}
+	if now.Revision.Number != 2 {
+		t.Errorf("the app has the revision %d, want 2", now.Revision.Number)
+	}
+	if now.Revision.Ready {
+		t.Error("the revision of the app is ready")
 	}
 	admin.changed("change", "blog/web", "--image", works)
-	if now := admin.appNow(); now.State != "running" || now.Revision.Number != 3 || m.answer(now) != "hello" {
-		t.Errorf("after a change that works, the app is %+v, want it to run at the revision 3", now)
+	shown := admin.appNow()
+	if shown.State != "running" {
+		t.Errorf("after a change that works, the app is %s, want running", shown.State)
+	}
+	if shown.Revision.Number != 3 {
+		t.Errorf("after a change that works, the app has the revision %d, want 3", shown.Revision.Number)
+	}
+	if m.answer(shown) != "hello" {
+		t.Errorf("after a change that works, the app answers %q, want hello", m.answer(shown))
 	}
 }
 
@@ -228,8 +257,11 @@ func TestPodmanStoppedAppStaysStoppedThroughAChange(t *testing.T) {
 	}
 	admin.changed("start", "blog/web")
 	now := admin.appNow()
-	if got := m.answer(now); got != "second" || !now.Revision.Ready {
-		t.Errorf("the app answers %q at %+v, want second, ready", got, now.Revision)
+	if got := m.answer(now); got != "second" {
+		t.Errorf("the app answers %q, want second", got)
+	}
+	if !now.Revision.Ready {
+		t.Error("the revision of the app is not ready")
 	}
 	m.checkSecrets(now)
 }
@@ -361,8 +393,12 @@ func TestPodmanAgentGoesBackWithoutTheServer(t *testing.T) {
 			if o := admin.operation(started.ID); o.Result != "undone" {
 				t.Errorf("the operation has %s (%s), want undone", o.Result, o.Reason)
 			}
-			if now := admin.appNow(); now.State != "running" || *now.Revision != *created.Revision {
-				t.Errorf("the app is %+v, want it to run at %+v", now, created.Revision)
+			now := admin.appNow()
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if *now.Revision != *created.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *created.Revision)
 			}
 		})
 	}

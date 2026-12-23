@@ -380,8 +380,12 @@ func TestPodmanContainerThatIsAServiceIsListed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the list has no such container: %v", err)
 	}
-	if age := time.Since(created); age < 0 || age > time.Minute {
-		t.Errorf("the container was created %s ago", age)
+	age := time.Since(created)
+	if age < 0 {
+		t.Errorf("the container was created in %s, want it in the past", -age)
+	}
+	if age > time.Minute {
+		t.Errorf("the container was created %s ago, want at most %s", age, time.Minute)
 	}
 	got.CreatedAt = ""
 	if want := (container{Machine: "web", Name: service, Image: "localhost/" + m.name + "-image:latest", State: "running", Kind: "unmanaged"}); got != want {

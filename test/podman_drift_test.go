@@ -48,7 +48,11 @@ func (m *podmanMachine) repairs(admin *computer, created app) {
 	before := m.container(created)
 	admin.changed("apply", "blog/web")
 	m.checkDrift(admin)
-	if now := m.container(created); now == "" || now == before {
+	now := m.container(created)
+	if now == "" {
+		m.t.Error("the app has no container")
+	}
+	if now == before {
 		m.t.Errorf("the container is %q, want another one than %q", now, before)
 	}
 	if got := m.answer(created); got != "hello" {
@@ -93,8 +97,12 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	if want := []string{"Environment LEVEL"}; !slices.Equal(drift[0].Options, want) {
 		t.Errorf("the drift names %v, want %v", drift[0].Options, want)
 	}
-	if r := admin.change("restart", "blog/web"); r.exitCode != exitConflict || strings.Contains(r.stderr, "hunter2") {
-		t.Errorf("app restart exited with %d and printed %q, want %d and no value", r.exitCode, r.stderr, exitConflict)
+	r := admin.change("restart", "blog/web")
+	if r.exitCode != exitConflict {
+		t.Errorf("app restart exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+	if want := "hunter2"; strings.Contains(r.stderr, want) {
+		t.Errorf("app restart printed %q, want it not to say %q", r.stderr, want)
 	}
 
 	t.Log("the container starts from that unit, which someone then puts back")

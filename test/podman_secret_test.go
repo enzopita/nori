@@ -362,8 +362,11 @@ func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
 	named := []string{"--image", image, "--ready-timeout", "10s", "--", asSecret("PASSWORD"), "x"}
 
 	r := admin.createApp(append([]string{"blog/web"}, named...)...)
-	if want := "command[0]: the name of the program cannot have a secret"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
-		t.Errorf("app create exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	if r.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if want := "command[0]: the name of the program cannot have a secret"; !strings.Contains(r.stderr, want) {
+		t.Errorf("app create printed %q, want it to say %q", r.stderr, want)
 	}
 	if r := admin.createApp("blog/migrate", "--job", "--image", image, "--", "/"+asSecret("PASSWORD"), "x"); r.exitCode != exitNotDone {
 		t.Errorf("app create --job exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)

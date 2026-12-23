@@ -33,19 +33,30 @@ func TestPodmanMachineThatWasForgottenKeepsWhatItHas(t *testing.T) {
 	agent = m.join(other)
 	refused := other.createApp("shop/db", "--image", image)
 	for _, want := range []string{"same range of user IDs", unit, volume, "nori-project-" + m.projects[0]} {
-		if refused.exitCode != exitNotDone || !strings.Contains(refused.stderr, want) {
-			t.Errorf("app create exited with %d, want %d and that it names %s: %s", refused.exitCode, exitNotDone, want, refused.stderr)
+		if refused.exitCode != exitNotDone {
+			t.Errorf("app create exited with %d, want %d: %s", refused.exitCode, exitNotDone, refused.stderr)
+		}
+		if !strings.Contains(refused.stderr, want) {
+			t.Errorf("app create printed %q, want it to say %q", refused.stderr, want)
 		}
 	}
 	agent.stop()
 
 	m.join(admin)
-	if listed := admin.containerNamed(appPrefix + forgotten.ID); listed.Kind != "unmanaged" || listed.State != "running" {
-		t.Errorf("the container is %+v, want it to be running and unmanaged", listed)
+	listed := admin.containerNamed(appPrefix + forgotten.ID)
+	if listed.Kind != "unmanaged" {
+		t.Errorf("the container has the kind %q, want unmanaged", listed.Kind)
+	}
+	if listed.State != "running" {
+		t.Errorf("the container is %s, want running", listed.State)
 	}
 	admin.createdApp("blog/db", "--image", image)
-	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != exitNotDone || !strings.Contains(r.stderr, unit) {
-		t.Errorf("project remove exited with %d, want %d and that it names %s: %s", r.exitCode, exitNotDone, unit, r.stderr)
+	r := admin.removeProject("blog", "--yes", "--delete-volumes")
+	if r.exitCode != exitNotDone {
+		t.Errorf("project remove exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if !strings.Contains(r.stderr, unit) {
+		t.Errorf("project remove printed %q, want it to say %q", r.stderr, unit)
 	}
 	if now := m.container(forgotten); now != before {
 		t.Errorf("the container of the forgotten app was %q, and is %q", before, now)

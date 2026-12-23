@@ -138,8 +138,11 @@ func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
 	}
 
 	left := admin.volumeNamed("blog/web-config")
-	if left.ID == "" || !slices.Contains(m.volumesOf(m.projects[0]), volumePrefix+left.ID) {
-		t.Errorf("the change that went back left the volume %+v, and the machine has %v", left, m.volumesOf(m.projects[0]))
+	if left.ID == "" {
+		t.Errorf("the change that went back left the volume %+v, want one with an ID", left)
+	}
+	if !slices.Contains(m.volumesOf(m.projects[0]), volumePrefix+left.ID) {
+		t.Errorf("the change that went back left the volume %+v, and the machine has the volumes of %q, want them to have %q", left, m.volumesOf(m.projects[0]), volumePrefix+left.ID)
 	}
 	if r := admin.deleteVolume("blog/web-config", "--yes"); r.exitCode != 0 {
 		t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
@@ -229,8 +232,11 @@ func TestPodmanVolumesOfAnAppThatWasNotCreatedAreNotKept(t *testing.T) {
 	release()
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	ended := admin.operation(started.ID)
-	if want := "the volume " + taken + ", which Nori did not create"; ended.Result != "failed" || !strings.Contains(ended.Reason, want) {
-		t.Errorf("the operation has %s because %q, want failed and %q", ended.Result, ended.Reason, want)
+	if ended.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", ended.Result, ended.Reason)
+	}
+	if want := "the volume " + taken + ", which Nori did not create"; !strings.Contains(ended.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", ended.Reason, want)
 	}
 	if found := m.traces(m.projects[0]); found != "" {
 		t.Errorf("the machine has this, want nothing:\n%s", found)
@@ -258,8 +264,11 @@ func TestPodmanVolumeIsDeletedWithItsData(t *testing.T) {
 
 	m.run("podman", "create", "--name", m.name, "--volume", name+":/data", m.createImage(), "sleep", "infinity")
 	r := admin.deleteVolume("blog/data", "--yes")
-	if want := "is being used by the following container"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
-		t.Errorf("while another container has the volume, volume delete exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	if r.exitCode != exitNotDone {
+		t.Errorf("while another container has the volume, volume delete exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if want := "is being used by the following container"; !strings.Contains(r.stderr, want) {
+		t.Errorf("while another container has the volume, volume delete printed %q, want it to say %q", r.stderr, want)
 	}
 	if _, err := os.Stat(folder); err != nil {
 		t.Errorf("the data is gone: %v", err)

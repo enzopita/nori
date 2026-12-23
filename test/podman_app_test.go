@@ -126,8 +126,17 @@ func TestPodmanAppIsReadyAfterItRanForTenSeconds(t *testing.T) {
 		t.Error("the app does not start with the machine")
 	}
 	listed := admin.containerNamed(appPrefix + created.ID)
-	if want := "app"; listed.Kind != want || listed.Project != "blog" || listed.App != "web" || listed.AppID != created.ID {
-		t.Errorf("the list of containers has %+v, want it to be the app blog/web", listed)
+	if want := "app"; listed.Kind != want {
+		t.Errorf("the list of containers has the kind %q, want %q", listed.Kind, want)
+	}
+	if listed.Project != "blog" {
+		t.Errorf("the list of containers has the project %q, want blog", listed.Project)
+	}
+	if listed.App != "web" {
+		t.Errorf("the list of containers has the app %q, want web", listed.App)
+	}
+	if listed.AppID != created.ID {
+		t.Errorf("the list of containers has the ID of the app %s, want %s", listed.AppID, created.ID)
 	}
 }
 
@@ -256,8 +265,14 @@ func TestPodmanAppThatEndsBeforeItIsReadyFails(t *testing.T) {
 			if want := "failed"; failed.State != want {
 				t.Errorf("the app is %s, want %s", failed.State, want)
 			}
-			if failed.Revision == nil || failed.Revision.Number != 1 || failed.Revision.Ready {
-				t.Errorf("the revision is %+v, want the first one, not ready", failed.Revision)
+			if failed.Revision == nil {
+				t.Fatal("there is no revision")
+			}
+			if failed.Revision.Number != 1 {
+				t.Errorf("the revision is %d, want 1", failed.Revision.Number)
+			}
+			if failed.Revision.Ready {
+				t.Error("the revision is ready")
 			}
 			state := strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=ActiveState", "--value", appPrefix+failed.ID))
 			if state != "failed" && state != "inactive" {

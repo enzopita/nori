@@ -167,8 +167,11 @@ func TestPodmanAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 		started := readJSON[appOperation](admin, "app", action, "blog/web", "--no-wait")
 		admin.waitForStep(started.ID, "checking")
 		before := m.container(created)
-		if before == "" || before == first {
-			t.Errorf("app %s started the container %q, want another one than %q", action, before, first)
+		if before == "" {
+			t.Errorf("app %s has no container", action)
+		}
+		if before == first {
+			t.Errorf("app %s has the container %q, want another one than %q", action, before, first)
 		}
 
 		agent = m.restartAgent(agent)
