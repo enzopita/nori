@@ -138,9 +138,9 @@ func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
 // over the whole installation. Without it, nobody could manage access anymore.
 var ErrLastAdmin = errors.New("last access token with admin permission over the whole installation")
 
-// RevokeAccessToken revokes the access token with a name, and returns its ID. It returns ErrNotFound if
-// no access token has the name, and ErrLastAdmin instead of revoking the last access
-// token with admin permission over the whole installation.
+// RevokeAccessToken revokes the access token with a name, and returns its ID. It returns
+// ErrNotFound if no access token has the name, and ErrLastAdmin instead of revoking the
+// last access token with admin permission over the whole installation.
 func (c *InstallationChange) RevokeAccessToken(ctx context.Context, name string) (id int64, err error) {
 	const admin = `permission = 'admin' AND scope = 'installation'`
 	var isLast bool

@@ -85,7 +85,10 @@ func (m *Manager) find(ctx context.Context, by access.Identity, action, project,
 	if errors.Is(err, store.ErrNotFound) {
 		return store.App{}, ErrAppNotFound
 	}
-	return stored, err
+	if err != nil {
+		return store.App{}, err
+	}
+	return stored, nil
 }
 
 // Place says where an app is.

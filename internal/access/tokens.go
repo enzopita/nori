@@ -99,12 +99,11 @@ func projectsNamed(ctx context.Context, change *store.InstallationChange, names 
 	return slices.Compact(projects), nil
 }
 
-// RevokeToken revokes an access token, which stops working at once, also for a request
-// that goes on, as WhileValid says. It needs admin
-// permission over the whole installation. It returns ErrLastAdminToken if nobody
-// could manage access without it, and ErrUnauthenticated if the access token that
-// asks has the permission, and was revoked since it was authenticated. It records
-// both in the audit log.
+// RevokeToken revokes an access token, which stops working at once, also for the
+// requests that WhileValid lets go on. It needs admin permission over the whole
+// installation. It returns ErrLastAdminToken if nobody could manage access without it,
+// and ErrUnauthenticated if the access token that asks has the permission, and was
+// revoked since it was authenticated. It records both in the audit log.
 func (c *Control) RevokeToken(ctx context.Context, by Identity, name string) error {
 	var revoked int64
 	err := c.ChangeInstallation(ctx, by, actionRevokeToken, name, func(change *store.InstallationChange) (err error) {

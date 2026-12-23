@@ -104,7 +104,10 @@ func (v View) OperationOfRevision(ctx context.Context, appID string, number int6
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
-	return operation, err
+	if err != nil {
+		return "", err
+	}
+	return operation, nil
 }
 
 func apps(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {
