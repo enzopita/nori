@@ -3,8 +3,8 @@
 //
 //	go run ./test/machines [flags of go test]
 //
-// With podman before the flags, it runs instead, on one new machine, the tests
-// that use the real Podman and systemd.
+// With podman before the flags, and maybe a system, it runs instead, on one new
+// machine, the tests that use the real Podman and systemd.
 //
 // It needs Multipass, and runs on every system that Multipass does. In WSL, it
 // uses the Multipass of Windows.

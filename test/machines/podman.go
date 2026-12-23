@@ -18,7 +18,8 @@ const remote = "/srv/nori"
 const shortNoriFile = "nori-short"
 
 // testPodman runs the tests that use the real Podman and systemd on a new
-// machine, as the user nori, and deletes the machine.
+// machine, as the user nori, and deletes the machine. A system before the flags
+// chooses another one than Ubuntu.
 func testPodman(ctx context.Context, testFlags []string) (err error) {
 	files, err := os.MkdirTemp("", "nori-machines-")
 	if err != nil {
@@ -30,7 +31,10 @@ func testPodman(ctx context.Context, testFlags []string) (err error) {
 		return err
 	}
 
-	const system = "ubuntu" // the one of CI
+	system := "ubuntu" // the one of CI
+	if len(testFlags) > 0 && images[testFlags[0]] != "" {
+		system, testFlags = testFlags[0], testFlags[1:]
+	}
 	m := &machine{system: system, name: machineName(newRun(), system), files: files}
 	built := make(chan error, 1)
 	go func() {
