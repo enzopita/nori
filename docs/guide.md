@@ -378,7 +378,7 @@ nori app create blog/db --image ghcr.io/octocat/db:1 -e PASSWORD_FILE=/run/secre
 
 The user and the group are the numbers that they have in the image. An app can have 100 of these files, with 1 MiB together. A secret that is too large for a variable fits in a file. `nori app change` replaces the file that has the same path, and removes one with `--remove-secret-file /run/secrets/password`.
 
-The command, the entrypoint and a [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before each creation and each change that does this. Give the app the secret in a variable or in a file instead, if its program can read it from there.
+The command, the entrypoint and a [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before it creates or changes an app that does this, updates its image, or takes it back to a revision that does this. Give the app the secret in a variable or in a file instead, if its program can read it from there.
 
 The name of the program that the app runs cannot have a secret, because Podman writes that name in the logs if the program cannot run. If the image has no entrypoint, the command begins with that name. Nori then finds out after it downloads the image, before anything changes. A command also cannot have a secret with a character that systemd does not take, such as U+0080, and then nothing changes.
 
