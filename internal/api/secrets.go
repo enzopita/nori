@@ -76,7 +76,7 @@ func newValue(given app.Hidden, generate, show bool) (app.Hidden, error) {
 	case show && !generate:
 		return "", InvalidField("body.show", errors.New("only a value that the server generates can be shown"))
 	case generate:
-		return project.NewSecretValue(), nil
+		return app.NewSecretValue(), nil
 	default:
 		return given, InvalidField("body.value", app.CheckSecret(given))
 	}

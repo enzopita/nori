@@ -2,11 +2,9 @@ package cli
 
 import (
 	"cmp"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"os"
 	"path"
 	"slices"
@@ -404,28 +402,10 @@ func askValue(command *cobra.Command, terminal *os.File, missing api.MissingValu
 	case !utf8.ValidString(given.Value):
 		return api.GivenValue{}, fmt.Errorf("the value of %s is not text in UTF-8", printable(missing.Name))
 	case missing.Secret && given.Value == "":
-		password, err := newPassword()
-		if err != nil {
-			return api.GivenValue{}, err
-		}
-		return api.GivenValue{Name: missing.Name, Value: password, Generated: true}, nil
+		return api.GivenValue{Name: missing.Name, Value: string(app.NewSecretValue()), Generated: true}, nil
 	default:
 		return given, nil
 	}
-}
-
-// newPassword returns 32 letters and digits, which is about 190 bits.
-func newPassword() (string, error) {
-	const characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	password := make([]byte, 32)
-	for i := range password {
-		chosen, err := rand.Int(rand.Reader, big.NewInt(int64(len(characters))))
-		if err != nil {
-			return "", err
-		}
-		password[i] = characters[chosen.Int64()]
-	}
-	return string(password), nil
 }
 
 func missingValues(missing []api.MissingValue) error {
