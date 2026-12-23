@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -27,13 +28,25 @@ type Volume struct {
 	Name    VolumeName  `json:"name" doc:"Name of the volume, which no other volume of the project has"`
 	Machine MachineName `json:"machine" doc:"Name of the machine where the volume is. Only the apps of this machine can use it"`
 	Apps    []AppName   `json:"apps" doc:"Names of the apps that use the volume, also while they are stopped or being created"`
+	LastUse *VolumeUse  `json:"last_use,omitempty" doc:"The app that used the volume last. It is missing while an app uses the volume"`
+}
+
+// VolumeUse says which app used a volume, and when it stopped.
+type VolumeUse struct {
+	App   AppName   `json:"app" doc:"Name of the app, which can be removed by now"`
+	AppID string    `json:"app_id" doc:"ID of the app. Another app can have the name now"`
+	Until time.Time `json:"until" doc:"When the app stopped having the volume"`
 }
 
 func volumeOf(v project.Volume) Volume {
-	return Volume{
+	described := Volume{
 		ID: v.ID, Project: ProjectName(v.Project.Name), Name: VolumeName(v.Name), Machine: MachineName(v.Machine.Name),
 		Apps: each(v.Apps, func(name string) AppName { return AppName(name) }),
 	}
+	if use := v.LastUse; use != nil {
+		described.LastUse = &VolumeUse{App: AppName(use.App), AppID: use.AppID, Until: use.Until}
+	}
+	return described
 }
 
 // Volumes lists volumes.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // volume is what nori says about one volume.
@@ -15,6 +16,15 @@ type volume struct {
 	Name    string   `json:"name"`
 	Machine string   `json:"machine"`
 	Apps    []string `json:"apps"`
+	// LastUse is nil while an app uses the volume.
+	LastUse *volumeUse `json:"last_use"`
+}
+
+// volumeUse is what nori says about the last app that used a volume.
+type volumeUse struct {
+	App   string    `json:"app"`
+	AppID string    `json:"app_id"`
+	Until time.Time `json:"until"`
 }
 
 // placedVolume is what nori says about a volume in a folder of an app.
@@ -60,6 +70,47 @@ func (c *computer) keptVolumes() []string {
 		names = append(names, strings.TrimPrefix(filepath.Base(file), "volume-"))
 	}
 	return names
+}
+
+// startServerWithUnusedVolume starts a server with the machine web, whose volume
+// blog/data has no app. The app db used it until it was removed, which no command does
+// yet. The app web is another one, with a volume of its own.
+func startServerWithUnusedVolume(t *testing.T) (s *server, admin, web *computer, removed app) {
+	t.Helper()
+	admin, web = newComputer(t), newMachine(t, "5.4.2")
+	data := t.TempDir()
+	s = admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	web.join(admin, "web")
+	admin.createProject("blog")
+	admin.createdApp("blog/web", "--volume", "pages:/pages")
+	removed = admin.createdApp("blog/db", "--volume", "data:/data")
+	s.stop()
+	changeData(t, data, `UPDATE apps SET removed_at = 100 WHERE id = ?`, removed.ID)
+	s = admin.startServer("--data", data, "--listen", s.address)
+	admin.waitForMachine("web", true)
+	return s, admin, web, removed
+}
+
+func TestVolumeThatNoAppUsesShowsTheLastOne(t *testing.T) {
+	t.Parallel()
+	_, admin, _, removed := startServerWithUnusedVolume(t)
+	unused := admin.volumeNamed("blog/data")
+	if len(unused.Apps) != 0 {
+		t.Errorf("the apps %v use the volume, want none", unused.Apps)
+	}
+	want := volumeUse{App: "db", AppID: removed.ID, Until: time.Unix(100, 0).UTC()}
+	if unused.LastUse == nil || *unused.LastUse != want {
+		t.Errorf("the last use is %+v, want %+v", unused.LastUse, want)
+	}
+	if used := admin.volumeNamed("blog/pages"); used.LastUse != nil {
+		t.Errorf("a volume that an app uses has the last use %+v", used.LastUse)
+	}
+	checkLines(t, admin.nori("", "volume", "list").stdout,
+		`^NAME +MACHINE +USED BY +LAST USED BY$`,
+		`^blog/data +web +- +db, until 1970-01-01T00:01:40Z$`,
+		`^blog/pages +web +web +-$`,
+	)
 }
 
 func TestVolumeIsCreatedWhenAnAppFirstNamesIt(t *testing.T) {
@@ -113,8 +164,8 @@ func TestAppsOfAProjectShareAVolume(t *testing.T) {
 		t.Errorf("the machine has the volumes %v, want only one", kept)
 	}
 	checkLines(t, admin.nori("", "volume", "list").stdout,
-		`^NAME +MACHINE +USED BY$`,
-		`^blog/data +web +web, worker$`,
+		`^NAME +MACHINE +USED BY +LAST USED BY$`,
+		`^blog/data +web +web, worker +-$`,
 	)
 }
 

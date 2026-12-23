@@ -9,6 +9,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -22,6 +23,15 @@ type Volume struct {
 	// Apps are the names of the apps that use it: the ones whose current revision has
 	// it, and the ones whose operation, which did not end, gives it to them.
 	Apps []string
+	// LastUse is of the app that used it last, if none does now. It is nil otherwise.
+	LastUse *VolumeUse
+}
+
+// VolumeUse says which app used a volume, and when it stopped.
+type VolumeUse struct {
+	App   string // the name that it has or had
+	AppID string
+	Until time.Time
 }
 
 // PlacedVolume is a volume in a folder of an app.
@@ -55,19 +65,36 @@ const (
 	volumeColumns = `volumes.id, volumes.name, projects.id, projects.name, projects.id_range,
 		machines.name, machines.fingerprint, machines.architecture,
 		(SELECT json_group_array(DISTINCT uses.app ORDER BY uses.app) FROM (` + volumeUses + `) AS uses
-			WHERE uses.volume_id = volumes.id AND uses.until IS NULL)`
+			WHERE uses.volume_id = volumes.id AND uses.until IS NULL),
+		(SELECT json_object('app', uses.app, 'app_id', uses.app_id, 'until', uses.until) FROM (` + volumeUses + `) AS uses
+			WHERE uses.volume_id = volumes.id ORDER BY uses.until DESC NULLS FIRST LIMIT 1)`
 	volumeTables = `volumes JOIN projects ON projects.id = volumes.project_id JOIN machines ON machines.id = volumes.machine_id`
 )
 
 func scanVolume(scan func(...any) error) (Volume, error) {
 	var v Volume
 	var apps string
+	var last sql.NullString // missing if no app ever used it
 	if err := scan(&v.ID, &v.Name, &v.Project.ID, &v.Project.Name, &v.Project.IDRange,
-		&v.Machine.Name, (*scannedFingerprint)(&v.Machine.Fingerprint), &v.Machine.Architecture, &apps); err != nil {
+		&v.Machine.Name, (*scannedFingerprint)(&v.Machine.Fingerprint), &v.Machine.Architecture, &apps, &last); err != nil {
 		return Volume{}, err
 	}
 	if err := json.Unmarshal([]byte(apps), &v.Apps); err != nil {
 		return Volume{}, err
+	}
+	if !last.Valid {
+		return v, nil
+	}
+	var use struct {
+		App   string `json:"app"`
+		AppID string `json:"app_id"`
+		Until *int64 `json:"until"` // nil if an app still uses it
+	}
+	if err := json.Unmarshal([]byte(last.String), &use); err != nil {
+		return Volume{}, err
+	}
+	if use.Until != nil {
+		v.LastUse = &VolumeUse{App: use.App, AppID: use.AppID, Until: time.Unix(*use.Until, 0).UTC()}
 	}
 	return v, nil
 }

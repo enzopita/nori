@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -22,19 +23,31 @@ func newVolumeListCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
 		Short: "List the volumes that you can see, with their machine and the apps that use them",
-		Args:  cobra.NoArgs,
+		Long: `List the volumes that you can see, with their machine and the apps that use them.
+
+A volume that no app uses stays until someone deletes it, and the list says which app
+used it last.`,
+		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Volumes(command.Context())
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "MACHINE", "USED BY"}}
+			rows := [][]string{{"NAME", "MACHINE", "USED BY", "LAST USED BY"}}
 			for _, v := range list.Volumes {
-				rows = append(rows, []string{fullVolumeName(v), string(v.Machine), cmp.Or(joinNames(v.Apps), "-")})
+				rows = append(rows, []string{fullVolumeName(v), string(v.Machine), cmp.Or(joinNames(v.Apps), "-"), lastUseText(v)})
 			}
 			return answer(command, list, table(rows))
 		}),
 	}
+}
+
+// lastUseText says which app used a volume last, if none does now.
+func lastUseText(v api.Volume) string {
+	if v.LastUse == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%s, until %s", v.LastUse.App, v.LastUse.Until.UTC().Format(time.RFC3339))
 }
 
 // fullVolumeName is how a person writes the name of a volume, such as blog/data.
