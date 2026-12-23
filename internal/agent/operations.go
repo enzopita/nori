@@ -212,12 +212,15 @@ func check(order app.Order) error {
 // checkConfidential does what check does, for what is confidential. The error has no
 // part of it.
 func checkConfidential(confidential app.Confidential) error {
-	credential := confidential.Registry
-	if credential == nil {
-		return nil
+	if credential := confidential.Registry; credential != nil {
+		if err := errors.Join(api.RegistryUser(credential.User).Check(), api.CheckRegistryPassword(credential.Password)); err != nil {
+			return fmt.Errorf("the server sent a credential that no registry has: %w", err)
+		}
 	}
-	if err := errors.Join(api.RegistryUser(credential.User).Check(), api.CheckRegistryPassword(credential.Password)); err != nil {
-		return fmt.Errorf("the server sent a credential that no registry has: %w", err)
+	for _, value := range confidential.Secrets {
+		if err := app.CheckSecret(value); err != nil {
+			return fmt.Errorf("the server sent a secret that no project has: %w", err)
+		}
 	}
 	return nil
 }
