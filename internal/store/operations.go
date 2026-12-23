@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,7 @@ type Operation struct {
 	Deletes  VolumeName     // the volume that the operation deletes, if it does
 	Steps    []BegunStep
 	Result   app.Result
-	Reason   string // why it failed, if it did
+	Reason   string // why it failed or was abandoned, if it was
 	// Allowed says that the machine may have changed something.
 	Allowed   bool
 	CreatedAt time.Time
@@ -104,21 +105,50 @@ func (s *Store) UnfinishedOperations(ctx context.Context) ([]Operation, error) {
 	return operations(ctx, s.db, `operations.ended_at IS NULL`)
 }
 
+// UnfinishedOperationsOf returns every operation that did not end on the machine whose
+// certificate has a fingerprint, the oldest first.
+func (s *Store) UnfinishedOperationsOf(ctx context.Context, fingerprint [sha256.Size]byte) ([]Operation, error) {
+	return unfinishedOperationsOf(ctx, s.db, fingerprint)
+}
+
+func unfinishedOperationsOf(ctx context.Context, db querier, fingerprint [sha256.Size]byte) ([]Operation, error) {
+	return operations(ctx, db, `operations.ended_at IS NULL AND machines.fingerprint = ?`, fingerprint[:])
+}
+
 // accepted is the result in the first entry of an operation in the audit log. The
 // other entry has the one of the operation.
 const accepted = "accepted"
 
-// startOperation starts an operation on an app of the project, which uses these
-// volumes from now on.
-func (c *ProjectChange) startOperation(ctx context.Context, appID string, action app.Action, document app.Document, volumes []PlacedVolume) (Operation, error) {
+// BusyError means that an app has an operation that did not end, so that no other
+// one can start.
+type BusyError struct{ Operation string } // its ID
+
+func (e BusyError) Error() string {
+	return "the app has the operation " + e.Operation + ", which did not end"
+}
+
+// StartOperation starts an operation on the app of the project with an ID. A
+// document and volumes are only for an operation that gives them to the app, which uses
+// the volumes from now on. It returns a BusyError if the app has an operation that did
+// not end.
+func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document, volumes []PlacedVolume) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
 		return Operation{}, err
 	}
 	id := newID()
-	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
-		VALUES (?, ?, ?, ?, '[]', ?, '', unixepoch())`, id, appID, action, string(written), app.Running); err != nil {
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
+		SELECT ?, id, ?, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
+		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, action, string(written), app.Running, appID, c.Project.ID)
+	if err != nil {
 		return Operation{}, err
+	}
+	if !started {
+		busy, err := findOperation(ctx, c.tx, `operations.app_id = ? AND operations.ended_at IS NULL`, appID)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Operation{}, BusyError{busy.ID}
 	}
 	for _, volume := range volumes {
 		if err := useVolume(ctx, c.tx, id, volume); err != nil {
@@ -148,12 +178,16 @@ type OperationChange struct {
 // changes if that is an error.
 func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		operation, err := findOperation(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
-		if err != nil {
-			return err
-		}
-		return do(&OperationChange{tx, s.sealer, operation})
+		return changeOperation(ctx, tx, s.sealer, id, do)
 	})
+}
+
+func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, do func(*OperationChange) error) error {
+	operation, err := findOperation(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
+	if err != nil {
+		return err
+	}
+	return do(&OperationChange{tx, sealer, operation})
 }
 
 // Allow records that the machine can change something from now on.
@@ -162,10 +196,11 @@ func (c *OperationChange) Allow(ctx context.Context) error {
 	return err
 }
 
-// Begin records that the operation began these steps, after the ones that it has.
-func (c *OperationChange) Begin(ctx context.Context, steps ...app.Step) error {
+// Begin records which steps the operation began until now. It keeps the ones that it
+// has, and when they began.
+func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 	all := c.Operation.Steps
-	for _, step := range steps {
+	for _, step := range steps[min(len(all), len(steps)):] {
 		all = append(all, BegunStep{step, time.Now().Unix()})
 	}
 	written, err := json.Marshal(all)
@@ -189,13 +224,26 @@ func (c *OperationChange) AddRevision(ctx context.Context, image string, ready b
 	return err
 }
 
+// SetShouldRun records whether a person wants the app to run.
+func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ? WHERE id = ?`, shouldRun, c.Operation.App.ID)
+	return err
+}
+
+// MarkReady records that the app became ready with its current revision.
+func (c *OperationChange) MarkReady(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET ready = TRUE
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID)
+	return err
+}
+
 // RemoveApp removes the app, whose name another one can then have.
 func (c *OperationChange) RemoveApp(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, c.Operation.App.ID)
 	return err
 }
 
-// End records how the operation ended, and why if it failed. The entry that it adds
+// End records how the operation ended, and why if it did not succeed. The entry that it adds
 // to the audit log is of whoever started the operation.
 func (c *OperationChange) End(ctx context.Context, result app.Result, reason string) error {
 	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, reason = ?, ended_at = unixepoch() WHERE id = ?`,

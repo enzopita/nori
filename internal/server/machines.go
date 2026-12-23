@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/link"
+	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/trust"
 )
 
@@ -22,8 +24,9 @@ const updateInterval = 30 * time.Second
 
 // machines serves the machines whose agents connect.
 type machines struct {
-	control *access.Control
-	agents  *connectedAgents
+	control  *access.Control
+	projects *project.Manager
+	agents   *connectedAgents
 }
 
 // serve keeps the connection of an agent open until the agent hangs up, its
@@ -62,6 +65,8 @@ func toldTo(err error) error {
 		return link.ErrAnotherAgent
 	case errors.Is(err, access.ErrOldNumber):
 		return link.ErrOldNumber
+	case errors.Is(err, access.ErrMissingOperation):
+		return link.ErrMissingOperation
 	default:
 		return nil
 	}
@@ -88,42 +93,47 @@ var (
 )
 
 // admit accepts an agent of a machine that the server knows, if the machine has no
-// other that answers, and if the agent has the number of the last connection. It
-// decides about one agent of a machine at a time.
-func (m machines) admit(ctx context.Context, fingerprint trust.Fingerprint, name string, agent *connectedAgent) error {
+// other that answers, and if the agent has everything of the last connection. It
+// decides about one agent of a machine at a time. It returns the operations of the
+// agent.
+func (m machines) admit(ctx context.Context, fingerprint trust.Fingerprint, name string, agent *connectedAgent) (app.Kept, error) {
 	endTurn, err := m.agents.takeTurn(ctx, fingerprint, agent)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer endTurn()
 	if first := m.agents.accepted(fingerprint); first != nil {
 		if first.GivesSignOfLife(ctx) {
-			return errors.Join(errAnotherAgent, m.control.RefuseAnotherAgent(ctx, fingerprint, name))
+			return nil, errors.Join(errAnotherAgent, m.control.RefuseAnotherAgent(ctx, fingerprint, name))
 		}
 		if ctx.Err() != nil {
-			return context.Cause(ctx) // nobody waited for the first one to answer
+			return nil, context.Cause(ctx) // nobody waited for the first one to answer
 		}
 		first.end(errNoSignOfLife)
 		<-first.gone
 	}
 	shown, err := agent.Number(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	next, err := m.control.NextNumber(ctx, fingerprint, name, shown)
+	kept, err := agent.Kept(ctx)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	next, err := m.control.NextNumber(ctx, fingerprint, name, shown, kept)
+	if err != nil {
+		return nil, err
 	}
 	// If the connection breaks from here until the server knows that the agent has
 	// the number, either of the two is right the next time.
 	if err := agent.KeepNumber(ctx, next); err != nil {
-		return err
+		return nil, err
 	}
 	if err := m.control.KeptNumber(ctx, fingerprint, next); err != nil {
-		return err
+		return nil, err
 	}
 	m.agents.accept(fingerprint, agent)
-	return nil
+	return kept, nil
 }
 
 // follow keeps what the server shows of a machine up to date, until the agent
@@ -142,7 +152,8 @@ func (m machines) follow(ctx context.Context, fingerprint trust.Fingerprint, age
 	if err != nil {
 		return err
 	}
-	if err := m.admit(ctx, fingerprint, name, held); err != nil {
+	kept, err := m.admit(ctx, fingerprint, name, held)
+	if err != nil {
 		return err
 	}
 	defer func() {
@@ -152,6 +163,9 @@ func (m machines) follow(ctx context.Context, fingerprint trust.Fingerprint, age
 	// The first call about the machine tells the agent that it is connected. Whoever
 	// reads that can already ask for its containers.
 	if err := m.update(ctx, fingerprint, agent); err != nil {
+		return err
+	}
+	if err := m.projects.Connected(ctx, fingerprint, held, kept); err != nil {
 		return err
 	}
 	for {

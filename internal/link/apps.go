@@ -13,28 +13,48 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// Apps is what an agent does to the apps of its machine. The server asks for it
-// over any connection, also a later one than the one that brought the operation.
+// Apps is what an agent does to the apps of its machine. The server calls it over
+// any connection, also a later one than the one that brought the operation.
+//
+// An operation goes like this, so that both sides know what happened whatever fails
+// in between:
+//
+//  1. The server calls Accept. The agent writes the order down, and changes nothing.
+//  2. The server records that the machine can begin, and only then calls Allow. The
+//     agent writes that down, and only then begins. So if the server did not record
+//     it, nothing changed on the machine, and nothing will.
+//  3. The agent finishes the operation, also without the connection and the server.
+//     Progress says how far it is.
+//  4. The server records the result, and only then calls Close. Until then, the agent
+//     keeps the result, and gives it again.
+//
+// Each connection begins with Kept. If the agent did not write down that it can begin
+// an operation that the server let it begin, nobody knows what happened: the agent
+// is a copy, or it never heard. The server then refuses it. Otherwise it calls Allow
+// again for each operation that still counts, and Close for the others. An operation
+// that the agent stopped in the middle of goes on only after that.
 type Apps interface {
+	// Kept returns the operations that the server did not close.
+	Kept() (app.Kept, error)
 	// Accept writes an order down, and does nothing yet. It does nothing more if the
-	// agent has the same one already. It fails if the machine cannot do what it says.
+	// agent has the same one already. It fails if the machine cannot do what it says,
+	// and if the operation was closed without a result.
 	Accept(order app.Order) error
-	// Allow begins an order that was accepted, once the permission is written down. It
-	// does nothing more if the order began already. What is confidential is for this
-	// order alone, and the agent never writes it down.
+	// Allow begins an order that was accepted, once the permission is written down. If
+	// the agent has the permission already, it goes on with the operation if it had
+	// stopped in the middle, and otherwise does nothing. What is confidential is for
+	// this order alone, and the agent never writes it down.
 	Allow(operation string, confidential app.Confidential) error
 	// Progress returns how far an operation is. If it has nothing after the first
 	// steps that were seen already, it waits a while for something new.
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
-	// Confirm says that the server has the result of an operation.
-	Confirm(operation string) error
-	// States returns the state of each app that did not end.
-	States(ctx context.Context) (app.States, error)
+	// Close says that the server has the result of an operation, or that the operation
+	// does not count anymore. The agent never begins it or goes on with it after that,
+	// not even if a late copy of the order arrives. It does not stop one that runs.
+	Close(operation string) error
+	// States returns the status of each app that did not end for good.
+	States(ctx context.Context) (app.Statuses, error)
 }
-
-// ErrUnknownOperation means that an agent has no record of an operation. That never
-// proves that nothing happened.
-var ErrUnknownOperation = errors.New("the agent does not know this operation")
 
 const (
 	operationPath = operationsPath + "/{operation}"
@@ -42,15 +62,18 @@ const (
 	seenParameter = "seen"
 )
 
-// offerApps answers what the server asks about apps.
-func offerApps(mux *http.ServeMux, apps Apps) {
-	done := func(w http.ResponseWriter, err error) {
-		if err != nil {
+// offerApps answers what the server asks about apps, until the connection ends.
+func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
+	change := func(w http.ResponseWriter, do func() error) {
+		if err := connection.pass(do); err != nil {
 			answerOperationFailure(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+	mux.HandleFunc("GET "+operationsPath, func(w http.ResponseWriter, r *http.Request) {
+		answer(w, r, func(context.Context) (app.Kept, error) { return apps.Kept() })
+	})
 	mux.HandleFunc("PUT "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		order, err := readKnown[app.Order](r.Body)
 		if err != nil || order.Operation != r.PathValue("operation") {
@@ -58,7 +81,7 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 			http.Error(w, "the order is not clear", http.StatusBadRequest)
 			return
 		}
-		done(w, apps.Accept(order))
+		change(w, func() error { return apps.Accept(order) })
 	})
 	mux.HandleFunc("PUT "+allowPath, func(w http.ResponseWriter, r *http.Request) {
 		confidential, err := readKnown[app.Confidential](r.Body)
@@ -68,10 +91,10 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 			http.Error(w, "what the operation needs is not clear", http.StatusBadRequest)
 			return
 		}
-		done(w, apps.Allow(r.PathValue("operation"), confidential))
+		change(w, func() error { return apps.Allow(r.PathValue("operation"), confidential) })
 	})
 	mux.HandleFunc("DELETE "+operationPath, func(w http.ResponseWriter, r *http.Request) {
-		done(w, apps.Confirm(r.PathValue("operation")))
+		change(w, func() error { return apps.Close(r.PathValue("operation")) })
 	})
 	mux.HandleFunc("GET "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		seen, err := strconv.Atoi(r.URL.Query().Get(seenParameter))
@@ -92,7 +115,7 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 // readKnown is read for what the agent acts on. An option that this agent does not
 // know could change what the others mean, so it is refused, and not ignored.
 func readKnown[T any](body io.Reader) (T, error) {
-	decoder := json.NewDecoder(io.LimitReader(body, maxAnswer))
+	decoder := json.NewDecoder(io.LimitReader(body, maxOrder))
 	decoder.DisallowUnknownFields()
 	var value, nothing T
 	if err := decoder.Decode(&value); err != nil {
@@ -102,23 +125,36 @@ func readKnown[T any](body io.Reader) (T, error) {
 }
 
 func answerOperationFailure(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrUnknownOperation) {
+	if errors.Is(err, app.ErrUnknownOperation) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
 	answerFailure(w, err)
 }
 
+// Kept asks the agent which operations it has that the server did not close.
+func (a *Agent) Kept(ctx context.Context) (app.Kept, error) {
+	kept, err := ask[app.Kept](ctx, a, operationsPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := kept.Check(); err != nil {
+		return nil, err
+	}
+	return kept, nil
+}
+
 // Accept gives an order to the agent. The agent wrote it down if this returns no
 // error, and otherwise may have or not. Either way, it does nothing before Allow.
 func (a *Agent) Accept(ctx context.Context, order app.Order) error {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, orderTimeout)
 	defer cancel()
 	return a.tell(ctx, http.MethodPut, pathOf(order.Operation), order)
 }
 
-// Allow lets the agent carry out an order that it accepted, and gives it what is
-// confidential for it. After an error, the agent may do it or not.
+// Allow lets the agent carry out an order that it accepted, or go on with it, and gives
+// it what is confidential for it. After app.ErrUnknownOperation, the agent does nothing.
+// After another error, it may.
 func (a *Agent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
@@ -138,24 +174,25 @@ func (a *Agent) Progress(ctx context.Context, operation string, seen int) (app.P
 	return progress, nil
 }
 
-// Confirm tells the agent that the server has the result of an operation.
-func (a *Agent) Confirm(ctx context.Context, operation string) error {
+// CloseOperation tells the agent that the server has the result of an operation, or
+// that the operation does not count anymore.
+func (a *Agent) CloseOperation(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	return a.tell(ctx, http.MethodDelete, pathOf(operation), struct{}{})
 }
 
-// States asks the agent for the state of each app that did not end. The answer is
-// safe to show, even if someone else controls the machine.
-func (a *Agent) States(ctx context.Context) (app.States, error) {
-	states, err := ask[app.States](ctx, a, appsPath)
+// States asks the agent for the status of each app that did not end for good. The
+// answer is safe to show, even if someone else controls the machine.
+func (a *Agent) States(ctx context.Context) (app.Statuses, error) {
+	statuses, err := ask[app.Statuses](ctx, a, appsPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := states.Check(); err != nil {
+	if err := statuses.Check(); err != nil {
 		return nil, err
 	}
-	return states, nil
+	return statuses, nil
 }
 
 func pathOf(operation string) string { return operationsPath + "/" + url.PathEscape(operation) }

@@ -58,10 +58,10 @@ func removeVolumesOf(ctx context.Context, operation string) error {
 }
 
 // deleteVolume deletes a volume of a project with its data. One that the machine does
-// not have is deleted already. Podman refuses one that a container has, also of
+// not have is deleted already, also by an attempt that was interrupted. Podman refuses one that a container has, also of
 // someone else.
-func deleteVolume(ctx context.Context, project app.Project, id string, begin func(app.Step) error) (applied bool, err error) {
-	if err := begin(app.Deleting); err != nil {
+func deleteVolume(ctx context.Context, project app.Project, id string, journal Journal) (applied bool, err error) {
+	if err := journal.Begin(app.Deleting); err != nil {
 		return false, err
 	}
 	kept, err := volumes(ctx)

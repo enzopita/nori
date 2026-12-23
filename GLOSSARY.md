@@ -53,7 +53,7 @@ The whole configuration of an **App** at one moment, which has a number and neve
 _Avoid_: Version (that is the one of an image), release, deployment
 
 **Operation**:
-One action of Nori on an **App**, such as creating it, or the deletion of a **Volume**. It has an ID, goes on when nobody watches it, and ends with a result.
+One action of Nori on an **App**, such as creating it, or the deletion of a **Volume**. It has an ID, goes on when nobody watches it, and ends with a result. The result is unknown while the server cannot ask the **Machine**, and abandoned if nobody will ever know it.
 _Avoid_: Task, deployment
 
 **Config File**:

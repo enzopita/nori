@@ -17,7 +17,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.DeleteVolume)
+	return enumOf(app.Create, app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -28,11 +28,13 @@ const (
 	OperationRunning   OperationResult = OperationResult(app.Running)
 	OperationSucceeded OperationResult = OperationResult(app.Succeeded)
 	OperationFailed    OperationResult = OperationResult(app.Failed)
+	OperationUnknown   OperationResult = OperationResult(app.Unknown)
+	OperationAbandoned OperationResult = OperationResult(app.Abandoned)
 )
 
 // Schema lists the results.
 func (OperationResult) Schema(huma.Registry) *huma.Schema {
-	return enumOf(OperationRunning, OperationSucceeded, OperationFailed)
+	return enumOf(OperationRunning, OperationSucceeded, OperationFailed, OperationUnknown, OperationAbandoned)
 }
 
 // OperationStep is a part of an operation that takes time.
@@ -41,6 +43,7 @@ type OperationStep string
 // The steps.
 const (
 	StepDownloading OperationStep = OperationStep(app.Downloading)
+	StepStopping    OperationStep = OperationStep(app.Stopping)
 	StepStarting    OperationStep = OperationStep(app.Starting)
 	StepChecking    OperationStep = OperationStep(app.Checking)
 	StepDeleting    OperationStep = OperationStep(app.Deleting)
@@ -48,13 +51,13 @@ const (
 
 // Schema lists the steps.
 func (OperationStep) Schema(huma.Registry) *huma.Schema {
-	return enumOf(StepDownloading, StepStarting, StepChecking, StepDeleting)
+	return enumOf(StepDownloading, StepStopping, StepStarting, StepChecking, StepDeleting)
 }
 
 // BegunStep is a step that an operation began. It ends when the next one begins, or
 // with the operation.
 type BegunStep struct {
-	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With starting, it starts the container. With checking, it waits until the app is ready. With deleting, it deletes the data of a volume"`
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With deleting, it deletes the data of a volume"`
 	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
 }
 
@@ -68,13 +71,13 @@ type Operation struct {
 	Volume    VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is about an app"`
 	VolumeID  string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
 	Machine   MachineName       `json:"machine" doc:"Name of the machine where the operation happens"`
-	Document  *app.Document     `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if it gives nothing"`
+	Document  *app.Document     `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
 	Volumes   []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the app was not created, the ones that the operation created are gone"`
-	Result    OperationResult   `json:"result" doc:"How the operation ended, or running while it did not"`
-	Reason    string            `json:"reason,omitempty" doc:"Why the operation failed, for a person"`
+	Result    OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
+	Reason    string            `json:"reason,omitempty" doc:"Why the operation failed or was abandoned, for a person"`
 	Steps     []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
 	CreatedAt time.Time         `json:"created_at" doc:"When the operation was accepted"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing while the operation runs"`
+	EndedAt   *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
 
 func operationOf(o project.Operation) Operation {

@@ -80,7 +80,7 @@ func pull(ctx context.Context, from source) (id string, err error) {
 	}
 	defer erase(credential)
 	const inherited = "/proc/self/fd/3" // the first file that runWith gives
-	output, err := runWith(ctx, []*os.File{credential}, "pull", "--quiet", "--authfile", inherited, from.image)
+	output, err := runWith(ctx, nil, []*os.File{credential}, "pull", "--quiet", "--authfile", inherited, from.image)
 	if err != nil {
 		return "", from.whyNotDownloaded(err)
 	}

@@ -75,7 +75,7 @@ func TestWatchingAnOperationThatFailedFails(t *testing.T) {
 	if r.exitCode != exitNotDone {
 		t.Errorf("operation watch exited with %d, want %d", r.exitCode, exitNotDone)
 	}
-	if want := "Error: the app blog/web was created, but did not become ready, so it is stopped: the app ended"; !strings.Contains(r.stderr, want) {
+	if want := "Error: the app blog/web was created, but did not become ready, so it is stopped: it did not run for "; !strings.Contains(r.stderr, want) {
 		t.Errorf("printed %q, want it to say %q", r.stderr, want)
 	}
 }
@@ -201,8 +201,9 @@ func TestStateThatAMachineCannotSayIsUnknown(t *testing.T) {
 	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
 	for name, answer := range map[string]string{
 		"because it is not JSON":        `<html>`,
-		"because no state has the name": `{"aaaaaaaaaaaa":"\u001b[2J"}`,
-		"because no app has the ID":     `{"../../etc":"running"}`,
+		"because no state has the name": `{"aaaaaaaaaaaa":{"state":"\u001b[2J"}}`,
+		"because no app has the ID":     `{"../../etc":{"state":"running"}}`,
+		"because no count is below 0":   `{"aaaaaaaaaaaa":{"state":"running","failures":-1}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -251,5 +252,28 @@ func TestOrderThatTheMachineDoesNotAcceptFails(t *testing.T) {
 	}
 	if apps := admin.apps(); len(apps) != 0 {
 		t.Errorf("the server has the apps %+v, want none", apps)
+	}
+}
+
+func TestMachineThatSaysItHasAnImpossibleOperationIsNotAccepted(t *testing.T) {
+	t.Parallel()
+	for name, kept := range map[string]string{
+		"because its ID is a path": `{"../../etc":true}`,
+		"because it is not JSON":   `<html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			t.Cleanup(connectHostile(t, s, &hostile.Machine{
+				Certificate: admin.joinByHand(s, "web"), Answers: map[string]string{hostile.Description: hostile.HonestMachine}, Kept: kept,
+			}))
+			s.waitForMessage("an agent was disconnected")
+			if admin.machines()[0].Online {
+				t.Error("the machine is online")
+			}
+			if strings.Contains(s.stderr.String(), "../../etc") {
+				t.Errorf("the log of the server repeats what the machine said:\n%s", s.stderr.String())
+			}
+		})
 	}
 }

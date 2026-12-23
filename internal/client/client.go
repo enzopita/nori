@@ -218,14 +218,11 @@ func (c *Client) Apps(ctx context.Context) (api.Apps, error) {
 
 // App returns the app with a name of a project.
 func (c *Client) App(ctx context.Context, project, name string) (api.App, error) {
-	path, err := appsOf(project)
+	path, err := pathOfApp(project, name)
 	if err != nil {
 		return api.App{}, err
 	}
-	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
-		return api.App{}, err
-	}
-	return fetch[api.App](ctx, c, http.MethodGet, path+"/"+url.PathEscape(name), nil)
+	return fetch[api.App](ctx, c, http.MethodGet, path, nil)
 }
 
 // CreateApp starts the operation that creates an app in a project.
@@ -235,6 +232,51 @@ func (c *Client) CreateApp(ctx context.Context, project string, app api.NewApp) 
 		return api.Operation{}, err
 	}
 	return fetch[api.Operation](ctx, c, http.MethodPost, path, app)
+}
+
+// StartApp starts the operation that starts an app.
+func (c *Client) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "start")
+}
+
+// StopApp starts the operation that stops an app.
+func (c *Client) StopApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "stop")
+}
+
+// RestartApp starts the operation that stops an app and starts it again.
+func (c *Client) RestartApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "restart")
+}
+
+// RemoveApp starts the operation that removes an app. It fails with the code
+// revision-changed if the app with the name is not the one with this ID.
+func (c *Client) RemoveApp(ctx context.Context, project, name, id string) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+}
+
+func (c *Client) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodPost, path+"/"+action, nil)
+}
+
+// pathOfApp returns the path of an app of a project.
+func pathOfApp(project, name string) (string, error) {
+	path, err := appsOf(project)
+	if err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(name), nil
 }
 
 // RegistryCredentials lists the registry credentials of a project.
@@ -458,6 +500,11 @@ func (c *Client) refusal(response *http.Response) error {
 		return explainedError{fmt.Sprintf("the server refused the access token: %s does not know it, or it was revoked", c.address), refused}
 	case http.StatusForbidden:
 		return explainedError{"the permission is not enough: " + refused.Error(), refused}
+	case http.StatusConflict:
+		if refused.Operation == "" {
+			return refused
+		}
+		return explainedError{refused.Error() + ". To follow that one: nori operation watch " + refused.Operation, refused}
 	default:
 		return refused
 	}

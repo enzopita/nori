@@ -10,6 +10,7 @@ import (
 type commands struct {
 	installPodman string // with what it needs to run without root
 	updatePodman  string // empty if installing it again does it
+	updateSystemd string
 	installBus    string // the message bus of a user, empty if systemd brings it
 	installClock  string // a program that synchronizes the clock
 }
@@ -18,22 +19,26 @@ type commands struct {
 var families = map[string]commands{
 	"debian": {
 		installPodman: "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session",
+		updateSystemd: "sudo apt-get update && sudo apt-get install --yes systemd",
 		installBus:    "sudo apt-get install --yes dbus-user-session",
 		installClock:  "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd",
 	},
 	"fedora": {
 		installPodman: "sudo dnf install --assumeyes podman shadow-utils passt",
 		updatePodman:  "sudo dnf upgrade --assumeyes podman",
+		updateSystemd: "sudo dnf upgrade --assumeyes systemd",
 		installClock:  "sudo dnf install --assumeyes chrony && sudo systemctl enable --now chronyd",
 	},
 	"suse": {
 		installPodman: "sudo zypper --non-interactive install podman shadow passt",
+		updateSystemd: "sudo zypper --non-interactive install systemd",
 		installClock:  "sudo zypper --non-interactive install chrony && sudo systemctl enable --now chronyd",
 	},
 	"arch": {
 		// Arch supports no other way than to update the whole system, so this one
 		// asks before it does.
 		installPodman: "sudo pacman -Syu --needed podman shadow passt",
+		updateSystemd: "sudo pacman -Syu --needed systemd",
 		installClock:  "sudo systemctl enable --now systemd-timesyncd",
 	},
 }
@@ -43,7 +48,8 @@ var families = map[string]commands{
 var unknown = commands{
 	installPodman: fmt.Sprintf("Install Podman %d.%d or later, newuidmap, newgidmap and passt with the package manager of this system",
 		podmanMajor, podmanMinor),
-	installClock: "Install chrony, or another program that synchronizes the clock, with the package manager of this system",
+	updateSystemd: fmt.Sprintf("Update systemd to %d or later with the package manager of this system", oldestSystemd),
+	installClock:  "Install chrony, or another program that synchronizes the clock, with the package manager of this system",
 }
 
 // systemCommands returns the commands of the system that this machine has. A

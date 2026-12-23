@@ -213,7 +213,7 @@ func (m *podmanMachine) leftovers() string {
 }
 
 // traces lists what Nori created on the machine for the project with an ID: units,
-// containers, networks and volumes.
+// containers, networks, volumes and secrets.
 func (m *podmanMachine) traces(project string) string {
 	m.t.Helper()
 	found := m.run("podman", "ps", "--all", "--filter", "label=nori.project="+project, "--format", "container {{.Names}}") +
@@ -223,6 +223,26 @@ func (m *podmanMachine) traces(project string) string {
 	}
 	for _, unit := range m.unitsOf(project) {
 		found += "unit " + unit + "\n"
+	}
+	for _, secret := range m.secretsOf(project) {
+		found += "secret " + secret + "\n"
+	}
+	return found
+}
+
+// secretsOf returns the names of the secrets that Nori created for the apps of a
+// project. Podman does not show the labels in the list.
+func (m *podmanMachine) secretsOf(project string) []string {
+	m.t.Helper()
+	var found []string
+	for id := range strings.FieldsSeq(m.run("podman", "secret", "ls", "--quiet")) {
+		text, err := m.try("podman", "secret", "inspect", "--format", `{{index .Spec.Labels "nori.project"}} {{.Spec.Name}}`, id)
+		if err != nil {
+			continue // another test removed it
+		}
+		if of, name, _ := strings.Cut(strings.TrimSpace(text), " "); of == project {
+			found = append(found, name)
+		}
 	}
 	return found
 }
@@ -293,6 +313,9 @@ func (m *podmanMachine) clean() {
 		try("podman", "network", "rm", "--force", "nori-project-"+project)
 		for _, volume := range m.volumesOf(project) {
 			try("podman", "volume", "rm", volume)
+		}
+		for _, secret := range m.secretsOf(project) {
+			try("podman", "secret", "rm", "--ignore", secret)
 		}
 	}
 	try("podman", "network", "rm", "--force", m.name)
@@ -397,7 +420,7 @@ func TestPodmanFailure(t *testing.T) {
 	takenRanges.Store(255) // the test that runs this one counts from the other end
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	if r := admin.createApp("blog/web", "--image", image, "--volume", "data:/data"); r.exitCode != 0 {
+	if r := admin.createApp("blog/web", "--image", image, "--volume", "data:/data", "-e", "SECRET=\uffff"); r.exitCode != 0 {
 		t.Fatal(r.stderr)
 	}
 	t.Fatalf("failed as asked, with the project %s, after\n%s", m.projects[0], m.leftovers())
@@ -419,7 +442,7 @@ func TestPodmanMachineIsCleanAfterATestFails(t *testing.T) {
 	}
 	failed.projects = []string{string(project[1])}
 	for _, created := range []string{
-		"container " + failed.name, "container " + appPrefix, "network nori-project-", "volume " + volumePrefix, "unit " + appPrefix, "image localhost/" + failed.name, "image [0-9a-f]{64}\\n",
+		"container " + failed.name, "container " + appPrefix, "network nori-project-", "volume " + volumePrefix, "unit " + appPrefix, "secret " + appPrefix, "image localhost/" + failed.name, "image [0-9a-f]{64}\\n",
 	} {
 		if !regexp.MustCompile(created).Match(output) {
 			t.Errorf("the test did not create a %s:\n%s", created, output)

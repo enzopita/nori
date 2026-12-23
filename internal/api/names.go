@@ -75,6 +75,7 @@ var (
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
 	volumeNameRule      = textRule{"the name of a volume", app.VolumeNames, nameDescription, app.VolumeNameMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
+	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
 	volumeIDRule        = textRule{"the ID of a volume", idPattern, idDescription, shortMaxLength}
 	registryNameRule    = textRule{
 		"a registry",

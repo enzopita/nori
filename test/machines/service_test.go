@@ -156,9 +156,19 @@ func (i *installation) isListed(t *testing.T, m *machine, online bool) bool {
 // agent does not have the number of the last connection.
 func (i *installation) isRefused(t *testing.T, m *machine) bool {
 	t.Helper()
-	return slices.ContainsFunc(i.machines(t), func(listed listedMachine) bool {
-		return listed.Name == m.system && !listed.Online && listed.Refusal != nil && listed.Refusal.Reason == "old-number"
-	})
+	return i.refusal(t, m) == "old-number"
+}
+
+// refusal returns why the list says that the agent of a machine is refused, or nothing
+// if it is not.
+func (i *installation) refusal(t *testing.T, m *machine) string {
+	t.Helper()
+	for _, listed := range i.machines(t) {
+		if listed.Name == m.system && !listed.Online && listed.Refusal != nil {
+			return listed.Refusal.Reason
+		}
+	}
+	return ""
 }
 
 func (i *installation) waitForMachine(t *testing.T, m *machine, online bool) {

@@ -91,6 +91,7 @@ var (
 	tooManyProjects            = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
 	appNotFound                = failure{status: http.StatusNotFound, code: "app-not-found", cause: project.ErrAppNotFound}
 	appNameTaken               = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
+	appChanged                 = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherApp}
 	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
@@ -118,7 +119,7 @@ var (
 
 // The failures of every operation that takes a body.
 var (
-	malformedRequest     = failure{status: http.StatusBadRequest, code: "malformed-request", detail: "the request needs a body, in JSON that is valid"}
+	malformedRequest     = failure{status: http.StatusBadRequest, code: "malformed-request", detail: "the request needs a body, in JSON that is valid, with its text in Unicode, and no name twice in the same object"}
 	requestTimeout       = failure{status: http.StatusRequestTimeout, code: "request-timeout", detail: "the request took too long to arrive"}
 	requestTooLarge      = failure{status: http.StatusRequestEntityTooLarge, code: "request-too-large", detail: "the request is too large"}
 	unsupportedMediaType = failure{status: http.StatusUnsupportedMediaType, code: "unsupported-media-type", detail: "the body needs to be in JSON"}
