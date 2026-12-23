@@ -150,9 +150,8 @@ func TestFailureOfTheServerHasItsCode(t *testing.T) {
 			if strings.Contains(body, table) {
 				t.Errorf("the answer says how the server works: %s", body)
 			}
-			if log := s.stderr.String(); !strings.Contains(log, table) {
-				t.Errorf("the log does not say what failed: %s", log)
-			}
+			// What nori prints can arrive after its answer.
+			waitUntil(t, "the log says what failed", func() bool { return strings.Contains(s.stderr.String(), table) })
 		})
 	}
 }
