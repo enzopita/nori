@@ -52,12 +52,8 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 	mux.HandleFunc("PUT "+operationPath, func(w http.ResponseWriter, r *http.Request) {
-		// An option that this agent does not know could change what the others mean, so
-		// it is refused, and not ignored.
-		decoder := json.NewDecoder(io.LimitReader(r.Body, maxAnswer))
-		decoder.DisallowUnknownFields()
-		var order app.Order
-		if err := decoder.Decode(&order); err != nil || order.Operation != r.PathValue("operation") {
+		order, err := readKnown[app.Order](r.Body)
+		if err != nil || order.Operation != r.PathValue("operation") {
 			slog.Error("the server sent an order that this agent does not understand. A newer version of Nori may")
 			http.Error(w, "the order is not clear", http.StatusBadRequest)
 			return
@@ -65,10 +61,10 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 		done(w, apps.Accept(order))
 	})
 	mux.HandleFunc("PUT "+allowPath, func(w http.ResponseWriter, r *http.Request) {
-		// The error could have a part of what is confidential, so nobody sees it.
-		confidential, err := read[app.Confidential](r.Body)
+		confidential, err := readKnown[app.Confidential](r.Body)
 		if err != nil {
-			slog.Error("the server sent what an operation needs in a way that this agent does not understand")
+			// The error can have a part of what is confidential, so the log does not have it.
+			slog.Error("the server sent what an operation needs in a way that this agent does not understand. A newer version of Nori may")
 			http.Error(w, "what the operation needs is not clear", http.StatusBadRequest)
 			return
 		}
@@ -91,6 +87,18 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 		answer(w, r, func(context.Context) (app.Progress, error) { return progress, nil })
 	})
 	mux.HandleFunc("GET "+appsPath, func(w http.ResponseWriter, r *http.Request) { answer(w, r, apps.States) })
+}
+
+// readKnown is read for what the agent acts on. An option that this agent does not
+// know could change what the others mean, so it is refused, and not ignored.
+func readKnown[T any](body io.Reader) (T, error) {
+	decoder := json.NewDecoder(io.LimitReader(body, maxAnswer))
+	decoder.DisallowUnknownFields()
+	var value, nothing T
+	if err := decoder.Decode(&value); err != nil {
+		return nothing, err
+	}
+	return value, nil
 }
 
 func answerOperationFailure(w http.ResponseWriter, err error) {

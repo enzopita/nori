@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -38,11 +39,11 @@ func (c *computer) addRegistryCredential(project, registry, user, password strin
 	}
 }
 
-// checkHides checks that a text which Nori wrote does not have the password of a
-// user, neither as it is nor as a registry receives it.
-func checkHides(t *testing.T, where, text, user, password string) {
+// checkHides checks that a text which Nori wrote does not have the password of
+// octocat, neither as it is nor as a registry receives it.
+func checkHides(t *testing.T, where, text, password string) {
 	t.Helper()
-	encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
+	encoded := base64.StdEncoding.EncodeToString([]byte("octocat:" + password))
 	for _, written := range []string{password, encoded, strings.TrimRight(encoded, "=")} {
 		if strings.Contains(text, written) {
 			t.Errorf("%s has the password, as %s", where, written)
@@ -51,7 +52,7 @@ func checkHides(t *testing.T, where, text, user, password string) {
 }
 
 // checkFilesHide checks the same of every file in a directory.
-func checkFilesHide(t *testing.T, dir, user, password string) {
+func checkFilesHide(t *testing.T, dir, password string) {
 	t.Helper()
 	read := 0
 	err := filepath.WalkDir(dir, func(path string, file fs.DirEntry, err error) error {
@@ -63,7 +64,7 @@ func checkFilesHide(t *testing.T, dir, user, password string) {
 			return err
 		}
 		read++
-		checkHides(t, path, string(content), user, password)
+		checkHides(t, path, string(content), password)
 		return nil
 	})
 	if err != nil {
@@ -391,13 +392,13 @@ func TestRegistryPasswordIsStoredEncryptedAndNeverShown(t *testing.T) {
 		{"audit", "list", "--json"},
 	} {
 		r := admin.nori(registryPassword, args...)
-		checkHides(t, strings.Join(args, " "), r.stdout+r.stderr, "octocat", registryPassword)
+		checkHides(t, strings.Join(args, " "), r.stdout+r.stderr, registryPassword)
 	}
 
-	checkFilesHide(t, data, "octocat", registryPassword)
-	checkFilesHide(t, admin.home, "octocat", registryPassword)
+	checkFilesHide(t, data, registryPassword)
+	checkFilesHide(t, admin.home, registryPassword)
 	s.stop()
-	checkHides(t, "the log of the server", s.stdout.String()+s.stderr.String(), "octocat", registryPassword)
+	checkHides(t, "the log of the server", s.stdout.String()+s.stderr.String(), registryPassword)
 }
 
 func TestAppIsCreatedFromAPrivateImageWithTheCredentialOfItsRegistry(t *testing.T) {
@@ -510,10 +511,120 @@ func TestReasonWhyARegistryGivesNoImageHidesTheCredential(t *testing.T) {
 		"app create": r.stderr, "operation show": shown,
 		"the log of the server": s.stderr.String(), "the log of the agent": agent.stderr.String(),
 	} {
-		checkHides(t, where, text, "octocat", password)
+		checkHides(t, where, text, password)
 		if strings.Contains(text, "giraffe") {
 			t.Errorf("%s has the signature of an address: %s", where, text)
 		}
 	}
-	checkFilesHide(t, filepath.Join(web.home, ".local"), "octocat", password)
+	checkFilesHide(t, filepath.Join(web.home, ".local"), password)
+}
+
+func TestCredentialOfAProjectGivesNothingToAnother(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+	admin.createProject("shop")
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != 0 {
+		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+	before := web.traces()
+
+	r := admin.createApp("shop/web", "--image", "ghcr.io/owner/site:2")
+	if r.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	if want := "the project shop has no credential for ghcr.io"; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	if after := web.traces(); !slices.Equal(after, before) {
+		t.Errorf("the machine has %v, want only what it had: %v", after, before)
+	}
+}
+
+func TestDownloadUsesTheCredentialThatTheProjectHasAtThatMoment(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasPrivateImages("ghcr.io", "hubot", "another password")
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != exitNotDone {
+		t.Errorf("with the first credential, app create exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+
+	if r := admin.nori("another password", "registry", "replace", "blog", "ghcr.io", "--user", "hubot"); r.exitCode != 0 {
+		t.Fatalf("registry replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2"); r.exitCode != 0 {
+		t.Errorf("with the credential that replaced it, app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	if r := admin.nori("", "registry", "remove", "blog", "ghcr.io"); r.exitCode != 0 {
+		t.Fatalf("registry remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	r := admin.createApp("blog/api", "--image", "ghcr.io/owner/site:2")
+	if want := "the project blog has no credential for ghcr.io"; !strings.Contains(r.stderr, want) {
+		t.Errorf("without a credential, printed %q, want it to say %q", r.stderr, want)
+	}
+}
+
+// downloads reports whether what Podman was asked is to download an image.
+func downloads(asked string) bool { return strings.HasPrefix(asked, "pull ") }
+
+func TestMachineKeepsNothingOfTheCredential(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(web *computer, agent *process, release func()){
+		"after the download": func(_ *computer, _ *process, release func()) { release() },
+		"when the download fails": func(web *computer, _ *process, release func()) {
+			web.pullsWith("echo 'Error: unauthorized' >&2; exit 125")
+			release()
+		},
+		"when the agent stops in the middle":     func(_ *computer, agent *process, _ func()) { agent.stop() },
+		"when the agent is killed in the middle": func(_ *computer, agent *process, _ func()) { agent.signal(syscall.SIGKILL) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin := startServerAndSignIn(t)
+			admin.createProject("blog")
+			web := newMachine(t, "5.4.2")
+			agent := web.join(admin, "web")
+			admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			release := web.holdsDownloads()
+			t.Cleanup(release) // for the download that goes on without its agent
+			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "ghcr.io/owner/site:2", "--no-wait")
+			waitUntil(t, "Podman downloads", func() bool { return slices.ContainsFunc(web.askedOfPodman(), downloads) })
+			checkFilesHide(t, web.home, registryPassword)
+
+			end(web, agent, release)
+			waitUntil(t, "the agent has nothing to do", func() bool {
+				return agent.ended() || admin.operation(started.ID).Result != "running"
+			})
+			checkFilesHide(t, web.home, registryPassword)
+			checkHides(t, "the log of the agent", agent.stdout.String()+agent.stderr.String(), registryPassword)
+		})
+	}
+}
+
+func TestCredentialMovedToAnotherRegistryIsNotSent(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data, "--listen", ownAddress())
+	admin.signIn(s)
+	admin.createProject("blog")
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	s.stop()
+	changeData(t, data, `UPDATE registry_credentials SET registry = 'evil.example.com'`)
+	admin.startServer("--data", data, "--listen", s.address)
+	web := newMachine(t, "5.4.2")
+	web.join(admin, "web")
+
+	r := admin.createApp("blog/web", "--image", "evil.example.com/owner/site:2")
+	if r.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	if want := "the server could not let the machine begin, and nothing changed"; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	if asked := web.askedOfPodman(); slices.ContainsFunc(asked, downloads) {
+		t.Errorf("Podman was asked to download: %q", asked)
+	}
 }
