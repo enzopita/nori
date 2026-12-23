@@ -343,6 +343,9 @@ var changesToAProject = map[string][]string{
 	"starting an app":        {"app", "start", "blog/web"},
 	"stopping an app":        {"app", "stop", "blog/web"},
 	"restarting an app":      {"app", "restart", "blog/web"},
+	"updating an image":      {"app", "update-image", "blog/web"},
+	"going back":             {"app", "go-back", "blog/web", "1"},
+	"applying an app again":  {"app", "apply", "blog/web"},
 	"removing an app":        {"app", "remove", "blog/web", "--yes"},
 	"deleting a volume":      {"volume", "delete", "blog/data", "--yes"},
 	"creating a secret":      {"secret", "create", "blog/TOKEN"},
@@ -365,6 +368,15 @@ func (c *computer) checkUnchangeable(code, operation string) {
 		if refused.Code != code || refused.Operation != operation {
 			c.t.Errorf("%s: the code is %q and the operation %q, want %q and %q", name, refused.Code, refused.Operation, code, operation)
 		}
+	}
+}
+
+// checkAppIsOnlyStopped checks that blog/web, which its machine does not have anymore, is
+// stopped and has no drift: Nori itself removed it, and nobody can apply it again.
+func (c *computer) checkAppIsOnlyStopped() {
+	c.t.Helper()
+	if now := c.appNow(); now.State != "stopped" || len(now.Drift) > 0 {
+		c.t.Errorf("the app is %s, with the drift %+v, want it stopped and without drift", now.State, now.Drift)
 	}
 }
 
@@ -406,9 +418,7 @@ func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
 	if state := admin.projects()[0].State; state != "removing" {
 		t.Errorf("the project is %s, want removing", state)
 	}
-	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "stopped" {
-		t.Errorf("the app is %s, want stopped", state)
-	}
+	admin.checkAppIsOnlyStopped()
 	if again := readJSON[appOperation](admin, "project", "remove", "blog", "--no-wait"); again.ID != removing.ID {
 		t.Errorf("removing it again gave the operation %s, want %s, which goes on", again.ID, removing.ID)
 	}
@@ -519,6 +529,7 @@ func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {
 		t.Errorf("the machine has %v, want only the network", traces)
 	}
 	admin.checkUnchangeable("project-partly-removed", "")
+	admin.checkAppIsOnlyStopped()
 
 	web.deletesVolumesWith("")
 	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {

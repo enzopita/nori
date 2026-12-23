@@ -200,10 +200,16 @@ func (m *Manager) withStates(ctx context.Context, read func() ([]store.App, erro
 	}
 }
 
-// isUntouched reports whether Nori did nothing to an app between two moments.
+// isUntouched reports whether Nori did nothing to an app between two moments. The removal
+// of its project is no operation of the app.
 func isUntouched(before, after store.App) bool {
-	return before.ID == after.ID && before.LastOperation == after.LastOperation && before.Changing == "" && after.Changing == ""
+	return before.ID == after.ID && before.LastOperation == after.LastOperation && isAsRecorded(before) && isAsRecorded(after)
 }
+
+// isAsRecorded reports whether an app has to be on its machine as the server recorded it.
+// While Nori changes it or removes its project, and after it removed only a part of the
+// project, what is different says nothing about what someone else did.
+func isAsRecorded(a store.App) bool { return a.Changing == "" && !a.Removing }
 
 func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 	machines := map[trust.Fingerprint]*machineStates{}
@@ -214,7 +220,7 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 			machine = &machineStates{machine: a.Machine, recorded: app.Recorded{}}
 			machines[a.Machine.Fingerprint] = machine
 		}
-		if a.Revision != nil && a.Changing == "" { // otherwise, the app does not have to be as it was recorded
+		if a.Revision != nil && isAsRecorded(*a) {
 			machine.recorded[a.ID] = a.Unit
 		}
 	}
