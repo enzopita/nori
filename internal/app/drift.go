@@ -49,8 +49,8 @@ func (r Recorded) Check() error {
 	return nil
 }
 
-// Drift is one way in which an app is not as Nori recorded it, because of
-// something outside Nori.
+// Drift is one way in which an app is not as Nori recorded it. Someone changed it outside
+// Nori, or an operation did more or less than the server knows, because it was abandoned.
 type Drift struct {
 	Kind DriftKind `json:"kind"`
 	// File is the path of the file on the machine, if the difference is in one.
@@ -97,7 +97,7 @@ func (d Drift) String() string {
 }
 
 // ErrDrift means that an app is not as Nori recorded it. A DriftError says how.
-var ErrDrift = errors.New("the app was changed outside Nori, so nothing changed")
+var ErrDrift = errors.New("the app is not as Nori recorded it, so nothing changed")
 
 // DriftError is ErrDrift with what is different.
 type DriftError struct{ Drift []Drift }

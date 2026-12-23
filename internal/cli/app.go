@@ -274,8 +274,8 @@ Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).Restar
 
 func newAppApplyCommand() *cobra.Command {
 	return newAppActionCommand("apply", "Make an app as Nori recorded it again, and wait until it is ready", `Make an app as Nori recorded it again, and wait until it is ready. The app gets its
-current revision again with a new container, and loses what someone changed on its
-machine outside Nori, which nori app show says. Its data stays.
+current revision again with a new container, and loses what is different on its machine,
+which nori app show says. Its data stays.
 
 An app that should be stopped stays stopped. Any other one ends as with nori app start.
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).ApplyApp)
@@ -397,7 +397,7 @@ func shownDrift(drift []api.Drift, name string) string {
 		return ""
 	}
 	var text strings.Builder
-	text.WriteString("Drift:    this app was changed outside Nori\n")
+	text.WriteString("Drift:    this app is not as Nori recorded it\n")
 	for _, d := range drift {
 		fmt.Fprintf(&text, "  - %s\n", app.Drift(d))
 	}

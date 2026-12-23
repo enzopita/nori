@@ -347,7 +347,7 @@ func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, n
 }
 
 // ApplyApp starts the operation that makes an app as Nori recorded it again, as StartApp
-// does. It loses what someone changed outside Nori, and is the only way out of drift
+// does. It loses what is not as Nori recorded it, and is the only way out of drift
 // besides removing the app. One that should be stopped stays stopped.
 func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
 	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionApplyApp, project, name, plainly(app.Apply))

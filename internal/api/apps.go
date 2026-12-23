@@ -53,7 +53,7 @@ type App struct {
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
-	Drift    []Drift      `json:"drift,omitempty" doc:"What is not as Nori recorded it, because of something outside Nori. It is missing if nothing is, or if the machine does not answer. Until someone applies the app again, Nori only does that or removes it"`
+	Drift    []Drift      `json:"drift,omitempty" doc:"What is not as Nori recorded it, because someone changed it outside Nori, or because of an operation that was abandoned. It is missing if nothing is, or if the machine does not answer. Until someone applies the app again, Nori only does that or removes it"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Volumes  []AppVolume  `json:"volumes" doc:"Which volume is in each folder of the app, also the ones that nobody chose. The document has only the ones that a person chose"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
@@ -247,7 +247,7 @@ func (r routes) registerApps() {
 	r.registerAppChange("restart", "Start the operation that stops an app and starts it again",
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
 	r.registerAppChange("apply", "Start the operation that makes an app as Nori recorded it again",
-		"The app gets its current revision again with a new container, and loses what someone changed outside Nori. "+
+		"The app gets its current revision again with a new container, and loses what is not as Nori recorded it. "+
 			"It keeps its volumes, and nothing changes if the machine does not have one of them. "+
 			"An app that should be stopped stays stopped. Otherwise, the operation ends as the one that starts an app does.", r.projects.ApplyApp)
 

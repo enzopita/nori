@@ -145,6 +145,78 @@ func (i *interruption) abandons(backup string) {
 	i.admin.waitForMachine("web", true)
 }
 
+// abandonsChange starts to change the app blog/web, which has an ID, and abandons that
+// operation. If it ended on the machine, the server never hears of it.
+func (i *interruption) abandonsChange(action, appID string, ended bool) {
+	i.t.Helper()
+	backup := i.web.backUpAgent()
+	release := i.startsChange(action, appID)
+	if ended {
+		kill(i.server.cmd)
+		<-i.server.exited
+		release()
+		i.web.waitForRecord(i.operation, `"outcome"`)
+	}
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	if ended {
+		i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	} else {
+		release()
+	}
+	i.abandons(backup)
+	if o := i.admin.operation(i.operation); o.Result != "abandoned" {
+		i.t.Fatalf("the operation is %s, want abandoned", o.Result)
+	}
+}
+
+// Whoever asks for the revision that the server still has did not ask to undo what the
+// abandoned change did on the machine. Nobody changed the app outside Nori then.
+func TestSameDocumentAfterAnAbandonedChangeRepairsNothing(t *testing.T) {
+	t.Parallel()
+	for name, ended := range map[string]bool{
+		"that had ended":         true,
+		"that was not ready yet": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web")
+			i.abandonsChange("change", created.ID, ended)
+			unit, containers := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID)
+
+			r := i.admin.change("change", "blog/web", "--image", "nginx:1.29")
+			if r.exitCode != 0 {
+				t.Fatalf("app change exited with %d: %s", r.exitCode, r.stderr)
+			}
+			for _, want := range []string{
+				"The app blog/web is like that already, so nothing changed\n", "is not as Nori recorded it\n",
+				"its unit file is not as Nori recorded it: " + i.web.unitPath(created.ID), "nori app apply blog/web",
+			} {
+				if !strings.Contains(r.stdout, want) {
+					t.Errorf("app change printed %q, want it to have %q", r.stdout, want)
+				}
+			}
+			answered := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.29")
+			if got, want := kindsOf(answered.Drift), []string{"unit-changed"}; answered.Result != "succeeded" || !slices.Equal(got, want) {
+				t.Errorf("in JSON, the answer has %s and the drift %v, want succeeded and %v", answered.Result, got, want)
+			}
+			refused := i.admin.change("restart", "blog/web")
+			for what, text := range map[string]string{"app change": r.stdout, "app show": i.admin.nori("", "app", "show", "blog/web").stdout, "app restart": refused.stderr} {
+				if !strings.Contains(text, "is not as Nori recorded it") || strings.Contains(text, "outside Nori") {
+					t.Errorf("%s printed %q, want that the app is not as recorded, and not that someone else did it", what, text)
+				}
+			}
+			if now := i.web.unitOfApp(created.ID); now != unit {
+				t.Errorf("the unit is\n%s\nwant it as the abandoned change left it:\n%s", now, unit)
+			}
+			if now := i.web.containersOf(created.ID); now != containers {
+				t.Errorf("the app had %d containers, want %d as before", now, containers)
+			}
+		})
+	}
+}
+
 // Nobody knows whether the machine did what an abandoned operation says. Whatever it
 // did, the server still has the app, and says how it is and what is not as recorded.
 func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
@@ -171,26 +243,7 @@ func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
 			created := i.hasAppFor(test.action)
-			backup := i.web.backUpAgent()
-			release := i.startsChange(test.action, created.ID)
-			if test.ended { // while the server is away, so that it never hears of it
-				kill(i.server.cmd)
-				<-i.server.exited
-				release()
-				i.web.waitForRecord(i.operation, `"outcome"`)
-			}
-			kill(i.agent.cmd)
-			<-i.agent.exited
-			if test.ended {
-				i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
-			} else {
-				release()
-			}
-			i.abandons(backup)
-
-			if o := i.admin.operation(i.operation); o.Result != "abandoned" {
-				t.Errorf("the operation is %s, want abandoned", o.Result)
-			}
+			i.abandonsChange(test.action, created.ID, test.ended)
 			now := i.admin.appNow()
 			if now.State != test.state {
 				t.Errorf("the app is %s, want %s", now.State, test.state)

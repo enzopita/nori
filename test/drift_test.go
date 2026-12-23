@@ -827,7 +827,7 @@ func TestMachineDoesNotBeginToChangeAnAppWithDrift(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
 	o := i.admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "the app was changed outside Nori, so nothing changed") {
+	if o.Result != "failed" || !strings.Contains(o.Reason, "the app is not as Nori recorded it, so nothing changed") {
 		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
 	}
 	if got := i.web.unitOfApp(created.ID); got != unit {
@@ -853,7 +853,7 @@ func TestChangeDoesNotReplaceWhatSomeoneWroteWhileItDownloaded(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	o := admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "the app was changed outside Nori, so nothing changed") {
+	if o.Result != "failed" || !strings.Contains(o.Reason, "the app is not as Nori recorded it, so nothing changed") {
 		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
 	}
 	if got := web.unitOfApp(created.ID); got != unit {
