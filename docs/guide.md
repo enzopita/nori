@@ -116,7 +116,7 @@ Do not write a password in a variable: `nori app show` prints them to everyone w
 How the app runs is up to you too. The names are the ones of Docker, and `nori app create --help` has them all:
 
 ```sh
-nori app create blog/web --image nginx:1.29 --memory 512m --cpus 1.5 --read-only --tmpfs /cache:size=64m
+nori app create blog/web --image nginx:1.29 --memory 512m --cpus 1.5 --read-only --tmpfs /var/cache/nginx:size=64m
 nori app create blog/job --image alpine:3.22 --user 1000:1000 --stop-timeout 1m30s -- sleep infinity
 ```
 
@@ -175,7 +175,7 @@ The machine downloads the image and prepares everything before it stops the app,
 The options of how the app runs change in the same way, and what follows `--` is its new command. An empty value takes an option out, `--init=false` turns one off, and an option that you can repeat changes only what has the same name in the app:
 
 ```sh
-nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /cache
+nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /var/cache/nginx
 ```
 
 The app has its config files as they were when you gave them, so give a file again after you change it. Going back brings back the ones from before too.
@@ -485,7 +485,7 @@ It is also refused while one of the apps has a running operation, unless that ru
 
 ### An app that is not as Nori recorded it
 
-The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and `systemctl --user` and `podman` work on it, which can help in an emergency. Nori notices when an app is not as it recorded it, which is drift:
+The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and `systemctl --user` and `podman` work on it, which can help in an emergency. After `sudo -iu nori`, `systemctl --user` works only once you ran `export XDG_RUNTIME_DIR=/run/user/$(id -u)`. Nori notices when an app is not as it recorded it, which is drift:
 
 - someone changed or deleted its unit, or added a file with `systemctl edit` or in the folder of the unit;
 - someone changed or deleted one of its config files;
@@ -572,6 +572,7 @@ A forgotten machine loses access at once, and its apps and volumes leave their p
 To stop an app that a forgotten machine still has, and to keep it from starting again, run this on the machine as the user `nori`, with the name that the list of containers shows:
 
 ```sh
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
 systemctl --user stop nori-app-2cgli3qmgtzx
 rm ~/.config/containers/systemd/nori-app-2cgli3qmgtzx.container
 systemctl --user daemon-reload
@@ -732,6 +733,27 @@ The server gives up on a tool that stalls. A request has 10 seconds to arrive as
 Following a log has no such limit. `/api/v1/projects/blog/apps/web/logs/follow` sends one JSON object in each line, and the last one says why it ended, with a `code` such as `too-slow`. The server drops a tool that leaves what it sends unread for 20 seconds, instead of keeping the lines for it, and follows at most 10 logs at the same time. To go on without missing a line, read `/api/v1/projects/blog/apps/web/logs`, and follow again with its `newest` as `after`.
 
 After connecting, the agent waits up to 30 seconds for the server to accept or refuse it. If the server does neither, the agent disconnects and tries again.
+
+### AI agents
+
+An AI agent uses Nori with the same commands as you. Give it an access token of its own. `read` is enough to look at everything in its projects and to find out why an app failed:
+
+```sh
+nori token create assistant --permission read --project blog
+```
+
+Then print the instructions of your version, in the folder where your AI agent looks for skills. In Claude Code, it is this one:
+
+```sh
+mkdir -p ~/.claude/skills/nori
+nori skill > ~/.claude/skills/nori/SKILL.md
+```
+
+They say to look before changing something, to ask you before deleting something or replacing a secret, to never repeat the value of one, and what to do for each error. Print them again after you update `nori`, because each version has its own.
+
+What protects your apps is the permission of the access token. The instructions only guide the AI agent, and nothing makes it follow them: one with `admin` can remove an app without asking. Even with `read`, it sees the [logs](#apps), where an app can write anything, a secret too.
+
+`nori` uses the session of the user who runs it. If the AI agent runs as you, on a computer where you signed in, it has your permission and not the one of its access token. Run it as another user, or on another computer, and sign in there with its access token.
 
 ## Keep it running
 

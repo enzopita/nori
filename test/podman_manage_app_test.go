@@ -241,7 +241,10 @@ func TestPodmanContainersOfOthersStay(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
-	created := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}))
+	registry := m.startRegistry()
+	created := admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "hello"}}))
+	admin.changed("change", "blog/web", "--variable", "SECOND=1") // to go back from
+	registry.push("1", appImage{command: []string{"serve", "newer"}})
 	admin.changed("stop", "blog/web")
 	named, copied, other := appPrefix+created.ID, m.name, m.createImage()
 	t.Cleanup(func() {
@@ -256,7 +259,7 @@ func TestPodmanContainersOfOthersStay(t *testing.T) {
 	}
 	before := running()
 
-	for _, action := range []string{"start", "restart", "change", "apply"} {
+	for _, action := range []string{"start", "restart", "change", "go-back", "update-image", "apply"} {
 		r := admin.change(action, "blog/web", argumentsOf[action]...)
 		if r.exitCode != exitNotDone {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitNotDone)
