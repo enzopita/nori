@@ -54,7 +54,7 @@ func TestDriftNamesWhereASecretGoesWithoutItsValue(t *testing.T) {
 	for name, test := range map[string]struct{ from, to, want string }{
 		"in a variable":       {",type=env,target=A", ",type=env,target=B", "Secret A,Secret B"},
 		"in a file":           {"uid=0,gid=0", "uid=9,gid=0", "Secret /run/a"},
-		"in the health check": {secretToken, secretToken + "-changed", "PodmanArgs"},
+		"in the health check": {"check " + secretToken, "check changed", "PodmanArgs"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
