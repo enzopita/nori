@@ -89,7 +89,7 @@ Data that outlives the containers that use it. It belongs to a **Project**, is o
 _Avoid_: Disk, storage, mount
 
 **Unmanaged Container**:
-A container on a **Machine** that belongs to the `nori` user but that Nori does not manage, because Nori did not create it, or because the **Machine** was forgotten and joined again. It is visible but never changed by Nori. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
+A container on a **Machine** that belongs to the `nori` user but that Nori does not manage, because Nori did not create it, or because the **Machine** was forgotten and joined again. It is visible but never changed by Nori, unless it has a name that Nori reserves for its **Apps**, `nori-app-<id>`. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
 _Avoid_: External container, orphan
 
 **Drift**:

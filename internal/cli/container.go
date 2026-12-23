@@ -26,8 +26,10 @@ Only the containers of the nori user of each machine are visible. Those of root
 and of other users are not, because Nori runs without root.
 
 KIND says which app a container belongs to, such as app blog/web. An unmanaged
-container is one that Nori did not create. Nori shows it, and never changes it. It
-belongs to no project, so an access token for some projects does not see it.`,
+container belongs to none, because Nori did not create it, or forgot its machine
+since. Nori shows it, and never changes it, unless it has a name that Nori reserves
+for its apps, nori-app-<id>. It belongs to no project, so an access token for some
+projects does not see it.`,
 		Example: "  nori container list\n  nori container list --machine web",
 		Args:    cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {

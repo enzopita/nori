@@ -29,7 +29,7 @@ Agentes de IA também podem usar o Nori. Ele gera instruções que sempre combin
 
 Para adicionar uma máquina, basta um comando. Ela não abre nenhuma porta e se reconecta sozinha quando a rede cai e volta. Se algo não estiver pronto, o Nori explica o problema, por que ele importa e qual comando resolve.
 
-A preparação da máquina usa root uma vez. O script mostra cada mudança e pede sua autorização antes de aplicar. Depois, o Nori roda como um usuário comum, então uma falha nele não entrega a máquina inteira. Os containers que ele não criou continuam do jeito que estão, e tanto eles quanto os seus apps seguem no ar mesmo se o Nori parar ou receber uma atualização.
+A preparação da máquina usa root uma vez. O script mostra cada mudança e pede sua autorização antes de aplicar. Depois, o Nori roda como um usuário comum, então uma falha nele não entrega a máquina inteira. Os containers que ele não gerencia continuam do jeito que estão, desde que nenhum tenha um nome que o Nori reserva para os apps dele, `nori-app-<id>`. Tanto eles quanto os seus apps seguem no ar mesmo se o Nori parar ou receber uma atualização.
 
 O Nori foi pensado para deixar a memória livre para os apps, e os testes do projeto falham quando ele consome mais do que o planejado. Você escolhe onde cada app roda. O Nori não monta um cluster nem muda apps de máquina por conta própria.
 

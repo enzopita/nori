@@ -29,7 +29,7 @@ AI agents can work with Nori too. It prints instructions that always match your 
 
 Adding a machine takes one command. The machine opens no port, and it reconnects on its own after the network fails. When something is not ready, Nori explains what is wrong, why it matters, and which command fixes it.
 
-Preparing a machine uses root once. The setup script shows every change and asks before applying it. Afterward Nori runs as an ordinary user, so a flaw in it does not hand over the whole machine. The containers that it did not create stay as they are, and those and your apps keep running if Nori stops or gets updated.
+Preparing a machine uses root once. The setup script shows every change and asks before applying it. Afterward Nori runs as an ordinary user, so a flaw in it does not hand over the whole machine. The containers that it does not manage stay as they are, as long as none of them has a name that Nori reserves for its apps, `nori-app-<id>`. Those and your apps keep running if Nori stops or gets updated.
 
 Nori is designed to leave the memory for your apps, and its tests fail when it uses more than planned. You decide where each app runs. Nori does not form a cluster or move apps between machines on its own.
 
