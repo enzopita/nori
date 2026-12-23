@@ -1,6 +1,8 @@
 package test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -292,4 +294,24 @@ func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
 	}
 	i.admin.changed("change", "blog/web", "--remove-dependency", "db")
 	i.admin.changed("restart", "blog/web")
+}
+
+// Only the machine learns that the new image of an app has no health check.
+func TestAppThatWaitsForAHealthCheckThatIsGoneSaysSo(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasImagesWithACheck()
+	web.checksAppsWith("true")
+	admin.createdApp("blog/db")
+	admin.createdApp("blog/web", "--depends-on", "db=healthy")
+	if err := os.Remove(filepath.Join(web.home, "image-has-check")); err != nil {
+		t.Fatal(err)
+	}
+	admin.changed("change", "blog/db", "--image", "nginx:1.30")
+
+	checkFailure(t, admin.change("restart", "blog/web", "--json"), "failed", "it waits until blog/db is healthy, and that app has no health check")
+	if state := admin.appNow().State; state != "healthy" { // with the image from before
+		t.Errorf("the app is %s, want still healthy", state)
+	}
+	admin.changed("change", "blog/web", "--depends-on", "db=started")
 }

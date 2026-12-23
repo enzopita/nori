@@ -54,7 +54,7 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 	}
 	awaited := make([]app.Awaited, 0, len(document.Dependencies))
 	for i, d := range document.Dependencies {
-		found, err := awaitedApp(ctx, change, operation.App, d, starts)
+		found, err := awaitedApp(ctx, change, operation, d, starts)
 		if invalid, ok := errors.AsType[app.InvalidError](err); ok {
 			if operation.Document == nil {
 				return nil, access.RefusedError{Reason: ErrDependencyGone}
@@ -67,15 +67,17 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 		}
 		awaited = append(awaited, found)
 	}
-	if len(awaited) == 0 {
-		return nil, nil
+	if len(awaited) == 0 || operation.Document == nil {
+		return awaited, nil
 	}
 	return awaited, checkCircle(ctx, change)
 }
 
-// awaitedApp returns the app of a dependency of another one. It returns an
-// app.InvalidError about the dependency if there can be none like that.
-func awaitedApp(ctx context.Context, change *store.ProjectChange, of store.App, d app.Dependency, starts bool) (app.Awaited, error) {
+// awaitedApp returns the app of a dependency of the one of an operation, which starts it
+// or not. It returns an app.InvalidError about the dependency if there can be none like
+// that.
+func awaitedApp(ctx context.Context, change *store.ProjectChange, operation Operation, d app.Dependency, starts bool) (app.Awaited, error) {
+	of := operation.App
 	if d.App == of.Name {
 		return app.Awaited{}, app.InvalidError{Option: "app", Reason: errDependsOnItself}
 	}
@@ -100,7 +102,9 @@ func awaitedApp(ctx context.Context, change *store.ProjectChange, of store.App, 
 		return app.Awaited{}, access.RefusedError{Reason: BusyError{What: "the app " + found.Name, Operation: running.ID}}
 	}
 	lacksCheck := lacksHealthCheck(found, found.Document) || running.Document != nil && lacksHealthCheck(found, *running.Document)
-	if d.Until == app.UntilHealthy && lacksCheck {
+	// The check of an image can go with a change of that image. An operation without a
+	// document then learns it from the machine, because the dependency is not new.
+	if operation.Document != nil && d.Until == app.UntilHealthy && lacksCheck {
 		return app.Awaited{}, app.InvalidError{Option: "until", Reason: errNoHealthCheck}
 	}
 	return app.Awaited{ID: found.ID, Name: found.Name, Until: d.Until, ReadyTimeout: found.Document.ReadyTimeout, Operation: running.ID}, nil

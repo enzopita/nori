@@ -198,8 +198,9 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 }
 
 // obtain downloads the image of an order, waits for the apps that it depends on, and gives
-// Podman what the unit of the app needs besides the image. It changes nothing that runs, and can run again after an
-// interruption. If it fails, what is left are the image and secrets of the operation.
+// Podman what the unit of the app needs besides the image. It changes nothing that runs,
+// and can run again after an interruption. If it fails, what is left are the image and
+// secrets of the operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
@@ -241,8 +242,9 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
-// already goes on as it is, whatever happened to the ones that it depends on. One that is waiting for its next attempt gets it at once.
-// If the app does not become ready, systemd goes on trying.
+// already goes on as it is, whatever happened to the ones that it depends on. One that is
+// waiting for its next attempt gets it at once. If the app does not become ready, systemd
+// goes on trying.
 func start(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	appID := order.App.ID
 	if err := refuseContainerOfOthers(ctx, appID); err != nil {
