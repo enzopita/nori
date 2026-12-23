@@ -122,7 +122,10 @@ func (m *Manager) App(ctx context.Context, by access.Identity, project, name str
 	}
 	described, err := m.withStates(ctx, func() ([]store.App, error) {
 		again, err := m.control.View(by).App(ctx, found.Project.ID, name)
-		return []store.App{again}, err
+		if err != nil {
+			return nil, err
+		}
+		return []store.App{again}, nil
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return App{}, ErrAppNotFound // someone removed it meanwhile
@@ -498,7 +501,10 @@ func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, nam
 			if err != nil {
 				return Operation{}, err
 			}
-			return started, secretRefusal(change.UseSecretsAgain(ctx, started))
+			if err := change.UseSecretsAgain(ctx, started); err != nil {
+				return Operation{}, secretRefusal(err)
+			}
+			return started, nil
 		})
 }
 

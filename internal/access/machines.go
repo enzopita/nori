@@ -72,7 +72,10 @@ func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (NewJoinToke
 	joinToken := trust.NewCredential(c.authority.Fingerprint())
 	created, err := c.ChangeInstallation(ctx, by, actionAddMachine, "", func(change *store.InstallationChange) (NewJoinToken, error) {
 		expiresAt := time.Now().Add(joinTokenLifetime).UTC().Truncate(time.Second)
-		return NewJoinToken{ExpiresAt: expiresAt}, change.CreateJoinToken(ctx, hash(joinToken), expiresAt)
+		if err := change.CreateJoinToken(ctx, hash(joinToken), expiresAt); err != nil {
+			return NewJoinToken{}, err
+		}
+		return NewJoinToken{ExpiresAt: expiresAt}, nil
 	})
 	if err != nil {
 		return NewJoinToken{}, err

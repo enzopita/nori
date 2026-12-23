@@ -166,9 +166,12 @@ func (m *Manager) ForgetMachine(ctx context.Context, by access.Identity, name, s
 		if found.Seen() != seen {
 			return MachineContents{}, access.RefusedError{Reason: ErrMachineChanged}
 		}
-		return found, change.ForgetMachine(ctx, stored, func(open *store.OperationChange) error {
+		if err := change.ForgetMachine(ctx, stored, func(open *store.OperationChange) error {
 			return abandon(ctx, open, "the machine was forgotten before it said how the operation ended")
-		})
+		}); err != nil {
+			return MachineContents{}, err
+		}
+		return found, nil
 	})
 	if err != nil {
 		return MachineContents{}, err

@@ -95,8 +95,10 @@ func wholeRevision(ctx context.Context, db querier, condition string, value any,
 	if whole.Volumes, err = volumesOfRevision(ctx, db, whole.Operation); err != nil {
 		return WholeRevision{}, err
 	}
-	whole.Secrets, err = secretsOfRevision(ctx, db, whole.Operation)
-	return whole, err
+	if whole.Secrets, err = secretsOfRevision(ctx, db, whole.Operation); err != nil {
+		return WholeRevision{}, err
+	}
+	return whole, nil
 }
 
 // volumesOfRevision returns the volumes of the revision that an operation made, by

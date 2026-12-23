@@ -84,7 +84,10 @@ func machinesOf(ctx context.Context, db querier, project string) ([]Machine, err
 		}
 		found = append(found, machine)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 func registriesOf(ctx context.Context, db querier, project string) ([]string, error) {
@@ -101,7 +104,10 @@ func registriesOf(ctx context.Context, db querier, project string) ([]string, er
 		}
 		found = append(found, registry)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // UnfinishedOperation returns the ID of an operation of the project that did not end, or
