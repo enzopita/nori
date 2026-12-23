@@ -4,7 +4,7 @@ How to set up Nori on your machines, use it, and keep it running.
 
 ## Set it up
 
-You need one or more Linux machines with systemd, whose system offers Podman 5.4 or later. Nori is tested on Debian 13, Ubuntu 26.04 and Fedora 45. The script and the commands below also know openSUSE, Arch Linux, and the systems that derive from any of these, such as AlmaLinux and Linux Mint.
+You need one or more Linux machines whose system has systemd 254 or later, and offers Podman 5.4 or later. Nori is tested on Debian 13, Ubuntu 26.04 and Fedora 45. The script and the commands below also know openSUSE, Arch Linux, and the systems that derive from any of these, such as AlmaLinux and Linux Mint.
 
 To reach each other, the machines need a network. A private one, such as Tailscale or WireGuard, is safer than the internet, and the address below is of such a network.
 

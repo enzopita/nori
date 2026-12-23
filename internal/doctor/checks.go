@@ -14,6 +14,7 @@ import (
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/podman"
+	"github.com/enzopita/nori/internal/systemd"
 )
 
 // The oldest Podman that Nori works with.
@@ -47,6 +48,27 @@ func (m machine) checkPodman(ctx context.Context) *api.Problem {
 		}
 	}
 	return nil
+}
+
+// oldestSystemd is the first one that waits longer each time that an app fails.
+const oldestSystemd = 254
+
+func (m machine) checkSystemd(ctx context.Context) *api.Problem {
+	problem := problemOf("systemd")
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	version, err := systemd.Version(ctx)
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return problem("systemd, which runs the apps, is not installed", m.system.updateSystemd)
+	case err != nil:
+		return problem(err.Error(), m.system.updateSystemd)
+	case version < oldestSystemd:
+		return problem(fmt.Sprintf("systemd %d is too old: Nori needs %d or later, to start an app that fails again less and less often. "+
+			"If updating it does not bring one, this system needs a newer release", version, oldestSystemd), m.system.updateSystemd)
+	default:
+		return nil
+	}
 }
 
 // The gateway needs the ports 80 and 443.

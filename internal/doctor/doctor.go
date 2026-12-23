@@ -33,6 +33,7 @@ func Examine(ctx context.Context) (Examination, error) {
 	for _, problem := range []*api.Problem{
 		m.checkClock(ctx), // first, because a wrong one makes installing Podman fail
 		m.checkPodman(ctx),
+		m.checkSystemd(ctx),
 		m.checkUserIDs(),
 		m.checkFirstPort(),
 		m.checkLingering(),
