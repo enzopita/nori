@@ -151,6 +151,24 @@ func TestPortOfAChangeIsRefusedBeforeAnythingChanges(t *testing.T) {
 	}
 }
 
+func TestPortThatNoriChoseBeforeIsRefusedWhileAnotherProgramHasIt(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	chosen := admin.createdApp("blog/web", "--port", "80").Ports[0]
+	now := openPort(freePort(t), 80)
+	admin.changed("change", "blog/web", "--port", fmt.Sprintf("%d:80", now.Machine))
+	stop := takePort(t, "127.0.0.1", chosen.Machine)
+
+	r := admin.change("change", "blog/web", "--port", "80")
+	if want := fmt.Sprintf("the app had %d before, and another program of the machine has it", chosen.Machine); r.exitCode != exitConflict || !strings.Contains(r.stderr, want) {
+		t.Errorf("app change exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitConflict, want)
+	}
+	admin.checkPorts(web, []appPort{now}, "the change that was refused")
+	stop()
+	admin.changed("change", "blog/web", "--port", "80")
+	admin.checkPorts(web, []appPort{chosen}, "the same change once the port is free")
+}
+
 func TestTwoAppsNeverChangeToTheSamePort(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
