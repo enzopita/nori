@@ -292,7 +292,7 @@ func (m *podmanMachine) clean() {
 	files := []string{m.registrySettings(), m.podmanSettings()}
 	for _, service := range services {
 		try("systemctl", "--user", "stop", service)
-		files = append(files, filepath.Join(m.units(), service+".container"))
+		files = append(files, filepath.Join(m.units(), service+".container"), filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), service+".errors"))
 	}
 	for _, file := range files {
 		if err := os.RemoveAll(file); err != nil {
