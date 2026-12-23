@@ -174,7 +174,7 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	mux.HandleFunc("POST "+refusePath, func(w http.ResponseWriter, r *http.Request) {
 		told, err := read[refusal](r.Body)
 		if err != nil {
-			http.Error(w, "the refusal is not clear", http.StatusBadRequest)
+			answerUnclear(w, "the refusal", err)
 			return
 		}
 		why, known := reasons[told.Reason]
@@ -278,7 +278,7 @@ func (n numbers) show(w http.ResponseWriter, r *http.Request) {
 func (n numbers) keep(w http.ResponseWriter, r *http.Request) {
 	given, err := read[connectionNumber](r.Body)
 	if err != nil {
-		http.Error(w, "the number is not clear", http.StatusBadRequest)
+		answerUnclear(w, "the number of the connection", err)
 		return
 	}
 	if err := n.connection.pass(func() error { return n.machine.KeepNumber(given.Number) }); err != nil {

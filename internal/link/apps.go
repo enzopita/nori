@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -104,23 +105,27 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		answer(w, r, func(context.Context) (app.Kept, error) { return apps.Kept() })
 	})
 	mux.HandleFunc("PUT "+operationPath, func(w http.ResponseWriter, r *http.Request) {
+		operation := r.PathValue("operation")
 		order, err := readKnown[app.Order](r.Body)
-		if err != nil || order.Operation != r.PathValue("operation") {
-			slog.Error("the server sent an order that this agent does not understand. A newer version of Nori may")
-			http.Error(w, "the order is not clear", http.StatusBadRequest)
+		if err != nil {
+			answerUnclear(w, "the order of the operation "+operation, err)
+			return
+		}
+		if order.Operation != operation {
+			answerUnclear(w, "the order of the operation "+operation, fmt.Errorf("it says that it is of the operation %q", order.Operation))
 			return
 		}
 		change(w, func() error { return apps.Accept(order) })
 	})
 	mux.HandleFunc("PUT "+allowPath, func(w http.ResponseWriter, r *http.Request) {
+		operation := r.PathValue("operation")
 		confidential, err := readKnown[app.Confidential](r.Body)
 		if err != nil {
 			// The error can have a part of what is confidential, so the log does not have it.
-			slog.Error("the server sent what an operation needs in a way that this agent does not understand. A newer version of Nori may")
-			http.Error(w, "what the operation needs is not clear", http.StatusBadRequest)
+			answerUnclear(w, "what the operation "+operation+" needs", errUnreadable)
 			return
 		}
-		change(w, func() error { return apps.Allow(r.PathValue("operation"), confidential) })
+		change(w, func() error { return apps.Allow(operation, confidential) })
 	})
 	mux.HandleFunc("PUT "+cancelPath, func(w http.ResponseWriter, r *http.Request) {
 		change(w, func() error { return apps.Cancel(r.PathValue("operation")) })
@@ -134,7 +139,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 	mux.HandleFunc("GET "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		seen, err := strconv.Atoi(r.URL.Query().Get(seenParameter))
 		if err != nil {
-			http.Error(w, "the number of steps is not clear", http.StatusBadRequest)
+			answerUnclear(w, "the number of steps", err)
 			return
 		}
 		progress, err := apps.Progress(r.Context(), r.PathValue("operation"), seen)
@@ -149,7 +154,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		for _, text := range r.URL.Query()[portParameter] {
 			port, err := strconv.ParseUint(text, 10, 16)
 			if err != nil {
-				http.Error(w, "one of the ports is not clear", http.StatusBadRequest)
+				answerUnclear(w, "one of the ports", err)
 				return
 			}
 			ports = append(ports, int(port))
@@ -159,8 +164,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 	mux.HandleFunc("POST "+appsPath, func(w http.ResponseWriter, r *http.Request) {
 		recorded, err := readKnown[app.Recorded](r.Body)
 		if err != nil {
-			slog.Error("the server asked about the apps in a way that this agent does not understand. A newer version of Nori may")
-			http.Error(w, "what the server recorded is not clear", http.StatusBadRequest)
+			answerUnclear(w, "what the server recorded", err)
 			return
 		}
 		answer(w, r, func(ctx context.Context) (app.Statuses, error) { return apps.States(ctx, recorded) })
@@ -178,6 +182,13 @@ func readKnown[T any](body io.Reader) (T, error) {
 		return nothing, err
 	}
 	return value, nil
+}
+
+// answerUnclear refuses what the server sent, because of err. The server does not learn why,
+// so the log of the agent says it, and err cannot have anything confidential.
+func answerUnclear(w http.ResponseWriter, what string, err error) {
+	slog.Error("this agent does not understand what the server sent. A newer version of Nori may", "what", what, "error", err)
+	http.Error(w, what+" is not clear", http.StatusBadRequest)
 }
 
 func answerOperationFailure(w http.ResponseWriter, err error) {

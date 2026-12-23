@@ -38,7 +38,7 @@ func offerLogs(mux *http.ServeMux, apps Apps) {
 	mux.HandleFunc("GET "+logsPath, func(w http.ResponseWriter, r *http.Request) {
 		query, err := logQueryOf(r)
 		if err != nil {
-			http.Error(w, "the query is not clear", http.StatusBadRequest)
+			answerUnclear(w, "the query for a log", err)
 			return
 		}
 		found, err := apps.Logs(r.Context(), query)
