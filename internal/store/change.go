@@ -16,6 +16,11 @@ type change struct {
 	by      int64  // ID of the access token
 	project string // ID of the project that it is about, or empty if it is about none
 	entry   *AuditEntry
+	relaxed app.Relaxed // which protections it takes away from an app
+}
+
+func (c *change) relax(relaxed app.Relaxed) {
+	c.relaxed, c.entry.Relaxed = relaxed, WrittenRelaxed(relaxed)
 }
 
 // InstallationChange is an open change to what belongs to no project. What can
@@ -28,16 +33,11 @@ type InstallationChange struct{ change }
 type ProjectChange struct {
 	change
 	Project Project
-	relaxed app.Relaxed
 }
 
 // Relaxed is which protections the change takes away from an app. Whoever may not do
 // that has to undo the change.
 func (c *ProjectChange) Relaxed() app.Relaxed { return c.relaxed }
-
-func (c *ProjectChange) relax(relaxed app.Relaxed) {
-	c.relaxed, c.entry.Relaxed = relaxed, WrittenRelaxed(relaxed)
-}
 
 // ChangeInstallation makes a change on behalf of the access token with the id by,
 // and adds entry to the audit log. It returns ErrRevoked if by was revoked.
