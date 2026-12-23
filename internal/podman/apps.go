@@ -171,7 +171,7 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 	case app.Create:
 		return o.create(ctx)
 	case app.Change, app.GoBack, app.UpdateImage:
-		return o.apps.change(ctx, o.order, o.confidential, o.notes)
+		return o.change(ctx)
 	case app.Start:
 		applied, err := start(ctx, o.order, o.notes)
 		return outcomeOf(ctx, applied, err)

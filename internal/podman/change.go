@@ -23,61 +23,61 @@ import (
 // not become ready after that, it gets its unit from before again, once. The notes
 // have both units, so that the machine can go on or go back after an interruption. The
 // volumes that the change created then stay, because the app can have written in them.
-func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
-	made, err := notes.Made()
+func (o *operation) change(ctx context.Context) (app.Outcome, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if !made.isPrepared() {
-		err := a.prepareChange(ctx, order, confidential, notes)
+		err := o.prepareChange(ctx)
 		if errors.Is(err, errNoNewerImage) {
-			return app.Outcome{Result: app.Succeeded, Applied: true, Image: order.Image}, nil
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: o.order.Image}, nil
 		}
 		if err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, withCleanup(err, clearChange(ctx, order)))
+			return outcomeOf(ctx, false, withCleanup(err, clearChange(ctx, o.order)))
 		}
-		if made, err = notes.Made(); err != nil {
+		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
 	}
-	if order.Document.Job {
-		return changeJob(ctx, order, made, notes)
+	if o.order.Document.Job {
+		return changeJob(ctx, o.order, made, o.notes)
 	}
 	if made.Failure == "" {
-		err := applyChange(ctx, order, made, notes)
+		err := o.applyChange(ctx, made)
 		if err == nil {
-			cleanBefore(ctx, order)
+			cleanBefore(ctx, o.order)
 			return made.withImage(app.Outcome{Result: app.Succeeded, Applied: true}), nil
 		}
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
 		}
 		failure := reasonOf(ctx, err)
-		if err := notes.Keep(func(m *Made) { m.Failure = failure }); err != nil {
+		if err := o.notes.Keep(func(m *Made) { m.Failure = failure }); err != nil {
 			return app.Outcome{}, err
 		}
-		if made, err = notes.Made(); err != nil {
+		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
 	}
-	if made.Replaced && order.Document.StayAfterFailure {
-		cleanBefore(ctx, order)
+	if made.Replaced && o.order.Document.StayAfterFailure {
+		cleanBefore(ctx, o.order)
 		return made.withImage(app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true}), nil
 	}
-	err = goBack(ctx, order, made, notes)
+	err = o.goBack(ctx, made)
 	if err != nil && interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
-	now, readErr := notes.Made()
+	now, readErr := o.notes.Made()
 	if readErr != nil {
 		return app.Outcome{}, readErr
 	}
 	// Otherwise, the app can still need what the change gave it.
-	if now.Restored || !now.Replaced && hasUnit(order.App.ID, now.Unit) {
-		cleanAfter(ctx, order, ofOperation(order))
+	if now.Restored || !now.Replaced && hasUnit(o.order.App.ID, now.Unit) {
+		cleanAfter(ctx, o.order, ofOperation(o.order))
 	}
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
@@ -105,25 +105,25 @@ func whyNeither(ctx context.Context, failure string, back error) error {
 // changes nothing that the app has, and can run again after an interruption. If it
 // fails, what is left are the image, and the config files, secrets and volumes of the
 // operation.
-func (a *Apps) prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) error {
-	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
+func (o *operation) prepareChange(ctx context.Context) error {
+	if err := refuseContainerOfOthers(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	prepared, err := a.obtain(ctx, order, confidential, notes)
+	prepared, err := o.apps.obtain(ctx, o.order, o.confidential, o.notes)
 	if err != nil {
 		return err
 	}
-	if !order.Stopped { // otherwise, whoever starts the app opens them
-		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+	if !o.order.Stopped { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, o.order.App.ID, o.order.Document.Ports); err != nil {
 			return err
 		}
 	}
 	// The download and the other apps can take minutes, and the change would lose what
 	// someone did meanwhile.
-	if err := refuseDrift(ctx, order); err != nil {
+	if err := refuseDrift(ctx, o.order); err != nil {
 		return err
 	}
-	unit, err := readUnit(order.App.ID)
+	unit, err := readUnit(o.order.App.ID)
 	if err != nil {
 		return err
 	}
@@ -132,7 +132,7 @@ func (a *Apps) prepareChange(ctx context.Context, order app.Order, confidential 
 	if err != nil {
 		return err
 	}
-	return notes.Keep(func(m *Made) {
+	return o.notes.Keep(func(m *Made) {
 		prepared.keepIn(m)
 		m.Unit, m.Next = unit, string(next)
 	})
@@ -149,67 +149,67 @@ func clearChange(ctx context.Context, order app.Order) error {
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
 // replaces the container, and returns why the app did not become ready, if it did not. It
 // does nothing if the app got that far before.
-func applyChange(ctx context.Context, order app.Order, made Made, notes Notes) error {
+func (o *operation) applyChange(ctx context.Context, made Made) error {
 	if made.Stays {
 		return nil
 	}
-	if order.Stopped {
-		if err := notes.Commit(); err != nil {
+	if o.order.Stopped {
+		if err := o.notes.Commit(); err != nil {
 			return err
 		}
-		if err := writeUnit(ctx, order.App.ID, []byte(made.Next)); err != nil {
+		if err := writeUnit(ctx, o.order.App.ID, []byte(made.Next)); err != nil {
 			return err
 		}
-		return staysFromNowOn(notes)
+		return staysFromNowOn(o.notes)
 	}
 	if !made.Replaced {
-		if err := notes.Begin(app.Stopping); err != nil {
+		if err := o.notes.Begin(app.Stopping); err != nil {
 			return err
 		}
 		// systemd learns the unit while the container from before still runs, so that the
 		// app is down for as little as possible.
-		if err := writeUnit(ctx, order.App.ID, startingWithMachine(made.Next)); err != nil {
+		if err := writeUnit(ctx, o.order.App.ID, startingWithMachine(made.Next)); err != nil {
 			return err
 		}
-		if err := stopUnit(ctx, order.App.ID); err != nil {
+		if err := stopUnit(ctx, o.order.App.ID); err != nil {
 			return err
 		}
-		if err := notes.Keep(func(m *Made) { m.Replaced = true }); err != nil {
+		if err := o.notes.Keep(func(m *Made) { m.Replaced = true }); err != nil {
 			return err
 		}
 	}
-	return startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, notes)
+	return startUnit(ctx, o.order.App.ID, o.order.Document.ReadyTimeout, o.notes)
 }
 
 // goBack gives an app its unit from before a change again, and waits until it is
 // ready. If someone wants the app to run and it does not become ready, systemd goes on
 // trying. If this fails before Made.Restored, the app can still have the unit or the
 // container of the change.
-func goBack(ctx context.Context, order app.Order, made Made, notes Notes) error {
-	if err := notes.Begin(app.GoingBack); err != nil {
+func (o *operation) goBack(ctx context.Context, made Made) error {
+	if err := o.notes.Begin(app.GoingBack); err != nil {
 		return err
 	}
 	if !made.Restored {
 		unit := []byte(made.Unit)
-		if !order.Stopped {
+		if !o.order.Stopped {
 			unit = startingWithMachine(made.Unit)
 		}
-		if err := writeUnit(ctx, order.App.ID, unit); err != nil {
+		if err := writeUnit(ctx, o.order.App.ID, unit); err != nil {
 			return err
 		}
 		if made.Replaced { // otherwise, the container from before can still run
-			if err := stopUnit(ctx, order.App.ID); err != nil {
+			if err := stopUnit(ctx, o.order.App.ID); err != nil {
 				return err
 			}
 		}
-		if err := notes.Keep(func(m *Made) { m.Restored = true }); err != nil {
+		if err := o.notes.Keep(func(m *Made) { m.Restored = true }); err != nil {
 			return err
 		}
 	}
-	if order.Stopped {
+	if o.order.Stopped {
 		return nil
 	}
-	since, err := startOnce(ctx, order.App.ID, notes, func(m *Made) *time.Time { return &m.TriedAgain })
+	since, err := startOnce(ctx, o.order.App.ID, o.notes, func(m *Made) *time.Time { return &m.TriedAgain })
 	if err != nil {
 		return err
 	}
@@ -223,7 +223,7 @@ func goBack(ctx context.Context, order app.Order, made Made, notes Notes) error 
 	if started.After(since) {
 		since = started
 	}
-	return waitUntilReady(ctx, order.App.ID, order.ReadyTimeout, since)
+	return waitUntilReady(ctx, o.order.App.ID, o.order.ReadyTimeout, since)
 }
 
 // LeftBy reports whether the machine shows that an operation left its app without a
