@@ -781,15 +781,24 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 	switch action := change.Operation.Action; action {
 	case app.Create:
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
-			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
+			if err := change.RemoveApp(ctx); err != nil {
+				return err
+			}
+			return change.RemoveCreatedVolumes(ctx)
 		}
 		started := !isOfImport(change.Operation) || replaces(change.Operation) || outcome.Result == app.Abandoned
 		if !started {
-			if err := errors.Join(change.SetShouldRun(ctx, false), change.ForgetRun(ctx)); err != nil {
+			if err := change.SetShouldRun(ctx, false); err != nil {
+				return err
+			}
+			if err := change.ForgetRun(ctx); err != nil {
 				return err
 			}
 		}
-		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), addRevision(ctx, change, outcome, started))
+		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil {
+			return err
+		}
+		return addRevision(ctx, change, outcome, started)
 	case app.Import:
 		return nil // its parts did all
 	case app.Download:
@@ -881,14 +890,25 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 
 // keepGivenAgain records what an app has of the revision that an operation gave it again.
 func keepGivenAgain(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
-	return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck),
-		change.KeepPorts(ctx), change.KeepSecrets(ctx))
+	if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil {
+		return err
+	}
+	if err := change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck); err != nil {
+		return err
+	}
+	if err := change.KeepPorts(ctx); err != nil {
+		return err
+	}
+	return change.KeepSecrets(ctx)
 }
 
 // addRevision makes a revision of what an operation gave to its app, which was started
 // with it or not.
 func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
-	if err := errors.Join(change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded), change.KeepSecrets(ctx)); err != nil {
+	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+		return err
+	}
+	if err := change.KeepSecrets(ctx); err != nil {
 		return err
 	}
 	if outcome.Image == "" {

@@ -162,7 +162,10 @@ func endImport(ctx context.Context, whole *store.OperationChange) error {
 	created := !slices.ContainsFunc(parts, func(part Operation) bool { return part.Action == app.Create && part.EndedAt.IsZero() })
 	switch {
 	case download.Result != app.Succeeded:
-		return errors.Join(whole.UndoImport(ctx), whole.End(ctx, download.Result, download.Reason))
+		if err := whole.UndoImport(ctx); err != nil {
+			return err
+		}
+		return whole.End(ctx, download.Result, download.Reason)
 	case created:
 		outcome := outcomeOfImport(whole.Operation)
 		return whole.End(ctx, outcome.Result, outcome.Reason)
@@ -183,7 +186,10 @@ func hasNothing(whole Operation) bool {
 
 // forgetImport ends an import that someone cancelled, of which the machine has nothing.
 func forgetImport(ctx context.Context, whole *store.OperationChange) error {
-	return errors.Join(whole.UndoImport(ctx), whole.End(ctx, app.Cancelled, ""))
+	if err := whole.UndoImport(ctx); err != nil {
+		return err
+	}
+	return whole.End(ctx, app.Cancelled, "")
 }
 
 // outcomeOfImport is how an import goes or ended, from how its parts did, as combined says
