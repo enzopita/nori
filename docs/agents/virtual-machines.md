@@ -12,7 +12,7 @@ Run it where Multipass is installed. It works from Windows and from WSL, which h
 
 ## Writing a test
 
-- **The tests share the machines**, and find them as the test before left them. Start with `m.prepare(t)`, which makes a machine ready for Nori, and leave no container or service behind.
+- **The tests share the machines**, and find them as the test before left them. Start with `m.prepare(t)`, which makes a machine ready for Nori, and leave no container or service behind. Go runs them in the order of the names of their files, and the first one in `prepare_test.go` needs new machines, so the name of a new file sorts after it.
 - **`onEach` runs a test on every machine at the same time.** For one that needs two together, such as a server and its agents, use `pair`, which has Debian and Ubuntu, and do with `step` what each of the two can do at the same time as the other.
 - **`install` installs a server as a service, and `join` adds a machine to it.** When the test ends, the machines have no service, container or data of Nori. Two users take part: `nori` runs Nori, and the person who gives commands to it is another one, so that nobody needs to be logged in as `nori`.
 - **`m.private` is the address of a machine in a network between all of them.** It never changes, and like the one of a VPN, it appears some seconds after the machine starts, when the services run already. To cut the network without a trace, use `ip route add blackhole`.

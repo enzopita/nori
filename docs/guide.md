@@ -101,7 +101,7 @@ An access token covers the whole installation, unless you name the projects that
 nori token create client --permission admin --project blog --project shop
 ```
 
-It sees the names and the state of all machines, but no container that belongs to none of its projects, and that includes the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
+It sees the names and the state of all machines, but no container that belongs to none of its projects, and that includes the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
@@ -118,6 +118,14 @@ Remove a machine, and it loses access at once. Its containers stay as they are. 
 ```sh
 nori machine remove web
 ```
+
+The server uses one agent of each machine. When a second one connects as the same machine, the server refuses it while the first one answers. It also gives the agent a new number on each connection, and refuses an agent that does not have the last one: it is a copy, or the machine or the server was restored from a backup. `nori machine list` then shows the machine as `offline (old-number)`, the log of the agent says why, and the audit log has the attempt. If you know that this agent is the right one, let it in, with an access token that has `admin` over the whole installation:
+
+```sh
+nori machine accept web
+```
+
+It shows the reason and asks first. In a script, add `--yes`. The agent goes on trying, so it connects by itself within half a minute, and from then on the server refuses the one that was connected before. After you restore the server from a backup, accept each machine that connected since the backup. A machine that was refused like this does not join again: remove it first.
 
 Your session has your access token, in `~/.config/nori/session.json`. If other users can read it, each command that uses it warns you, and says how to change that.
 

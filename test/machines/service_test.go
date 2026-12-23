@@ -124,6 +124,9 @@ type listedMachine struct {
 	PodmanVersion string    `json:"podman_version"`
 	Online        bool      `json:"online"`
 	LastSeen      time.Time `json:"last_seen"`
+	Refusal       *struct {
+		Reason string `json:"reason"`
+	} `json:"refusal"`
 }
 
 func (i *installation) machines(t *testing.T) []listedMachine {
@@ -142,6 +145,15 @@ func (i *installation) isListed(t *testing.T, m *machine, online bool) bool {
 	})
 }
 
+// isRefused reports whether the list says that a machine is offline because its
+// agent does not have the number of the last connection.
+func (i *installation) isRefused(t *testing.T, m *machine) bool {
+	t.Helper()
+	return slices.ContainsFunc(i.machines(t), func(listed listedMachine) bool {
+		return listed.Name == m.system && !listed.Online && listed.Refusal != nil && listed.Refusal.Reason == "old-number"
+	})
+}
+
 func (i *installation) waitForMachine(t *testing.T, m *machine, online bool) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the list says that %s has online: %v", m.system, online), func() bool {
@@ -157,6 +169,12 @@ const userSystemctl = "sudo systemctl --user --machine nori@.host "
 func (m *machine) property(t *testing.T, service, name string) string {
 	t.Helper()
 	return strings.TrimSpace(m.must(t, userSystemctl+"show --value --property="+name+" "+service))
+}
+
+// logOf returns what a service of the user nori wrote to the journal.
+func (m *machine) logOf(t *testing.T, service string) string {
+	t.Helper()
+	return m.must(t, "sudo journalctl --output cat --no-pager _SYSTEMD_USER_UNIT="+service+".service")
 }
 
 // startContainer starts a container of the user nori that runs until something
@@ -778,8 +796,8 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 		const stolen = serverData + "/stolen"
 		home.runWith(t, "sudo -iu nori mkdir "+stolen+" && sudo -iu nori tee "+stolen+"/agent.json >/dev/null", strings.NewReader(key), nil)
 		home.must(t, "sudo systemd-run --quiet --user --machine nori@.host --unit nori-stolen nori agent --data "+stolen)
-		waitUntil(t, "the copy is connected", func() bool {
-			return strings.Contains(home.must(t, "sudo journalctl --output cat --no-pager _SYSTEMD_USER_UNIT=nori-stolen.service"), "The machine "+other.system+" is connected")
+		waitUntil(t, "the copy is refused while the agent is connected", func() bool {
+			return strings.Contains(home.logOf(t, "nori-stolen"), "another agent of this machine is connected")
 		})
 
 		home.must(t, "nori machine remove "+other.system)
@@ -847,6 +865,7 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 			did("join-machine", other.system),
 			did("create-access-token", "assistant"),
 			{User: "admin", AccessToken: "assistant", Action: "remove-machine", Target: other.system, Result: "denied"},
+			{Action: "connect-machine", Target: other.system, Result: "denied"}, // the copy, while the agent is connected
 			did("remove-machine", other.system),
 			{Action: "connect-machine", Target: other.system, Result: "denied"},
 			{User: "admin", AccessToken: "first", Action: "join-machine", Result: "denied"},
@@ -862,10 +881,9 @@ func TestRemovedMachineLosesAccess(t *testing.T) {
 	step(t, "no journal has a secret", func(t *testing.T, m *machine) { m.checkLog(t) })
 }
 
-// connectHostileAgent connects an agent to a server from a machine that joined
-// it, with the key of the machine, as whoever controls the machine can. It gives
-// these answers to what the server asks, by path.
-func (m *machine) connectHostileAgent(t *testing.T, home *machine, answers map[string]string) {
+// takeOver returns a machine that joined a server as whoever controls it has it:
+// with its key, and with what its agent keeps of the last connection.
+func (m *machine) takeOver(t *testing.T) *hostile.Machine {
 	t.Helper()
 	var membership struct {
 		Key         []byte `json:"key"`
@@ -878,11 +896,21 @@ func (m *machine) connectHostileAgent(t *testing.T, home *machine, answers map[s
 	if err != nil {
 		t.Fatal(err)
 	}
+	return &hostile.Machine{
+		Certificate:    tls.Certificate{Certificate: [][]byte{membership.Certificate}, PrivateKey: key},
+		LastConnection: m.must(t, "sudo cat "+agentData+"/last-connection.json"),
+	}
+}
+
+// connectHostile connects a machine that was taken over to a server, from the
+// machine itself, until the caller calls stop.
+func (m *machine) connectHostile(t *testing.T, home *machine, taken *hostile.Machine) (stop func()) {
+	t.Helper()
 	conn, err := m.connection.Dial("tcp", home.serverAddress()) // from the machine, and not from this computer
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(hostile.Connect(conn, tls.Certificate{Certificate: [][]byte{membership.Certificate}, PrivateKey: key}, answers))
+	return taken.Connect(conn)
 }
 
 func TestHostileMachineHarmsOnlyItself(t *testing.T) {
@@ -895,12 +923,14 @@ func TestHostileMachineHarmsOnlyItself(t *testing.T) {
 	other.must(t, userSystemctl+"stop nori-agent")
 	began := strings.TrimSpace(home.must(t, "date +%s"))
 	const container = `[{"name":"site","image":"nginx","state":"running","created_at":"2026-01-01T00:00:00Z"}]`
+	taken := other.takeOver(t)
 
 	t.Run("with a time that does not exist, it does not hide the containers of others", func(t *testing.T) {
-		other.connectHostileAgent(t, home, map[string]string{
-			hostile.Machine:    hostile.HonestMachine,
-			hostile.Containers: strings.Replace(container, "00:00:00Z", "00:00:00+24:00", 1),
-		})
+		taken.Answers = map[string]string{
+			hostile.Description: hostile.HonestMachine,
+			hostile.Containers:  strings.Replace(container, "00:00:00Z", "00:00:00+24:00", 1),
+		}
+		t.Cleanup(other.connectHostile(t, home, taken))
 		i.waitForMachine(t, other, true)
 		r := home.run(t, "nori container list")
 		if r.exitCode != 0 {
@@ -915,10 +945,11 @@ func TestHostileMachineHarmsOnlyItself(t *testing.T) {
 	})
 	t.Run("with a name of a million characters, it does not fill the log", func(t *testing.T) {
 		i.waitForMachine(t, other, false) // the agent of the subtest before
-		other.connectHostileAgent(t, home, map[string]string{
-			hostile.Machine:    hostile.HonestMachine,
-			hostile.Containers: strings.Replace(container, "site", strings.Repeat("n", 1_000_000), 1),
-		})
+		taken.Answers = map[string]string{
+			hostile.Description: hostile.HonestMachine,
+			hostile.Containers:  strings.Replace(container, "site", strings.Repeat("n", 1_000_000), 1),
+		}
+		t.Cleanup(other.connectHostile(t, home, taken))
 		i.waitForMachine(t, other, true)
 		home.must(t, "nori container list")
 		log := "sudo journalctl --output cat --no-pager --since @" + began + " _SYSTEMD_USER_UNIT=nori-server.service"

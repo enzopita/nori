@@ -80,7 +80,8 @@ func Create(path string) (*File, error) {
 }
 
 // Replace writes the content, and replaces the file that was there as a whole.
-// If it fails, that file stays as it was.
+// Once it returns, not even a loss of power brings that file back. If it fails,
+// the file is either the one that was there or the new one.
 func (f *File) Replace(content []byte) error {
 	_, err := f.temporary.Write(content)
 	if err := errors.Join(err, f.temporary.Sync(), f.temporary.Close()); err != nil {
@@ -89,7 +90,21 @@ func (f *File) Replace(content []byte) error {
 	if err := os.Rename(f.temporary.Name(), f.path); err != nil {
 		return errors.Join(err, os.Remove(f.temporary.Name()))
 	}
-	return nil
+	return syncDirectory(filepath.Dir(f.path))
+}
+
+// syncDirectory puts on the disk which files a directory has. A folder of Windows
+// in WSL cannot do that, and keeps what it can.
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	err = directory.Sync()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		err = nil
+	}
+	return errors.Join(err, directory.Close())
 }
 
 // Discard leaves the file that was there as it was.

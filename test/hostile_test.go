@@ -13,12 +13,18 @@ import (
 // gives these answers to what the server asks, by path.
 func (c *computer) joinHostileMachine(s *server, name string, answers map[string]string) {
 	c.t.Helper()
-	certificate := c.joinByHand(s, name)
+	c.t.Cleanup(connectHostile(c.t, s, &hostile.Machine{Certificate: c.joinByHand(s, name), Answers: answers}))
+}
+
+// connectHostile connects a machine that someone else controls, until the caller
+// calls stop.
+func connectHostile(t *testing.T, s *server, m *hostile.Machine) (stop func()) {
+	t.Helper()
 	conn, err := net.Dial("tcp", s.address)
 	if err != nil {
-		c.t.Fatal(err)
+		t.Fatal(err)
 	}
-	c.t.Cleanup(hostile.Connect(conn, certificate, answers))
+	return m.Connect(conn)
 }
 
 func TestHostileMachineDoesNotHideTheContainersOfOthers(t *testing.T) {
@@ -34,8 +40,8 @@ func TestHostileMachineDoesNotHideTheContainersOfOthers(t *testing.T) {
 			web.hasContainers(podmanContainer{"site", "nginx", "running", 2 * time.Hour})
 			web.join(admin, "web")
 			admin.joinHostileMachine(s, "db", map[string]string{
-				hostile.Machine:    hostile.HonestMachine,
-				hostile.Containers: `[{"name":"site","image":"nginx","state":"running","created_at":"` + createdAt + `"}]`,
+				hostile.Description: hostile.HonestMachine,
+				hostile.Containers:  `[{"name":"site","image":"nginx","state":"running","created_at":"` + createdAt + `"}]`,
 			})
 			admin.waitForMachine("db", true)
 
@@ -69,7 +75,7 @@ func TestHostileMachineDoesNotFillTheLog(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, admin := startServerAndSignIn(t)
-			admin.joinHostileMachine(s, "db", map[string]string{hostile.Machine: test.description, hostile.Containers: test.containers})
+			admin.joinHostileMachine(s, "db", map[string]string{hostile.Description: test.description, hostile.Containers: test.containers})
 			waitUntil(t, "the log says why the machine was refused", func() bool {
 				admin.containers()
 				return strings.Contains(s.stderr.String(), test.reason)

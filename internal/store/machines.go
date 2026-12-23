@@ -17,6 +17,14 @@ type Machine struct {
 	Fingerprint   [sha256.Size]byte // of its certificate
 	LastSeen      time.Time         // set by the store when the machine joins
 	Removed       bool
+	Refusal       *Refusal // of the agent that was refused last, or nil if one was accepted since
+}
+
+// Refusal says which agent of a machine was refused, and why.
+type Refusal struct {
+	ID     string // the same whenever the same agent is refused for the same reason
+	Reason string
+	Number int64 // that the agent showed
 }
 
 // JoinToken is what the store keeps of a join token, besides its hash.
@@ -96,7 +104,8 @@ func (s *Store) AddMachine(ctx context.Context, joinToken []byte, machine Machin
 	})
 }
 
-const machineColumns = `name, architecture, podman_version, fingerprint, last_seen_at, removed_at IS NOT NULL`
+const machineColumns = `name, architecture, podman_version, fingerprint, last_seen_at, removed_at IS NOT NULL,
+	refusal_id, refused_reason, refused_number`
 
 // scannedFingerprint reads a fingerprint from the database.
 type scannedFingerprint [sha256.Size]byte
@@ -116,9 +125,15 @@ func (f *scannedFingerprint) Scan(value any) error {
 func scanMachine(scan func(...any) error) (Machine, error) {
 	var machine Machine
 	var lastSeen int64
+	var refusalID, refusedReason sql.NullString
+	var refusedNumber sql.NullInt64
 	if err := scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion,
-		(*scannedFingerprint)(&machine.Fingerprint), &lastSeen, &machine.Removed); err != nil {
+		(*scannedFingerprint)(&machine.Fingerprint), &lastSeen, &machine.Removed,
+		&refusalID, &refusedReason, &refusedNumber); err != nil {
 		return Machine{}, err
+	}
+	if refusalID.Valid {
+		machine.Refusal = &Refusal{ID: refusalID.String, Reason: refusedReason.String, Number: refusedNumber.Int64}
 	}
 	machine.LastSeen = time.Unix(lastSeen, 0).UTC()
 	return machine, nil
@@ -171,6 +186,65 @@ func (s *Store) UpdateMachine(ctx context.Context, fingerprint [sha256.Size]byte
 // unless it was seen after that.
 func (s *Store) SawMachine(ctx context.Context, fingerprint [sha256.Size]byte, at time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE machines SET last_seen_at = max(last_seen_at, ?) WHERE fingerprint = ?`, at.Unix(), fingerprint[:])
+	return err
+}
+
+// OfferNumber gives the next number to the agent of the machine whose certificate
+// has a fingerprint, if the one that the agent shows is right: the one of the last
+// connection, or the last one that was offered, because the connection can break
+// after the agent kept it and before it said so. It reports whether it did. An
+// agent that never got a number shows 0.
+func (s *Store) OfferNumber(ctx context.Context, fingerprint [sha256.Size]byte, shown, next int64) (offered bool, err error) {
+	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
+		// What the agent shows is what it has, so the other one is old from now on.
+		offered, err = changesRow(ctx, tx, `UPDATE machines
+			SET number = ?1, offered_number = ?2, refusal_id = NULL, refused_reason = NULL, refused_number = NULL
+			WHERE fingerprint = ?3 AND (coalesce(number, 0) = ?1 OR offered_number = ?1)`, shown, next, fingerprint[:])
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return offered, nil
+}
+
+// KeptNumber records that the agent of a machine has the number that it was
+// offered. The one before is old from now on.
+func (s *Store) KeptNumber(ctx context.Context, fingerprint [sha256.Size]byte, number int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE machines SET number = offered_number, offered_number = NULL
+		WHERE fingerprint = ? AND offered_number = ?`, fingerprint[:], number)
+	return err
+}
+
+// RefuseAgent keeps which agent of a machine was refused, and why.
+func (s *Store) RefuseAgent(ctx context.Context, fingerprint [sha256.Size]byte, refusal Refusal) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE machines SET refusal_id = ?, refused_reason = ?, refused_number = ? WHERE fingerprint = ?`,
+		refusal.ID, refusal.Reason, refusal.Number, fingerprint[:])
+	return err
+}
+
+// ErrOtherRefusal means that the agent of a machine was not refused, or that
+// another one was since, or for another reason.
+var ErrOtherRefusal = errors.New("not the last refusal of the machine")
+
+// AcceptAgent makes the number of the agent that was refused the right one for
+// the machine with a name. It returns ErrNotFound if no machine has the name, and
+// ErrOtherRefusal if the last refusal is not the one with this ID.
+func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID string) error {
+	var last sql.NullString
+	err := c.tx.QueryRowContext(ctx, `SELECT refusal_id FROM machines WHERE name = ? AND removed_at IS NULL`, name).Scan(&last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !last.Valid || last.String != refusalID {
+		return ErrOtherRefusal
+	}
+	_, err = c.tx.ExecContext(ctx, `UPDATE machines
+		SET number = refused_number, offered_number = NULL, refusal_id = NULL, refused_reason = NULL, refused_number = NULL
+		WHERE name = ? AND removed_at IS NULL`, name)
 	return err
 }
 

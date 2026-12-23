@@ -90,15 +90,15 @@ func (r routes) listContainers(ctx context.Context, scope access.Scope, machines
 	}
 	answers := make([]answer, len(machines))
 	var asking sync.WaitGroup
-	for i, machine := range machines {
-		asking.Go(func() { answers[i].containers, answers[i].answered = r.agents.Containers(ctx, machine) })
+	for i := range machines {
+		asking.Go(func() { answers[i].containers, answers[i].answered = r.agents.Containers(ctx, machines[i]) })
 	}
 	asking.Wait()
 
 	// Neither is nil, so that an empty list is [] in JSON, not null.
 	list := Containers{Containers: []Container{}, MissingMachines: []MachineName{}}
-	for i, machine := range machines {
-		name := MachineName(machine.Name)
+	for i := range machines {
+		name := MachineName(machines[i].Name)
 		if !answers[i].answered {
 			list.MissingMachines = append(list.MissingMachines, name)
 			continue

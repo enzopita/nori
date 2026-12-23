@@ -17,7 +17,7 @@ import (
 // one of the API or one of codeOf.
 func exitCode(code api.Code) int {
 	switch code {
-	case "unauthenticated", "not-signed-in", "access-token-in-journal", "not-joined", "machine-refused":
+	case "unauthenticated", "not-signed-in", "access-token-in-journal", "not-joined", "machine-refused", "machine-not-accepted":
 		return exitUnauthenticated
 	case "server-untrusted":
 		return exitUntrusted
@@ -27,7 +27,7 @@ func exitCode(code api.Code) int {
 		return exitNotReady
 	case "undone", "failed", "cancelled", "abandoned":
 		return exitNotDone
-	case "revision-changed", "operation-running", "drift", "plan-changed", "in-use":
+	case "revision-changed", "operation-running", "drift", "plan-changed", "in-use", "refusal-changed":
 		return exitConflict
 	case "machine-offline":
 		return exitOffline
@@ -54,6 +54,11 @@ func codeOf(err error) api.Code {
 		{errTokenInJournal, "access-token-in-journal"},
 		{agent.ErrNotJoined, "not-joined"},
 		{agent.ErrRefused, "machine-refused"},
+		{agent.ErrNotAccepted, "machine-not-accepted"},
+		{errMachineNotFound, "machine-not-found"},
+		{errNothingToAccept, "machine-not-refused"},
+		{errNeedsYes, "confirmation-needed"},
+		{errNotConfirmed, "not-confirmed"},
 		{trust.ErrUntrustedServer, "server-untrusted"},
 		{errNotReady, "machine-not-ready"},
 		{client.ErrAnswerLost, "answer-lost"},

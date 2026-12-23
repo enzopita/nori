@@ -25,7 +25,7 @@ const (
 	AccessTokensPath = "/api/v1/access-tokens" //nolint:gosec // G101: a path, not a credential
 	// AuditLogPath is where the audit log is read.
 	AuditLogPath = "/api/v1/audit-log"
-	// MachinesPath is where machines are listed and removed.
+	// MachinesPath is where machines are listed, accepted and removed.
 	MachinesPath = "/api/v1/machines"
 	// ProjectsPath is where projects are created and listed.
 	ProjectsPath = "/api/v1/projects"
