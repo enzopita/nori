@@ -569,12 +569,12 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	release()
-	i.web.pullsWith("echo 'Error: the registry is gone' >&2; exit 125")
+	i.web.pullsWith("echo 'Error: dial tcp 192.0.2.1:443: connect: connection refused' >&2; exit 125")
 	i.web.startAgent("agent")
 
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	if o := i.admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, "the registry is gone") {
-		t.Errorf("the operation has %s (%s), want failed because the registry is gone", o.Result, o.Reason)
+	if o := i.admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, "does not answer") {
+		t.Errorf("the operation has %s (%s), want failed because the registry does not answer", o.Result, o.Reason)
 	}
 	if traces := i.web.traces(); len(traces) > 0 {
 		t.Errorf("the machine still has %v", traces)
