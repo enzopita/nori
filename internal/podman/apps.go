@@ -398,7 +398,10 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 	if err := c.createSecrets(ctx); err != nil {
 		return configuration{}, err
 	}
-	return c, createVolumes(ctx, order, c.mounts)
+	if err := createVolumes(ctx, order, c.mounts); err != nil {
+		return configuration{}, err
+	}
+	return c, nil
 }
 
 // imageFor gets the image that an order gives to the app, from the registry unless the
@@ -410,7 +413,10 @@ func (a *Apps) imageFor(ctx context.Context, order app.Order, confidential app.C
 	if err != nil {
 		return image{}, err
 	}
-	return got, notes.Keep(func(m *Made) { m.ImageID = got.id })
+	if err := notes.Keep(func(m *Made) { m.ImageID = got.id }); err != nil {
+		return image{}, err
+	}
+	return got, nil
 }
 
 func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (image, error) {
@@ -770,7 +776,10 @@ func keptTime(notes Notes, of func(*Made) *time.Time) (time.Time, error) {
 		return kept, nil
 	}
 	now := time.Now()
-	return now, notes.Keep(func(m *Made) { *of(m) = now })
+	if err := notes.Keep(func(m *Made) { *of(m) = now }); err != nil {
+		return time.Time{}, err
+	}
+	return now, nil
 }
 
 // whereToLook says how a person finds out what happened to an app, besides what the app

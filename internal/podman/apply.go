@@ -94,8 +94,11 @@ func (a *Apps) prepareAgain(ctx context.Context, order app.Order, confidential a
 // if someone removed the unit or changed it. It is empty if nothing says one.
 func previousImage(appID string) (string, error) {
 	kept, err := readWritten(appID)
-	if err != nil || kept.Images.Previous != "" {
-		return kept.Images.Previous, err
+	if err != nil {
+		return "", err
+	}
+	if kept.Images.Previous != "" {
+		return kept.Images.Previous, nil
 	}
 	unit, err := readUnit(appID)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

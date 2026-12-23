@@ -246,7 +246,10 @@ func keptImage(ctx context.Context, order app.Order) (kept image, found bool, er
 		}
 	}
 	folders, err := on.dataFolders()
-	return image{on.ID, order.Image, on.program(), folders, on.Healthcheck.exists()}, err == nil, err
+	if err != nil {
+		return image{}, false, err
+	}
+	return image{on.ID, order.Image, on.program(), folders, on.Healthcheck.exists()}, true, nil
 }
 
 // unreadableImageError means that an app cannot have another container, because Podman cannot

@@ -673,11 +673,21 @@ func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confid
 	}
 	if !cancelled {
 		outcome, err := o.carryOut(untilCancelled, order, confidential)
-		if kept, readErr := (notes{o, order.Operation}).read(); readErr != nil || !kept.Cancelled {
-			return outcome, errors.Join(err, readErr)
+		kept, readErr := notes{o, order.Operation}.read()
+		switch {
+		case readErr != nil:
+			return app.Outcome{}, errors.Join(err, readErr)
+		case kept.Cancelled: // which also interrupted what the operation did
+		case err != nil:
+			return app.Outcome{}, err
+		default:
+			return outcome, nil
 		}
 	}
-	return app.Outcome{Result: app.Cancelled}, o.apps.Undo(ctx, order)
+	if err := o.apps.Undo(ctx, order); err != nil {
+		return app.Outcome{}, err
+	}
+	return app.Outcome{Result: app.Cancelled}, nil
 }
 
 // heed makes whoever cancels an operation that this process carries out call cancel from

@@ -134,14 +134,20 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 // interruption came after that.
 func unitBefore(appID string, notes Notes) (string, error) {
 	made, err := notes.Made()
-	if err != nil || made.Unit != "" {
-		return made.Unit, err
+	if err != nil {
+		return "", err
+	}
+	if made.Unit != "" {
+		return made.Unit, nil
 	}
 	unit, err := readUnit(appID)
 	if err != nil {
 		return "", err
 	}
-	return unit, notes.Keep(func(m *Made) { m.Unit = unit })
+	if err := notes.Keep(func(m *Made) { m.Unit = unit }); err != nil {
+		return "", err
+	}
+	return unit, nil
 }
 
 // contentOfRunAnew returns the unit that prepareRunAnew gives to a job, once the machine
