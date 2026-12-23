@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-	"strings"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
@@ -202,7 +201,7 @@ func outcomeOfImport(whole Operation) app.Outcome {
 		}
 	}
 	outcome := combined(parts)
-	outcome.Reason = app.Printable(strings.Join(reasons, "; "))
+	outcome.Reason = app.Printable(together(reasons))
 	if outcome.Result == app.Failed && whole.CancelRequested {
 		outcome.Result = app.Cancelled
 	}

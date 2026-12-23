@@ -385,3 +385,18 @@ func TestNoOperationRepeatsWhatPodmanSays(t *testing.T) {
 		}
 	}
 }
+
+func TestOperationOnTwoMachinesSaysWhyPodmanFailedOnEach(t *testing.T) {
+	t.Parallel()
+	admin, db, web := startServerWithTwoMachines(t)
+	admin.createdApp("blog/web", "--machine", "web")
+	admin.createdApp("blog/db", "--machine", "db")
+	db.breaksPodman(saysDamagedLater)
+	web.breaksPodman(saysDenied)
+
+	refused := checkFailure(t, admin.removeProject("blog", "--yes", "--json"), "failed")
+	want := "on db, " + strings.TrimSuffix(endsDamaged, ".") + "; on web, " + endsUnlisted
+	if got := admin.operation(refused.Operation).Reason; got != want {
+		t.Errorf("the operation failed because %q, want %q", got, want)
+	}
+}

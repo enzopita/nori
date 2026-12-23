@@ -102,6 +102,19 @@ func placeOf(part Operation) string {
 	return "for " + part.App.Name + " on " + part.App.Machine.Name
 }
 
+// together puts the reasons of the parts of an operation one after the other. Each one can be
+// a sentence, or several.
+func together(reasons []string) string {
+	var all strings.Builder
+	for i, reason := range reasons {
+		if i < len(reasons)-1 {
+			reason = strings.TrimSuffix(reason, ".") + "; "
+		}
+		all.WriteString(reason)
+	}
+	return all.String()
+}
+
 // combined is how an operation goes or ended, from how its parts did. One part that nobody
 // knows the end of counts more than what the others did. If each one ended, the operation
 // worked only if all of them did, and one that failed counts more than one that someone
@@ -117,7 +130,7 @@ func combined(parts []Operation) app.Outcome {
 				reasons = append(reasons, placeOf(parts[i])+", "+parts[i].Reason)
 			}
 		}
-		return strings.Join(reasons, "; ")
+		return together(reasons)
 	}
 	all := reasonOf(func(app.Result) bool { return true })
 	switch {
