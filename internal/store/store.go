@@ -155,6 +155,19 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+	// A port of a machine belongs to one app, whether the app runs or not. One that
+	// Nori chose stays with the app until the app is removed, also while no revision
+	// that the app has uses it, so that going back finds it again.
+	`CREATE TABLE ports (
+		machine_id     INTEGER NOT NULL REFERENCES machines (id),
+		port           INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+		app_id         TEXT NOT NULL REFERENCES apps (id),
+		container_port INTEGER NOT NULL,
+		chosen_by_nori INTEGER NOT NULL,
+		PRIMARY KEY (machine_id, port)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX ports_of_apps ON ports (app_id);
+	CREATE UNIQUE INDEX ports_that_nori_chose ON ports (app_id, container_port) WHERE chosen_by_nori;`,
 }
 
 // Store is an open database.

@@ -21,9 +21,11 @@ type app struct {
 	Machine  string `json:"machine"`
 	State    string `json:"state"`
 	Document struct {
-		Image string `json:"image"`
+		Image string    `json:"image"`
+		Ports []appPort `json:"ports"`
 	} `json:"document"`
-	Image    string `json:"image"`
+	Ports    []appPort `json:"ports"`
+	Image    string    `json:"image"`
 	Revision *struct {
 		Number    int    `json:"number"`
 		Ready     bool   `json:"ready"`
@@ -33,14 +35,15 @@ type app struct {
 
 // appOperation is what nori says about one operation.
 type appOperation struct {
-	ID      string `json:"id"`
-	Action  string `json:"action"`
-	Project string `json:"project"`
-	App     string `json:"app"`
-	AppID   string `json:"app_id"`
-	Machine string `json:"machine"`
-	Result  string `json:"result"`
-	Reason  string `json:"reason"`
+	ID      string    `json:"id"`
+	Action  string    `json:"action"`
+	Project string    `json:"project"`
+	App     string    `json:"app"`
+	AppID   string    `json:"app_id"`
+	Machine string    `json:"machine"`
+	Ports   []appPort `json:"ports"`
+	Result  string    `json:"result"`
+	Reason  string    `json:"reason"`
 	Steps   []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
@@ -415,8 +418,8 @@ func TestAppThatEndsLaterIsShownAsFailed(t *testing.T) {
 	web.endsApp(created.ID)
 
 	checkLines(t, admin.nori("", "app", "list").stdout,
-		`^NAME +MACHINE +STATE +IMAGE$`,
-		`^blog/web +web +failed +nginx:1\.29$`,
+		`^NAME +MACHINE +STATE +IMAGE +PORTS$`,
+		`^blog/web +web +failed +nginx:1\.29 +-$`,
 	)
 }
 
@@ -437,10 +440,10 @@ func TestAppsOfEveryMachineAreListed(t *testing.T) {
 		return found
 	}
 	checkLines(t, admin.nori("", "app", "list").stdout,
-		`^NAME +MACHINE +STATE +IMAGE$`,
-		`^blog/api +web +running +nginx:1\.29$`,
-		`^blog/db +db +running +nginx:1\.29$`,
-		`^shop/web +web +running +nginx:1\.29$`,
+		`^NAME +MACHINE +STATE +IMAGE +PORTS$`,
+		`^blog/api +web +running +nginx:1\.29 +-$`,
+		`^blog/db +db +running +nginx:1\.29 +-$`,
+		`^shop/web +web +running +nginx:1\.29 +-$`,
 	)
 	second.stop()
 	admin.waitForMachine("db", false)

@@ -198,6 +198,16 @@ func (a *connectedAgents) Confirm(ctx context.Context, machine trust.Fingerprint
 	return briefly(agent.Confirm(ctx, operation))
 }
 
+// UsedPorts asks the agent of a machine which of these ports are not free.
+func (a *connectedAgents) UsedPorts(ctx context.Context, machine trust.Fingerprint, ports []int) ([]app.UsedPort, error) {
+	agent, err := a.of(machine)
+	if err != nil {
+		return nil, err
+	}
+	used, err := agent.UsedPorts(ctx, ports)
+	return used, briefly(err)
+}
+
 // States asks the agent of a machine for the states of its apps.
 func (a *connectedAgents) States(ctx context.Context, machine trust.Fingerprint) (app.States, error) {
 	agent, err := a.of(machine)

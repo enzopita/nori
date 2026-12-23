@@ -159,32 +159,41 @@ func (s *machineStates) of(a store.App) app.State {
 // such project that the access token covers, ErrAppNameTaken if the project has
 // another app with the name, access.ErrMachineNotFound if no machine has the one
 // that was chosen, ErrMachineRequired if none was chosen and the server has not
-// exactly one, and ErrMachineOffline if the machine is not connected. It records in
-// the audit log what it accepted or denied.
+// exactly one, ErrMachineOffline if the machine is not connected, and a
+// PortInUseError if something there has a port that the app needs. It records in the
+// audit log what it accepted or denied.
 func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project string, wanted NewApp) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return Operation{}, err
 	}
+	// Whether the caller can create the app is checked below, together with the change.
+	// Only then do they learn what this found.
+	machine, ports, unusable := m.machineFor(ctx, machines, wanted)
 	var started Operation
 	err = m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionCreateApp, project, app.FullName(project, wanted.Name),
 		func(change *store.ProjectChange) error {
-			machine, err := choose(machines, wanted.Machine)
-			if err != nil {
-				return err
+			if unusable != nil {
+				return unusable
 			}
-			if !machine.Online {
-				return access.RefusedError{Reason: ErrMachineOffline}
+			var err error
+			started, err = change.CreateApp(ctx, wanted.Name, machine.Fingerprint, wanted.Document, ports.free)
+			if refusal := portRefusal(err); refusal != nil {
+				return access.RefusedError{Reason: refusal}
 			}
-			started, err = change.CreateApp(ctx, wanted.Name, machine.Fingerprint, wanted.Document)
 			switch {
 			case errors.Is(err, store.ErrNameTaken):
 				return access.RefusedError{Reason: ErrAppNameTaken}
 			case errors.Is(err, store.ErrNotFound):
 				return access.ErrMachineNotFound
-			default:
+			case err != nil:
 				return err
 			}
+			// An app of Nori has its port here too, so this comes after the store named it.
+			if refusal := ports.check(by, wanted.Document); refusal != nil {
+				return access.RefusedError{Reason: refusal}
+			}
+			return nil
 		})
 	if err != nil {
 		return Operation{}, err
@@ -192,6 +201,23 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 	// If the server is stopping, it ends the operation when it starts again.
 	_ = m.work.Go(func(ctx context.Context) { m.carryOut(ctx, started) }) //nolint:errcheck // see above
 	return started, nil
+}
+
+// machineFor returns the machine of a new app, with what it says of its ports, or why
+// the app cannot be there.
+func (m *Manager) machineFor(ctx context.Context, machines []access.Machine, wanted NewApp) (access.Machine, machinePorts, error) {
+	machine, err := choose(machines, wanted.Machine)
+	if err != nil {
+		return access.Machine{}, machinePorts{}, err
+	}
+	if !machine.Online {
+		return access.Machine{}, machinePorts{}, access.RefusedError{Reason: ErrMachineOffline}
+	}
+	ports, err := m.askForPorts(ctx, machine, wanted.Document)
+	if err != nil {
+		return access.Machine{}, machinePorts{}, access.RefusedError{Reason: err}
+	}
+	return machine, ports, nil
 }
 
 // choose returns the machine with a name, or the only one if the name is empty.

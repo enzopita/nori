@@ -34,6 +34,8 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a line in the name of the app": func(o *app.Order) { o.App.Name = "web\nNetwork=host" },
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
+		"with a port that nobody chose":      func(o *app.Order) { o.Document.Ports = []app.Port{{Container: 80}} },
+		"with a port that root keeps":        func(o *app.Order) { o.Document.Ports = []app.Port{{Container: 80, Machine: 22}} },
 		"with an image that is a flag":       func(o *app.Order) { o.Document.Image = "--root=/" },
 	} {
 		t.Run(name, func(t *testing.T) {

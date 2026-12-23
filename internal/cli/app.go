@@ -20,6 +20,7 @@ func newAppCommand() *cobra.Command {
 func newAppCreateCommand() *cobra.Command {
 	var document app.Document
 	var machine string
+	var ports []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "create <project>/<app>",
@@ -45,6 +46,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 					return err
 				}
 			}
+			if document.Ports, err = readPorts(ports); err != nil {
+				return err
+			}
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
 				Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
 			})
@@ -56,6 +60,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
+	command.Flags().StringArrayVarP(&ports, "port", "p", nil, "port of the app to open on 127.0.0.1 of its machine, such as 80, or 8080:80 to choose the one of the machine (repeat it for each one)")
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
 	return command
@@ -75,9 +80,10 @@ not answer. An app that nobody stopped, and that ended, is failed.`,
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "MACHINE", "STATE", "IMAGE"}}
-			for _, a := range list.Apps {
-				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), string(a.State), a.Document.Image})
+			rows := [][]string{{"NAME", "MACHINE", "STATE", "IMAGE", "PORTS"}}
+			for i := range list.Apps {
+				a := &list.Apps[i]
+				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), string(a.State), a.Document.Image, shownPorts(a.Ports)})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -107,7 +113,7 @@ func newAppShowCommand() *cobra.Command {
 				}
 			}
 			return answer(command, found, fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
-				fullName(found.Project, found.Name), found.ID, found.Machine, found.State, found.Document.Image, cmp.Or(found.Image, "-"), revision))
+				fullName(found.Project, found.Name), found.ID, found.Machine, found.State, found.Document.Image, cmp.Or(found.Image, "-"), revision)+portLines(found))
 		}),
 	}
 }

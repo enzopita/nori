@@ -18,6 +18,7 @@ const (
 	Description = "/v1/machine"
 	Containers  = "/v1/containers"
 	Apps        = "/v1/apps"
+	Ports       = "/v1/ports"
 
 	number     = "/v1/number"
 	operations = "/v1/operations/"

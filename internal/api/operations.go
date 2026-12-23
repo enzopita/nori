@@ -64,6 +64,7 @@ type Operation struct {
 	AppID     string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
 	Document  app.Document    `json:"document" doc:"What the operation gives to the app"`
+	Ports     []OpenPort      `json:"ports" doc:"Ports of the document that are open on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
 	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not"`
 	Reason    string          `json:"reason,omitempty" doc:"Why the operation failed, for a person"`
 	Steps     []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
@@ -74,7 +75,7 @@ type Operation struct {
 func operationOf(o project.Operation) Operation {
 	described := Operation{
 		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
-		Machine: MachineName(o.App.Machine.Name), Document: o.Document, Result: OperationResult(o.Result), Reason: o.Reason,
+		Machine: MachineName(o.App.Machine.Name), Document: o.Document, Ports: openPorts(o.Document, o.App), Result: OperationResult(o.Result), Reason: o.Reason,
 		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),

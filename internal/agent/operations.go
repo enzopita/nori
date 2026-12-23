@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -162,6 +163,9 @@ func check(order app.Order) error {
 	if order.App.Project.IDRange < 0 || order.App.Project.IDRange > podman.LastIDRange {
 		return errors.New("the server sent an order with a range of user IDs that does not exist")
 	}
+	if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
+		return errors.New("the server sent an order with a port that it did not choose")
+	}
 	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check(), order.Document.Check())
 }
 
@@ -246,6 +250,10 @@ func (o *operations) Confirm(id string) error {
 		return errors.New("the server confirmed the result of an operation that has none")
 	}
 	return o.update(id, func(r *record) { r.Confirmed = true })
+}
+
+func (o *operations) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
+	return podman.UsedPorts(ctx, ports)
 }
 
 func (o *operations) States(ctx context.Context) (app.States, error) { return podman.States(ctx) }

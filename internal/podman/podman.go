@@ -37,6 +37,7 @@ type listedContainer struct {
 	State   string            `json:"State"`
 	Created int64             `json:"Created"` // seconds since 1970
 	Labels  map[string]string `json:"Labels"`
+	Ports   []publishedPort   `json:"Ports"`
 }
 
 // name is the only one that Podman gives to the container.

@@ -39,7 +39,7 @@ func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step)
 		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
 	}
 	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: image}
-	if err := a.startFirst(ctx, order.App, image, begin); err != nil {
+	if err := a.startFirst(ctx, order, image, begin); err != nil {
 		outcome.Result, outcome.Reason = app.Failed, app.Printable(err.Error())
 		if ctx.Err() != nil {
 			return outcome // the agent is stopping, and the app can still become ready
@@ -61,12 +61,15 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 	if err != nil {
 		return "", err
 	}
-	content, err := appUnit(order.App, image, false)
+	content, err := appUnit(order.App, order.Document, image, false)
 	if err != nil {
 		return "", err
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
+	if err := checkPorts(order.Document); err != nil {
+		return "", err
+	}
 	created, err := reserve(ctx, order.App)
 	if err != nil {
 		return "", err
@@ -86,7 +89,8 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 
 // startFirst starts the container of a new app, and returns why the app did not
 // become ready, if it did not. The app starts with the machine only once it is.
-func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin func(app.Step) error) error {
+func (a *Apps) startFirst(ctx context.Context, order app.Order, image string, begin func(app.Step) error) error {
+	of := order.App
 	if err := begin(app.Starting); err != nil {
 		return err
 	}
@@ -100,7 +104,7 @@ func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin f
 	if err := waitUntilReady(ctx, of.ID); err != nil {
 		return err
 	}
-	content, err := appUnit(of, image, true)
+	content, err := appUnit(of, order.Document, image, true)
 	if err != nil {
 		return err
 	}

@@ -21,7 +21,10 @@ type App struct {
 	// Document is the one of the current revision. While the app is being created, it
 	// is the one that the app will have.
 	Document app.Document
-	Revision *Revision // the current one, or nil while the app is being created
+	// ChosenPorts are the ports of the machine that Nori chose for the app, by the one
+	// of the container. The app has them until it is removed.
+	ChosenPorts map[int]int
+	Revision    *Revision // the current one, or nil while the app is being created
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -38,6 +41,7 @@ const (
 	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
 		machines.architecture, apps.should_run,
 		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
+		(SELECT json_group_object(container_port, port) FROM ports WHERE app_id = apps.id AND chosen_by_nori),
 		revisions.number, revisions.image, revisions.ready, revisions.operation_id, revisions.created_at`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
@@ -47,18 +51,21 @@ const (
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
-	var document string
+	var document, ports string
 	var number, createdAt sql.NullInt64
 	var image, operation sql.NullString
 	var ready sql.NullBool
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
-		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &ready, &operation, &createdAt,
+		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &number, &image, &ready, &operation, &createdAt,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
 	if err := json.Unmarshal([]byte(document), &a.Document); err != nil {
 		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
+	}
+	if err := json.Unmarshal([]byte(ports), &a.ChosenPorts); err != nil {
+		return App{}, fmt.Errorf("the ports of the app %s are damaged: %w", a.ID, err)
 	}
 	if number.Valid {
 		a.Revision = &Revision{
@@ -114,11 +121,13 @@ func apps(ctx context.Context, db querier, condition string, args ...any) ([]App
 }
 
 // CreateApp reserves a name of the project for a new app on the machine whose
-// certificate has a fingerprint, and starts the operation that creates it. The
-// entry in the audit log has the ID of the operation. It returns ErrNameTaken if
-// another app of the project has the name, and ErrNotFound if the machine was
-// removed.
-func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha256.Size]byte, document app.Document) (Operation, error) {
+// certificate has a fingerprint, with the ports of its document, and starts the
+// operation that creates it. The free ports are the ones that the app can have where
+// the document leaves the choice to Nori. The entry in the audit log has the ID of
+// the operation. It returns ErrNameTaken if another app of the project has the name,
+// ErrNotFound if the machine was removed, and a PortTakenError or ErrNoFreePort if
+// the app cannot have its ports.
+func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha256.Size]byte, document app.Document, free []int) (Operation, error) {
 	id := newID()
 	var machineID int64
 	err := c.tx.QueryRowContext(ctx, `SELECT id FROM machines WHERE fingerprint = ? AND removed_at IS NULL`, machine[:]).Scan(&machineID)
@@ -135,6 +144,9 @@ func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha
 	}
 	if !added {
 		return Operation{}, ErrNameTaken
+	}
+	if err := c.reservePorts(ctx, id, machineID, document, free); err != nil {
+		return Operation{}, err
 	}
 	return c.startOperation(ctx, id, app.Create, document)
 }

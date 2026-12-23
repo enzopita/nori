@@ -55,6 +55,7 @@ type App struct {
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time, failed if it ended although nobody stopped it, and unknown if its machine does not answer"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
+	Ports    []OpenPort   `json:"ports" doc:"Ports of the app that are open on its machine, with the ones that Nori chose"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
 }
@@ -70,7 +71,7 @@ type Revision struct {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Document: a.Document,
+		State: AppState(a.State), Document: a.Document, Ports: openPorts(a.Document, a.App),
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
@@ -149,7 +150,7 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that creates an app",
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, portInUse}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
@@ -163,6 +164,9 @@ func (r routes) registerApps() {
 		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
+		if inUse, ok := errors.AsType[project.PortInUseError](err); ok {
+			return nil, portInUse.inField("body.document."+inUse.Option, inUse.Reason)
+		}
 		if err != nil {
 			return nil, err
 		}

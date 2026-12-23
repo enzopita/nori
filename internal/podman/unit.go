@@ -69,9 +69,10 @@ func (u *unit) content() ([]byte, error) {
 	return []byte(u.text.String()), nil
 }
 
-// appUnit returns the unit of an app that runs the exact version of an image. If it
+// appUnit returns the unit of an app that has a document, whose ports of the machine
+// are all chosen, and that runs the exact version of its image. If it
 // starts with the machine, systemd starts it without the help of Nori (ADR 0003).
-func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
+func appUnit(of app.App, document app.Document, image string, startsWithMachine bool) ([]byte, error) {
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
@@ -92,6 +93,9 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
+	for _, port := range document.Ports {
+		u.set("PublishPort", fmt.Sprintf("%s:%d", port.Address(), port.Container))
+	}
 
 	u.section("Service")
 	// The first start copies the files of the image for the user IDs of the project,

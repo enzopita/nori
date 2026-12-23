@@ -32,6 +32,9 @@ type Agents interface {
 	Progress(ctx context.Context, machine trust.Fingerprint, operation string, seen int) (app.Progress, error)
 	// Confirm tells the agent that the server has the result.
 	Confirm(ctx context.Context, machine trust.Fingerprint, operation string) error
+	// UsedPorts returns which of these ports of app.Loopback a new app cannot have,
+	// because something of the machine has them now.
+	UsedPorts(ctx context.Context, machine trust.Fingerprint, ports []int) ([]app.UsedPort, error)
 	// States returns the state of each app of the machine that did not end.
 	States(ctx context.Context, machine trust.Fingerprint) (app.States, error)
 }
@@ -74,7 +77,7 @@ func (m *Manager) resume(ctx context.Context, operation Operation) {
 // that it can go on. So until then, whatever fails is known to have changed nothing.
 func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 	machine := operation.App.Machine
-	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
+	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document.WithPorts(operation.App.ChosenPorts)}
 	if err := m.agents.Accept(ctx, machine.Fingerprint, order); err != nil {
 		if ctx.Err() != nil {
 			return // the server ends the operation when it starts again
