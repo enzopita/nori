@@ -97,9 +97,9 @@ func (c *computer) createdApp(name string, args ...string) app {
 
 // startsApp starts the operation that creates the app blog/web, and does not wait
 // for it.
-func (c *computer) startsApp() appOperation {
+func (c *computer) startsApp(args ...string) appOperation {
 	c.t.Helper()
-	return readJSON[appOperation](c, "app", "create", "blog/web", "--image", "nginx:1.29", "--no-wait")
+	return readJSON[appOperation](c, append([]string{"app", "create", "blog/web", "--image", "nginx:1.29", "--no-wait"}, args...)...)
 }
 
 // operation returns an operation as it is now.
