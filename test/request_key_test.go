@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -477,6 +478,32 @@ func decode(t *testing.T, text string, into any) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(text), into); err != nil {
 		t.Fatalf("%q is not the JSON that it should be: %v", text, err)
+	}
+}
+
+// The operation and its revision each have the document. With a third one, many large
+// requests in a row would take half as much space again.
+func TestDocumentIsNotKeptAgainWithTheKey(t *testing.T) {
+	t.Parallel()
+	data, admin, web := t.TempDir(), newComputer(t), newMachine(t, "5.4.2")
+	s := admin.startServer("--data", data)
+	admin.signIn(s)
+	web.join(admin, "web")
+	admin.createProject("blog")
+	document := encode(t, map[string]any{"image": "nginx:1.29", "files": largeFiles("x", largestFiles)})
+	tool := newTool(t, s)
+	tool.http.Timeout = answerLimit // as in createWith
+	tool.waitForLarge(web, tool.sendWith(http.Header{requestKeyHeader: {"key-1"}}, http.MethodPost, "/api/v1/projects/blog/apps",
+		"Bearer "+s.token(), strings.NewReader(`{"name":"web","document":`+document+`}`)))
+	s.stop()
+	changeData(t, data, "VACUUM") // without the space that SQLite would use again
+
+	kept, err := os.Stat(filepath.Join(data, "nori.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, limit := kept.Size(), int64(len(document)*5/2); got > limit {
+		t.Errorf("the server keeps %d bytes for a document of %d, want at most %d", got, len(document), limit)
 	}
 }
 
