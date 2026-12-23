@@ -297,7 +297,7 @@ type written struct {
 func (c *computer) appWrites(id string, all ...written) {
 	c.t.Helper()
 	name := appPrefix + id
-	unit, err := os.ReadFile(filepath.Join(c.systemd().state("loaded"), name+".service"))
+	unit, err := c.systemd().loadedUnit(name)
 	if err != nil {
 		c.t.Fatal(err)
 	}
