@@ -78,6 +78,32 @@ func TestNoriAfterTheLargestFilesStaysWithinTheMemoryBudget(t *testing.T) {
 	checkMemory(t, "a server and an agent after an app with 1 MiB of config files", s, agent)
 }
 
+func TestNoriWithSlowFollowersStaysWithinTheMemoryBudget(t *testing.T) {
+	t.Parallel()
+	if !testsRelease() {
+		t.Skip("mise run test:memory measures the binary that is released")
+	}
+	s, admin := startServerAndSignIn(t)
+	web := newMachine(t, "5.4.2")
+	agent := web.join(admin, "web")
+	admin.createProject("blog")
+	created := admin.createdApp("blog/web")
+	for range maxFollowers {
+		newTool(t, s).follow("HTTP/2", "Bearer "+s.token()) // nothing reads the answer
+	}
+	waitUntil(t, "the machine follows the log for each of them", func() bool { return web.followers() == maxFollowers })
+	lines := make([]written, 20_000)
+	for i := range lines {
+		lines[i].text = strings.Repeat("x", 1000)
+	}
+	web.appWrites(created.ID, lines...)
+
+	checkMemory(t, fmt.Sprintf("a server and an agent while %d callers follow a log of 20 MB and do not read it", maxFollowers), s, agent)
+	if n := web.followers(); n != maxFollowers {
+		t.Errorf("only %d of the %d still follow the log, so nothing was measured", n, maxFollowers)
+	}
+}
+
 // checkMemory checks that a server and an agent stay within the budget for some
 // seconds.
 func checkMemory(t *testing.T, what string, s *server, agent *process) {

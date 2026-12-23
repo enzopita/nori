@@ -3,11 +3,15 @@ package podman
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
+	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/enzopita/nori/internal/app"
@@ -56,9 +60,8 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 	if found[0].OS != runtime.GOOS || found[0].Architecture != runtime.GOARCH {
 		return downloaded{}, noVersion(full)
 	}
-	if folders := slices.Sorted(maps.Keys(found[0].Config.Volumes)); len(folders) > 0 {
-		return downloaded{}, fmt.Errorf("the image %s keeps data in %s, and Nori has no volumes yet: the app would lose that data each time that it starts",
-			full, strings.Join(folders, ", "))
+	if len(found[0].Config.Volumes) > 0 { // their names are not in the reason, because the registry wrote them
+		return downloaded{}, fmt.Errorf("the image %s keeps data in a volume, and Nori has no volumes yet: the app would lose that data each time that it starts", full)
 	}
 	// An image for several architectures has a digest, and each of its versions has
 	// another. This is one of the two, as the version of Podman prefers. Neither ever
@@ -79,7 +82,9 @@ func pull(ctx context.Context, from source) (id string, err error) {
 	}
 	defer erase(credential)
 	const inherited = "/proc/self/fd/3" // the first file that runWith gives
-	output, err := runWith(ctx, nil, []*os.File{credential}, "pull", "--quiet", "--authfile", inherited, from.image)
+	// Without the option about events, Podman writes in the journal why a download
+	// failed, with what the registry answered.
+	output, err := runWith(ctx, nil, []*os.File{credential}, "--events-backend", "none", "pull", "--quiet", "--authfile", inherited, from.image)
 	if err != nil {
 		return "", from.whyNotDownloaded(err)
 	}
@@ -90,33 +95,99 @@ func noVersion(image string) error {
 	return fmt.Errorf("the image %s has no version for %s, which is the architecture of the machine", image, runtime.GOARCH)
 }
 
+// answeredStatus finds the status that a registry answered in what Podman says, in
+// lower case, of an answer that it did not expect.
+var answeredStatus = regexp.MustCompile(`statuscode: (\d{3}), |(?:received unexpected http status:|invalid status code from registry) (\d{3})\b`)
+
 // whyNotDownloaded says why Podman could not download an image, and what a person can
-// do. Podman tells the reasons apart only in its words, which the registry has a part
-// in.
+// do.
+//
+// Podman repeats what the registry answered, which can have the credential that it
+// received, or only a part of it, in any encoding. So what Podman said chooses the
+// reason, and is never in it.
 func (s source) whyNotDownloaded(err error) error {
-	said := lastError(s.conceal(err.Error()))
-	lower := strings.ToLower(said)
-	says := func(texts ...string) bool {
-		return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(lower, text) })
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok { // Podman did not run to its end, so the registry has no part in this
+		return fmt.Errorf("cannot download the image %s: %w", s.image, err)
 	}
+	said := strings.ToLower(lastError(string(exit.Stderr)))
+	if found := answeredStatus.FindStringSubmatch(said); found != nil {
+		status, err := strconv.Atoi(found[1] + found[2]) // one of the two is empty
+		if err == nil && http.StatusText(status) != "" {
+			return s.refusedWith(status)
+		}
+	}
+	says := func(phrases ...string) (phrase string) {
+		if i := slices.IndexFunc(phrases, func(phrase string) bool { return strings.Contains(said, phrase) }); i >= 0 {
+			return phrases[i]
+		}
+		return ""
+	}
+	notDownloaded := func(why string) error {
+		return fmt.Errorf("%s, so the image %s was not downloaded", why, s.image)
+	}
+	silent := says("connection refused", "connection reset by peer", "no such host", "server misbehaving", "no route to host",
+		"network is unreachable", "i/o timeout", "tls handshake timeout", "context deadline exceeded")
 	switch {
-	case says("no image found in image index for architecture", "no image found in manifest list for architecture"):
+	case says("no image found in image index for architecture", "no image found in manifest list for architecture") != "":
 		return noVersion(s.image)
-	case says("manifest unknown", "name unknown", "repository name not known"):
+	case says("manifest unknown", "name unknown", "repository name not known") != "":
 		return fmt.Errorf("the image %s does not exist", s.image)
-	case says("unauthorized", "authentication required", "invalid username/password", "access to the resource is denied", ": denied: ", "403 (forbidden)", "403 forbidden"):
+	case says("toomanyrequests", "too many requests") != "":
+		return s.refusedWith(http.StatusTooManyRequests)
+	case says("unauthorized", "authentication required", "invalid username/password", "access to the resource is denied", ": denied: ") != "":
+		return s.refusedWith(http.StatusUnauthorized)
+	case says("x509: ", "failed to verify certificate") != "":
+		return notDownloaded("the machine does not trust the certificate of the registry " + s.registry())
+	case says("server gave http response to https client") != "":
+		return notDownloaded("the registry " + s.registry() + " does not encrypt the connection")
+	case says("no space left on device") != "":
+		return notDownloaded("the disk of the machine is full")
+	case silent != "":
+		return notDownloaded("the registry " + s.registry() + " does not answer (" + silent + ")")
+	default:
+		return fmt.Errorf("the image %s was not downloaded, and Nori does not know why (%w). %s", s.image, exit, s.howToSeeWhy())
+	}
+}
+
+// refusedWith says why there is no image when the registry answers a status, and what
+// a person can do.
+func (s source) refusedWith(status int) error {
+	switch {
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
 		// Many registries say the same of an image that does not exist.
 		if s.credential == nil {
-			return fmt.Errorf("the image %s does not exist, or it is private, and the project %s has no credential for %s. To add one: nori registry add %s %s --user <user>",
-				s.image, s.project, s.registry(), s.project, s.registry())
+			return fmt.Errorf("the image %s does not exist, or it is private, and the project %s has no credential for %s. To add one: %s",
+				s.image, s.project, s.registry(), s.howToAddCredential())
 		}
 		return fmt.Errorf("the registry %s refused the credential of the project %s for the image %s: the password is wrong or no longer valid, or its user cannot see this image, or the image does not exist. To give another credential: nori registry replace %s %s",
 			s.registry(), s.project, s.image, s.project, s.registry())
-	case says("connection refused", "connection reset by peer", "no such host", "server misbehaving", "no route to host", "network is unreachable", "i/o timeout", "tls handshake timeout", "context deadline exceeded"):
-		return fmt.Errorf("the registry %s does not answer, so the image %s was not downloaded: %s", s.registry(), s.image, said)
+	case status == http.StatusTooManyRequests:
+		advice := "try again later"
+		if s.credential == nil {
+			advice += ", or add a credential, because many registries allow more to who has one: " + s.howToAddCredential()
+		}
+		return fmt.Errorf("the registry %s allows no more downloads for now, so the image %s was not downloaded: %s", s.registry(), s.image, advice)
+	case status >= http.StatusInternalServerError:
+		return fmt.Errorf("the registry %s answered %d %s, so the image %s was not downloaded: try again later",
+			s.registry(), status, http.StatusText(status), s.image)
 	default:
-		return fmt.Errorf("cannot download the image %s: %s", s.image, said)
+		return fmt.Errorf("the registry %s answered %d %s, so the image %s was not downloaded. %s",
+			s.registry(), status, http.StatusText(status), s.image, s.howToSeeWhy())
 	}
+}
+
+func (s source) howToAddCredential() string {
+	return "nori registry add " + s.project + " " + s.registry() + " --user <user>"
+}
+
+// howToSeeWhy says how a person can read what Podman says of the image.
+func (s source) howToSeeWhy() string {
+	command := "podman pull "
+	if s.credential != nil {
+		command += "--creds <user> " // Podman asks for the password
+	}
+	return "To see why, run this on the machine, as the user nori: " + command + s.image
 }
 
 // lastError returns the error that ended Podman, from all that it said. Before it,

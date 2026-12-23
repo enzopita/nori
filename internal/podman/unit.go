@@ -233,6 +233,7 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app       app.App
+	operation string // ID of the one that gives the app this configuration
 	document  app.Document
 	image     string   // exact version
 	arguments []string // of the container, with its program first, or none for the ones of the image
@@ -287,6 +288,10 @@ func (c configuration) unit() ([]byte, error) {
 	if stopTime != 0 {
 		u.set("StopTimeout", seconds(stopTime))
 	}
+	// What the app writes goes to the journal of the machine, with the name of the
+	// container and this mark in each line. Podman may have another default.
+	u.set("LogDriver", "journald")
+	u.set("LogOpt", "tag="+c.operation)
 
 	u.section("Service")
 	// %E is the folder of the configuration of the user.

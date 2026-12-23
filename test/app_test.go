@@ -336,7 +336,7 @@ var failedDownloads = map[string]struct{ said, reason string }{
 	"that does not exist":        {"manifest unknown", "the image docker.io/library/nginx:1.29 does not exist"},
 	"that may be private":        {"requested access to the resource is denied", "does not exist, or it is private"},
 	"for other architectures":    {`choosing an image from manifest list docker://nginx:1.29: no image found in image index for architecture "arm64"`, "has no version for "},
-	"from a registry that fails": {"received unexpected HTTP status: 500", "cannot download the image docker.io/library/nginx:1.29"},
+	"from a registry that fails": {"received unexpected HTTP status: 500 Internal Server Error", "the registry docker.io answered 500 Internal Server Error"},
 }
 
 func TestAppWhoseImageCannotBeDownloadedIsNotCreated(t *testing.T) {

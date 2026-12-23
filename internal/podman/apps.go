@@ -40,11 +40,23 @@ const checkInterval = 500 * time.Millisecond
 type Journal interface {
 	// Begin writes down that a step begins. It does nothing if the step began before.
 	Begin(step app.Step) error
-	// Image returns the exact version of the image that the app has, or nothing while
-	// the app does not exist on the machine.
-	Image() (string, error)
-	// KeepImage writes down that the app exists, and which version it has.
-	KeepImage(image string) error
+	// Made returns what the operation did until now that its steps do not say.
+	Made() (Made, error)
+	// Keep changes what Made returns.
+	Keep(change func(*Made)) error
+}
+
+// Made is what an operation has to remember to go on after an interruption, besides
+// its steps.
+type Made struct {
+	// Image is the exact version of the image that the operation gives to the app. It
+	// is empty until all that the container needs is ready.
+	Image string `json:"image,omitempty"`
+	// Replaced says that the operation stopped the container from before for good.
+	Replaced bool `json:"replaced,omitempty"`
+	// Started says that the operation started its own container. From then on, systemd
+	// starts it again if it ends.
+	Started bool `json:"started,omitempty"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -107,10 +119,11 @@ func interrupted(ctx context.Context) bool {
 // before its container starts for the first time: if it does not become ready then, it
 // stays stopped, also when the machine starts again.
 func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
-	image, err := journal.Image()
+	made, err := journal.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
+	image := made.Image
 	if image == "" {
 		if image, err = a.prepare(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
@@ -163,7 +176,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 		return "", err
 	}
 	content, err := configuration{
-		app: order.App, document: *order.Document, image: got.exact, arguments: arguments, variables: variables, files: files,
+		app: order.App, operation: order.Operation, document: *order.Document, image: got.exact, arguments: arguments, variables: variables, files: files,
 	}.unit()
 	if err != nil {
 		return "", err
@@ -179,7 +192,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		return "", err
 	}
-	return got.exact, journal.KeepImage(got.exact)
+	return got.exact, journal.Keep(func(m *Made) { m.Image = got.exact })
 }
 
 // clear removes what prepare left of an app that will not exist, except for the image.
@@ -214,7 +227,11 @@ func start(ctx context.Context, appID string, journal Journal) (applied bool, er
 	if now.phase == running {
 		return true, checkUntilReady(ctx, appID, journal)
 	}
-	if now.phase == waiting {
+	made, err := journal.Made()
+	if err != nil {
+		return true, err
+	}
+	if now.phase == waiting && !made.Started {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
@@ -244,11 +261,20 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 
 // restart stops the container of an app, if it runs, and then does what start does.
 func restart(ctx context.Context, appID string, journal Journal) (applied bool, err error) {
-	if err := journal.Begin(app.Stopping); err != nil {
+	made, err := journal.Made()
+	if err != nil {
 		return false, err
 	}
-	if err := stopUnit(ctx, appID); err != nil {
-		return false, err
+	if !made.Replaced {
+		if err := journal.Begin(app.Stopping); err != nil {
+			return false, err
+		}
+		if err := stopUnit(ctx, appID); err != nil {
+			return false, err
+		}
+		if err := journal.Keep(func(m *Made) { m.Replaced = true }); err != nil {
+			return false, err
+		}
 	}
 	return start(ctx, appID, journal)
 }
@@ -333,16 +359,37 @@ func stopUnit(ctx context.Context, appID string) error {
 }
 
 // startUnit starts the container of an app that does not run, and returns why the
-// app did not become ready, if it did not. systemd goes on trying then.
+// app did not become ready, if it did not. systemd goes on trying then. An operation
+// that did it before it was interrupted only waits.
 func startUnit(ctx context.Context, appID string, journal Journal) error {
-	if err := journal.Begin(app.Starting); err != nil {
+	started, err := isStarted(ctx, appID, journal)
+	if err != nil {
 		return err
 	}
-	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
-		// Only the first attempt failed, so whether systemd makes another one decides.
-		slog.Warn("an app did not start at once", "app", appID, "error", err)
+	if !started {
+		if err := journal.Begin(app.Starting); err != nil {
+			return err
+		}
+		if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
+			// Only the first attempt failed, so whether systemd makes another one decides.
+			slog.Warn("an app did not start at once", "app", appID, "error", err)
+		}
+		if err := journal.Keep(func(m *Made) { m.Started = true }); err != nil {
+			return err
+		}
 	}
 	return checkUntilReady(ctx, appID, journal)
+}
+
+// isStarted reports whether an operation started the container of an app, and systemd
+// still runs it or tries to. It does not after the machine started again.
+func isStarted(ctx context.Context, appID string, journal Journal) (bool, error) {
+	made, err := journal.Made()
+	if err != nil || !made.Started {
+		return false, err
+	}
+	now, err := look(ctx, appID)
+	return now.phase != ended, err
 }
 
 func checkUntilReady(ctx context.Context, appID string, journal Journal) error {
@@ -397,9 +444,10 @@ func waitUntilReady(ctx context.Context, appID string) error {
 	}
 }
 
-// whereToLook says how a person finds out what happened to an app.
+// whereToLook says how a person finds out what happened to an app, besides what the app
+// wrote itself.
 func whereToLook(appID string) string {
-	return "Its log on the machine says why: journalctl --user --unit " + service(appID)
+	return "What systemd and Podman say about it is on the machine: journalctl --user --unit " + service(appID)
 }
 
 // times says how often an app ended, before the exit code that it ended with.

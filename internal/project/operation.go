@@ -38,9 +38,24 @@ type Agent interface {
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
 	States(ctx context.Context) (app.Statuses, error)
+	// Logs returns lines of the log of an app of the machine. It returns
+	// app.ErrLogsUnreadable if the machine cannot read them.
+	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
+	// FollowLogs begins to follow the log of an app of the machine after a position, or
+	// from now on without one. It fails as Logs does, and so does the stream. Both fail
+	// with ErrMachineOffline once the connection ends. The caller closes the stream.
+	FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition) (LogStream, error)
 	// CheckAgain ends the connection, for a reason that the log says. When the agent
 	// connects again, the server finds out whether it still has everything.
 	CheckAgain(why error)
+}
+
+// LogStream gives the lines of a log as an app writes them.
+type LogStream interface {
+	// Next waits for the next line, and says whether something after it is here already.
+	// It always fails in the end, because an app can always write more.
+	Next() (line app.LogLine, more bool, err error)
+	Close()
 }
 
 // Operation describes the operation with an ID. It returns ErrOperationNotFound if
@@ -245,8 +260,10 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	for seen := len(operation.Steps); ; {
 		var progress app.Progress
 		answered := m.insist(ctx, agent, operation, func() (err error) {
-			progress, err = agent.Progress(ctx, operation.ID, seen)
-			return err
+			if progress, err = agent.Progress(ctx, operation.ID, seen); err != nil {
+				return err
+			}
+			return checkOutcome(operation.Action, progress.Outcome)
 		})
 		if !answered {
 			return
@@ -270,6 +287,15 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 		}
 		seen = max(seen, len(progress.Steps))
 	}
+}
+
+// checkOutcome returns why an operation with an action cannot have ended like this, if it
+// cannot. Someone else can control the machine that says it.
+func checkOutcome(action app.Action, outcome *app.Outcome) error {
+	if action == app.Create && outcome != nil && outcome.Applied && outcome.Image == "" {
+		return errors.New("the machine does not say which version of the image the app has")
+	}
+	return nil
 }
 
 // insist asks something of an agent until it works, and reports whether it did before
@@ -351,9 +377,6 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 	case app.Create:
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
-		}
-		if outcome.Image == "" && outcome.Result != app.Abandoned {
-			return errors.New("the machine does not say which version of the image the app has")
 		}
 		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:

@@ -45,7 +45,7 @@ func TestPodmanAppReadsItsFilesAndDoesNotChangeThem(t *testing.T) {
 		return m.try("podman", append([]string{"exec", "--user", user, appPrefix + created.ID}, command...)...)
 	}
 	for _, user := range []string{"0", "1000"} {
-		for _, change := range []string{"write", "open"} {
+		for _, change := range []string{"overwrite", "open"} {
 			if _, err := inApp(user, "/"+appProgram, change, "/etc/hosts"); err == nil {
 				t.Errorf("the user %s of the app could %s its file", user, change)
 			}
