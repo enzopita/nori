@@ -48,6 +48,9 @@ type podmanMachine struct {
 	name     string
 	projects []string // the IDs of the ones whose apps the machine has
 	data     string   // directory of the agent, once it joined
+	logins   []string // the registries where the user has a login of the test
+
+	changedServices []string // the ones of apps that the test changes without Nori
 }
 
 // newPodmanMachine returns the computer that runs the tests, for one of them.
@@ -149,6 +152,30 @@ func (m *podmanMachine) podmanSettings() string {
 	return filepath.Join(filepath.Dir(m.units()), "containers.conf.d", m.name+".conf")
 }
 
+// holdSettings is the file that makes systemd wait before it starts an app of the test.
+func (m *podmanMachine) holdSettings() string {
+	m.t.Helper()
+	return filepath.Join(m.servicesFolder(), appPrefix+".service.d", m.name+".conf")
+}
+
+// servicesFolder is where the user puts the units of systemd, and the changes to them.
+func (m *podmanMachine) servicesFolder() string {
+	m.t.Helper()
+	return filepath.Join(filepath.Dir(filepath.Dir(m.units())), "systemd", "user")
+}
+
+// changesOf lists where someone can change the service of an app besides its unit.
+func (m *podmanMachine) changesOf(service string) []string {
+	m.t.Helper()
+	services := m.servicesFolder()
+	return []string{
+		filepath.Join(m.units(), service+".container.d"),
+		filepath.Join(services, service+".service"),
+		filepath.Join(services, service+".service.d"),
+		filepath.Join(services+".control", service+".service.d"),
+	}
+}
+
 // startService starts a container as a service of the user, from a unit of
 // Quadlet, and returns the name that both have. It says "started" and runs until
 // something stops it.
@@ -194,8 +221,8 @@ func (m *podmanMachine) journal(service string) string {
 }
 
 // leftovers lists what the test created and the machine still has: services,
-// containers, images, networks, volumes, units and the settings of its registry and of
-// Podman.
+// containers, images, networks, volumes, units, the settings of its registry, of Podman
+// and of services, and logins.
 func (m *podmanMachine) leftovers() string {
 	m.t.Helper()
 	name := m.name
@@ -204,7 +231,11 @@ func (m *podmanMachine) leftovers() string {
 		m.run("podman", "images", "--filter", "reference="+name+"*", "--format", "image {{.Repository}}") +
 		m.run("podman", "network", "ls", "--filter", "name="+name, "--format", "network {{.Name}}") +
 		m.run("podman", "volume", "ls", "--filter", "name="+name, "--format", "volume {{.Name}}")
-	for _, pattern := range []string{filepath.Join(m.units(), name+"*"), m.registrySettings(), m.podmanSettings()} {
+	patterns := []string{filepath.Join(m.units(), name+"*"), m.registrySettings(), m.podmanSettings(), m.holdSettings()}
+	for _, service := range m.changedServices {
+		patterns = append(patterns, m.changesOf(service)...)
+	}
+	for _, pattern := range patterns {
 		files, err := filepath.Glob(pattern)
 		if err != nil {
 			m.t.Fatal(err)
@@ -215,6 +246,11 @@ func (m *podmanMachine) leftovers() string {
 	}
 	for _, image := range m.images() {
 		found += "image " + image + "\n"
+	}
+	for _, registry := range m.logins {
+		if _, err := m.try("podman", "login", "--get-login", registry); err == nil {
+			found += "login " + registry + "\n"
+		}
 	}
 	for _, project := range m.projects {
 		found += m.traces(project)
@@ -310,7 +346,7 @@ func (m *podmanMachine) clean() {
 	for _, project := range m.projects {
 		services = append(services, m.unitsOf(project)...)
 	}
-	files := []string{m.registrySettings(), m.podmanSettings()}
+	files := []string{m.registrySettings(), m.podmanSettings(), m.holdSettings()}
 	for _, unit := range services[1:] {
 		files = append(files, m.filesOf(unit))
 	}
@@ -318,11 +354,21 @@ func (m *podmanMachine) clean() {
 		try("systemctl", "--user", "stop", service)
 		files = append(files, filepath.Join(m.units(), service+".container"), filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), service+".errors"))
 	}
+	for _, service := range m.changedServices {
+		files = append(files, m.changesOf(service)...)
+		try("systemctl", "--user", "revert", service+".service")
+	}
 	for _, file := range files {
 		if err := os.RemoveAll(file); err != nil {
 			problems = append(problems, err)
 		}
 	}
+	// Only the last test that holds a start can remove the folder, which is empty then.
+	holds.Lock()
+	if err := os.Remove(filepath.Dir(m.holdSettings())); err != nil {
+		problems = append(problems, err)
+	}
+	holds.Unlock()
 	try("systemctl", "--user", "daemon-reload")
 	for _, service := range services[1:] {
 		try("systemctl", "--user", "reset-failed", service)
@@ -343,6 +389,9 @@ func (m *podmanMachine) clean() {
 		}
 	}
 	try("podman", "network", "rm", "--force", m.name)
+	for _, registry := range m.logins {
+		try("podman", "logout", registry)
+	}
 	if left := m.leftovers(); left != "" {
 		m.t.Errorf("the test left this behind:\n%s\n%v", left, problems)
 	}

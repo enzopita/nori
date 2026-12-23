@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -59,23 +60,18 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	}
 }
 
+// holds keeps a test from removing the folder of holdSettings while another one writes there.
+var holds sync.Mutex
+
 // holdsStartOf makes systemd wait before it starts the container of the app with an ID,
 // until the test calls release. systemd knows it from when it next reads its units. Nori
 // refuses to start an app if someone changed only its service, so this changes the ones of
 // all apps, and the others do not wait.
 func (m *podmanMachine) holdsStartOf(id string) (release func()) {
 	m.t.Helper()
-	config, err := os.UserConfigDir()
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	held := filepath.Join(m.t.TempDir(), appPrefix+id)
-	file := filepath.Join(config, "systemd", "user", appPrefix+".service.d", m.name+".conf")
-	m.t.Cleanup(func() {
-		if err := os.Remove(file); err != nil {
-			m.t.Error(err)
-		}
-	})
+	held, file := filepath.Join(m.t.TempDir(), appPrefix+id), m.holdSettings()
+	holds.Lock()
+	defer holds.Unlock()
 	if err := errors.Join(
 		os.WriteFile(held, nil, 0o600),
 		os.MkdirAll(filepath.Dir(file), 0o700),

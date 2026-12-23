@@ -195,17 +195,7 @@ func TestPodmanFilesOfSomeoneElseForAnAppAreDrift(t *testing.T) {
 	_, admin, _ := m.joinWithProjects("blog")
 	web := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}))
 	service := appPrefix + web.ID + ".service"
-	config := filepath.Dir(filepath.Dir(m.units()))
-	t.Cleanup(func() {
-		for _, left := range []string{m.quadletOf(web) + ".d", filepath.Join(config, "systemd", "user", service), filepath.Join(config, "systemd", "user", service+".d")} {
-			if err := os.RemoveAll(left); err != nil {
-				t.Error(err)
-			}
-		}
-		if _, err := m.try("systemctl", "--user", "revert", service); err != nil {
-			t.Error(err)
-		}
-	})
+	m.changedServices = []string{appPrefix + web.ID}
 
 	for _, step := range []struct {
 		name    string

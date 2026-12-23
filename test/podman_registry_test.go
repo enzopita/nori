@@ -273,12 +273,8 @@ func TestPodmanLoginOfTheUserOfTheMachineIsNotUsed(t *testing.T) {
 	asks := login{password: rand.Text()}
 	registry := m.startPrivateRegistry(asks)
 	image := registry.push("1", appImage{command: []string{"serve", "hello"}})
+	m.logins = []string{registry.host()}
 	m.run("podman", "login", "--username", "octocat", "--password", asks.password, registry.host())
-	t.Cleanup(func() {
-		if _, err := m.try("podman", "logout", registry.host()); err != nil {
-			t.Error(err)
-		}
-	})
 	m.run("podman", "pull", "--quiet", image) // so that only Nori could refuse it
 
 	r := admin.createApp("blog/web", "--image", image)
