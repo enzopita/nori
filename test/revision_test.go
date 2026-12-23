@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +28,10 @@ type revision struct {
 		Image     string            `json:"image"`
 		Variables map[string]string `json:"variables"`
 	} `json:"document"`
+	Volumes []struct {
+		placedVolume
+		Deleted bool `json:"deleted"`
+	} `json:"volumes"`
 }
 
 // revisions returns the ones of the app blog/web.
@@ -80,7 +83,7 @@ func TestRevisionsSayWhoMadeThemAndHow(t *testing.T) {
 		{Number: 2, User: "admin", AccessTokenName: "client", Action: "change", Image: movedImage, Tried: true, Ready: true},
 		{Number: 3, User: "admin", AccessTokenName: "first", Action: "go-back", BackTo: 1, Image: createdImage},
 	}
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the revisions are\n%+v\nwant\n%+v", got, want)
 	}
 }
@@ -182,7 +185,7 @@ func TestRevisionsAreCompared(t *testing.T) {
 		"with one that is the same": {
 			[]string{"1", "3"},
 			[]difference{},
-			"The revisions 1 and 3 of the app blog/web have the same options and the same version of the image\n",
+			"The revisions 1 and 3 of the app blog/web have the same options, volumes and version of the image\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

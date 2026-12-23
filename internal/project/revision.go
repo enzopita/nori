@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
@@ -71,7 +73,36 @@ func (m *Manager) CompareRevisions(ctx context.Context, by access.Identity, proj
 	if before.Image != after.Image {
 		differences = append(differences, app.Difference{Field: "image", Before: before.Image, After: after.Image})
 	}
-	return differences, nil
+	return append(differences, compareVolumes(before.Volumes, after.Volumes)...), nil
+}
+
+// compareVolumes says in which folders two revisions do not have the same volume. Each
+// value is a store.PlacedVolume.
+func compareVolumes(before, after []store.RevisionVolume) []app.Difference {
+	byFolder := map[string]*app.Difference{}
+	at := func(folder string) *app.Difference {
+		if byFolder[folder] == nil {
+			byFolder[folder] = &app.Difference{Field: "volumes." + folder}
+		}
+		return byFolder[folder]
+	}
+	ids := map[string]string{} // by folder
+	for _, v := range before {
+		at(v.Folder).Before = v.PlacedVolume
+		ids[v.Folder] = v.ID
+	}
+	for _, v := range after {
+		if ids[v.Folder] == v.ID {
+			delete(byFolder, v.Folder)
+			continue
+		}
+		at(v.Folder).After = v.PlacedVolume
+	}
+	differences := make([]app.Difference, 0, len(byFolder))
+	for _, folder := range slices.Sorted(maps.Keys(byFolder)) {
+		differences = append(differences, *byFolder[folder])
+	}
+	return differences
 }
 
 // ErrCannotGoBack means that an app has a revision, and cannot be like it again. A
@@ -105,10 +136,13 @@ func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name 
 				return Operation{}, err
 			}
 			started, err := change.StartGoingBack(ctx, found.ID, old)
-			if err == nil && old.Document.Is(found.Document) && old.Image == found.Revision.Image {
+			if err != nil {
+				return Operation{}, err
+			}
+			if old.Document.Is(found.Document) && old.Image == found.Revision.Image && hasVolumes(found, old.Volumes) {
 				return change.EndAtOnce(ctx, started)
 			}
-			return started, err
+			return change.PlaceVolumesOf(ctx, started, old)
 		})
 }
 
@@ -121,8 +155,19 @@ func (m *Manager) UpdateImage(ctx context.Context, by access.Identity, project, 
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
 			}
-			return change.StartOperation(ctx, found.ID, app.UpdateImage, &found.Document)
+			started, err := change.StartOperation(ctx, found.ID, app.UpdateImage, &found.Document)
+			if err != nil {
+				return Operation{}, err
+			}
+			return change.PlaceVolumes(ctx, started)
 		})
+}
+
+// hasVolumes reports whether an app has exactly the volumes of a revision.
+func hasVolumes(a store.App, volumes []store.RevisionVolume) bool {
+	return slices.EqualFunc(a.Volumes, volumes, func(now store.PlacedVolume, old store.RevisionVolume) bool {
+		return now.ID == old.ID && now.Folder == old.Folder
+	})
 }
 
 // revisionToGoBackTo returns a revision of an app, or why the app cannot go back to it.
@@ -143,6 +188,12 @@ func revisionToGoBackTo(ctx context.Context, change *store.ProjectChange, of sto
 	// An older version of Nori can have accepted what this one does not.
 	if err := old.Document.Check(); err != nil {
 		return store.WholeRevision{}, access.RefusedError{Reason: CannotGoBackError{number, err}}
+	}
+	for _, volume := range old.Volumes {
+		if volume.Deleted {
+			gone := fmt.Errorf("the volume %s, which it had in %s, was deleted with its data", volume.Name, volume.Folder)
+			return store.WholeRevision{}, access.RefusedError{Reason: CannotGoBackError{number, gone}}
+		}
 	}
 	return old, nil
 }

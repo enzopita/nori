@@ -160,7 +160,7 @@ To undo a change that worked and turned out to be wrong, go back to the revision
 nori app go-back blog/web 3
 ```
 
-The app gets the options and the exact version of the image that it had then, as a new revision, so you can come back in the same way. It ends as any change does, and it does not touch data either.
+The app gets the options, the volumes and the exact version of the image that it had then, as a new revision, so you can come back in the same way. It ends as any change does, and it does not touch data either: a volume has what the app wrote in it since. If one of those volumes was deleted, going back is refused, also if a new volume has the same name.
 
 The images of the current and of the previous revision stay on the machine, also while the app is stopped, so going back once does not need the registry. Going back further can need it. If neither the machine nor the registry has the image anymore, nothing changes, and the command says why. Nori deletes an older image once no app of the machine has it in one of those two revisions. It never deletes one that was there before, that has another name, or that a container of yours uses.
 

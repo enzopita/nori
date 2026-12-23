@@ -23,6 +23,13 @@ type MadeRevision struct {
 type WholeRevision struct {
 	MadeRevision
 	Document app.Document
+	Volumes  []RevisionVolume // by folder
+}
+
+// RevisionVolume is a volume that an app has or had in a revision.
+type RevisionVolume struct {
+	PlacedVolume
+	Deleted bool // whether it was deleted since, so that no app can have it again
 }
 
 // revisions returns the ones that a condition allows, by number, without their
@@ -77,7 +84,33 @@ func wholeRevision(ctx context.Context, db querier, condition string, value any,
 	if err := json.Unmarshal([]byte(document), &whole.Document); err != nil {
 		return WholeRevision{}, fmt.Errorf("the revision %d of the app %s is damaged: %w", number, appID, err)
 	}
-	return whole, nil
+	whole.Volumes, err = volumesOfRevision(ctx, db, whole.Operation)
+	return whole, err
+}
+
+// volumesOfRevision returns the volumes of the revision that an operation made, by
+// folder.
+func volumesOfRevision(ctx context.Context, db querier, operation string) ([]RevisionVolume, error) {
+	rows, err := db.QueryContext(ctx, `SELECT volumes.id, volumes.name, operation_volumes.folder, operation_volumes.created, operation_volumes.from_image,
+			volumes.removed_at IS NOT NULL
+		FROM operation_volumes JOIN volumes ON volumes.id = operation_volumes.volume_id
+		WHERE operation_volumes.operation_id = ? ORDER BY operation_volumes.folder`, operation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []RevisionVolume
+	for rows.Next() {
+		var v RevisionVolume
+		if err := rows.Scan(&v.ID, &v.Name, &v.Folder, &v.Created, &v.FromImage, &v.Deleted); err != nil {
+			return nil, err
+		}
+		found = append(found, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // Revisions returns every revision of the app with an ID, by number, if its project is

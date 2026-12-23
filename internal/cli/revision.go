@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,7 +78,7 @@ func newAppRevisionShowCommand() *cobra.Command {
 			text := fmt.Sprintf("Revision: %d\nMade:     %s\nUser:     %s\nToken:    %s\nAction:   %s\nReady:    %s\nImage:    %s\nVersion:  %s\n",
 				r.Number, r.CreatedAt.UTC().Format(time.RFC3339), r.User, r.AccessTokenName, madeByText(&r.MadeRevision), readyText(r.Revision),
 				r.Document.Image, r.Image)
-			return answer(command, r, text+shownReadiness(r.Document)+shownVariables(r.Document.Variables))
+			return answer(command, r, text+shownReadiness(r.Document)+shownVariables(r.Document.Variables)+shownRevisionVolumes(r.Volumes))
 		}),
 	}
 }
@@ -113,7 +114,7 @@ of the image.`,
 			}
 			text := shownDifferences(compared.Differences)
 			if text == "" {
-				text = fmt.Sprintf("The revisions %d and %d of the app %s/%s have the same options and the same version of the image\n", from, to, project, name)
+				text = fmt.Sprintf("The revisions %d and %d of the app %s/%s have the same options, volumes and version of the image\n", from, to, project, name)
 			}
 			return answer(command, compared, text)
 		}),
@@ -142,6 +143,24 @@ func madeByText(r *api.MadeRevision) string {
 	return string(r.Action)
 }
 
+// shownRevisionVolumes is how a person reads the volumes of a revision, each one as the
+// option --volume writes it.
+func shownRevisionVolumes(volumes []api.RevisionVolume) string {
+	if len(volumes) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	text.WriteString("Volumes:\n")
+	for _, v := range volumes {
+		deleted := ""
+		if v.Deleted {
+			deleted = " (deleted since, so the app cannot go back to this revision)"
+		}
+		fmt.Fprintf(&text, "  %s%s\n", shownText(string(v.Name)+":"+v.Folder), deleted)
+	}
+	return text.String()
+}
+
 // readyText says whether an app became ready with a revision.
 func readyText(r api.Revision) string {
 	switch {
@@ -158,10 +177,19 @@ func readyText(r api.Revision) string {
 // names are the ones of nori app show: the exact version of the image is the version, and
 // the image is what a person chose.
 func shownDifferences(differences []api.Difference) string {
+	const ofVolumes = "volumes." // before the folder
+	showsVolumes := slices.ContainsFunc(differences, func(d api.Difference) bool { return strings.HasPrefix(d.Field, ofVolumes) })
 	var text strings.Builder
 	for _, d := range differences {
+		if showsVolumes && d.Field == "document.volumes" {
+			continue // each folder has its own line
+		}
 		name, ofDocument := strings.CutPrefix(d.Field, "document.")
-		if !ofDocument && d.Field == "image" {
+		folder, isVolume := strings.CutPrefix(d.Field, ofVolumes)
+		switch {
+		case isVolume:
+			name = "volume in " + shownText(folder)
+		case !ofDocument && d.Field == "image":
 			name = "version"
 		}
 		for _, side := range []struct {
@@ -181,6 +209,9 @@ func valueText(value any) string {
 	if text, ok := value.(string); ok {
 		return shownText(text)
 	}
+	if volume, ok := value.(map[string]any); ok && volume["name"] != nil {
+		return shownText(fmt.Sprintf("%v (%v)", volume["name"], volume["id"])) // another one can have the name
+	}
 	written, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Sprint(value)
@@ -193,12 +224,13 @@ func newAppGoBackCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "go-back <project>/<app> <revision>",
 		Short: "Make an app what it was in an older revision",
-		Long: `Give an app the options and the exact version of the image that it had in an older
-revision, and wait until it is ready. This makes a new revision, so you can come back
-from it in the same way.
+		Long: `Give an app the options, the volumes and the exact version of the image that it had in
+an older revision, and wait until it is ready. This makes a new revision, so you can
+come back from it in the same way.
 
 Going back restores the configuration and the image, never data. What a newer
-version of the app wrote or converted stays as it is.
+version of the app wrote or converted stays as it is. If one of the volumes was
+deleted, nothing changes.
 
 The machine still has the image of the revision before the current one, so going back
 to that one does not need the registry. An older one can need it, and nothing changes

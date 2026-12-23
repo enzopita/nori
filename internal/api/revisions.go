@@ -35,12 +35,28 @@ type Revisions struct {
 // WholeRevision describes all of a revision.
 type WholeRevision struct {
 	MadeRevision
-	Document app.Document `json:"document" doc:"What the app was"`
+	Document app.Document     `json:"document" doc:"What the app was"`
+	Volumes  []RevisionVolume `json:"volumes" doc:"Which volume was in each folder of the app, also the ones that nobody chose"`
+}
+
+// RevisionVolume describes a volume that an app has or had in a revision.
+type RevisionVolume struct {
+	AppVolume
+	Deleted bool `json:"deleted" doc:"Whether the volume was deleted since, with its data. The app cannot go back to the revision then"`
+}
+
+func wholeRevisionOf(r store.WholeRevision) WholeRevision {
+	return WholeRevision{
+		MadeRevision: madeRevisionOf(r.MadeRevision), Document: r.Document,
+		Volumes: each(r.Volumes, func(v store.RevisionVolume) RevisionVolume {
+			return RevisionVolume{AppVolume: appVolumeOf(v.PlacedVolume), Deleted: v.Deleted}
+		}),
+	}
 }
 
 // Difference is a field that two revisions do not have in the same way.
 type Difference struct {
-	Field  string `json:"field" doc:"Where it is in the revision, such as document.variables.LEVEL. The field image is the exact version"`
+	Field  string `json:"field" doc:"Where it is in the revision, such as document.variables.LEVEL. The field image is the exact version, and volumes./data is the volume that the app had in the folder /data, also if nobody chose it"`
 	Before any    `json:"before,omitempty" doc:"What the revision to compare from has there. It is missing if that one does not have the field"`
 	After  any    `json:"after,omitempty" doc:"What the other revision has there. It is missing if that one does not have the field"`
 }
@@ -49,7 +65,19 @@ type Difference struct {
 type RevisionDifferences struct {
 	From        int64        `json:"from" doc:"Number of the revision to compare from"`
 	To          int64        `json:"to" doc:"Number of the revision that is compared with it"`
-	Differences []Difference `json:"differences" doc:"Fields that are not the same, by name. There is none if both have the same document and the same version of the image"`
+	Differences []Difference `json:"differences" doc:"Fields that are not the same, by name. There is none if both have the same document, volumes and version of the image"`
+}
+
+func differenceOf(d app.Difference) Difference {
+	return Difference{Field: d.Field, Before: differentValue(d.Before), After: differentValue(d.After)}
+}
+
+// differentValue is a value of a difference in the form that it has in the revision.
+func differentValue(value any) any {
+	if volume, ok := value.(store.PlacedVolume); ok {
+		return appVolumeOf(volume)
+	}
+	return value
 }
 
 func (r routes) registerRevisions() {
@@ -88,7 +116,7 @@ func (r routes) registerRevisions() {
 		if err != nil {
 			return nil, err
 		}
-		return &showResponse{Body: WholeRevision{MadeRevision: madeRevisionOf(found.MadeRevision), Document: found.Document}}, nil
+		return &showResponse{Body: wholeRevisionOf(found)}, nil
 	})
 
 	type compareResponse struct{ Body RevisionDifferences }
@@ -110,7 +138,7 @@ func (r routes) registerRevisions() {
 		}
 		return &compareResponse{Body: RevisionDifferences{
 			From: request.From, To: request.Revision,
-			Differences: each(found, func(d app.Difference) Difference { return Difference(d) }),
+			Differences: each(found, differenceOf),
 		}}, nil
 	})
 }
