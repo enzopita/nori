@@ -61,7 +61,7 @@ func (c *converter) findJobs() {
 	}
 	for _, name := range c.choices.NotJobs {
 		if because[name] == "" && c.apps[name] != nil {
-			c.stop(name, "", "it would not become a job, so there is nothing to correct", "--not-job "+name)
+			c.stop("", "", "--not-job "+name+": it would not become a job, so there is nothing to correct")
 		}
 		delete(because, name)
 	}
@@ -72,7 +72,29 @@ func (c *converter) findJobs() {
 	}
 	for _, name := range slices.Sorted(maps.Keys(because)) {
 		c.apps[name].Document.Job = true
-		c.choose(name, "", fmt.Sprintf("it becomes a job, which runs once, because %s", because[name]), "--not-job "+name)
+		var options []string
+		if !slices.Contains(c.choices.Jobs, name) { // or it stays one while the person says --job
+			options = append(options, "--not-job "+name)
+		}
+		c.choose(name, "", fmt.Sprintf("it becomes a job, which runs once, because %s", because[name]), options...)
+	}
+	c.nameOtherJobs()
+}
+
+// nameOtherJobs says which services become apps although they could be jobs, for all that
+// the file says.
+func (c *converter) nameOtherJobs() {
+	var names, options []string
+	for _, name := range c.names {
+		if !c.apps[name].Document.Job && !c.runsAlways[name] && !slices.Contains(c.choices.NotJobs, name) {
+			names = append(names, name)
+			options = append(options, "--job "+name)
+		}
+	}
+	if len(names) != 0 {
+		c.choose("", "restart", fmt.Sprintf(
+			"the file does not say whether these end by themselves, so each becomes an app, which runs all the time: %s. If one ends, make it a job",
+			strings.Join(names, ", ")), options...)
 	}
 }
 
@@ -127,7 +149,7 @@ func (c *converter) checkChoices() {
 	}{{"--secret", c.choices.Secrets}, {"--not-secret", c.choices.NotSecrets}} {
 		for _, name := range group.names {
 			if !c.used[name] {
-				c.stop("", "", "no service has or uses the variable of this option", group.option+" "+name)
+				c.stop("", "", fmt.Sprintf("%s %s: no service has or uses this variable", group.option, name))
 			}
 		}
 	}
@@ -137,13 +159,13 @@ func (c *converter) checkChoices() {
 	}{{"--job", c.choices.Jobs}, {"--not-job", c.choices.NotJobs}} {
 		for _, name := range group.names {
 			if c.services[name] == nil {
-				c.stop("", "", "the plan has no service with the name that this option has", group.option+" "+name)
+				c.stop("", "", fmt.Sprintf("%s %s: the plan has no service with this name", group.option, name))
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.choices.Folders)) {
 		if !c.usedFolders[name] {
-			c.stop("", "", "no service has the folder of this option, or it has nothing in it", fmt.Sprintf("--folder %s=%s", name, c.choices.Folders[name]))
+			c.stop("", "", fmt.Sprintf("--folder %s=%s: no service has this folder, or it has nothing in it", name, c.choices.Folders[name]))
 		}
 	}
 }
