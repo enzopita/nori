@@ -201,7 +201,7 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	// The registry was asked whether the project can still have the version that the
 	// app keeps, which can have two digests.
-	c := configuration{app: order.App, image: cmp.Or(order.Image, image), variables: variables, document: *order.Document}
+	c := configuration{app: order.App, operation: order.Operation, image: cmp.Or(order.Image, image), variables: variables, document: *order.Document}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
@@ -403,9 +403,10 @@ func keptTime(journal Journal, of func(*Made) *time.Time) (time.Time, error) {
 	return now, journal.Keep(func(m *Made) { *of(m) = now })
 }
 
-// whereToLook says how a person finds out what happened to an app.
+// whereToLook says how a person finds out what happened to an app, besides what the app
+// wrote itself.
 func whereToLook(appID string) string {
-	return "Its log on the machine says why: journalctl --user --unit " + service(appID)
+	return "What systemd and Podman say about it is on the machine: journalctl --user --unit " + service(appID)
 }
 
 // times says how often an app ended, before the exit code that it ended with.

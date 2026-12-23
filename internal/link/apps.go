@@ -55,6 +55,13 @@ type Apps interface {
 	Close(operation string) error
 	// States returns the status of each app that did not end for good.
 	States(ctx context.Context) (app.Statuses, error)
+	// Logs returns the newest lines that a query allows, or app.ErrLogsUnreadable.
+	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
+	// FollowLogs gives what an app writes after a position to each, until ctx is done
+	// or one of the functions fails. Without a position, it begins now. It calls pause
+	// once it began, and then whenever it has nothing else to give yet. Before that, it
+	// can fail with app.ErrLogsUnreadable.
+	FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition, each func(app.LogLine) error, pause func() error) error
 }
 
 const (
@@ -111,6 +118,7 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		answer(w, r, func(context.Context) (app.Progress, error) { return progress, nil })
 	})
 	mux.HandleFunc("GET "+appsPath, func(w http.ResponseWriter, r *http.Request) { answer(w, r, apps.States) })
+	offerLogs(mux, apps)
 }
 
 // readKnown is read for what the agent acts on. An option that this agent does not

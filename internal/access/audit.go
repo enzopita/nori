@@ -29,6 +29,7 @@ const (
 	ActionStopApp       = "stop-app"
 	ActionRestartApp    = "restart-app"
 	ActionRemoveApp     = "remove-app"
+	ActionReadLogs      = "read-logs"
 	ActionReadOperation = "read-operation"
 
 	ActionAddRegistryCredential     = "add-registry-credential" //nolint:gosec // G101: an action, not a credential
