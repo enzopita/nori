@@ -126,12 +126,13 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 // keepContainer keeps how the container of an app is once an operation ended. An app that
 // does not run then has none, and the one from before counts while its unit is the same.
 // Without it, only a difference in the container goes unnoticed, so a failure is only for
-// the log. Later, someone can have changed the container, so this tries again for a while.
+// the log. Later, someone can have changed the container, so this tries again for a while,
+// unless Podman fails because of something that does not pass by itself.
 func keepContainer(ctx context.Context, appID string) {
 	err := inCheckLimit(ctx, func(ctx context.Context) error {
 		for {
 			err := tryToKeepContainer(ctx, appID)
-			if err == nil || wait(ctx, checkInterval) != nil {
+			if err == nil || causeIn(err) != UnknownCause || wait(ctx, checkInterval) != nil {
 				return err
 			}
 		}
