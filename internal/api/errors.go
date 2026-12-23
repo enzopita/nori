@@ -33,8 +33,9 @@ type Error struct {
 	Detail string       `json:"detail" doc:"What went wrong, for a person"`
 	Errors []FieldError `json:"errors,omitempty" doc:"What is wrong with each field, if the request is not valid"`
 	// Operation has the name that it has in the errors of the command.
-	Operation string   `json:"operation,omitempty" doc:"ID of the operation that has to end first, if the code is operation-running"`
-	Current   *SeenApp `json:"current,omitempty" doc:"The app that has the name now, with its revision, if the code is revision-changed"`
+	Operation string       `json:"operation,omitempty" doc:"ID of the operation that has to end first, if the code is operation-running"`
+	Current   *SeenApp     `json:"current,omitempty" doc:"The app that has the name now, with its revision, if the code is revision-changed"`
+	Drift     []Difference `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app, if the code is drift"`
 }
 
 // FieldError says what is wrong with a field of a request.
@@ -99,6 +100,7 @@ var (
 	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
 	revisionChanged            = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
+	drift                      = failure{status: http.StatusConflict, code: "drift", cause: project.ErrDrift}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
 	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
@@ -143,6 +145,9 @@ func (f failure) answer(err error) *Error {
 	}
 	if other, ok := errors.AsType[project.OtherRevisionError](err); ok {
 		answer.Current = &SeenApp{ID: AppID(other.Current.App), Revision: other.Current.Revision}
+	}
+	if different, ok := errors.AsType[project.DriftError](err); ok {
+		answer.Drift = driftOf(different.Drift)
 	}
 	return answer
 }

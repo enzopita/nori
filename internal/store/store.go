@@ -176,6 +176,12 @@ var migrations = []string{
 	// A revision of an app that was stopped was not tried until the app starts.
 	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
 	UPDATE revisions SET tried_at = created_at;`,
+
+	// How Nori left the unit of an app on its machine, and whether the machine starts the
+	// app, which is not so for one that a person wants to run and that was never ready.
+	// Both are NULL while nobody knows.
+	`ALTER TABLE apps ADD COLUMN unit TEXT;
+	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
 }
 
 // Store is an open database.

@@ -197,10 +197,12 @@ func (s systemd) waitWhile(behavior string) {
 }
 
 func (s systemd) runForApp(command, unit string) error {
-	if properties, found := strings.CutPrefix(command, "show --property="); found {
-		return s.showApps(strings.Split(properties, ","), unit)
+	if about, found := strings.CutPrefix(command, "show --property="); found {
+		properties, others, _ := strings.Cut(about, " ")
+		return s.showApps(strings.Split(properties, ","), append(strings.Fields(others), unit)...)
 	}
-	if _, err := s.loadedUnit(unit); err != nil {
+	// The real one also knows a unit that is gone, for as long as it runs.
+	if _, err := s.loadedUnit(unit); err != nil && s.appState(unit).Active == "inactive" {
 		return fmt.Errorf("Failed to %s %s.service: Unit %[2]s.service not loaded", command, unit)
 	}
 	switch command {
@@ -226,40 +228,69 @@ func (s systemd) runForApp(command, unit string) error {
 	return fmt.Errorf("the stand-in for systemctl does not know %q for an app", command)
 }
 
-// showApps prints what the person asks of a unit, or of every one that systemd has
+// showApps prints what the person asks of some units, or of every one that systemd has
 // in memory and that a pattern matches.
-func (s systemd) showApps(properties []string, unit string) error {
-	files, err := filepath.Glob(s.state(unit))
-	if err != nil {
-		return err
-	}
-	isPattern := strings.Contains(unit, "*")
-	if !isPattern {
-		s.waitWhile("checks-held")
-		files = []string{s.state(unit)}
-	}
+func (s systemd) showApps(properties []string, units ...string) error {
 	var shown []string
-	for _, file := range files {
-		state := s.appState(filepath.Base(file))
-		if isPattern && state.Active == "inactive" {
-			continue
+	for _, unit := range units {
+		unit = strings.TrimSuffix(unit, ".service")
+		files, err := filepath.Glob(s.state(unit))
+		if err != nil {
+			return err
 		}
-		var text strings.Builder
-		for _, property := range properties {
-			value, known := map[string]string{
-				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": "",
-				"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
-				"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
-			}[property]
-			if !known {
-				return fmt.Errorf("the stand-in for systemctl does not know the property %s of an app", property)
+		isPattern := strings.Contains(unit, "*")
+		if !isPattern {
+			if len(units) == 1 {
+				s.waitWhile("checks-held")
+				if s.appState(unit).Active == "inactive" {
+					s.waitWhile("checks-of-stopped-held")
+				}
 			}
-			fmt.Fprintf(&text, "%s=%s\n", property, value)
+			files = []string{s.state(unit)}
 		}
-		shown = append(shown, text.String())
+		for _, file := range files {
+			state := s.appState(filepath.Base(file))
+			if isPattern && state.Active == "inactive" {
+				continue
+			}
+			text, err := s.propertiesOf(filepath.Base(file), state, properties)
+			if err != nil {
+				return err
+			}
+			shown = append(shown, text)
+		}
 	}
 	fmt.Print(strings.Join(shown, "\n"))
 	return nil
+}
+
+func (s systemd) propertiesOf(unit string, state appState, properties []string) (string, error) {
+	fragment := "/run/user/1000/systemd/generator/" + unit + ".service"
+	if _, err := os.Lstat(filepath.Join(s.units(), unit+".service")); err == nil {
+		fragment = filepath.Join(s.units(), unit+".service")
+	} else if _, err := s.loadedUnit(unit); err != nil {
+		fragment = ""
+	}
+	// Fedora has this one, for every service.
+	additions := []string{"/usr/lib/systemd/user/service.d/10-timeout-abort.conf"}
+	found, err := filepath.Glob(filepath.Join(s.units(), unit+".service.d", "*.conf"))
+	if err != nil {
+		return "", err
+	}
+	var text strings.Builder
+	for _, property := range properties {
+		value, known := map[string]string{
+			"Id": unit + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": "",
+			"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
+			"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
+			"FragmentPath":                  fragment, "DropInPaths": strings.Join(append(additions, found...), " "),
+		}[property]
+		if !known {
+			return "", fmt.Errorf("the stand-in for systemctl does not know the property %s of an app", property)
+		}
+		fmt.Fprintf(&text, "%s=%s\n", property, value)
+	}
+	return text.String(), nil
 }
 
 // makesSystemd changes how the stand-in for systemd behaves, until the test calls

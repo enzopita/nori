@@ -183,7 +183,8 @@ func doneText(o api.Operation) string {
 		return "Created " + where + ", and it is running\n"
 	case app.Change:
 		if o.Revision == 0 {
-			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", fullName(o.Project, o.App))
+			name := fullName(o.Project, o.App)
+			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", name) + shownDrift(o.Drift, name)
 		}
 		if !began(o, api.StepStarting) {
 			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision)

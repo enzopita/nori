@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -51,6 +52,8 @@ type Journal interface {
 // Made is what an operation has to remember to go on after an interruption, besides
 // its steps.
 type Made struct {
+	// Checked says that the app was as the server recorded it when the operation began.
+	Checked bool `json:"checked,omitempty"`
 	// Image is the exact version of the image that the operation gives to the app. It
 	// is empty until all that the container needs is ready.
 	Image string `json:"image,omitempty"`
@@ -79,6 +82,64 @@ var ErrInterrupted = errors.New("nori or the machine is stopping")
 // or from the beginning if that changes nothing. It leaves nothing of what is
 // confidential, which the order needs only to begin.
 func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
+	if order.Recorded != nil {
+		if err := checkRecorded(ctx, order, journal); err != nil {
+			return outcomeOf(ctx, false, err)
+		}
+	}
+	outcome, err := a.carryOut(ctx, order, confidential, journal)
+	// One that was not applied and began from what the server recorded can still have gone
+	// back to it, which is the only time that this unit is not the one of the order.
+	if err != nil || order.Action == app.Remove || !outcome.Applied && order.Recorded == nil {
+		return outcome, err
+	}
+	kept, err := readWritten(order.App.ID)
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	outcome.Unit = &kept.Unit
+	return outcome, nil
+}
+
+// checkRecorded fails if the app of an order is not as the server recorded it, before
+// the order changes anything. The server looked too, but someone can change the app
+// between both.
+func checkRecorded(ctx context.Context, order app.Order, journal Journal) error {
+	made, err := journal.Made()
+	if err != nil || made.Checked {
+		return err
+	}
+	id := order.App.ID
+	now, err := look(ctx, id)
+	if err != nil {
+		return err
+	}
+	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now})
+	if err != nil {
+		return err
+	}
+	if len(drift) > 0 {
+		return app.DriftError{Drift: drift[id]}
+	}
+	// So the unit is the one that Nori wrote, also if what the machine kept of it is not,
+	// because someone restored only a part of the machine.
+	unit, err := readUnit(id)
+	if err != nil {
+		return err
+	}
+	kept, err := readWritten(id)
+	if err != nil {
+		return err
+	}
+	if kept.Unit != unitOf(unit) {
+		if err := keepWritten(id, unit); err != nil {
+			return err
+		}
+	}
+	return journal.Keep(func(m *Made) { m.Checked = true })
+}
+
+func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	switch order.Action {
 	case app.Create:
 		return a.create(ctx, order, confidential, journal)
@@ -460,14 +521,15 @@ func wait(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// States returns the status of each app of this machine that did not end for good.
-// systemd forgets the others, or says that they failed.
-func States(ctx context.Context) (app.Statuses, error) {
+// States returns the status of each app of this machine that did not end for good, or
+// that is not as the server recorded it. systemd forgets the others, or says that they
+// failed.
+func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
 		return nil, err
 	}
-	seen, err := lookAtAll(ctx)
+	seen, err := lookAtAll(ctx, slices.Sorted(maps.Keys(recorded))...)
 	if err != nil {
 		return nil, err
 	}
@@ -485,6 +547,22 @@ func States(ctx context.Context) (app.Statuses, error) {
 		if now.phase != ended {
 			statuses[id] = now.status(ready, found[id])
 		}
+	}
+	drift, err := findDrift(ctx, recorded, seen)
+	if err != nil {
+		return nil, err
+	}
+	for id, differences := range drift {
+		status, goesOn := statuses[id]
+		switch {
+		case goesOn:
+		case seen[id].failed:
+			status.State = app.StateFailed
+		default:
+			status.State = app.StateStopped
+		}
+		status.Drift = differences
+		statuses[id] = status
 	}
 	return statuses, nil
 }

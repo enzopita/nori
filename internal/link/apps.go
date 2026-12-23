@@ -53,8 +53,9 @@ type Apps interface {
 	// does not count anymore. The agent never begins it or goes on with it after that,
 	// not even if a late copy of the order arrives. It does not stop one that runs.
 	Close(operation string) error
-	// States returns the status of each app that did not end for good.
-	States(ctx context.Context) (app.Statuses, error)
+	// States returns the status of each app that did not end for good, or that is not as
+	// the server recorded it. It changes nothing.
+	States(ctx context.Context, recorded app.Recorded) (app.Statuses, error)
 	// Logs returns the newest lines that a query allows, or app.ErrLogsUnreadable.
 	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
 	// FollowLogs gives what an app writes after a position to each, until ctx is done
@@ -117,7 +118,15 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		}
 		answer(w, r, func(context.Context) (app.Progress, error) { return progress, nil })
 	})
-	mux.HandleFunc("GET "+appsPath, func(w http.ResponseWriter, r *http.Request) { answer(w, r, apps.States) })
+	mux.HandleFunc("POST "+appsPath, func(w http.ResponseWriter, r *http.Request) {
+		recorded, err := readKnown[app.Recorded](r.Body)
+		if err != nil {
+			slog.Error("the server asked about the apps in a way that this agent does not understand. A newer version of Nori may")
+			http.Error(w, "what the server recorded is not clear", http.StatusBadRequest)
+			return
+		}
+		answer(w, r, func(ctx context.Context) (app.Statuses, error) { return apps.States(ctx, recorded) })
+	})
 	offerLogs(mux, apps)
 }
 
@@ -191,10 +200,11 @@ func (a *Agent) CloseOperation(ctx context.Context, operation string) error {
 	return a.tell(ctx, http.MethodDelete, pathOf(operation), struct{}{})
 }
 
-// States asks the agent for the status of each app that did not end for good. The
-// answer is safe to show, even if someone else controls the machine.
-func (a *Agent) States(ctx context.Context) (app.Statuses, error) {
-	statuses, err := ask[app.Statuses](ctx, a, appsPath)
+// States asks the agent for the status of each app that did not end for good, or that is
+// not as the server recorded it. The answer is safe to show, even if someone else
+// controls the machine.
+func (a *Agent) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
+	statuses, err := askAbout[app.Statuses](ctx, a, appsPath, recorded)
 	if err != nil {
 		return nil, err
 	}

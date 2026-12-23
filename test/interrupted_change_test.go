@@ -1,6 +1,7 @@
 package test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -9,7 +10,10 @@ import (
 // the server let the machine begin, and the machine waits until the test calls release.
 func (i *interruption) startsChange(action, appID string) (release func()) {
 	i.t.Helper()
-	if action == "stop" { // the only one that does not look at the app
+	// The machine looks at the app before it begins, to see that nobody changed it.
+	letsStart := func() {}
+	switch action {
+	case "stop": // which does not look at the app again
 		undo := i.web.makesSystemd("reloads-held")
 		release = func() {
 			i.t.Helper()
@@ -17,7 +21,11 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 			// A systemctl that outlives its agent must not get in the way of the next one.
 			waitUntil(i.t, "systemd reads the unit", func() bool { return i.web.systemd().hasRead(appID) })
 		}
-	} else {
+	case "restart":
+		release = i.web.makesSystemd("checks-of-stopped-held")
+	case "change":
+		letsStart = i.web.holdsStarts()
+	default:
 		release = i.web.holdsChecks()
 	}
 	args := append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)
@@ -31,6 +39,9 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 	case "stop":
 		waitUntil(i.t, "the unit changes", func() bool { return !i.web.startsWithMachine(appID) })
 	case "change": // which already started the new container
+		i.admin.waitForStep(i.operation, "starting")
+		release = i.web.holdsChecks()
+		letsStart()
 		i.admin.waitForStep(i.operation, "checking")
 	case "restart":
 		waitUntil(i.t, "the container stops", func() bool { return i.web.systemd().appState(appPrefix+appID).Active == "inactive" })
@@ -119,26 +130,26 @@ func (i *interruption) abandons(backup string) {
 }
 
 // Nobody knows whether the machine did what an abandoned operation says. Whatever it
-// did, the server still has the app, says how it is, and can do the same again.
-func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
+// did, the server still has the app, and says how it is and what is not as recorded.
+func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		action string
-		ended  bool   // whether the machine did all of it
-		state  string // after the operation was abandoned
-		again  string // the state after the same change once more
+		ended  bool     // whether the machine did all of it
+		state  string   // after the operation was abandoned
+		drift  []string // the kinds of it then
+		again  string   // the state after the same change once more, if it is not refused
 	}{
-		// An app that has to run and does not is failed, and otherwise it is stopped.
-		"a start that did not begin":        {"start", false, "failed", "running"},
-		"a start that ended":                {"start", true, "running", "running"},
-		"a stop that began":                 {"stop", false, "running", "stopped"},
-		"a stop that ended":                 {"stop", true, "stopped", "stopped"},
-		"a restart that only stopped it":    {"restart", false, "failed", "running"},
-		"a restart that ended":              {"restart", true, "running", "running"},
-		"a change that was not ready yet":   {"change", false, "running", "running"},
-		"a change that ended":               {"change", true, "running", "running"},
-		"a removal that did not begin":      {"remove", false, "running", removed},
-		"a removal that left nothing of it": {"remove", true, "failed", removed},
+		"a start that did not begin":        {"start", false, "stopped", []string{"stopped"}, ""},
+		"a start that ended":                {"start", true, "running", nil, "running"},
+		"a stop that began":                 {"stop", false, "running", []string{"started"}, ""},
+		"a stop that ended":                 {"stop", true, "stopped", nil, "stopped"},
+		"a restart that only stopped it":    {"restart", false, "stopped", []string{"stopped"}, ""},
+		"a restart that ended":              {"restart", true, "running", nil, "running"},
+		"a change that was not ready yet":   {"change", false, "running", []string{"unit-changed"}, ""},
+		"a change that ended":               {"change", true, "running", []string{"unit-changed"}, ""},
+		"a removal that did not begin":      {"remove", false, "running", nil, removed},
+		"a removal that left nothing of it": {"remove", true, "stopped", []string{"unit-missing", "stopped"}, removed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -164,15 +175,26 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 			if o := i.admin.operation(i.operation); o.Result != "abandoned" {
 				t.Errorf("the operation is %s, want abandoned", o.Result)
 			}
-			if state := i.admin.stateOfOnlyApp(); state != test.state {
-				t.Errorf("the app is %s, want %s", state, test.state)
+			now := i.admin.appNow()
+			if now.State != test.state {
+				t.Errorf("the app is %s, want %s", now.State, test.state)
+			}
+			if got := kindsOf(now.Drift); !slices.Equal(got, test.drift) {
+				t.Errorf("the drift is %v, want %v", got, test.drift)
 			}
 			refused := i.admin.createApp("blog/web", "--image", "nginx:1.29", "--json")
 			if got, want := parseFailure(t, refused.stderr).Code, "app-name-taken"; got != want {
 				t.Errorf("the code of another app with the name is %q, want %q", got, want)
 			}
 
-			if r := i.admin.change(test.action, "blog/web", argumentsOf[test.action]...); r.exitCode != 0 {
+			r := i.admin.change(test.action, "blog/web", argumentsOf[test.action]...)
+			if test.again == "" {
+				if r.exitCode != exitConflict {
+					t.Errorf("app %s once more exited with %d, want %d: %s", test.action, r.exitCode, exitConflict, r.stderr)
+				}
+				return
+			}
+			if r.exitCode != 0 {
 				t.Fatalf("app %s once more exited with %d: %s", test.action, r.exitCode, r.stderr)
 			}
 			if state := i.admin.stateOfOnlyApp(); state != test.again {

@@ -15,12 +15,13 @@ import (
 
 // app is what nori says about one app.
 type app struct {
-	ID       string `json:"id"`
-	Project  string `json:"project"`
-	Name     string `json:"name"`
-	Machine  string `json:"machine"`
-	State    string `json:"state"`
-	Failures int    `json:"failures"`
+	ID       string       `json:"id"`
+	Project  string       `json:"project"`
+	Name     string       `json:"name"`
+	Machine  string       `json:"machine"`
+	State    string       `json:"state"`
+	Failures int          `json:"failures"`
+	Drift    []difference `json:"drift"`
 	Document struct {
 		Image     string            `json:"image"`
 		Variables map[string]string `json:"variables"`
@@ -48,7 +49,8 @@ type appOperation struct {
 	Steps   []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
-	EndedAt string `json:"ended_at"`
+	EndedAt string       `json:"ended_at"`
+	Drift   []difference `json:"drift"`
 }
 
 func (o appOperation) steps() []string {

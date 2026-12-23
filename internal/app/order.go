@@ -61,6 +61,15 @@ type Order struct {
 	// its document has it. It is only for Start and Restart, and for Change, which can go
 	// back to that revision.
 	ReadyTimeout string `json:"ready_timeout,omitempty"`
+	// Recorded is how the server recorded the unit of the app. It is only for Change,
+	// Start, Stop and Restart, which do nothing if the app is not like that.
+	Recorded *Unit `json:"recorded,omitempty"`
+}
+
+// NeedsNoDrift reports whether the action is refused for an app that is not as Nori
+// recorded it, because it could lose what someone changed, or run it as if Nori knew it.
+func (a Action) NeedsNoDrift() bool {
+	return a == Change || a == Start || a == Stop || a == Restart
 }
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
@@ -108,6 +117,9 @@ type Outcome struct {
 	// work like that. Otherwise, what a person wanted of it before still holds.
 	Applied bool   `json:"applied"`
 	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
+	// Unit is how the operation left the unit of the app, also if it went back. It is nil
+	// if the operation did not get to it, or if nobody knows.
+	Unit *Unit `json:"unit,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.
@@ -169,6 +181,11 @@ func (p Progress) Check() error {
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
 	}
+	if p.Outcome.Unit != nil {
+		if err := p.Outcome.Unit.Check(); err != nil {
+			return err
+		}
+	}
 	if p.Outcome.Image == "" {
 		return nil
 	}
@@ -176,6 +193,11 @@ func (p Progress) Check() error {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
 	return nil
+}
+
+// isPrintable reports whether a text can go to a terminal as it is, in one line.
+func isPrintable(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
 // maxReason is how many characters the reason of a result can have.
@@ -217,16 +239,19 @@ const (
 )
 
 // Status is what a machine says of an app: StateStarting, StateRunning, StateHealthy,
-// StateUnhealthy or StateRestarting.
+// StateUnhealthy or StateRestarting. It is StateStopped or StateFailed only for an app
+// with drift.
 type Status struct {
 	State State `json:"state"`
 	// Failures is how many times the app ended by itself since someone started it, or
 	// since it ran for long enough for the machine to forget the ones before.
 	Failures int `json:"failures,omitempty"`
+	// Drift is what is not as Nori recorded it, or empty if nothing is.
+	Drift []Difference `json:"drift,omitempty"`
 }
 
-// Statuses says what happens to each app of a machine that did not end for good, by
-// its ID. The server knows whether someone wanted that of the others.
+// Statuses says what happens to each app of a machine that did not end for good or that
+// has drift, by its ID. The server knows whether someone wanted that of the others.
 type Statuses map[string]Status
 
 // Check returns why the statuses are not safe to show, if they are not.
@@ -234,8 +259,15 @@ func (s Statuses) Check() error {
 	for id, status := range s {
 		switch status.State {
 		case StateStarting, StateRunning, StateHealthy, StateUnhealthy, StateRestarting:
+		case StateStopped, StateFailed:
+			if len(status.Drift) == 0 {
+				return errors.New("the machine says that an app ended without saying what is different")
+			}
 		default:
 			return errors.New("the machine has an app in a state that nobody knows")
+		}
+		if err := checkDrift(status.Drift); err != nil {
+			return err
 		}
 		if !IsID(id) || status.Failures < 0 {
 			return errors.New("the machine says something of an app that cannot be")

@@ -184,8 +184,8 @@ func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) e
 	return briefly(a.Agent.CloseOperation(ctx, operation))
 }
 
-func (a *connectedAgent) States(ctx context.Context) (app.Statuses, error) {
-	statuses, err := a.Agent.States(ctx)
+func (a *connectedAgent) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
+	statuses, err := a.Agent.States(ctx, recorded)
 	return statuses, briefly(err)
 }
 

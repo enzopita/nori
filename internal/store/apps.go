@@ -22,9 +22,14 @@ type App struct {
 	// is the one that the app will have.
 	Document app.Document
 	Revision *Revision // the current one, or nil while the app is being created
+	// Unit is how the last operation that got to it left the unit of the app.
+	Unit app.Unit
 	// Changing is the action of the operation that did not end, or empty if there is
 	// none.
 	Changing app.Action
+	// LastOperation is the ID of the newest one of the app. If it is still the same and
+	// ended, Nori did not touch the app since.
+	LastOperation string
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -43,7 +48,9 @@ const (
 		machines.architecture, apps.should_run,
 		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.operation_id, revisions.created_at,
-		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), '')`
+		coalesce(apps.unit, ''), coalesce(apps.starts, apps.should_run),
+		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
+		(SELECT id FROM operations WHERE app_id = apps.id ORDER BY rowid DESC LIMIT 1)`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
@@ -59,7 +66,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &triedAt, &ready, &operation, &createdAt,
-		&a.Changing,
+		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
@@ -84,6 +91,12 @@ func (v View) Apps(ctx context.Context) ([]App, error) {
 // AppsOfProject returns the ones of the project with an ID, if it is covered.
 func (v View) AppsOfProject(ctx context.Context, project string) ([]App, error) {
 	return apps(ctx, v.db, `apps.removed_at IS NULL AND projects.id = ?2 AND `+coveredByToken, v.by, project)
+}
+
+// AppsNamed returns the only app that has a name in the project with a name, or none if
+// there is no such app or if the project is not covered.
+func (v View) AppsNamed(ctx context.Context, project, name string) ([]App, error) {
+	return apps(ctx, v.db, `apps.removed_at IS NULL AND projects.removed_at IS NULL AND projects.name = ?2 AND apps.name = ?3 AND `+coveredByToken, v.by, project, name)
 }
 
 // App returns the app with a name of the project with an ID. It returns

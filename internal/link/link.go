@@ -370,9 +370,23 @@ func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
 
 // askWithin does what ask does, for an answer that can take longer.
 func askWithin[T any](ctx context.Context, a *Agent, limit time.Duration, path string) (T, error) {
+	return answered[T](ctx, a, limit, http.MethodGet, path, http.NoBody)
+}
+
+// askAbout does what ask does, and gives the agent what the question is about.
+func askAbout[T any](ctx context.Context, a *Agent, path string, about any) (T, error) {
+	content, err := json.Marshal(about)
+	if err != nil {
+		var nothing T
+		return nothing, err
+	}
+	return answered[T](ctx, a, callTimeout, http.MethodPost, path, bytes.NewReader(content))
+}
+
+func answered[T any](ctx context.Context, a *Agent, limit time.Duration, method, path string, body io.Reader) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	response, err := a.call(ctx, http.MethodGet, path, http.NoBody)
+	response, err := a.call(ctx, method, path, body)
 	if err != nil {
 		var nothing T
 		return nothing, err

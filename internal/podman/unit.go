@@ -337,6 +337,9 @@ func writeUnit(ctx context.Context, appID string, content []byte) error {
 	if err := replace(settings, []byte(firewallSettings)); err != nil {
 		return err
 	}
+	if err := keepWritten(appID, string(content)); err != nil {
+		return err
+	}
 	if err := replace(path, content); err != nil {
 		return err
 	}
@@ -361,6 +364,9 @@ func removeUnit(ctx context.Context, appID string) error {
 		return err
 	}
 	if err := private.Remove(path); err != nil {
+		return err
+	}
+	if err := removeFiles(appID); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")

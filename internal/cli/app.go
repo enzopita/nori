@@ -180,7 +180,10 @@ running. The machine does not restart an app because it is unhealthy.
 
 An app that ended by itself is restarting: the machine starts it again after 1 second,
 then after about twice as long each time, up to 1 minute. The number of times that it
-failed is forgotten once it ran for 10 minutes in a row.`,
+failed is forgotten once it ran for 10 minutes in a row.
+
+An app with drift was changed on its machine by something other than Nori. To see how:
+nori app show <project>/<app>`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Apps(command.Context())
@@ -224,6 +227,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
+			text += shownDrift(found.Drift, fullName(found.Project, found.Name))
 			return answer(command, found, text+shownReadiness(found.Document)+shownVariables(found.Document.Variables))
 		}),
 	}
@@ -351,14 +355,33 @@ func newAppActionCommand(action, short, long string,
 // stateText says what happens to an app, and how often it failed. An app that runs
 // for a while and then ends, again and again, must not look as if it works.
 func stateText(a *api.App) string {
+	text := string(a.State)
 	switch a.Failures {
 	case 0:
-		return string(a.State)
 	case 1:
-		return fmt.Sprintf("%s (failed once)", a.State)
+		text += " (failed once)"
 	default:
-		return fmt.Sprintf("%s (failed %d times)", a.State, a.Failures)
+		text += fmt.Sprintf(" (failed %d times)", a.Failures)
 	}
+	if len(a.Drift) > 0 {
+		text += ", with drift"
+	}
+	return text
+}
+
+// shownDrift says how an app is not as Nori recorded it, and what a person can do. It is
+// empty if the app is as Nori recorded it.
+func shownDrift(drift []api.Difference, name string) string {
+	if len(drift) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	text.WriteString("Drift:    this app was changed outside Nori\n")
+	for _, d := range drift {
+		fmt.Fprintf(&text, "  - %s\n", app.Difference(d))
+	}
+	fmt.Fprintf(&text, "  To make it as Nori recorded it again, which loses those changes: nori app apply %s\n", name)
+	return text.String()
 }
 
 // readVariables reads the variables of a command, each one as NAME=value. A mistake

@@ -63,9 +63,24 @@ type App struct {
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
+	Drift    []Difference `json:"drift,omitempty" doc:"What is not as Nori recorded it, because of something outside Nori. It is missing if nothing is, or if the machine does not answer. Until someone applies the app again, Nori only does that or removes it"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
+}
+
+// Difference is one way in which an app is not as Nori recorded it.
+type Difference struct {
+	Kind    app.DifferenceKind `json:"kind" enum:"unit-missing,unit-changed,container-changed,stopped,started" doc:"What is different. With unit-missing, the file from which systemd runs the app is gone. With unit-changed, a file changes how systemd runs it. With container-changed, the container is not as the revision says. With stopped, the app is stopped and should run. With started, it runs and should be stopped"`
+	File    string             `json:"file,omitempty" doc:"Path of the file on the machine, if the difference is in one"`
+	Options []string           `json:"options,omitempty" doc:"Names of what is different, as systemd or Podman calls them. It never has a value, which can be a password. It is missing if nobody knows"`
+}
+
+func driftOf(drift []app.Difference) []Difference {
+	if len(drift) == 0 {
+		return nil
+	}
+	return each(drift, func(d app.Difference) Difference { return Difference(d) })
 }
 
 // Revision describes a revision of an app.
@@ -80,7 +95,7 @@ type Revision struct {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Failures: a.Failures, Document: a.Document,
+		State: AppState(a.State), Failures: a.Failures, Drift: driftOf(a.Drift), Document: a.Document,
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
@@ -209,10 +224,11 @@ func (r routes) registerApps() {
 		Description: "The document replaces the whole one of the app. The ID and the revision are the ones that the app had when the caller read it. " +
 			"If they are not the current ones anymore, nothing changes, and the answer says which ones are. " +
 			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had. " +
-			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed.",
+			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed. The answer then says what is not as Nori recorded it, if anything. " +
+			"Any other change of an app like that is refused, until someone applies it again.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, drift, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -226,7 +242,9 @@ func (r routes) registerApps() {
 		if err != nil {
 			return nil, err
 		}
-		return &operationResponse{Body: operationOf(started)}, nil
+		answer := operationOf(started.Operation)
+		answer.Drift = driftOf(started.Drift)
+		return &operationResponse{Body: answer}, nil
 	})
 
 	r.registerAppChange("start", "Start the operation that starts an app",
@@ -270,7 +288,7 @@ func (r routes) registerAppChange(action, summary, description string, start fun
 		Summary:       summary,
 		Description:   description,
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, operationRunning, drift, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 	},

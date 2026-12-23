@@ -36,7 +36,7 @@ type Agent interface {
 	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
-	States(ctx context.Context) (app.Statuses, error)
+	States(ctx context.Context, recorded app.Recorded) (app.Statuses, error)
 	// Logs returns lines of the log of an app of the machine. It returns
 	// app.ErrLogsUnreadable if the machine cannot read them.
 	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
@@ -199,6 +199,9 @@ func orderOf(operation Operation) app.Order {
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
 	case app.Create, app.Stop, app.Remove: // no revision from before has to become ready
 	}
+	if operation.Action.NeedsNoDrift() {
+		order.Recorded = &operation.App.Unit
+	}
 	if operation.Action == app.Change {
 		order.Stopped = !operation.App.ShouldRun
 		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
@@ -315,6 +318,8 @@ func checkOutcome(action app.Action, outcome *app.Outcome) error {
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
 	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
+	case action != app.Remove && outcome.Applied && outcome.Unit == nil:
+		return errors.New("the machine does not say how it left the unit of the app")
 	default:
 		return nil
 	}
@@ -395,6 +400,16 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 // then keeps what a person wanted, but it never forgets an app that a machine can still
 // have.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	if err := settleApp(ctx, change, outcome); err != nil {
+		return err
+	}
+	if outcome.Unit == nil {
+		return nil // the one from before counts, unless nobody knows, and then the machine shows it
+	}
+	return change.SetUnit(ctx, *outcome.Unit)
+}
+
+func settleApp(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
 		if !outcome.Applied {

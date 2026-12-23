@@ -213,9 +213,16 @@ func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, 
 	return err
 }
 
-// SetShouldRun records whether a person wants the app to run.
+// SetShouldRun records whether a person wants the app to run, and so whether its machine
+// should start it.
 func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ? WHERE id = ?`, shouldRun, c.Operation.App.ID)
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ?1, starts = ?1 WHERE id = ?2`, shouldRun, c.Operation.App.ID)
+	return err
+}
+
+// SetUnit records how the operation left the unit of the app.
+func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET unit = ?, starts = ? WHERE id = ?`, unit.Digest, unit.Starts, c.Operation.App.ID)
 	return err
 }
 

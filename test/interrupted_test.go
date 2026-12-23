@@ -295,8 +295,12 @@ func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 		{User: "admin", AccessTokenName: "first", Action: "accept-machine", Target: "web", Result: "success"},
 	})
 	admin.waitLongerForMachine(lettingIn, "web", true)
-	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "failed" {
-		t.Errorf("the app is %s, want failed, because it does not run", state)
+	now := admin.appNow()
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped, because the machine never had it", now.State)
+	}
+	if got, want := kindsOf(now.Drift), []string{"unit-missing", "stopped"}; !slices.Equal(got, want) {
+		t.Errorf("the drift is %v, want %v", got, want)
 	}
 }
 

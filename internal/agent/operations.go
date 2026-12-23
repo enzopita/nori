@@ -201,6 +201,14 @@ func check(order app.Order) error {
 	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
 	}
+	if order.Action.NeedsNoDrift() != (order.Recorded != nil) {
+		return errors.New("the server sent an order that says how the app was recorded although its action does not need it, or the opposite")
+	}
+	if order.Recorded != nil {
+		if err := (app.Recorded{order.App.ID: *order.Recorded}).Check(); err != nil {
+			return err
+		}
+	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
 	}
@@ -454,7 +462,12 @@ func (o *operations) forgetOld() error {
 	return nil
 }
 
-func (o *operations) States(ctx context.Context) (app.Statuses, error) { return podman.States(ctx) }
+func (o *operations) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
+	if err := recorded.Check(); err != nil {
+		return nil, err
+	}
+	return podman.States(ctx, recorded)
+}
 
 // journal is where an operation that this process carries out writes down how far it
 // is.
@@ -502,7 +515,11 @@ func (o onlyKept) Close(string) error                   { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks
 }
-func (o onlyKept) States(context.Context) (app.Statuses, error) { return nil, errOnlyChecks }
+
+func (o onlyKept) States(context.Context, app.Recorded) (app.Statuses, error) {
+	return nil, errOnlyChecks
+}
+
 func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {
 	return app.Logs{}, errOnlyChecks
 }
