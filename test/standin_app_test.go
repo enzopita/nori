@@ -190,10 +190,20 @@ func (c *computer) containersOf(id string) int {
 }
 
 // waitWhile waits as long as a test makes systemd behave in a way.
-func (s systemd) waitWhile(behavior string) {
+func (s systemd) waitWhile(behavior string) error {
 	for _, err := os.Stat(s.state(behavior)); err == nil; _, err = os.Stat(s.state(behavior)) {
+		if err := os.WriteFile(s.state(behavior+"-by"), nil, 0o600); err != nil {
+			return err
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	return nil
+}
+
+// makesWait reports whether a behavior that a test chose made a command wait.
+func (s systemd) makesWait(behavior string) bool {
+	_, err := os.Stat(s.state(behavior + "-by"))
+	return err == nil
 }
 
 func (s systemd) runForApp(command, unit string) error {
@@ -205,7 +215,9 @@ func (s systemd) runForApp(command, unit string) error {
 	}
 	switch command {
 	case "start":
-		s.waitWhile("starts-held")
+		if err := s.waitWhile("starts-held"); err != nil {
+			return err
+		}
 		if s.appState(unit).Active == "active" {
 			return nil
 		}
@@ -235,7 +247,9 @@ func (s systemd) showApps(properties []string, unit string) error {
 	}
 	isPattern := strings.Contains(unit, "*")
 	if !isPattern {
-		s.waitWhile("checks-held")
+		if err := s.waitWhile("checks-held"); err != nil {
+			return err
+		}
 		files = []string{s.state(unit)}
 	}
 	var shown []string
