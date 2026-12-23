@@ -409,7 +409,7 @@ func (o *operations) resume(ctx context.Context) {
 			continue
 		}
 		action := kept.Order.Action
-		replaces := action.Changes() || action == app.Restart || action.GivesAgain()
+		replaces := action.Changes() || action == app.Restart || action.AlwaysGivesAgain()
 		stopped := replaces && slices.Contains(kept.Steps, app.Stopping)
 		jobBegan := kept.Order.Run != 0 && !kept.Made.Began.IsZero()
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !stopped && !jobBegan {

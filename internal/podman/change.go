@@ -246,7 +246,7 @@ func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	}
 	wrote := order.Action == app.Restart || // which writes none
 		isOfOperation(unit, order.Operation) ||
-		order.Action.GivesAgain() && unit == string(startingWithMachine(made.Next)) || // which says the operation of the revision
+		order.Action.AlwaysGivesAgain() && unit == string(startingWithMachine(made.Next)) || // which says the operation of the revision
 		made.Failure != "" && unit == string(startingWithMachine(made.Unit))
 	if !wrote || !strings.HasSuffix(unit, installSection) {
 		return false, nil

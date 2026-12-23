@@ -86,7 +86,7 @@ type AppWithoutPart struct {
 }
 
 // GivesAgain is the one of app.Order.
-func (o *Operation) GivesAgain() bool { return o.Action.GivesAgain() || o.RunsAnew }
+func (o *Operation) GivesAgain() bool { return o.Action.AlwaysGivesAgain() || o.RunsAnew }
 
 // ReplacesSecret reports whether the operation is the one that replaces a secret, and not a
 // part of it.
