@@ -1,6 +1,7 @@
 package test
 
 import (
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -202,4 +203,35 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A server that is restored from a backup made before an operation does not know it, and
+// closes it. The machine is still in the middle of it, and has to know what the app had.
+func TestAppGoesBackAfterTheServerForgotItsChange(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	unit := i.web.unitOfApp(created.ID)
+	i.server.stop()
+	backup := t.TempDir()
+	if err := os.CopyFS(backup, os.DirFS(i.data)); err != nil {
+		t.Fatal(err)
+	}
+	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.admin.waitForMachine("web", true)
+	i.web.failsToRunAppsWith("CHANGED=1")
+	release := i.startsChange("change", created.ID)
+
+	i.server.stop()
+	i.server = i.admin.startServer("--data", backup, "--listen", i.server.address)
+	i.agent.waitForMessage(saysOldNumber)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.waitForRecord(i.operation, `"closed":true`)
+	release()
+
+	waitUntil(t, "the app runs with the unit from before", func() bool {
+		return i.web.unitOfApp(created.ID) == unit && i.web.systemd().appState(appPrefix+created.ID).Active == "active"
+	})
 }

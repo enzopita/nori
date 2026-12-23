@@ -46,6 +46,9 @@ type record struct {
 	Closed  bool         `json:"closed"` // as link.Apps says
 }
 
+// forget deletes what only an operation that goes on needs. What the person wrote is there.
+func (r *record) forget() { r.Order.Document, r.Made = nil, podman.Made{} }
+
 const (
 	operationsName = "operations"
 	recordName     = "record.json"
@@ -329,7 +332,12 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 	if ended {
 		// Without its result, the operation would be carried out again.
 		insist(ctx, order.Operation, func() error {
-			return o.update(order.Operation, func(r *record) { r.Outcome = &outcome })
+			return o.update(order.Operation, func(r *record) {
+				r.Outcome = &outcome
+				if r.Closed {
+					r.forget()
+				}
+			})
 		})
 		if err := o.apps.DeleteUnusedImages(ctx, o.unfinished); err != nil && ctx.Err() == nil {
 			slog.Error("could not delete the images that nothing needs anymore", "error", err)
@@ -337,7 +345,8 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 	}
 }
 
-// unfinished returns what each operation that did not end made until now.
+// unfinished returns what each operation that did not end made until now. A closed one
+// did not end while this process carries it out.
 func (o *operations) unfinished() ([]podman.Made, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -346,8 +355,8 @@ func (o *operations) unfinished() ([]podman.Made, error) {
 		return nil, err
 	}
 	var made []podman.Made
-	for _, r := range records {
-		if r.Outcome == nil && !r.Closed {
+	for id, r := range records {
+		if _, works := o.working[id]; r.Outcome == nil && (works || !r.Closed) {
 			made = append(made, r.Made)
 		}
 	}
@@ -425,7 +434,8 @@ func (o *operations) Close(id string) error {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, works := o.working[id]; !works {
+	_, works := o.working[id]
+	if !works {
 		release, err := o.take(id)
 		if err != nil && !errors.Is(err, app.ErrUnknownOperation) {
 			return err
@@ -442,7 +452,11 @@ func (o *operations) Close(id string) error {
 		return err
 	}
 	kept.Closed = true
-	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
+	// The server can close an operation that still goes on, if it is from a backup and does
+	// not know it. To give the app back what it had, the operation needs what it kept.
+	if !works || kept.Outcome != nil {
+		kept.forget()
+	}
 	if err := o.write(kept); err != nil {
 		return err
 	}
