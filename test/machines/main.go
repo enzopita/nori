@@ -77,10 +77,14 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 		return err
 	}
 
+	zone, err := chooseZone(ctx, len(images))
+	if err != nil {
+		return err
+	}
 	id := newRun()
 	built := make(chan error, 1)
 	go func() { built <- buildNori(ctx, filepath.Join(files, noriFile)) }()
-	created, err := createMachines(ctx, id, publicKey)
+	created, err := createMachines(ctx, id, zone, publicKey)
 	defer func() { err = errors.Join(err, deleteMachines(ctx, created)) }()
 	if err := errors.Join(err, <-built); err != nil {
 		return err
@@ -149,13 +153,16 @@ func build(ctx context.Context, system string, args ...string) error {
 	return nil
 }
 
+// machinePrefix starts the names of the machines of every run.
+const machinePrefix = "nori-test-"
+
 func machineName(id, system string) string {
-	return "nori-test-" + id + "-" + system
+	return machinePrefix + id + "-" + system
 }
 
 // createMachines creates a machine of each system, all at the same time. It
 // returns the ones that this run has to delete, also after a failure.
-func createMachines(ctx context.Context, id, publicKey string) ([]string, error) {
+func createMachines(ctx context.Context, id, zone, publicKey string) ([]string, error) {
 	type creation struct {
 		name    string
 		created bool
@@ -165,7 +172,7 @@ func createMachines(ctx context.Context, id, publicKey string) ([]string, error)
 	for system, image := range images {
 		go func() {
 			name := machineName(id, system)
-			created, err := createMachine(ctx, name, image, publicKey, 1)
+			created, err := createMachine(ctx, blueprint{name, image, zone, publicKey, 1})
 			creations <- creation{name, created, err}
 		}()
 	}
@@ -181,27 +188,35 @@ func createMachines(ctx context.Context, id, publicKey string) ([]string, error)
 	return created, errors.Join(errs...)
 }
 
+// blueprint is what a machine is created from.
+type blueprint struct {
+	name      string
+	image     string
+	zone      string // nothing if Multipass chooses it
+	publicKey string // of who can sign in
+	size      int    // how many processors it has, and how many GB of memory
+}
+
 // createMachine reports whether Multipass may have created the machine, which
-// it also does before it fails. The machine has this many processors, and as
-// many GB of memory.
+// it also does before it fails.
 //
 // A machine that does not start in time is created again, because the kernel can
 // panic in the first start too, as surviveKernelPanics says. Multipass counts the
 // time by the name of the machine, so the second one gets only what is left of
 // the time of the first, which is seldom enough. The third one gets all of it.
-func createMachine(ctx context.Context, name, image, publicKey string, size int) (bool, error) {
-	fmt.Printf("Creating %s. If this run is killed, delete it with: multipass delete --purge %[1]s\n", name)
+func createMachine(ctx context.Context, b blueprint) (bool, error) {
+	fmt.Printf("Creating %s. If this run is killed, delete it with: multipass delete --purge %[1]s\n", b.name)
 	for attempt := 1; ; attempt++ {
-		output, err := launch(ctx, name, image, publicKey, size)
+		output, err := launch(ctx, b)
 		if err == nil {
 			return true, nil
 		}
 		if attempt == 3 || !strings.Contains(strings.ToLower(string(output)), "timed out") {
 			taken := strings.Contains(string(output), "already exists")
-			return !taken, fmt.Errorf("cannot create %s: %w\n%s", name, err, output)
+			return !taken, fmt.Errorf("cannot create %s: %w\n%s", b.name, err, output)
 		}
-		fmt.Println(name, "did not start, so it is created again")
-		if err := deleteMachine(ctx, name); err != nil {
+		fmt.Println(b.name, "did not start, so it is created again")
+		if err := deleteMachine(ctx, b.name); err != nil {
 			return true, err
 		}
 	}
@@ -209,10 +224,17 @@ func createMachine(ctx context.Context, name, image, publicKey string, size int)
 
 // launch creates a machine, waits until it is ready, and returns what Multipass
 // said.
-func launch(ctx context.Context, name, image, publicKey string, size int) ([]byte, error) {
-	command := multipass(ctx, "launch", image, "--name", name,
-		"--cpus", strconv.Itoa(size), "--memory", strconv.Itoa(size)+"G", "--disk", "8G", "--timeout", "600", "--cloud-init", "-")
-	command.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + publicKey)
+func launch(ctx context.Context, b blueprint) ([]byte, error) {
+	size := strconv.Itoa(b.size)
+	args := []string{
+		"launch", b.image, "--name", b.name, "--cpus", size, "--memory", size + "G", "--disk", "8G",
+		"--timeout", "600", "--cloud-init", "-",
+	}
+	if b.zone != "" {
+		args = append(args, "--zone", b.zone)
+	}
+	command := multipass(ctx, args...)
+	command.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + b.publicKey)
 	return command.CombinedOutput()
 }
 

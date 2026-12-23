@@ -4,6 +4,12 @@
 
 Run it where Multipass is installed. It works from Windows and from WSL, which has no route to the machines: from there, the run uses the Multipass of Windows, and a small program of Windows, `test/machines/relay`, carries each connection. For the apps on one machine, `docs/agents/real-podman.md` has a faster one.
 
+## Runs at the same time, on Windows
+
+- **Each run uses a zone of Multipass that no other run uses**, because Windows cuts the network of a whole zone for a moment after a machine is created in it. Multipass has three zones, so three runs fit at a time, if the memory is enough. A fourth one stops at once, and says which machines are in each zone.
+- **Each machine takes an address for 7 days**, even if it lives for a minute, and a zone has 253 of them. The run says how many are free, and stops before it creates anything if they are too few.
+- A zone where other people have machines is the last choice, because the cuts reach those machines too.
+
 ## Steps
 
 1. **Add a test** in `test/machines` for every behavior that the change adds or alters between machines, and for the failures it handles: a server or an agent that stops, a machine that restarts, a network that drops. Done when each one has a test.
