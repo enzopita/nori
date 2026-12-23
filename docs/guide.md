@@ -358,7 +358,7 @@ nori app create blog/migrate --image ghcr.io/octocat/site:1 --job --depends-on d
 nori app create blog/web --image ghcr.io/octocat/site:1 --depends-on migrate=ended-well
 ```
 
-A job runs when you create it, and the command waits until it ends, however long that takes. If it ends with the exit code 0, the job is `finished`. If not, it is `failed`, the command exits with 7, and nothing is repeated or undone: the job stays, so that you can read its log and run it again. Whether an app is a job never changes. A job has no health check, no time to become ready, and nothing to go back to, so those options are refused.
+A job runs when you create it, and the command waits until it ends, however long that takes. If it ends with the exit code 0, the job is `finished`. If not, it is `failed`, the command exits with 7, and nothing is repeated or undone: the job stays, so that you can read its log and run it again. Whether an app is a job never changes. A job has no health check and no time to become ready, and nothing undoes its change, so the options about these are refused.
 
 Nori never runs a job by itself, also after its machine, the agent, the server or an app that needs it starts again. Only you do, with `operate`:
 
@@ -367,7 +367,7 @@ nori app run blog/migrate
 nori app change blog/migrate --image ghcr.io/octocat/site:2 --run
 ```
 
-Without `--run`, a change only gives the job its new configuration for the next time. While a job runs, you can change the other apps of the project.
+Without `--run`, a change only gives the job its new configuration for the next time. So do `nori app go-back`, `nori app update-image` and `nori app apply`, which never run a job. While a job runs, you can change the other apps of the project.
 
 With `migrate=ended-well`, an app waits while the job runs, without a time limit. What counts is the last time that the job ran, whichever configuration it had. If it did not end well, the operation on your app fails, and the app stays as it was. When the machine starts, the app starts without looking at its jobs.
 
@@ -446,7 +446,7 @@ The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and 
 
 `nori app list` says which apps have drift, beside their state, and `nori app show` says what is different. It names an option, a variable or a file, and never shows a value. The same happens to an app of a machine that came back from a backup, if the app changed since.
 
-Nori never corrects drift by itself, also when the agent or the machine starts again. Until someone decides, it refuses to change, start, stop or restart the app, to take it back to a revision and to update its image, with the code `drift`, and what was done by hand stays. Removing the app still works. If you change the app to the options that it already has, or take it back to the revision that it has, that succeeds, says what is different, and repairs nothing.
+Nori never corrects drift by itself, also when the agent or the machine starts again. Until someone decides, it refuses to change, start, stop, restart or run the app, to take it back to a revision and to update its image, with the code `drift`, and what was done by hand stays. Removing the app still works. If you change the app to the options that it already has, or take it back to the revision that it has, that succeeds, says what is different, and repairs nothing.
 
 To make the app as Nori recorded it again, apply it again, which needs `operate`:
 
