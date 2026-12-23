@@ -173,7 +173,7 @@ The logs stay in the journal of the machine, also after it restarts, for as long
 
 Everyone whose access token covers the project can read them, also with `read`. An app can write a secret to its own log, such as a password in an error, so look at what your app writes before you give someone access.
 
-An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+An app starts with its machine, also when the server and the agent are stopped. Do not change its network or the service `nori-shared-network`, which keeps the apps connected, by hand. If you change the app itself, [Nori shows it](#what-someone-changed-outside-nori). Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
 
 ### Health checks
 
@@ -192,6 +192,27 @@ What a health check prints counts as a log, because it can have a secret too. It
 ```sh
 podman inspect --format '{{json .State.Health}}' nori-app-<id>
 ```
+
+### What someone changed outside Nori
+
+The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and `systemctl --user` and `podman` work on it, which can help in an emergency. Nori notices when an app is not as it recorded it, which is drift:
+
+- someone changed or deleted its unit, or added a file with `systemctl edit` or in the folder of the unit;
+- its container is not the one of its revision, such as after `podman update`;
+- someone stopped or started it with `systemctl`. After `podman stop`, systemd starts the app again, so that is not drift.
+
+`nori app list` says which apps have drift, beside their state, and `nori app show` says what is different. It names a variable or an option, and never shows its value. The same happens to an app of a machine that came back from a backup, if the app changed since.
+
+Nori never corrects drift by itself, also when the agent or the machine starts again. Until someone decides, it refuses to change, start, stop or restart the app, with the code `drift`, and what was done by hand stays. Removing the app still works. If you change the app to the options that it already has, that succeeds, says what is different, and repairs nothing.
+
+To make the app as Nori recorded it again, apply it again, which needs `operate`:
+
+```sh
+nori app show blog/web
+nori app apply blog/web
+```
+
+That gives the app its current revision with a new container, and loses what was changed by hand, but no data. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
 
 ### Private images
 
