@@ -114,6 +114,9 @@ func TestImportCreatesTheProjectOfItsPlan(t *testing.T) {
 	if traces := web.secretsOfPodman(); len(traces) == 0 {
 		t.Error("the machine has no secret, want the ones with the password")
 	}
+	if files := web.filesOfApps(); !slices.Equal(files, []string{besideUmami["conf/init.sql"]}) {
+		t.Errorf("the machine has config files with %q, want the one beside the Compose file", files)
+	}
 }
 
 func TestImportAsksInATerminal(t *testing.T) {

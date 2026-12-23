@@ -69,7 +69,10 @@ type BegunStep struct {
 }
 
 const (
-	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
+	operationColumns = appColumns + `, operations.id, operations.action, operations.document` + columnsAfterOperation
+	partColumns      = appWithoutFiles + `, operations.id, operations.action, json_remove(operations.document, '$.files')` + columnsAfterOperation
+
+	columnsAfterOperation = `, operations.steps, operations.result,
 		operations.reason, operations.allowed_at IS NOT NULL,
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
@@ -88,9 +91,10 @@ const (
 		` + lastOfApps
 )
 
-// operations returns the ones of a condition, the oldest first, each one with its parts.
+// operations returns the ones of a condition, the oldest first, each one with its parts. The
+// documents of the parts have no config files, because an import can have many large ones.
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
-	found, err := operationsWithoutParts(ctx, db, condition, args...)
+	found, err := operationsWithoutParts(ctx, db, operationColumns, condition, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -98,15 +102,15 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		if found[i].App.Machine != (Machine{}) { // only one machine carries it out
 			continue
 		}
-		if found[i].Parts, err = operationsWithoutParts(ctx, db, `operations.part_of = ?`, found[i].ID); err != nil {
+		if found[i].Parts, err = operationsWithoutParts(ctx, db, partColumns, `operations.part_of = ?`, found[i].ID); err != nil {
 			return nil, err
 		}
 	}
 	return found, nil
 }
 
-func operationsWithoutParts(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
+func operationsWithoutParts(ctx context.Context, db querier, columns, condition string, args ...any) ([]Operation, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+columns+` FROM `+operationTables+` WHERE `+condition+
 		` ORDER BY operations.created_at, machines.name, apps.name, operations.id`, args...)
 	if err != nil {
 		return nil, err
