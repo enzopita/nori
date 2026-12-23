@@ -212,7 +212,7 @@ func (r routes) registerApps() {
 			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, secretNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -224,7 +224,7 @@ func (r routes) registerApps() {
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
 		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
 		if err != nil {
-			return nil, err
+			return nil, invalidDocument(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})

@@ -112,7 +112,7 @@ func (f *documentFlags) change(document *app.Document) error {
 	if err != nil {
 		return err
 	}
-	document.SecretFiles = append(document.SecretFiles, files...)
+	document.SecretFiles = placeSecretFiles(document.SecretFiles, files)
 	if f.flags.Changed("ready-timeout") {
 		document.ReadyTimeout = f.timeout
 	}
@@ -124,7 +124,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed []string
+	var removed, removedFiles []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -159,6 +159,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				}
 				delete(change.Document.Variables, variable)
 			}
+			if err := removeSecretFiles(&change.Document, removedFiles); err != nil {
+				return err
+			}
 			if err := options.change(&change.Document); err != nil {
 				return err
 			}
@@ -171,6 +174,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
+	command.Flags().StringArrayVar(&removedFiles, "remove-secret-file", nil, "path of a file with a secret that the app does not have anymore (repeat it for each one)")
 	following.addTo(command)
 	return command
 }
@@ -406,68 +410,6 @@ func shownVariables(variables map[string]string) string {
 	text.WriteString("Variables:\n")
 	for _, name := range slices.Sorted(maps.Keys(variables)) {
 		fmt.Fprintf(&text, "  %s=%s\n", name, shownText(variables[name]))
-	}
-	return text.String()
-}
-
-// readSecretFiles reads the files with secrets of a command, each one as NAME:/path, with
-// its owner and its mode after another colon if they are not the usual ones.
-func readSecretFiles(texts []string) ([]app.SecretFile, error) {
-	files := make([]app.SecretFile, 0, len(texts))
-	for _, text := range texts {
-		secret, rest, found := strings.Cut(text, ":")
-		if !found {
-			return nil, usageError{errors.New("a file with a secret needs the name of the secret and its path, as in --secret-file TLS_KEY:/run/secrets/tls.key")}
-		}
-		path, options, given := strings.Cut(rest, ":")
-		file := app.SecretFile{Secret: secret, Path: path}
-		if given {
-			if err := readFileOptions(options, &file); err != nil {
-				return nil, err
-			}
-		}
-		files = append(files, file)
-	}
-	return files, nil
-}
-
-// readFileOptions reads the owner and the mode of a file, such as
-// user=999,group=999,mode=0400.
-func readFileOptions(text string, into *app.SecretFile) error {
-	unknown := usageError{errors.New("after its path, a file with a secret can have user, group and mode, as in user=999,group=999,mode=0400")}
-	for option := range strings.SplitSeq(text, ",") {
-		name, value, _ := strings.Cut(option, "=")
-		var err error
-		switch name {
-		case "user":
-			into.User, err = strconv.Atoi(value)
-		case "group":
-			into.Group, err = strconv.Atoi(value)
-		case "mode":
-			into.Mode = value
-			if value == "" {
-				return unknown // it would become the usual one
-			}
-		default:
-			return unknown
-		}
-		if err != nil {
-			return usageError{fmt.Errorf("the %s of a file with a secret is a number, such as 999", name)}
-		}
-	}
-	return nil
-}
-
-// shownSecretFiles is how a person reads the files with secrets of an app, one in each
-// line. The server checked that their paths are safe to show.
-func shownSecretFiles(files []app.SecretFile) string {
-	if len(files) == 0 {
-		return ""
-	}
-	var text strings.Builder
-	text.WriteString("Files with secrets:\n")
-	for _, file := range files {
-		fmt.Fprintf(&text, "  %s has %s (user %d, group %d, mode %s)\n", file.Path, file.Secret, file.User, file.Group, file.ModeOrDefault())
 	}
 	return text.String()
 }

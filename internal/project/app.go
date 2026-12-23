@@ -291,7 +291,8 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // It needs admin permission over the project, and the revision from which whoever asks
 // made the document. If the app is not at that one, it returns an OtherRevisionError.
 // If the app has that document already, the operation ended when it returns, and did
-// nothing.
+// nothing. It returns an app.InvalidError if the document uses a secret that the project
+// does not have, or if the values of its secrets are too large.
 func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (Operation, error) {
 	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
@@ -299,10 +300,13 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 				return Operation{}, OtherRevisionError{from, current}
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
-			if err == nil && document.Is(found.Document) {
+			if err != nil {
+				return Operation{}, err
+			}
+			if document.Is(found.Document) {
 				return change.EndAtOnce(ctx, started)
 			}
-			return started, err
+			return started, useSecrets(ctx, change, started)
 		})
 }
 
