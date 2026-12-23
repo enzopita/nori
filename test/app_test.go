@@ -98,10 +98,11 @@ func (c *computer) operation(id string) appOperation {
 	return readJSON[appOperation](c, "operation", "show", id)
 }
 
-// holdsDownloads makes every download wait until the test calls release.
+// holdsDownloads makes every download wait until the test calls release. A download ends
+// with its agent, as with systemd, so none goes on after the test.
 func (c *computer) holdsDownloads() (release func()) {
 	c.t.Helper()
-	c.pullsWith(`while [ ! -e "$HOME/go-on" ]; do sleep 0.02; done`)
+	c.pullsWith(`while [ ! -e "$HOME/go-on" ]; do kill -0 $PPID 2>/dev/null || exit 1; sleep 0.02; done`)
 	return func() {
 		c.t.Helper()
 		if err := os.WriteFile(filepath.Join(c.home, "go-on"), nil, 0o600); err != nil {
