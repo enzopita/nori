@@ -245,6 +245,77 @@ func TestPodmanPrivateImageOnTheMachineIsRefusedToAnotherProject(t *testing.T) {
 	}
 }
 
+// A copy of an image in another registry is the same image for Podman, with another digest,
+// and Podman does not say which registry has which one.
+func TestPodmanAppsKeepTheDigestThatTheirRegistryHas(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		order []string
+		waits bool // whether the first download ends before the other one begins
+	}{
+		"the public image first":  {[]string{"public", "private"}, true},
+		"the private image first": {[]string{"private", "public"}, true},
+		"both at once":            {[]string{"public", "private"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			asks := login{password: rand.Text()}
+			public, private := m.startRegistry(), m.startPrivateRegistry(asks)
+			image := serving("hello")
+			image.inIndex = true // as the images of Docker Hub
+			images := map[string]string{"public": public.push("1", image)}
+			image.inIndex, image.copied = false, true
+			images["private"] = private.push("1", image)
+			digests := map[string]string{"public": public.digestOf("1"), "private": private.digestOf("1")}
+			admin.addRegistryCredential("blog", private.host(), "octocat", asks.password)
+
+			var started []string
+			for _, name := range test.order {
+				operation := readJSON[appOperation](admin, "app", "create", "blog/"+name, "--image", images[name], "--no-wait")
+				if test.waits {
+					admin.waitForStep(operation.ID, "starting")
+				}
+				started = append(started, operation.ID)
+			}
+			for _, id := range started {
+				if r := admin.operate("operation", "watch", id); r.exitCode != 0 {
+					t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+				}
+			}
+			if images := m.images(); len(images) != 1 {
+				t.Fatalf("the machine has the images %v, want one for both apps", images)
+			}
+
+			apps := map[string]app{}
+			for name, registry := range map[string]*registry{"public": public, "private": private} {
+				created := readJSON[app](admin, "app", "show", "blog/"+name)
+				_, digest, _ := strings.Cut(created.Image, "@")
+				if !registry.published(digest) {
+					t.Errorf("the %s registry does not have the image of its app, %s", name, created.Image)
+				}
+				if test.waits && digest != digests[name] {
+					t.Errorf("the app of the %s registry has the digest %s, want the one of its tag, %s", name, digest, digests[name])
+				}
+				registry.push("1", serving("moved"))
+				apps[name] = created
+			}
+
+			m.losesNameOfImage(apps["public"])
+			for name, created := range apps {
+				if r := admin.change("apply", "blog/"+name); r.exitCode != 0 {
+					t.Errorf("app apply blog/%s exited with %d: %s", name, r.exitCode, r.stderr)
+				}
+				if got, err := m.fetch(created, "http://"+name+":8080"); err != nil || got != "hello" {
+					t.Errorf("the app blog/%s answers %q (%v), want hello", name, got, err)
+				}
+			}
+			m.checkKeepsNothing(asks.password)
+		})
+	}
+}
+
 func TestPodmanLoginOfTheUserOfTheMachineIsNotUsed(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
