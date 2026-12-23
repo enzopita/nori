@@ -97,14 +97,22 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 }
 
 func TestAppsComeBack(t *testing.T) {
-	home, other := pair[0], pair[1]
+	home := machines[0]
+	// Every system starts the apps with a systemd and a Podman of its own.
+	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
+		t.Helper()
+		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
+			t.FailNow()
+		}
+	}
 	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
-	i := install(t, home, pair...)
-	i.join(t, home)
-	i.join(t, other)
+	i := install(t, home, machines...)
+	apps := map[*machine]*appsOf{}
+	for _, m := range machines {
+		i.join(t, m)
+		apps[m] = &appsOf{}
+	}
 	home.must(t, "nori project create blog && nori project create shop")
-	var ofHome, ofOther appsOf
-	apps := map[*machine]*appsOf{home: &ofHome, other: &ofOther}
 	step(t, "create", func(t *testing.T, m *machine) {
 		*apps[m] = m.createApps(t)
 		m.checkApps(t, *apps[m])
@@ -118,8 +126,9 @@ func TestAppsComeBack(t *testing.T) {
 		m.restart(t)
 		m.checkApps(t, *apps[m])
 	})
-	i.waitForMachine(t, home, true)
-	i.waitForMachine(t, other, true)
+	for _, m := range machines {
+		i.waitForMachine(t, m, true)
+	}
 
 	step(t, "after a restart with the server and the agents stopped", func(t *testing.T, m *machine) {
 		m.must(t, userSystemctl+"disable --now nori-agent")
