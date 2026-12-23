@@ -21,30 +21,30 @@ var errJobStopped = errors.New("someone stopped it before it ended")
 // takes, or until someone stops it. It returns why the job did not end well, if it did
 // not. An operation that goes on after an interruption never starts its job again, because
 // nobody knows how far the job got.
-func runJob(ctx context.Context, appID string, journal Journal) error {
-	if err := startJob(ctx, appID, journal); err != nil {
+func (o *operation) runJob(ctx context.Context) error {
+	if err := o.startJob(ctx); err != nil {
 		return err
 	}
-	if err := journal.Begin(app.RunningJob); err != nil {
+	if err := o.notes.Begin(app.RunningJob); err != nil {
 		return err
 	}
-	made, err := journal.Made()
+	made, err := o.notes.Made()
 	if err != nil {
 		return err
 	}
 	if !made.Ended {
-		stopped, failure, err := waitForJob(ctx, appID, made, journal.Stopped())
+		stopped, failure, err := waitForJob(ctx, o.order.App.ID, made, o.notes.Stopped())
 		if err != nil {
 			return err
 		}
 		made.Ended, made.Stopped, made.Failure = true, stopped, failure
 		// systemd forgets it once the service stops, and the machine once it starts again.
-		if err := journal.Keep(func(m *Made) { *m = made }); err != nil {
+		if err := o.notes.Keep(func(m *Made) { *m = made }); err != nil {
 			return err
 		}
 	}
-	if err := clearJob(ctx, appID); err != nil {
-		slog.Error("could not remove what is left of a job that ended", "app", appID, "error", err)
+	if err := clearJob(ctx, o.order.App.ID); err != nil {
+		slog.Error("could not remove what is left of a job that ended", "app", o.order.App.ID, "error", err)
 	}
 	switch {
 	case made.Stopped:
@@ -62,107 +62,113 @@ func runJob(ctx context.Context, appID string, journal Journal) error {
 //
 // If someone stops the job before it begins, nothing of the operation was applied: the job
 // did not run, although its unit can be the one of the operation already.
-func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (applied bool, err error) {
-	made, err := journal.Made()
+func (o *operation) runAgain(ctx context.Context) (applied bool, err error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
 	if made.Began.IsZero() && !made.Stays {
-		if order.GivesAgain() {
-			err = a.prepareRunAnew(ctx, order, confidential, journal)
+		if o.order.GivesAgain() {
+			err = o.prepareRunAnew(ctx)
 		} else {
-			err = prepareRun(ctx, order, journal)
+			err = o.prepareRun(ctx)
 		}
 		if err != nil {
 			return false, err
 		}
 	}
-	if made.Began.IsZero() && order.GivesAgain() {
-		cleanBefore(ctx, order)
+	if made.Began.IsZero() && o.order.GivesAgain() {
+		cleanBefore(ctx, o.order)
 	}
-	err = runJob(ctx, order.App.ID, journal)
+	err = o.runJob(ctx)
 	return !errors.Is(err, ErrNeverStarted), err
 }
 
 // prepareRun gives the unit of a job the mark of the operation that runs it.
-func prepareRun(ctx context.Context, order app.Order, journal Journal) error {
-	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
+func (o *operation) prepareRun(ctx context.Context) error {
+	if err := refuseContainerOfOthers(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	if err := waitForDependencies(ctx, order, journal); err != nil {
+	if err := o.waitForDependencies(ctx); err != nil {
 		return err
 	}
-	if err := checkOnce(ctx, order.App, journal, checkImage); err != nil {
+	if err := o.checkOnce(ctx, checkImage); err != nil {
 		return err
 	}
-	if err := journal.Commit(); err != nil {
+	if err := o.notes.Commit(); err != nil {
 		return err
 	}
-	unit, err := readUnit(order.App.ID)
+	unit, err := readUnit(o.order.App.ID)
 	if err != nil {
 		return err
 	}
-	content, err := marked(unit, order.Operation)
+	content, err := marked(unit, o.order.Operation)
 	if err != nil {
 		return err
 	}
-	return writeUnit(ctx, order.App.ID, content)
+	return writeUnit(ctx, o.order.App.ID, content)
 }
 
 // prepareRunAnew does what prepareRun does, and gives the job its secrets and the rest of
 // its revision again. If it fails, the job is as it was, unless something interrupted that
 // too.
-func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
-	content, err := a.contentOfRunAnew(ctx, order, confidential, journal)
+func (o *operation) prepareRunAnew(ctx context.Context) error {
+	content, err := o.contentOfRunAnew(ctx)
 	var before string
 	if err == nil {
-		before, err = unitBefore(order.App.ID, journal)
+		before, err = o.unitBefore()
 	}
 	if err != nil {
 		if !interrupted(ctx) {
-			err = withCleanup(err, clearAgain(ctx, order))
+			err = withCleanup(err, clearAgain(ctx, o.order))
 		}
 		return err
 	}
-	if _, err := replaceUnitOfJob(ctx, order, before, content, clearAgain); err != nil {
+	if _, err := replaceUnitOfJob(ctx, o.order, before, content, clearAgain); err != nil {
 		return err
 	}
-	return staysFromNowOn(journal)
+	return o.staysFromNowOn()
 }
 
 // unitBefore returns the unit that an app had before its operation wrote one, also if an
 // interruption came after that.
-func unitBefore(appID string, journal Journal) (string, error) {
-	made, err := journal.Made()
-	if err != nil || made.Unit != "" {
-		return made.Unit, err
-	}
-	unit, err := readUnit(appID)
+func (o *operation) unitBefore() (string, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return "", err
 	}
-	return unit, journal.Keep(func(m *Made) { m.Unit = unit })
+	if made.Unit != "" {
+		return made.Unit, nil
+	}
+	unit, err := readUnit(o.order.App.ID)
+	if err != nil {
+		return "", err
+	}
+	if err := o.notes.Keep(func(m *Made) { m.Unit = unit }); err != nil {
+		return "", err
+	}
+	return unit, nil
 }
 
 // contentOfRunAnew returns the unit that prepareRunAnew gives to a job, once the machine
 // has all that it needs.
-func (a *Apps) contentOfRunAnew(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) ([]byte, error) {
-	made, err := journal.Made()
+func (o *operation) contentOfRunAnew(ctx context.Context) ([]byte, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return nil, err
 	}
-	if made.Image == "" {
-		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
+	if !made.isPrepared() {
+		if err := o.prepareAgain(ctx); err != nil {
 			return nil, err
 		}
-		if made, err = journal.Made(); err != nil {
+		if made, err = o.notes.Made(); err != nil {
 			return nil, err
 		}
 	}
-	if err := journal.Commit(); err != nil {
+	if err := o.notes.Commit(); err != nil {
 		return nil, err
 	}
-	return marked(made.Next, order.Operation)
+	return marked(made.Next, o.order.Operation)
 }
 
 // replaceUnitOfJob gives a job that does not run another unit. If it fails, the job gets the
@@ -182,9 +188,9 @@ func replaceUnitOfJob(ctx context.Context, order app.Order, before string, conte
 
 // changeJob gives a job that is prepared its new unit, and runs it if the order says so.
 // Whatever the job then does, the change stays.
-func changeJob(ctx context.Context, order app.Order, made Made, journal Journal) (app.Outcome, error) {
+func (o *operation) changeJob(ctx context.Context, made Made) (app.Outcome, error) {
 	if !made.Stays {
-		if isAsBefore, err := configureJob(ctx, order, made, journal); err != nil {
+		if isAsBefore, err := o.configureJob(ctx, made); err != nil {
 			outcome, interruption := outcomeOf(ctx, false, err)
 			if interruption == nil && !isAsBefore {
 				outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, true
@@ -193,36 +199,35 @@ func changeJob(ctx context.Context, order app.Order, made Made, journal Journal)
 		}
 	}
 	if made.Began.IsZero() {
-		cleanBefore(ctx, order)
+		cleanBefore(ctx, o.order)
 	}
 	var err error
-	if !order.Stopped {
-		err = runJob(ctx, order.App.ID, journal)
+	if !o.order.Stopped {
+		err = o.runJob(ctx)
 	}
 	outcome, interruption := outcomeOf(ctx, true, err)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image, outcome.ImageHasCheck, outcome.DataFolders = made.Image, made.ImageHasCheck, made.DataFolders
-	return outcome, nil
+	return made.withImage(outcome), nil
 }
 
 // configureJob gives a job that does not run its new unit. If it fails, it says whether the
 // job is as it was.
-func configureJob(ctx context.Context, order app.Order, made Made, journal Journal) (isAsBefore bool, err error) {
-	if err := journal.Commit(); err != nil {
+func (o *operation) configureJob(ctx context.Context, made Made) (isAsBefore bool, err error) {
+	if err := o.notes.Commit(); err != nil {
 		return false, err
 	}
-	if isAsBefore, err := replaceUnitOfJob(ctx, order, made.Unit, []byte(made.Next), clearChange); err != nil {
+	if isAsBefore, err := replaceUnitOfJob(ctx, o.order, made.Unit, []byte(made.Next), clearChange); err != nil {
 		return isAsBefore, err
 	}
-	return false, staysFromNowOn(journal)
+	return false, o.staysFromNowOn()
 }
 
 // startJob starts the container of a job, unless the operation did that before. If something
 // interrupts it right before the start, the job counts as one that began.
-func startJob(ctx context.Context, appID string, journal Journal) error {
-	made, err := journal.Made()
+func (o *operation) startJob(ctx context.Context) error {
+	made, err := o.notes.Made()
 	if err != nil || !made.Began.IsZero() {
 		return err
 	}
@@ -230,11 +235,11 @@ func startJob(ctx context.Context, appID string, journal Journal) error {
 	if err != nil {
 		return err
 	}
-	if err := journal.Start(boot); err != nil {
+	if err := o.notes.Start(boot); err != nil {
 		return err
 	}
-	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
-		slog.Warn("a job did not start", "app", appID, "error", err)
+	if _, err := systemd.Control(ctx, "start", service(o.order.App.ID)); err != nil {
+		slog.Warn("a job did not start", "app", o.order.App.ID, "error", err)
 	}
 	return nil
 }
@@ -252,8 +257,8 @@ func waitForJob(ctx context.Context, appID string, made Made, stop <-chan struct
 			stopped, stop = true, nil
 		default:
 		}
-		now, err := look(ctx, appID)
 		end := jobEnd{}
+		now, err := look(ctx, appID)
 		if err == nil && now.phase == endedWell {
 			if end, err = readJobEnd(ctx, appID); err != nil && stopped {
 				err = nil // to stop it needs nothing from Podman
@@ -367,7 +372,7 @@ func stopForGood(ctx context.Context, appID string) error {
 	}
 	if now.failed {
 		// systemd would go on listing the service, even without its unit.
-		return forgetFailures(ctx, appID)
+		return resetFailed(ctx, appID)
 	}
 	return nil
 }

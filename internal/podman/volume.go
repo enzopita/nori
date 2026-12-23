@@ -27,8 +27,8 @@ var creatingVolumes sync.Mutex
 // before left of the same revision is not in the way, and the app gets it. It fails if the machine does not have
 // one of the others: Podman would create an empty one in its place each time that the
 // app starts, and it would look as if the data was lost.
-func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) error {
-	if len(mounts) == 0 {
+func createVolumes(ctx context.Context, order app.Order, placed []app.PlacedVolume) error {
+	if len(placed) == 0 {
 		return nil
 	}
 	creatingVolumes.Lock()
@@ -39,27 +39,27 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 	}
 	project := order.App.Project
 	created := map[string]bool{} // by ID, because an app can have the same one twice
-	for _, mount := range mounts {
-		name, creator := volumeName(mount.Volume), madeRevision(order)
-		if mount.Shared {
+	for _, volume := range placed {
+		name, creator := volumeName(volume.Volume), madeRevision(order)
+		if volume.Shared {
 			creator = order.Import
 		}
-		i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
+		i := slices.IndexFunc(kept, func(b belonging) bool { return b.name == name })
 		found := i >= 0
 		switch {
-		case found && !mount.New && hasLostLabels(kept[i]):
+		case found && !volume.New && hasLostLabels(kept[i]):
 			return lostVolumesError{[]string{name}}
-		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != creator):
+		case found && (kept[i].labels[projectLabel] != project.ID || volume.New && kept[i].labels[operationLabel] != creator):
 			return fmt.Errorf("the machine has %s, which Nori did not create for this app", kept[i])
-		case found || created[mount.Volume]:
+		case found || created[volume.Volume]:
 			continue
-		case !mount.New:
-			return whyMissing(ctx, name, mount.Folder)
+		case !volume.New:
+			return whyMissing(ctx, name, volume.Folder)
 		}
 		if err := createVolume(ctx, project, creator, name); err != nil {
 			return err
 		}
-		created[mount.Volume] = true
+		created[volume.Volume] = true
 	}
 	return nil
 }
@@ -95,7 +95,7 @@ func (e lostVolumesError) Error() string {
 // hasLostLabels reports whether a volume with a name that Nori gives has no label. So is one
 // that the unit of an app brings back when it starts with another database of Podman than the
 // one that knew the volume.
-func hasLostLabels(volume thing) bool { return len(volume.labels) == 0 }
+func hasLostLabels(volume belonging) bool { return len(volume.labels) == 0 }
 
 // volumeFolder returns the folder where Podman keeps the volumes, each one in a folder with
 // its name.
@@ -150,7 +150,7 @@ const settlingTime = 2 * time.Second
 //
 // So an empty list of Podman proves nothing. It gives one too once someone put its damaged
 // database away.
-func volumesAndLost(ctx context.Context) (listed []thing, lost []string, err error) {
+func volumesAndLost(ctx context.Context) (listed []belonging, lost []string, err error) {
 	folder, err := volumeFolder(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -167,7 +167,7 @@ func volumesAndLost(ctx context.Context) (listed []thing, lost []string, err err
 }
 
 // compareVolumes does what volumesAndLost does, at one moment.
-func compareVolumes(ctx context.Context, folder string) (listed []thing, lost []string, err error) {
+func compareVolumes(ctx context.Context, folder string) (listed []belonging, lost []string, err error) {
 	creatingVolumes.Lock()
 	defer creatingVolumes.Unlock()
 	onDisk, err := volumesIn(folder)
@@ -178,7 +178,7 @@ func compareVolumes(ctx context.Context, folder string) (listed []thing, lost []
 		return nil, nil, err
 	}
 	for _, name := range onDisk {
-		i := slices.IndexFunc(listed, func(t thing) bool { return t.name == name })
+		i := slices.IndexFunc(listed, func(b belonging) bool { return b.name == name })
 		_, isGoing := deletingVolumes.Load(name)
 		if !isGoing && (i < 0 || listed[i].labels[projectLabel] == "") {
 			lost = append(lost, name)
@@ -212,8 +212,8 @@ func finishDeleting(ctx context.Context, order app.Order, name string) error {
 }
 
 // doom writes down that an operation deletes volumes from now on.
-func doom(journal Journal, names ...string) error {
-	return journal.Keep(func(m *Made) {
+func (o *operation) doom(names ...string) error {
+	return o.notes.Keep(func(m *Made) {
 		m.Doomed = append(m.Doomed, names...)
 		slices.Sort(m.Doomed)
 		m.Doomed = slices.Compact(m.Doomed)
@@ -241,18 +241,18 @@ func removeVolumesOf(ctx context.Context, operation string) error {
 // The unit of an app can have a volume that the server believes unused, after a change
 // that was abandoned or that could not go back. While the app is between two attempts,
 // it has no container, and Podman would delete its data.
-func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
-	project, name := order.App.Project, volumeName(order.Volume)
-	if err := journal.Begin(app.Deleting); err != nil {
+func (o *operation) deleteVolume(ctx context.Context) (applied bool, err error) {
+	project, name := o.order.App.Project, volumeName(o.order.Volume)
+	if err := o.notes.Begin(app.Deleting); err != nil {
 		return false, err
 	}
 	kept, err := volumes(ctx)
 	if err != nil {
 		return false, err
 	}
-	i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
+	i := slices.IndexFunc(kept, func(b belonging) bool { return b.name == name })
 	if i < 0 {
-		return deleteUnlisted(ctx, order, name, journal)
+		return o.deleteUnlisted(ctx, name)
 	}
 	if hasLostLabels(kept[i]) {
 		return false, lostVolumesError{[]string{name}}
@@ -260,17 +260,17 @@ func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applie
 	if kept[i].labels[projectLabel] != project.ID {
 		return false, fmt.Errorf("the machine has %s, which Nori did not create for this project", kept[i])
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return false, err
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if slices.Contains(unit.volumes, kept[i].name) {
 			return false, fmt.Errorf("the app %s/%s still has the volume on the machine, after a change that did not end well. Apply the app again or remove it first",
 				project.Name, unit.app)
 		}
 	}
-	if err := doom(journal, name); err != nil {
+	if err := o.doom(name); err != nil {
 		return false, err
 	}
 	if err := deleteData(ctx, name); err != nil {
@@ -280,7 +280,7 @@ func deleteVolume(ctx context.Context, order app.Order, journal Journal) (applie
 }
 
 // deleteUnlisted does what deleteVolume does for a volume that Podman does not list.
-func deleteUnlisted(ctx context.Context, order app.Order, name string, journal Journal) (applied bool, err error) {
+func (o *operation) deleteUnlisted(ctx context.Context, name string) (applied bool, err error) {
 	hasFiles, err := hasFilesOf(ctx, name)
 	if err != nil {
 		return false, err
@@ -288,14 +288,14 @@ func deleteUnlisted(ctx context.Context, order app.Order, name string, journal J
 	if !hasFiles {
 		return true, nil
 	}
-	made, err := journal.Made()
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
 	if !slices.Contains(made.Doomed, name) {
 		return false, lostVolumesError{[]string{name}}
 	}
-	if err := finishDeleting(ctx, order, name); err != nil {
+	if err := finishDeleting(ctx, o.order, name); err != nil {
 		return false, err
 	}
 	return true, nil

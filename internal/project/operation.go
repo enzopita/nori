@@ -407,7 +407,7 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 func orderOf(operation Operation) app.Order {
 	order := app.Order{
 		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Run: operation.Run,
-		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID, Dependencies: operation.Awaited,
+		Volumes: placedOf(operation.Volumes), Volume: operation.Deletes.ID, Dependencies: operation.Awaited,
 		Apps: operation.Removes, DeleteVolumes: operation.DeletesVolumes,
 		Images: slices.Sorted(maps.Keys(operation.Images)),
 	}
@@ -428,7 +428,7 @@ func orderOf(operation Operation) app.Order {
 	if operation.GivesAgain() {
 		of := operation.App
 		document := of.Document.WithPorts(of.ChosenPorts)
-		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
+		order.Document, order.Volumes = &document, placedAgain(of.Volumes)
 		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
 	}
 	if !operation.Action.Changes() {

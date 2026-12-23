@@ -265,12 +265,12 @@ type configuration struct {
 	variables   []variable
 	files       []string // where the machine has each config file of the document
 	secretFiles []secretFile
-	mounts      []app.Mount
-	// dataFolders are the ones whose mounts are there only because of the image.
+	volumes     []app.PlacedVolume
+	// dataFolders are the ones whose volumes are there only because of the image.
 	dataFolders []string
 	// dependencies are the apps for which this one waits.
 	dependencies []app.Awaited
-	// unmet is for the journal, as Made.Unmet says.
+	// unmet is for the notes, as Made.Unmet says.
 	unmet string
 }
 
@@ -317,8 +317,8 @@ func (c configuration) unit() ([]byte, error) {
 	mapping := fmt.Sprintf("0:%d:%d", 1+of.Project.IDRange*idsPerRange, idsPerRange)
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
-	for _, mount := range c.mounts {
-		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
+	for _, volume := range c.volumes {
+		u.set("Volume", volumeName(volume.Volume)+":"+volume.Folder)
 	}
 	for _, v := range c.variables {
 		if v.secret != "" {
@@ -532,9 +532,9 @@ KillSignal=SIGUSR1
 Restart=always
 `
 
-// startWithMachine makes an app start with the machine or not, and reports whether
+// setStartWithMachine makes an app start with the machine or not, and reports whether
 // that changed something. The rest of its unit stays as it is.
-func startWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
+func setStartWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
 	content, err := readUnit(appID)
 	if err != nil {
 		return false, err
@@ -583,7 +583,7 @@ func imageIn(unit string) string {
 
 // isOfOperation reports whether an operation gave an app the configuration in its unit.
 func isOfOperation(unit, operation string) bool {
-	return strings.Contains(unit, "\nLogOpt=tag="+operation+"\n")
+	return strings.Contains(unit, "\n"+logMark+"="+operation+"\n")
 }
 
 // unitPath returns where Quadlet looks for the unit of an app.

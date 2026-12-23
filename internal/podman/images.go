@@ -18,7 +18,7 @@ type images struct {
 	path string
 
 	// getting is held for reading from before an operation gets an image until its
-	// journal says which one. No image is deleted meanwhile, because nothing would say
+	// notes say which one. No image is deleted meanwhile, because nothing would say
 	// yet that it is needed.
 	getting sync.RWMutex
 	// deleting is held by the only one that deletes images.
@@ -282,11 +282,11 @@ func neededImages(operations []Made) (map[string]bool, error) {
 		needed[operations[i].ImageID] = true
 		add(labelsIn(operations[i].Unit)) // which comes back if the operation is undone
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return nil, err
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if unit.labels[imageLabel] == "" {
 			return nil, fmt.Errorf("the unit %s does not say which image it has", unit.name)
 		}

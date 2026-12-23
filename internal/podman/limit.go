@@ -2,7 +2,6 @@ package podman
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -28,18 +27,14 @@ func checkControllers(ctx context.Context, d app.Document) error {
 	if d.Memory == 0 && d.CPUs == 0 && d.Processes == 0 {
 		return nil
 	}
-	output, err := run(ctx, "info", "--format", "json")
-	if err != nil {
-		return fmt.Errorf("cannot find out which limits the machine can apply: %w", err)
-	}
 	var info struct {
 		Host struct {
 			Manager     string   `json:"cgroupManager"`
 			Controllers []string `json:"cgroupControllers"`
 		} `json:"host"`
 	}
-	if err := json.Unmarshal(output, &info); err != nil {
-		return fmt.Errorf("cannot read what Podman says of the machine: %w", err)
+	if err := list(ctx, &info, "info", "--format", "json"); err != nil {
+		return fmt.Errorf("cannot find out which limits the machine can apply: %w", err)
 	}
 	for _, limit := range []struct {
 		isSet            bool

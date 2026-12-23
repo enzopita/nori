@@ -53,11 +53,11 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a port that nobody chose":      func(o *app.Order) { o.Document = withPort(app.Port{Container: 80}) },
 		"with a port that root keeps":        func(o *app.Order) { o.Document = withPort(app.Port{Container: 80, Machine: 22}) },
 		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
-		"with a folder of the machine":       func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}} },
-		"with an option for a volume":        func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data:dev"}} },
-		"with a volume over the whole app":   func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/"}} },
+		"with a folder of the machine":       func(o *app.Order) { o.Volumes = []app.PlacedVolume{{Volume: "/etc", Folder: "/data"}} },
+		"with an option for a volume":        func(o *app.Order) { o.Volumes = []app.PlacedVolume{{Volume: "abcdefghijkl", Folder: "/data:dev"}} },
+		"with a volume over the whole app":   func(o *app.Order) { o.Volumes = []app.PlacedVolume{{Volume: "abcdefghijkl", Folder: "/"}} },
 		"with two volumes in one folder": func(o *app.Order) {
-			o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data"}, {Volume: "mnopqrstuvwx", Folder: "/data"}}
+			o.Volumes = []app.PlacedVolume{{Volume: "abcdefghijkl", Folder: "/data"}, {Volume: "mnopqrstuvwx", Folder: "/data"}}
 		},
 		"to delete a folder of the machine": func(o *app.Order) { o.Action, o.Document, o.Volume = app.DeleteVolume, nil, "/etc" },
 		"to delete no volume":               func(o *app.Order) { o.Action, o.Document = app.DeleteVolume, nil },
@@ -65,7 +65,7 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 			o.Document = &app.Document{Image: "nginx", Volumes: []app.UsedVolume{{Name: "data", Folder: "/data"}}}
 		},
 		"that stops and has a volume": func(o *app.Order) {
-			o.Action, o.Document, o.Volumes = app.Stop, nil, []app.Mount{{Volume: "abcdefghijkl", Folder: "/data"}}
+			o.Action, o.Document, o.Volumes = app.Stop, nil, []app.PlacedVolume{{Volume: "abcdefghijkl", Folder: "/data"}}
 		},
 		"that creates nothing":      func(o *app.Order) { o.Document = nil },
 		"that stops and configures": func(o *app.Order) { o.Action = app.Stop },
@@ -84,7 +84,7 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 			o.Action, o.Document, o.Revision = app.Apply, nil, o.Operation
 		},
 		"that applies an app again with a folder of the machine": func(o *app.Order) {
-			o.Action, o.Revision, o.Volumes = app.Apply, o.Operation, []app.Mount{{Volume: "/etc", Folder: "/data"}}
+			o.Action, o.Revision, o.Volumes = app.Apply, o.Operation, []app.PlacedVolume{{Volume: "/etc", Folder: "/data"}}
 		},
 		"that replaces a secret of an app without its configuration": func(o *app.Order) {
 			o.Action, o.Document, o.Revision = app.ReplaceSecret, nil, o.Operation
@@ -98,7 +98,7 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 			o.Document = &app.Document{Image: "nginx"}
 		}),
 		"that runs a job with a folder of the machine": runningAnew(func(o *app.Order) {
-			o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}}
+			o.Volumes = []app.PlacedVolume{{Volume: "/etc", Folder: "/data"}}
 		}),
 		"with a line in the name of a variable": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A=\nNetwork": "host"})
@@ -195,7 +195,7 @@ func TestAgentRefusesAConfidentialValueThatTheServerDoesNotSend(t *testing.T) {
 			t.Parallel()
 			ended := background.NewGroup(t.Context())
 			ended.Stop() // so that the operation could begin, and do nothing on this computer
-			o, err := openOperations(t.TempDir(), ended)
+			o, err := openOperations(t.TempDir(), nil, ended)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func openNew(t *testing.T) (o *operations, data string) {
 // reopen opens the operations that an agent kept, as after it started again.
 func reopen(t *testing.T, data string) *operations {
 	t.Helper()
-	o, err := openOperations(data, background.NewGroup(t.Context()))
+	o, err := openOperations(data, nil, background.NewGroup(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestDamagedRecordOfAnOperationSaysWhatToDo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(o.folder(validOrder.Operation), recordName), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := openOperations(data, background.NewGroup(t.Context()))
+	_, err := openOperations(data, nil, background.NewGroup(t.Context()))
 	if err == nil {
 		t.Fatal("the agent starts with a damaged record")
 	}

@@ -17,8 +17,8 @@ type UsedVolume struct {
 	Folder string `json:"folder" maxLength:"1024" doc:"Folder of the app where the volume is, such as /var/lib/data"`
 }
 
-// Mount says which volume is in a folder of an app, for the agent.
-type Mount struct {
+// PlacedVolume says which volume is in a folder of an app, for the agent.
+type PlacedVolume struct {
 	Volume string `json:"volume"` // its ID
 	Folder string `json:"folder"`
 	// New says that the operation creates the volume. The machine has to have the
@@ -121,18 +121,18 @@ func CheckDataFolders(folders []string) error {
 	return nil
 }
 
-// CheckMounts returns why the volumes of an order are not the ones that its document
+// CheckVolumes returns why the volumes of an order are not the ones that its document
 // has, in valid folders, if they are not. The document was checked.
-func (o Order) CheckMounts() error {
-	mounted := map[string]bool{}
-	for _, mount := range o.Volumes {
-		if !IsID(mount.Volume) || !isFolder(mount.Folder) || mounted[mount.Folder] {
+func (o Order) CheckVolumes() error {
+	taken := map[string]bool{}
+	for _, volume := range o.Volumes {
+		if !IsID(volume.Volume) || !isFolder(volume.Folder) || taken[volume.Folder] {
 			return errors.New("the server sent an order with a volume that no app can have")
 		}
-		mounted[mount.Folder] = true
+		taken[volume.Folder] = true
 	}
 	for _, volume := range o.Document.Volumes {
-		if !mounted[volume.Folder] {
+		if !taken[volume.Folder] {
 			return errors.New("the server sent an order without a volume that its document has")
 		}
 	}

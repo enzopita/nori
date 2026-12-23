@@ -43,7 +43,7 @@ type attempt struct {
 	// cancel stops what the operation does, once its record is cancelled. It is nil until
 	// the operation reads its record for the first time.
 	cancel context.CancelFunc
-	// stopped is closed once the operation has to start nothing else, as podman.Journal says.
+	// stopped is closed once the operation has to start nothing else, as podman.Notes says.
 	stopped chan struct{}
 	// awaits says that the server sends the credential of the registry later. It is false
 	// again once the credential came, and then came is closed. The credential is nil if the
@@ -60,8 +60,8 @@ type record struct {
 	// Cancelled says that the operation is never carried out, and only undone. It is
 	// written only before a step that replaces what runs, and no such step comes after.
 	Cancelled bool         `json:"cancelled,omitempty"`
-	Committed bool         `json:"committed,omitempty"` // as podman.Journal says
-	Stopped   bool         `json:"stopped,omitempty"`   // as podman.Journal says
+	Committed bool         `json:"committed,omitempty"` // as podman.Notes says
+	Stopped   bool         `json:"stopped,omitempty"`   // as podman.Notes says
 	Steps     []app.Step   `json:"steps"`
 	Made      podman.Made  `json:"made"`
 	Outcome   *app.Outcome `json:"outcome,omitempty"`
@@ -111,9 +111,10 @@ const (
 )
 
 // openOperations returns the operations that the agent with the data in a directory
-// kept. None of them goes on before resume or Allow. It fails if a record is damaged.
-func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data), work: work, working: map[string]*attempt{}}
+// kept. None of them goes on before resume or Allow. It fails if a record is damaged. The
+// unmanaged are the ones of podman.Apps.
+func openOperations(data string, unmanaged []string, work *background.Group) (*operations, error) {
+	o := &operations{directory: filepath.Join(data, operationsName), apps: podman.OpenApps(data, unmanaged), work: work, working: map[string]*attempt{}}
 	if _, err := o.Kept(); err != nil {
 		return nil, err
 	}
@@ -301,7 +302,7 @@ func check(order app.Order) error {
 		if !app.IsID(order.Volume) {
 			return errWrongID
 		}
-		return checkDependencies(order)
+		return nil
 	}
 	if order.Action == app.Download { // which is only about images
 		return nil
@@ -324,7 +325,7 @@ func check(order app.Order) error {
 	if !hasDocument {
 		switch order.Action {
 		case app.Start, app.Stop, app.Restart, app.Run, app.Remove:
-			return checkDependencies(order)
+			return nil
 		default:
 			return errors.New("the server sent an order for an action that this agent does not know")
 		}
@@ -335,7 +336,7 @@ func check(order app.Order) error {
 	if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
 		return errors.New("the server sent an order with a port that it did not choose")
 	}
-	return errors.Join(order.Document.Check(), order.CheckMounts(), checkDependencies(order))
+	return errors.Join(order.Document.Check(), order.CheckVolumes())
 }
 
 // checkImport returns why what an order says of an import cannot be, if it cannot.
@@ -409,7 +410,7 @@ func (o *operations) resume(ctx context.Context) {
 			continue
 		}
 		action := kept.Order.Action
-		replaces := action.Changes() || action == app.Restart || action.GivesAgain()
+		replaces := action.Changes() || action == app.Restart || action.AlwaysGivesAgain()
 		stopped := replaces && slices.Contains(kept.Steps, app.Stopping)
 		jobBegan := kept.Order.Run != 0 && !kept.Made.Began.IsZero()
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !stopped && !jobBegan {
@@ -536,10 +537,11 @@ func (o *operations) Cancel(id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(id)
+	if err != nil {
+		return err
+	}
 	tooLate := kept.Committed || slices.ContainsFunc(kept.Steps, app.Step.Replaces)
 	switch {
-	case err != nil:
-		return err
 	case tooLate && kept.Order.Action == app.Run, // which does nothing else
 		kept.Order.Import != "" && kept.Order.Action == app.Create: // whose app is created anyway
 		return o.startNothingElse(kept)
@@ -672,12 +674,23 @@ func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confid
 		return app.Outcome{}, err
 	}
 	if !cancelled {
-		outcome, err := o.carryOut(untilCancelled, order, confidential)
-		if kept, readErr := (journal{o, order.Operation}).read(); readErr != nil || !kept.Cancelled {
-			return outcome, errors.Join(err, readErr)
+		written := notes{o, order.Operation}
+		outcome, err := o.apps.CarryOut(untilCancelled, order, confidential, written)
+		kept, readErr := written.read()
+		switch {
+		case readErr != nil:
+			return app.Outcome{}, errors.Join(err, readErr)
+		case kept.Cancelled: // which also interrupted what the operation did
+		case err != nil:
+			return app.Outcome{}, err
+		default:
+			return outcome, nil
 		}
 	}
-	return app.Outcome{Result: app.Cancelled}, o.apps.Undo(ctx, order)
+	if err := o.apps.Undo(ctx, order); err != nil {
+		return app.Outcome{}, err
+	}
+	return app.Outcome{Result: app.Cancelled}, nil
 }
 
 // heed makes whoever cancels an operation that this process carries out call cancel from
@@ -691,12 +704,6 @@ func (o *operations) heed(id string, cancel context.CancelFunc) (cancelled bool,
 	}
 	o.working[id].cancel = cancel
 	return kept.Cancelled, nil
-}
-
-// carryOut does what an order says, from where it stopped if it began before. An
-// error means that something interrupted it, and that it can go on later.
-func (o *operations) carryOut(ctx context.Context, order app.Order, confidential app.Confidential) (app.Outcome, error) {
-	return o.apps.CarryOut(ctx, order, confidential, journal{o, order.Operation})
 }
 
 // errCancelled means that an operation cannot go on, because it was cancelled.
@@ -753,13 +760,7 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 	ctx, cancel := context.WithTimeout(ctx, progressWait)
 	defer cancel()
 	for {
-		o.mu.Lock()
-		kept, err := o.find(id)
-		var news chan struct{} // it never says anything if this process does not carry it out
-		if working, works := o.working[id]; works {
-			news = working.news
-		}
-		o.mu.Unlock()
+		kept, news, err := o.findWithNews(id)
 		if err != nil {
 			return app.Progress{}, err
 		}
@@ -774,6 +775,21 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 		case <-ctx.Done():
 		}
 	}
+}
+
+// findWithNews returns the record of an operation, and what is closed once there is
+// something newer to tell. That never says anything if this process does not carry the
+// operation out.
+func (o *operations) findWithNews(id string) (kept record, news <-chan struct{}, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if kept, err = o.find(id); err != nil {
+		return record{}, nil, err
+	}
+	if working, works := o.working[id]; works {
+		news = working.news
+	}
+	return kept, news, nil
 }
 
 func (o *operations) Close(id string) error {
@@ -856,37 +872,37 @@ func (o *operations) States(ctx context.Context, recorded app.Recorded) (app.Sta
 	return podman.States(ctx, recorded)
 }
 
-// journal is where an operation that this process carries out writes down how far it
+// notes are where an operation that this process carries out writes down how far it
 // is.
-type journal struct {
+type notes struct {
 	operations *operations
 	operation  string
 }
 
-func (j journal) read() (record, error) {
-	j.operations.mu.Lock()
-	defer j.operations.mu.Unlock()
-	return j.operations.find(j.operation)
+func (n notes) read() (record, error) {
+	n.operations.mu.Lock()
+	defer n.operations.mu.Unlock()
+	return n.operations.find(n.operation)
 }
 
-func (j journal) Begin(step app.Step) error {
-	kept, err := j.read()
+func (n notes) Begin(step app.Step) error {
+	kept, err := n.read()
 	if err != nil {
 		return err
 	}
 	if slices.Contains(kept.Steps, step) {
 		return nil
 	}
-	return j.operations.goOn(j.operation, func(r *record) { r.Steps = append(r.Steps, step) })
+	return n.operations.goOn(n.operation, func(r *record) { r.Steps = append(r.Steps, step) })
 }
 
-func (j journal) Commit() error {
-	return j.operations.goOn(j.operation, func(r *record) { r.Committed = true })
+func (n notes) Commit() error {
+	return n.operations.goOn(n.operation, func(r *record) { r.Committed = true })
 }
 
-func (j journal) Start(boot string) error {
+func (n notes) Start(boot string) error {
 	stopped := false
-	err := j.operations.goOn(j.operation, func(r *record) {
+	err := n.operations.goOn(n.operation, func(r *record) {
 		if !r.Made.Began.IsZero() {
 			return
 		}
@@ -904,16 +920,16 @@ func (j journal) Start(boot string) error {
 	return err
 }
 
-func (j journal) Stopped() <-chan struct{} {
-	j.operations.mu.Lock()
-	defer j.operations.mu.Unlock()
-	return j.operations.working[j.operation].stopped
+func (n notes) Stopped() <-chan struct{} {
+	n.operations.mu.Lock()
+	defer n.operations.mu.Unlock()
+	return n.operations.working[n.operation].stopped
 }
 
-func (j journal) Credential(ctx context.Context) (*app.RegistryCredential, error) {
-	j.operations.mu.Lock()
-	working := j.operations.working[j.operation]
-	j.operations.mu.Unlock()
+func (n notes) Credential(ctx context.Context) (*app.RegistryCredential, error) {
+	n.operations.mu.Lock()
+	working := n.operations.working[n.operation]
+	n.operations.mu.Unlock()
 	select {
 	case <-working.came:
 		return working.credential, nil // which nothing changes anymore
@@ -922,31 +938,31 @@ func (j journal) Credential(ctx context.Context) (*app.RegistryCredential, error
 	}
 }
 
-func (j journal) Made() (podman.Made, error) {
-	kept, err := j.read()
+func (n notes) Made() (podman.Made, error) {
+	kept, err := n.read()
 	return kept.Made, err
 }
 
-func (j journal) Keep(change func(*podman.Made)) error {
-	return j.operations.update(j.operation, func(r *record) { change(&r.Made) })
+func (n notes) Keep(change func(*podman.Made)) error {
+	return n.operations.update(n.operation, func(r *record) { change(&r.Made) })
 }
 
-func (j journal) Others() (map[string][]app.Step, error) {
-	records, err := j.operations.all()
+func (n notes) Others() (map[string][]app.Step, error) {
+	records, err := n.operations.all()
 	if err != nil {
 		return nil, err
 	}
 	others := map[string][]app.Step{}
 	for id, r := range records {
-		if id != j.operation && r.Allowed && !r.Closed && r.Outcome == nil && !r.Order.Stopped {
+		if id != n.operation && r.Allowed && !r.Closed && r.Outcome == nil && !r.Order.Stopped {
 			others[r.Order.App.ID] = r.Steps
 		}
 	}
 	return others, nil
 }
 
-func (j journal) LastRun(job string, after int64) (*app.Outcome, error) {
-	records, err := j.operations.all()
+func (n notes) LastRun(job string, after int64) (*app.Outcome, error) {
+	records, err := n.operations.all()
 	if err != nil {
 		return nil, err
 	}
@@ -960,42 +976,10 @@ func (j journal) LastRun(job string, after int64) (*app.Outcome, error) {
 	return last, nil
 }
 
-func (j journal) Arrived(operation string) (bool, error) {
-	kept, err := j.operations.find(operation)
+func (n notes) Arrived(operation string) (bool, error) {
+	kept, err := n.operations.find(operation)
 	if errors.Is(err, app.ErrUnknownOperation) {
 		return false, nil
 	}
 	return kept.Allowed || kept.Closed, err
-}
-
-// onlyKept are the operations of an agent that connects only to find out whether the
-// server accepts it. The server can ask what it has, and nothing else.
-type onlyKept struct{ operations *operations }
-
-var errOnlyChecks = errors.New("this agent connected only to find out whether the server accepts it")
-
-func (o onlyKept) Kept() (app.Kept, error)              { return o.operations.Kept() }
-func (o onlyKept) Accept(app.Order) error               { return errOnlyChecks }
-func (o onlyKept) Allow(string, app.Confidential) error { return errOnlyChecks }
-func (o onlyKept) Cancel(string) error                  { return errOnlyChecks }
-func (o onlyKept) StopJob(string) error                 { return errOnlyChecks }
-func (o onlyKept) Close(string) error                   { return errOnlyChecks }
-func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
-	return app.Progress{}, errOnlyChecks
-}
-
-func (o onlyKept) UsedPorts(context.Context, []int) ([]app.UsedPort, error) {
-	return nil, errOnlyChecks
-}
-
-func (o onlyKept) States(context.Context, app.Recorded) (app.Statuses, error) {
-	return nil, errOnlyChecks
-}
-
-func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {
-	return app.Logs{}, errOnlyChecks
-}
-
-func (o onlyKept) FollowLogs(context.Context, app.LogSource, app.LogPosition, func(app.LogLine) error, func() error) error {
-	return errOnlyChecks
 }

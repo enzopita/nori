@@ -122,7 +122,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := json.Unmarshal([]byte(outdated), &a.Outdated); err != nil {
 		return App{}, fmt.Errorf("the secrets of the app %s are damaged: %w", a.ID, err)
 	}
-	if a.Changing.GivesAgain() {
+	if a.Changing.AlwaysGivesAgain() {
 		a.Outdated = nil
 	}
 	if err := json.Unmarshal([]byte(ports), &a.ChosenPorts); err != nil {

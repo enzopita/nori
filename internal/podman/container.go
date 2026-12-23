@@ -63,8 +63,13 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 	for _, id := range ids {
 		command = append(command, containerName(id))
 	}
-	output, err := run(ctx, command...)
-	if err != nil {
+	var listed []struct {
+		Name       string                     `json:"Name"`
+		Image      string                     `json:"Image"` // its ID
+		Config     map[string]json.RawMessage `json:"Config"`
+		HostConfig map[string]json.RawMessage `json:"HostConfig"`
+	}
+	if err := list(ctx, &listed, command...); err != nil {
 		if !strings.Contains(err.Error(), "no such container") {
 			return nil, err
 		}
@@ -81,15 +86,6 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 			found[id] = one[id]
 		}
 		return found, nil
-	}
-	var listed []struct {
-		Name       string                     `json:"Name"`
-		Image      string                     `json:"Image"` // its ID
-		Config     map[string]json.RawMessage `json:"Config"`
-		HostConfig map[string]json.RawMessage `json:"HostConfig"`
-	}
-	if err := json.Unmarshal(output, &listed); err != nil {
-		return nil, fmt.Errorf("cannot read what Podman says of the containers of the apps: %w", err)
 	}
 	found := map[string][]option{}
 	for _, c := range listed {

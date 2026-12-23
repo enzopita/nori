@@ -17,26 +17,36 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// thing is something of the machine that can belong to a project, as its labels
-// say.
-type thing struct {
-	kind, name string
-	labels     map[string]string
-	isolated   bool     // for a network
-	app        string   // for a unit, the name of its app
-	volumes    []string // for a unit, the names of the ones that its app has
+// belonging is what the machine has that can belong to a project, as its labels say.
+type belonging struct {
+	kind     kind
+	name     string
+	labels   map[string]string
+	isolated bool     // only of a network
+	app      string   // only of a unit, the name of its app
+	volumes  []string // only of a unit, the names of the ones that its app has
 }
 
-func (t thing) String() string { return "the " + t.kind + " " + t.name }
+// kind is what a belonging is, as a person calls it.
+type kind string
 
-// ofAnother reports whether the thing has the range of user IDs of a project, and
-// belongs to another one.
-func (t thing) ofAnother(project app.Project) bool {
-	return t.labels[rangeLabel] == strconv.Itoa(project.IDRange) && t.labels[projectLabel] != project.ID
+const (
+	kindNetwork   kind = "network"
+	kindVolume    kind = "volume"
+	kindUnit      kind = "unit"
+	kindContainer kind = "container"
+)
+
+func (b belonging) String() string { return "the " + string(b.kind) + " " + b.name }
+
+// ofAnother reports whether it has the range of user IDs of a project, and belongs to
+// another one.
+func (b belonging) ofAnother(project app.Project) bool {
+	return b.labels[rangeLabel] == strconv.Itoa(project.IDRange) && b.labels[projectLabel] != project.ID
 }
 
 // networks lists the networks of the machine.
-func networks(ctx context.Context) ([]thing, error) {
+func networks(ctx context.Context) ([]belonging, error) {
 	var listed []struct {
 		Name    string            `json:"name"`
 		Labels  map[string]string `json:"labels"`
@@ -48,15 +58,15 @@ func networks(ctx context.Context) ([]thing, error) {
 	if err != nil {
 		return nil, err
 	}
-	found := make([]thing, 0, len(listed))
+	found := make([]belonging, 0, len(listed))
 	for _, n := range listed {
-		found = append(found, thing{kind: "network", name: n.Name, labels: n.Labels, isolated: n.Options["isolate"] == "strict"})
+		found = append(found, belonging{kind: kindNetwork, name: n.Name, labels: n.Labels, isolated: n.Options["isolate"] == "strict"})
 	}
 	return found, nil
 }
 
 // volumes lists the volumes of the machine.
-func volumes(ctx context.Context) ([]thing, error) {
+func volumes(ctx context.Context) ([]belonging, error) {
 	var listed []struct {
 		Name   string            `json:"Name"`
 		Labels map[string]string `json:"Labels"`
@@ -67,16 +77,16 @@ func volumes(ctx context.Context) ([]thing, error) {
 	if err != nil {
 		return nil, err
 	}
-	found := make([]thing, 0, len(listed))
+	found := make([]belonging, 0, len(listed))
 	for _, v := range listed {
-		found = append(found, thing{kind: "volume", name: v.Name, labels: v.Labels})
+		found = append(found, belonging{kind: kindVolume, name: v.Name, labels: v.Labels})
 	}
 	return found, nil
 }
 
 // units lists the units of apps. The container of an app that is stopped does not
 // exist, and its unit does. Another operation can remove an app meanwhile.
-func units() ([]thing, error) {
+func units() ([]belonging, error) {
 	directory, err := unitDirectory()
 	if err != nil {
 		return nil, err
@@ -85,7 +95,7 @@ func units() ([]thing, error) {
 	if err != nil {
 		return nil, err
 	}
-	found := make([]thing, 0, len(files))
+	found := make([]belonging, 0, len(files))
 	for _, file := range files {
 		content, err := os.ReadFile(file)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -94,7 +104,7 @@ func units() ([]thing, error) {
 		if err != nil {
 			return nil, err
 		}
-		unit := thing{kind: "unit", name: filepath.Base(file), labels: labelsIn(string(content))}
+		unit := belonging{kind: kindUnit, name: filepath.Base(file), labels: labelsIn(string(content))}
 		for line := range strings.Lines(string(content)) {
 			switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
 			case "NetworkAlias":
@@ -134,7 +144,7 @@ func list(ctx context.Context, into any, args ...string) error {
 }
 
 // workloads lists the units and the containers of the machine.
-func workloads(ctx context.Context) ([]thing, error) {
+func workloads(ctx context.Context) ([]belonging, error) {
 	found, err := units()
 	if err != nil {
 		return nil, err
@@ -144,7 +154,7 @@ func workloads(ctx context.Context) ([]thing, error) {
 		return nil, err
 	}
 	for _, c := range containers {
-		found = append(found, thing{kind: "container", name: c.name(), labels: c.Labels})
+		found = append(found, belonging{kind: kindContainer, name: c.name(), labels: c.Labels})
 	}
 	return found, nil
 }
@@ -160,7 +170,7 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 		return err
 	}
 	if replacesUnit {
-		working = slices.DeleteFunc(working, func(t thing) bool { return t.kind == "unit" && t.name == containerName(a.ID)+".container" })
+		working = slices.DeleteFunc(working, func(b belonging) bool { return b.kind == kindUnit && b.name == containerName(a.ID)+".container" })
 	}
 	connected, err := networks(ctx)
 	if err != nil {
@@ -173,17 +183,17 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 	if len(lost) > 0 {
 		return lostVolumesError{lost} // one of them can have the same range
 	}
-	things := slices.Concat(connected, working, kept)
+	all := slices.Concat(connected, working, kept)
 	// Starting a unit of Quadlet removes the container that has its name.
-	for _, t := range working {
-		if name := containerName(a.ID); (t.name == name || t.name == name+".container") && t.labels[appLabel] != a.ID {
-			return fmt.Errorf("the machine has %s, which Nori did not create for this app and does not replace", t)
+	for _, b := range working {
+		if name := containerName(a.ID); (b.name == name || b.name == name+".container") && b.labels[appLabel] != a.ID {
+			return fmt.Errorf("the machine has %s, which Nori did not create for this app and does not replace", b)
 		}
 	}
 	var others []string
-	for _, t := range things {
-		if t.ofAnother(a.Project) {
-			others = append(others, t.String())
+	for _, b := range all {
+		if b.ofAnother(a.Project) {
+			others = append(others, b.String())
 		}
 	}
 	if len(others) > 0 {
@@ -210,12 +220,12 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 // anymore. A network that has a container of someone else stays, because the container
 // would lose it.
 func removeUnusedNetwork(ctx context.Context, project app.Project) error {
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return err
 	}
-	ofProject := func(t thing) bool { return t.labels[projectLabel] == project.ID }
-	if slices.ContainsFunc(written, ofProject) {
+	ofProject := func(b belonging) bool { return b.labels[projectLabel] == project.ID }
+	if slices.ContainsFunc(onDisk, ofProject) {
 		return nil
 	}
 	err = removeNetwork(ctx, project)
@@ -235,7 +245,7 @@ func removeNetwork(ctx context.Context, project app.Project) error {
 		return err
 	}
 	name := networkName(project.ID)
-	if !slices.ContainsFunc(connected, func(n thing) bool { return n.name == name && n.labels[projectLabel] == project.ID }) {
+	if !slices.ContainsFunc(connected, func(b belonging) bool { return b.name == name && b.labels[projectLabel] == project.ID }) {
 		return nil
 	}
 	err = act(ctx, nil, "network", "rm", name)

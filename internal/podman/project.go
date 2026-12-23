@@ -14,17 +14,17 @@ import (
 // volumes and its network. It looks for them by itself, because the server does not know what an
 // operation left whose end nobody knows. What it finds out before the first step keeps it
 // from changing anything. Doing it again after it failed removes what is left.
-func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
-	project := order.App.Project
-	made, err := journal.Made()
+func (o *operation) removeProject(ctx context.Context) (applied bool, err error) {
+	project := o.order.App.Project
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
-	kept, lost, err := a.volumesOfProject(ctx, project)
+	kept, lost, err := o.apps.volumesOfProject(ctx, project)
 	if err != nil {
 		return false, err
 	}
-	if len(kept) > 0 && !order.DeleteVolumes {
+	if len(kept) > 0 && !o.order.DeleteVolumes {
 		return false, fmt.Errorf("the machine has volumes that the server did not know, and nobody confirmed that their data goes too, so nothing was removed there. "+
 			"Removing the project with --delete-volumes deletes them: %s", strings.Join(kept, ", "))
 	}
@@ -32,29 +32,29 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 	if unknown := slices.DeleteFunc(slices.Clone(lost), isDoomed); len(unknown) > 0 {
 		return false, lostVolumesError{unknown} // some of them can be of the project
 	}
-	if err := a.refuseOthersInNetwork(ctx, project); err != nil {
+	if err := o.apps.refuseOthersInNetwork(ctx, project); err != nil {
 		return false, err
 	}
-	apps, err := a.appsOfProject(ctx, order)
+	apps, err := o.apps.appsOfProject(ctx, o.order)
 	if err != nil {
 		return false, err
 	}
-	if err := journal.Begin(app.Stopping); err != nil {
+	if err := o.notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
 	if err := stopUnits(ctx, apps); err != nil {
 		return false, err
 	}
 	for _, id := range apps {
-		if err := a.removeApp(ctx, id); err != nil {
+		if err := o.apps.removeApp(ctx, id); err != nil {
 			return false, err
 		}
 	}
 	if len(kept)+len(lost) > 0 {
-		if err := journal.Begin(app.Deleting); err != nil {
+		if err := o.notes.Begin(app.Deleting); err != nil {
 			return false, err
 		}
-		if err := doom(journal, kept...); err != nil {
+		if err := o.doom(kept...); err != nil {
 			return false, err
 		}
 		for _, volume := range kept {
@@ -63,13 +63,13 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 			}
 		}
 		for _, volume := range lost { // which this operation doomed before something interrupted it
-			if err := finishDeleting(ctx, order, volume); err != nil {
+			if err := finishDeleting(ctx, o.order, volume); err != nil {
 				return false, err
 			}
 		}
 	}
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
+	o.apps.reserving.Lock()
+	defer o.apps.reserving.Unlock()
 	if err := removeNetwork(ctx, project); err != nil {
 		return false, err
 	}
@@ -84,7 +84,7 @@ func Existing(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func Existing(ctx context.Context) ([]string, error) {
 	for _, name := range lost {
 		found = append(found, strings.TrimPrefix(name, volumeName("")))
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		found = append(found, appIDOf(unit))
 	}
 	for _, c := range listed {
@@ -111,7 +111,7 @@ func Existing(ctx context.Context) ([]string, error) {
 
 // volumeIDOf returns the ID of a volume that Nori created, or nothing for any other one. A
 // label alone proves nothing, because anyone can copy it.
-func volumeIDOf(volume thing) string {
+func volumeIDOf(volume belonging) string {
 	id, named := strings.CutPrefix(volume.name, volumeName(""))
 	if !named || !app.IsID(id) || volume.labels[projectLabel] == "" {
 		return ""
@@ -121,7 +121,7 @@ func volumeIDOf(volume thing) string {
 
 // appIDOf returns the ID of the app of a unit that Nori created, or nothing for any other
 // one.
-func appIDOf(unit thing) string {
+func appIDOf(unit belonging) string {
 	id := unit.labels[appLabel]
 	if !app.IsID(id) || unit.name != containerName(id)+".container" {
 		return ""
@@ -151,11 +151,11 @@ func (a *Apps) volumesOfProject(ctx context.Context, project app.Project) (names
 // that the machine has.
 func (a *Apps) appsOfProject(ctx context.Context, order app.Order) ([]string, error) {
 	found := slices.Clone(order.Apps)
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return nil, err
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if id := appIDOf(unit); id != "" && unit.labels[projectLabel] == order.App.Project.ID {
 			found = append(found, id)
 		}
@@ -181,17 +181,17 @@ func (a *Apps) refuseOthersInNetwork(ctx context.Context, project app.Project) e
 	if err != nil {
 		return err
 	}
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return err
 	}
 	var others []string
 	for _, c := range listed {
 		if id := c.appID(); (id == "" || slices.Contains(a.Unmanaged, id)) && slices.Contains(c.Networks, networkName(project.ID)) {
-			others = append(others, thing{kind: "container", name: c.name()}.String())
+			others = append(others, belonging{kind: kindContainer, name: c.name()}.String())
 		}
 	}
-	for _, unit := range written {
+	for _, unit := range onDisk {
 		if unit.labels[projectLabel] == project.ID && slices.Contains(a.Unmanaged, appIDOf(unit)) {
 			others = append(others, unit.String())
 		}

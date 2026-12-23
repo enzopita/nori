@@ -126,8 +126,11 @@ type Machine struct {
 	// loss of power brings the one before back. Neither runs after Serve returns.
 	Number     func() (int64, error)
 	KeepNumber func(number int64) error
+	// Kept returns the operations that the server did not close.
+	Kept func() (app.Kept, error)
 	// Apps are what the agent does to the apps of the machine. None of the calls that
-	// change something runs after Serve returns.
+	// change something runs after Serve returns. It is nil for an agent that connects only
+	// to find out whether the server accepts it, and then each of the calls fails.
 	Apps Apps
 }
 
@@ -209,6 +212,9 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	})
 	mux.HandleFunc("GET "+containersPath, func(w http.ResponseWriter, r *http.Request) {
 		answer(w, r, machine.Containers)
+	})
+	mux.HandleFunc("GET "+operationsPath, func(w http.ResponseWriter, r *http.Request) {
+		answer(w, r, func(context.Context) (app.Kept, error) { return machine.Kept() })
 	})
 	offerApps(mux, machine.Apps, connection)
 	s := &http.Server{Handler: mux, Protocols: http2Only(), HTTP2: signsOfLife(), ReadHeaderTimeout: callTimeout}

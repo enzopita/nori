@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/background"
 	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/link"
@@ -56,11 +57,10 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	// An operation goes on while the agent has no connection, and until it stops.
 	work := background.NewGroup(ctx)
 	defer work.Stop()
-	apps, err := openOperations(config.Data, work)
+	apps, err := openOperations(config.Data, m.Unmanaged, work)
 	if err != nil {
 		return err
 	}
-	apps.apps.Unmanaged = m.Unmanaged
 	forget := func(ctx context.Context) {
 		if err := podman.ForgetFailures(ctx); err != nil {
 			slog.Error("the apps that fail keep their longest wait", "error", err)
@@ -71,7 +71,7 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	}
 	refused := false
 	return stayConnected(ctx, m.Server, func(accepted func()) error {
-		err := m.connect(ctx, apps, func(m Machine) error {
+		err := m.connect(ctx, apps.Kept, apps, func(m Machine) error {
 			accepted()
 			return connected(m)
 		})
@@ -138,8 +138,9 @@ func prepare(ctx context.Context, config Config) (membership, error) {
 }
 
 // connect connects to the server until ctx is done, the connection ends or
-// connected fails. A machine whose Podman does not work does not connect.
-func (m membership) connect(ctx context.Context, apps link.Apps, connected func(Machine) error) error {
+// connected fails. A machine whose Podman does not work does not connect. What it
+// kept and its apps are the ones of link.Machine.
+func (m membership) connect(ctx context.Context, kept func() (app.Kept, error), apps link.Apps, connected func(Machine) error) error {
 	certificate, err := trust.AgentKey{Private: m.Key, Certificate: m.Certificate}.TLS()
 	if err != nil {
 		return fmt.Errorf("the key of this machine is damaged, or an older version of Nori made it. "+
@@ -153,7 +154,7 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 		return fmt.Errorf("%w: %w", errAway, err)
 	}
 	machine := link.Machine{
-		Describe: podman.Describe, Containers: podman.Containers, Number: m.number, KeepNumber: m.keepNumber, Apps: apps,
+		Describe: podman.Describe, Containers: podman.Containers, Number: m.number, KeepNumber: m.keepNumber, Kept: kept, Apps: apps,
 	}
 	err = link.Serve(ctx, conn, machine, func() error { return connected(m.machine()) })
 	if errors.Is(err, ErrRefused) || errors.Is(err, ErrNotAccepted) {
@@ -180,12 +181,12 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 // tryToConnect returns why the server does not accept the machine, or nothing if
 // it does.
 func (m membership) tryToConnect(ctx context.Context) error {
-	kept, err := openOperations(filepath.Dir(m.path), nil)
+	o, err := openOperations(filepath.Dir(m.path), m.Unmanaged, nil)
 	if err != nil {
 		return err
 	}
 	errAccepted := errors.New("accepted") // ends the connection
-	err = m.connect(ctx, onlyKept{kept}, func(Machine) error { return errAccepted })
+	err = m.connect(ctx, o.Kept, nil, func(Machine) error { return errAccepted })
 	if errors.Is(err, errAccepted) {
 		return nil
 	}

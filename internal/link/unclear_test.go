@@ -23,7 +23,9 @@ func sendsRaw(t *testing.T, method, path, content string) (status int, logged st
 
 	server, conn := net.Pipe()
 	ended := make(chan error, 1)
-	go func() { ended <- link.Serve(t.Context(), conn, link.Machine{}, func() error { return nil }) }()
+	go func() {
+		ended <- link.Serve(t.Context(), conn, link.Machine{Apps: silentApps{}}, func() error { return nil })
+	}()
 	transport := &http.Transport{
 		Protocols:   new(http.Protocols),
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return server, nil },

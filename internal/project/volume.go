@@ -118,21 +118,21 @@ func volumeRefusal(err error) error {
 	return err
 }
 
-// mountsOf says to an agent which volume is in each folder of an app.
-func mountsOf(volumes []store.PlacedVolume) []app.Mount {
-	var mounts []app.Mount
+// placedOf says to an agent which volume is in each folder of an app.
+func placedOf(volumes []store.PlacedVolume) []app.PlacedVolume {
+	var placed []app.PlacedVolume
 	for _, volume := range volumes {
-		mounts = append(mounts, app.Mount{Volume: volume.ID, Folder: volume.Folder, New: volume.Created, Shared: volume.Shared})
+		placed = append(placed, app.PlacedVolume{Volume: volume.ID, Folder: volume.Folder, New: volume.Created, Shared: volume.Shared})
 	}
-	return mounts
+	return placed
 }
 
-// mountsAgain is mountsOf for the volumes that an app has already, so that the machine
+// placedAgain is placedOf for the volumes that an app has already, so that the machine
 // never creates an empty one in the place of one that is gone.
-func mountsAgain(volumes []store.PlacedVolume) []app.Mount {
-	mounts := mountsOf(volumes)
-	for i := range mounts {
-		mounts[i].New = false
+func placedAgain(volumes []store.PlacedVolume) []app.PlacedVolume {
+	placed := placedOf(volumes)
+	for i := range placed {
+		placed[i].New = false
 	}
-	return mounts
+	return placed
 }

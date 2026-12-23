@@ -48,11 +48,11 @@ func (a Action) Changes() bool { return a == Change || a == GoBack || a == Updat
 
 // Downloads reports whether the action can download the image of the app. Only then
 // does the machine need the credential of the registry.
-func (a Action) Downloads() bool { return a == Create || a.Changes() || a.GivesAgain() }
+func (a Action) Downloads() bool { return a == Create || a.Changes() || a.AlwaysGivesAgain() }
 
-// GivesAgain reports whether the action gives an app the revision that it has already, with
-// everything that it receives as that is now.
-func (a Action) GivesAgain() bool { return a == Apply || a == ReplaceSecret }
+// AlwaysGivesAgain reports whether the action gives an app the revision that it has already
+// in each of its orders. Run does it in some, as Order.GivesAgain says.
+func (a Action) AlwaysGivesAgain() bool { return a == Apply || a == ReplaceSecret }
 
 // Project is what a machine needs to know of the project of an app.
 type Project struct {
@@ -76,12 +76,12 @@ func FullName(project, name string) string { return project + "/" + name }
 
 // Order is what the server asks of an agent in an operation.
 type Order struct {
-	Operation string    `json:"operation"` // its ID
-	Action    Action    `json:"action"`
-	App       App       `json:"app"`                // for DeleteVolume, RemoveProject and Download, only its project
-	Document  *Document `json:"document,omitempty"` // only for Create, an action that Changes, and an order that GivesAgain
-	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
-	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
+	Operation string         `json:"operation"` // its ID
+	Action    Action         `json:"action"`
+	App       App            `json:"app"`                // for DeleteVolume, RemoveProject and Download, only its project
+	Document  *Document      `json:"document,omitempty"` // only for Create, an action that Changes, and an order that GivesAgain
+	Volumes   []PlacedVolume `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
+	Volume    string         `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 	// Apps are the IDs of the apps that the server knows of the project, on the machine
 	// that removes it. The machine can have others, that the server does not know.
 	Apps []string `json:"apps,omitempty"`
@@ -129,7 +129,7 @@ type Order struct {
 // machine has older secrets than the ones that it runs with, and the order has the document
 // then.
 func (o Order) GivesAgain() bool {
-	return o.Action.GivesAgain() || o.Action == Run && o.Document != nil
+	return o.Action.AlwaysGivesAgain() || o.Action == Run && o.Document != nil
 }
 
 // NeedsNoDrift reports whether the action is refused for an app that is not as Nori

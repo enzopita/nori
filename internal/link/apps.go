@@ -34,7 +34,7 @@ import (
 //     keeps the result, and gives it again. So the server also ends an operation whose
 //     result it cannot accept, without that result.
 //
-// Each connection begins with Kept. If the agent did not write down that it can begin
+// Each connection begins with Machine.Kept. If the agent did not write down that it can begin
 // an operation that the server let it begin, nobody knows what happened: the agent
 // is a copy, or it never heard. That is also so if the server knows of a step that the
 // agent does not. The server then refuses the agent. Otherwise it calls Allow
@@ -45,8 +45,6 @@ import (
 // replace it and one whose job began, as the machine still shows: if the agent cannot
 // connect, neither waits for the server.
 type Apps interface {
-	// Kept returns the operations that the server did not close.
-	Kept() (app.Kept, error)
 	// Accept writes an order down, and does nothing yet. It does nothing more if the
 	// agent has the same one already. It fails if the machine cannot do what it says,
 	// and if the operation was closed without a result.
@@ -99,8 +97,15 @@ const (
 	portParameter = "port"
 )
 
+// errOnlyChecks is why an agent without Machine.Apps does nothing of what the server asks.
+var errOnlyChecks = errors.New("this agent connected only to find out whether the server accepts it")
+
 // offerApps answers what the server asks about apps, until the connection ends.
 func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
+	if apps == nil {
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { answerFailure(w, errOnlyChecks) })
+		return
+	}
 	change := func(w http.ResponseWriter, do func() error) {
 		if err := connection.pass(do); err != nil {
 			answerOperationFailure(w, err)
@@ -108,9 +113,6 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
-	mux.HandleFunc("GET "+operationsPath, func(w http.ResponseWriter, r *http.Request) {
-		answer(w, r, func(context.Context) (app.Kept, error) { return apps.Kept() })
-	})
 	mux.HandleFunc("PUT "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		operation := r.PathValue("operation")
 		order, err := readKnown[app.Order](r.Body)

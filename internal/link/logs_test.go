@@ -23,9 +23,15 @@ func (silentApps) FollowLogs(ctx context.Context, _ app.LogSource, _ app.LogPosi
 // opensApps returns an agent with these apps, as the server has it.
 func opensApps(t *testing.T, apps link.Apps) *link.Agent {
 	t.Helper()
+	return opensMachine(t, link.Machine{Apps: apps})
+}
+
+// opensMachine returns the agent of a machine, as the server has it.
+func opensMachine(t *testing.T, machine link.Machine) *link.Agent {
+	t.Helper()
 	server, conn := net.Pipe()
 	ended := make(chan error, 1)
-	go func() { ended <- link.Serve(t.Context(), conn, link.Machine{Apps: apps}, func() error { return nil }) }()
+	go func() { ended <- link.Serve(t.Context(), conn, machine, func() error { return nil }) }()
 	agent, err := link.Open(t.Context(), server)
 	if err != nil {
 		t.Fatal(err)

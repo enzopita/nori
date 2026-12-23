@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,8 +32,9 @@ type Apps struct {
 
 // OpenApps returns the apps of this machine, for the only agent that has the data in a
 // directory.
-func OpenApps(data string) *Apps {
+func OpenApps(data string, unmanaged []string) *Apps {
 	return &Apps{
+		Unmanaged: unmanaged,
 		images:    images{path: filepath.Join(data, "images.json")},
 		downloads: downloads{path: filepath.Join(data, "downloads.json")},
 	}
@@ -57,123 +57,34 @@ var (
 // checkInterval is how often Nori looks at an app that has to become ready.
 const checkInterval = 500 * time.Millisecond
 
-// Journal is where an operation writes down how far it is, before it goes on. If Nori
-// stops in the middle, the operation goes on from there when it begins again.
-type Journal interface {
-	// Begin writes down that a step begins. It does nothing if the step began before. If
-	// someone cancelled the operation, it fails, and the step must not happen.
-	Begin(step app.Step) error
-	// Commit does what Begin does for a step that replaces what runs, for an operation
-	// that changes an app without any such step: from here on, it is too late to cancel.
-	Commit() error
-	// Start does what Begin does for the step in which the operation starts the container
-	// that it gives the app, and writes Made.Began and Made.Boot down with it. If the
-	// operation has to start nothing else, it fails with ErrNeverStarted, and the container
-	// must not start. It does nothing if the operation did that before.
-	Start(boot string) error
-	// Stopped is closed once someone stops the job that the operation runs, or cancels the
-	// import that it is a part of, so that it has to start nothing else.
-	Stopped() <-chan struct{}
-	// Credential waits for the credential of the registry that the server sends once the
-	// operation began to download, as app.Confidential says. It returns nil if the project has
-	// none anymore, and fails if ctx ends first.
-	Credential(ctx context.Context) (*app.RegistryCredential, error)
-	// Made returns what the operation did until now that its steps do not say.
-	Made() (Made, error)
-	// Keep changes what Made returns.
-	Keep(change func(*Made)) error
-	// Others returns the steps that the other operations of this machine began, by the ID
-	// of their app. It has the ones that did not end and that can start their app.
-	Others() (map[string][]app.Step, error)
-	// LastRun returns the outcome of the last operation of this machine that ran the job
-	// with an ID and ended, among the ones after a number. It is nil if there is none.
-	LastRun(job string, after int64) (*app.Outcome, error)
-	// Arrived reports whether another operation began on this machine, or ended without
-	// that.
-	Arrived(operation string) (bool, error)
-}
-
-// Made is what an operation has to remember to go on after an interruption, besides
-// its steps.
-type Made struct {
-	// Checked says that the app was as the server recorded it when the operation began.
-	Checked bool `json:"checked,omitempty"`
-	// Image is the exact version of the image that the operation gives to the app. It
-	// is empty until all that the container needs is ready. ImageID is the ID that Podman
-	// gives to it, from when the machine has it.
-	Image   string `json:"image,omitempty"`
-	ImageID string `json:"image_id,omitempty"`
-	// DataFolders are the ones of app.Outcome.
-	DataFolders []string `json:"data_folders,omitempty"`
-	// ImageHasCheck says whether that image has a health check.
-	ImageHasCheck bool `json:"image_has_check,omitempty"`
-	// Unmet is why an app of an import is created without being started, or empty.
-	Unmet string `json:"unmet,omitempty"`
-	// Unit is the one that the app had before a change, and Next is the one that the
-	// operation gives it. They stay here only until the operation is closed. The secrets of
-	// the order are not here, so an interrupted operation could not write Next again.
-	Unit string `json:"unit,omitempty"`
-	Next string `json:"next,omitempty"`
-	// CanStart says that Podman could do what a start, a restart or a run needs, before the
-	// operation changed anything. From then on, it goes on without another check, and without
-	// waiting for other apps.
-	CanStart bool `json:"can_start,omitempty"`
-	// Replaced says that the operation stopped the container from before for good.
-	Replaced bool `json:"replaced,omitempty"`
-	// Stays says that the app keeps what the operation gave it: it became ready with that, or
-	// nothing had to run. The operation writes this down before it deletes what the app had
-	// before. From then on, it neither judges the app again nor goes back.
-	Stays bool `json:"stays,omitempty"`
-	// Failure is why a change goes back, or why a job did not end well. It is empty if
-	// that is not so.
-	Failure string `json:"failure,omitempty"`
-	// Restored says that the app has its unit from before a change again, and that the change
-	// stopped its own container for good.
-	Restored bool `json:"restored,omitempty"`
-	// Began is right before the operation asked systemd to start the container for the first
-	// time, and Boot is the ID that Linux gave to that start of the machine. Nothing starts a
-	// job again from then on.
-	Began time.Time `json:"began,omitzero"`
-	Boot  string    `json:"boot,omitempty"`
-	// Tried is when the first attempt to start the container of an app that is not a job
-	// ended, and TriedAgain is the same for the one that a change goes back to. From then on,
-	// systemd starts it again if it ends. The time that the app has to become ready counts
-	// from there, however often the operation is interrupted. If an interruption leaves
-	// nobody who knows when the attempt ended, Tried is when it began.
-	Tried      time.Time `json:"tried,omitzero"`
-	TriedAgain time.Time `json:"tried_again,omitzero"`
-	// Ended says that the job ended, whether well or not, and Stopped that this was
-	// because someone stopped it.
-	Ended   bool `json:"ended,omitempty"`
-	Stopped bool `json:"stopped,omitempty"`
-	// Doomed are the names of the volumes that the operation began to delete, after it found
-	// out that it can. Podman forgets a volume before it deletes its files.
-	Doomed []string `json:"doomed,omitempty"`
-}
-
-// ErrNeverStarted means that someone stopped a job, or cancelled the import that an app is
-// a part of, before its container started.
-var ErrNeverStarted = errors.New("someone stopped it before it began")
-
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
 // an operation would have ended.
 var ErrInterrupted = errors.New("nori or the machine is stopping")
 
+// operation is an order that this machine carries out, with what that needs besides it.
+type operation struct {
+	apps         *Apps
+	order        app.Order
+	confidential app.Confidential
+	notes        Notes
+}
+
 // CarryOut does what an order says, which was checked. It fails only if something
-// interrupted it. Doing the same order again then goes on from what the journal says,
+// interrupted it. Doing the same order again then goes on from what the notes say,
 // or from the beginning if that changes nothing. It leaves nothing of what is
 // confidential, which the order needs only to begin.
-func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
+func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
+	o := &operation{a, order, confidential, notes}
 	if order.Recorded != nil {
-		if err := checkRecorded(ctx, order, journal); err != nil {
+		if err := o.checkRecorded(ctx); err != nil {
 			return outcomeOf(ctx, false, err)
 		}
 	}
-	outcome, err := a.carryOut(ctx, order, confidential, journal)
+	outcome, err := o.carryOut(ctx)
 	if err != nil || !order.Action.KeepsApp() || !outcome.Applied && order.Recorded == nil {
 		return outcome, err
 	}
-	made, err := journal.Made()
+	made, err := notes.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
@@ -198,15 +109,15 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 // checkRecorded fails if the app of an order is not as the server recorded it, before
 // the order changes anything. The server looked too, but someone can change the app
 // between both.
-func checkRecorded(ctx context.Context, order app.Order, journal Journal) error {
-	made, err := journal.Made()
+func (o *operation) checkRecorded(ctx context.Context) error {
+	made, err := o.notes.Made()
 	if err != nil || made.Checked {
 		return err
 	}
-	if err := refuseDrift(ctx, order); err != nil {
+	if err := refuseDrift(ctx, o.order); err != nil {
 		return err
 	}
-	id := order.App.ID
+	id := o.order.App.ID
 	// So the unit is the one that Nori wrote, also if what the machine kept of it is not,
 	// because someone restored only a part of the machine.
 	unit, err := readUnit(id)
@@ -222,7 +133,7 @@ func checkRecorded(ctx context.Context, order app.Order, journal Journal) error 
 			return err
 		}
 	}
-	return journal.Keep(func(m *Made) { m.Checked = true })
+	return o.notes.Keep(func(m *Made) { m.Checked = true })
 }
 
 // refuseDrift fails if the app of an order is not as the server recorded it at this
@@ -255,39 +166,39 @@ func refuseDrift(ctx context.Context, order app.Order) error {
 	return unchecked
 }
 
-func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
-	switch order.Action {
+func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
+	switch o.order.Action {
 	case app.Create:
-		return a.create(ctx, order, confidential, journal)
+		return o.create(ctx)
 	case app.Change, app.GoBack, app.UpdateImage:
-		return a.change(ctx, order, confidential, journal)
+		return o.change(ctx)
 	case app.Start:
-		applied, err := start(ctx, order, journal)
+		applied, err := o.start(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.Stop:
-		applied, err := stop(ctx, order.App.ID, journal)
+		applied, err := o.stop(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.Restart:
-		applied, err := restart(ctx, order, journal)
+		applied, err := o.restart(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
-		applied, err := a.runAgain(ctx, order, confidential, journal)
+		applied, err := o.runAgain(ctx)
 		if errors.Is(err, errJobStopped) || errors.Is(err, ErrNeverStarted) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
 		return outcomeOf(ctx, applied, err)
 	case app.Download:
-		return a.downloadAll(ctx, order, confidential.Registries, journal)
+		return o.downloadAll(ctx)
 	case app.Apply, app.ReplaceSecret:
-		return a.apply(ctx, order, confidential, journal)
+		return o.apply(ctx)
 	case app.Remove:
-		applied, err := a.remove(ctx, order.App, journal)
+		applied, err := o.remove(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.DeleteVolume:
-		applied, err := deleteVolume(ctx, order, journal)
+		applied, err := o.deleteVolume(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.RemoveProject:
-		applied, err := a.removeProject(ctx, order, journal)
+		applied, err := o.removeProject(ctx)
 		return outcomeOf(ctx, applied, err)
 	default:
 		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
@@ -343,64 +254,60 @@ func interrupted(ctx context.Context) bool {
 // before its container starts for the first time: if it does not become ready then, it
 // stays stopped, also when the machine starts again. In an import, it also exists without
 // having started, if Made.Unmet says why.
-func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
-	made, err := journal.Made()
+func (o *operation) create(ctx context.Context) (app.Outcome, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	if made.Image == "" {
-		if err := a.prepare(ctx, order, confidential, journal); err != nil {
+	if !made.isPrepared() {
+		if err := o.prepare(ctx); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			a.letGoImage(order)
-			return outcomeOf(ctx, false, withCleanup(err, a.clear(ctx, order)))
+			o.apps.letGoImage(o.order)
+			return outcomeOf(ctx, false, withCleanup(err, o.apps.clear(ctx, o.order)))
 		}
-		if made, err = journal.Made(); err != nil {
+		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
 	}
-	a.letGoImage(order)
+	o.apps.letGoImage(o.order)
 	if made.Unmet != "" {
 		return createdOnly(made, made.Unmet), nil
 	}
-	if order.Document.Job {
-		err = runJob(ctx, order.App.ID, journal)
+	if o.order.Document.Job {
+		err = o.runJob(ctx)
 	} else {
-		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
+		err = o.startUnit(ctx, o.order.Document.ReadyTimeout)
 		if err == nil {
-			_, err = startWithMachine(ctx, order.App.ID, true)
+			_, err = setStartWithMachine(ctx, o.order.App.ID, true)
 		}
 	}
-	if order.Import != "" && errors.Is(err, ErrNeverStarted) {
+	if o.order.Import != "" && errors.Is(err, ErrNeverStarted) {
 		return createdOnly(made, errImportCancelled.Error()), nil
 	}
 	outcome, interruption := outcomeOf(ctx, true, err)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = made.Image, made.DataFolders, made.ImageHasCheck
-	if err != nil && !order.Document.Job {
-		if err := stopUnit(ctx, order.App.ID); err != nil {
-			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
+	if err != nil && !o.order.Document.Job {
+		if err := stopUnit(ctx, o.order.App.ID); err != nil {
+			slog.Error("could not stop an app that did not become ready", "app", o.order.App.ID, "error", err)
 		}
 	}
-	return outcome, nil
+	return made.withImage(outcome), nil
 }
 
 // createdOnly is how the creation of an app ended that did not start it, for a reason.
 func createdOnly(made Made, why string) app.Outcome {
-	return app.Outcome{
-		Result: app.Failed, Reason: app.Printable(why), Applied: true,
-		Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
-	}
+	return made.withImage(app.Outcome{Result: app.Failed, Reason: app.Printable(why), Applied: true})
 }
 
 // prepare does all that comes before the container. It can run again after an
 // interruption. If it fails, what is left goes with clear, except for the settings that
 // all apps share. DeleteUnusedImages deletes the image.
-func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
-	prepared, err := a.obtain(ctx, order, confidential, journal)
+func (o *operation) prepare(ctx context.Context) error {
+	prepared, err := o.obtain(ctx)
 	if err != nil {
 		return err
 	}
@@ -408,20 +315,20 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err != nil {
 		return err
 	}
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
+	o.apps.reserving.Lock()
+	defer o.apps.reserving.Unlock()
 	if prepared.unmet == "" { // otherwise, whoever starts the app opens them
-		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+		if err := checkPorts(ctx, o.order.App.ID, o.order.Document.Ports); err != nil {
 			return err
 		}
 	}
-	if err := reserve(ctx, order.App, false); err != nil {
+	if err := reserve(ctx, o.order.App, false); err != nil {
 		return err
 	}
-	if err := writeUnit(ctx, order.App.ID, content); err != nil {
+	if err := writeUnit(ctx, o.order.App.ID, content); err != nil {
 		return err
 	}
-	return journal.Keep(prepared.keepIn)
+	return o.notes.Keep(prepared.keepIn)
 }
 
 // errNoNewerImage means that the app of an order to update its image has the newest one.
@@ -431,63 +338,63 @@ var errNoNewerImage = errors.New("the app has the newest version of its image")
 // Podman what the unit of the app needs besides the image. It changes nothing that runs,
 // and can run again after an interruption. If it fails, what is left are the image, and
 // the config files, secrets and volumes of the operation.
-func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
-	variables, err := deliver(order, confidential.Secrets)
+func (o *operation) obtain(ctx context.Context) (configuration, error) {
+	variables, err := deliver(o.order, o.confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
-	secretFiles, err := deliverFiles(order, confidential.Secrets)
+	secretFiles, err := deliverFiles(o.order, o.confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
 	var check []app.Hidden
-	if order.Document.HealthCheck != nil {
-		if check, err = order.Document.HealthCheck.Command(confidential.Secrets); err != nil {
+	if o.order.Document.HealthCheck != nil {
+		if check, err = o.order.Document.HealthCheck.Command(o.confidential.Secrets); err != nil {
 			return configuration{}, err
 		}
 	}
-	if err := checkLimits(ctx, *order.Document); err != nil {
+	if err := checkLimits(ctx, *o.order.Document); err != nil {
 		return configuration{}, err
 	}
-	got, err := a.imageFor(ctx, order, confidential, journal)
+	got, err := o.imageFor(ctx)
 	if err != nil {
 		return configuration{}, err
 	}
-	if order.Action == app.UpdateImage && isSame(ctx, got, order.Image) {
+	if o.order.Action == app.UpdateImage && isSame(ctx, got, o.order.Image) {
 		return configuration{}, errNoNewerImage
 	}
-	arguments, err := order.Document.Arguments(got.program, confidential.Secrets)
+	arguments, err := o.order.Document.Arguments(got.program, o.confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
-	files, err := writeFiles(order)
+	files, err := writeFiles(o.order)
 	if err != nil {
 		return configuration{}, err
 	}
 	// The app would lose what it keeps in a folder of the image each time that it
 	// starts, so each one of them has a volume, unless a person put something else there.
 	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
-		return order.Document.Fills(folder) || slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+		return o.order.Document.Fills(folder) || slices.ContainsFunc(o.order.Volumes, func(v app.PlacedVolume) bool { return v.Folder == folder })
 	})
 	if err := app.CheckDataFolders(dataFolders); err != nil {
-		return configuration{}, fmt.Errorf("the image %s %w", order.Document.Image, err)
+		return configuration{}, fmt.Errorf("the image %s %w", o.order.Document.Image, err)
 	}
-	mounts := slices.Clone(order.Volumes)
+	placed := slices.Clone(o.order.Volumes)
 	for _, folder := range dataFolders {
-		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(order), folder), Folder: folder, New: true})
+		placed = append(placed, app.PlacedVolume{Volume: app.DataVolume(madeRevision(o.order), folder), Folder: folder, New: true})
 	}
 	// So the unit is the same once the server knows the volumes of the image too.
-	slices.SortFunc(mounts, func(a, b app.Mount) int { return strings.Compare(a.Folder, b.Folder) })
+	slices.SortFunc(placed, func(a, b app.PlacedVolume) int { return strings.Compare(a.Folder, b.Folder) })
 	c := configuration{
-		app: order.App, operation: madeRevision(order), document: *order.Document, image: got,
+		app: o.order.App, operation: madeRevision(o.order), document: *o.order.Document, image: got,
 		arguments: arguments, check: check, variables: variables, files: files, secretFiles: secretFiles,
-		mounts: mounts, dataFolders: dataFolders, dependencies: order.Dependencies,
+		volumes: placed, dataFolders: dataFolders, dependencies: o.order.Dependencies,
 	}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
-	if err := waitForDependencies(ctx, order, journal); err != nil {
-		if order.Import == "" || interrupted(ctx) {
+	if err := o.waitForDependencies(ctx); err != nil {
+		if o.order.Import == "" || interrupted(ctx) {
 			return configuration{}, err
 		}
 		c.unmet = reasonOf(ctx, err)
@@ -496,39 +403,45 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 	if err := c.createSecrets(ctx); err != nil {
 		return configuration{}, err
 	}
-	return c, createVolumes(ctx, order, c.mounts)
+	if err := createVolumes(ctx, o.order, c.volumes); err != nil {
+		return configuration{}, err
+	}
+	return c, nil
 }
 
 // imageFor gets the image that an order gives to the app, from the registry unless the
-// app keeps it on the machine. From then on, the journal says that the operation needs it.
-func (a *Apps) imageFor(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image, error) {
-	a.images.getting.RLock()
-	defer a.images.getting.RUnlock()
-	got, err := a.keptOrDownloaded(ctx, order, confidential, journal)
+// app keeps it on the machine. From then on, the notes say that the operation needs it.
+func (o *operation) imageFor(ctx context.Context) (image, error) {
+	o.apps.images.getting.RLock()
+	defer o.apps.images.getting.RUnlock()
+	got, err := o.keptOrDownloaded(ctx)
 	if err != nil {
 		return image{}, err
 	}
-	return got, journal.Keep(func(m *Made) { m.ImageID = got.id })
+	if err := o.notes.Keep(func(m *Made) { m.ImageID = got.id }); err != nil {
+		return image{}, err
+	}
+	return got, nil
 }
 
-func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image, error) {
-	if order.Action == app.GoBack || order.GivesAgain() || order.Import != "" {
-		kept, found, err := keptImage(ctx, order)
+func (o *operation) keptOrDownloaded(ctx context.Context) (image, error) {
+	if o.order.Action == app.GoBack || o.order.GivesAgain() || o.order.Import != "" {
+		kept, found, err := keptImage(ctx, o.order)
 		if err != nil || found {
 			return kept, err
 		}
 	}
-	if err := journal.Begin(app.Downloading); err != nil {
+	if err := o.notes.Begin(app.Downloading); err != nil {
 		return image{}, err
 	}
-	credential := confidential.Registry
-	if confidential.RegistryLater {
+	credential := o.confidential.Registry
+	if o.confidential.RegistryLater {
 		var err error
-		if credential, err = journal.Credential(ctx); err != nil {
+		if credential, err = o.notes.Credential(ctx); err != nil {
 			return image{}, err
 		}
 	}
-	return a.download(ctx, order, credential)
+	return o.apps.download(ctx, o.order, credential)
 }
 
 // letGoImage says that the app of an import has its image now, or will never exist, so
@@ -553,12 +466,12 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 	of := order.App
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	written, err := units()
+	onDisk, err := units()
 	if err != nil {
 		return err
 	}
 	err = removeUnfinishedUnit(of.ID)
-	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
+	if slices.ContainsFunc(onDisk, func(unit belonging) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
 	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID), removeVolumesOf(ctx, order.Operation),
@@ -569,9 +482,9 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 // already goes on as it is, whatever happened to the ones that it depends on. One that is
 // waiting for its next attempt gets it at once. If the app does not become ready, systemd
 // goes on trying.
-func start(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
-	appID := order.App.ID
-	made, err := journal.Made()
+func (o *operation) start(ctx context.Context) (applied bool, err error) {
+	appID := o.order.App.ID
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
@@ -588,7 +501,7 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 		return false, err
 	}
 	if now.phase != running {
-		if err := waitForDependencies(ctx, order, journal); err != nil {
+		if err := o.waitForDependencies(ctx); err != nil {
 			return false, err
 		}
 		if now, err = look(ctx, appID); err != nil { // which can be long after the first time
@@ -596,7 +509,7 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 		}
 	}
 	if now.phase != running {
-		if err := checkOnce(ctx, order.App, journal, checkImage); err != nil {
+		if err := o.checkOnce(ctx, checkImage); err != nil {
 			return false, err
 		}
 	}
@@ -604,36 +517,36 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 	if now.phase == running {
 		step = app.Checking
 	}
-	if err := journal.Begin(step); err != nil { // from here on, it is too late to cancel
+	if err := o.notes.Begin(step); err != nil { // from here on, it is too late to cancel
 		return false, err
 	}
-	if _, err := startWithMachine(ctx, appID, true); err != nil {
+	if _, err := setStartWithMachine(ctx, appID, true); err != nil {
 		return false, err
 	}
 	if now.phase == running {
-		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, journal)
+		return true, o.checkUntilReady(ctx, o.order.ReadyTimeout)
 	}
 	if now.phase == waiting && made.Began.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
 	}
-	return true, startUnit(ctx, appID, order.ReadyTimeout, journal)
+	return true, o.startUnit(ctx, o.order.ReadyTimeout)
 }
 
 // stop makes an app stay stopped until someone starts it, also when the machine
 // starts again.
-func stop(ctx context.Context, appID string, journal Journal) (applied bool, err error) {
-	if err := journal.Begin(app.Stopping); err != nil {
+func (o *operation) stop(ctx context.Context) (applied bool, err error) {
+	if err := o.notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	changed, err := startWithMachine(ctx, appID, false)
+	changed, err := setStartWithMachine(ctx, o.order.App.ID, false)
 	if err != nil {
 		return false, err
 	}
-	if err := stopUnit(ctx, appID); err != nil {
+	if err := stopUnit(ctx, o.order.App.ID); err != nil {
 		if changed && !interrupted(ctx) {
-			_, undoErr := startWithMachine(ctx, appID, true)
+			_, undoErr := setStartWithMachine(ctx, o.order.App.ID, true)
 			err = withCleanup(err, undoErr)
 		}
 		return false, err
@@ -644,42 +557,42 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 // restart stops the container of an app, if it runs, and then does what start does. The
 // app goes on running while it waits for the ones that it depends on, and if Podman cannot
 // list the containers or read its image, because it could not start the app again.
-func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
-	made, err := journal.Made()
+func (o *operation) restart(ctx context.Context) (applied bool, err error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
 	if !made.Replaced {
-		if err := waitForDependencies(ctx, order, journal); err != nil {
+		if err := o.waitForDependencies(ctx); err != nil {
 			return false, err
 		}
-		if err := checkOnce(ctx, order.App, journal, checkListingAndImage); err != nil {
+		if err := o.checkOnce(ctx, checkListingAndImage); err != nil {
 			return false, err
 		}
-		if err := journal.Begin(app.Stopping); err != nil {
+		if err := o.notes.Begin(app.Stopping); err != nil {
 			return false, err
 		}
-		if err := stopUnit(ctx, order.App.ID); err != nil {
+		if err := stopUnit(ctx, o.order.App.ID); err != nil {
 			return false, err
 		}
-		if err := journal.Keep(func(m *Made) { m.Replaced = true }); err != nil {
+		if err := o.notes.Keep(func(m *Made) { m.Replaced = true }); err != nil {
 			return false, err
 		}
 	}
-	return start(ctx, order, journal)
+	return o.start(ctx)
 }
 
 // checkOnce checks an app before its operation changes anything, unless the operation did
 // that before an interruption. What it began since would only stay half done.
-func checkOnce(ctx context.Context, of app.App, journal Journal, check func(context.Context, app.App) error) error {
-	made, err := journal.Made()
+func (o *operation) checkOnce(ctx context.Context, check func(context.Context, app.App) error) error {
+	made, err := o.notes.Made()
 	if err != nil || made.CanStart {
 		return err
 	}
-	if err := check(ctx, of); err != nil {
+	if err := check(ctx, o.order.App); err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) { m.CanStart = true })
+	return o.notes.Keep(func(m *Made) { m.CanStart = true })
 }
 
 func checkListingAndImage(ctx context.Context, of app.App) error {
@@ -692,16 +605,16 @@ func checkListingAndImage(ctx context.Context, of app.App) error {
 // remove removes an app with all that Nori created for it, and the network of its
 // project with the last app. The volumes stay, and DeleteUnusedImages deletes its images.
 // Doing it again after it failed removes what is left.
-func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied bool, err error) {
-	if err := journal.Begin(app.Stopping); err != nil {
+func (o *operation) remove(ctx context.Context) (applied bool, err error) {
+	if err := o.notes.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	if err := a.removeApp(ctx, of.ID); err != nil {
+	if err := o.apps.removeApp(ctx, o.order.App.ID); err != nil {
 		return false, err
 	}
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
-	if err := removeUnusedNetwork(ctx, of.Project); err != nil {
+	o.apps.reserving.Lock()
+	defer o.apps.reserving.Unlock()
+	if err := removeUnusedNetwork(ctx, o.order.App.Project); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -778,9 +691,9 @@ func (e foreignContainerError) Error() string {
 	return fmt.Sprintf("the machine has the container %s, which Nori did not create and does not replace", e.name)
 }
 
-// forgetFailures makes systemd forget that an app failed. One that runs goes on as it
+// resetFailed makes systemd forget that an app failed. One that runs goes on as it
 // is.
-func forgetFailures(ctx context.Context, appID string) error {
+func resetFailed(ctx context.Context, appID string) error {
 	_, err := systemd.Control(ctx, "reset-failed", service(appID))
 	return err
 }
@@ -792,32 +705,32 @@ func stopUnit(ctx context.Context, appID string) error {
 
 // startUnit starts the container of an app that does not run, and returns why the
 // app did not become ready in its time, if it did not. systemd goes on trying then.
-func startUnit(ctx context.Context, appID, timeout string, journal Journal) error {
-	if err := findFirstAttempt(ctx, appID, journal); err != nil {
+func (o *operation) startUnit(ctx context.Context, timeout string) error {
+	if err := o.findFirstAttempt(ctx); err != nil {
 		return err
 	}
 	boot, err := bootID()
 	if err != nil {
 		return err
 	}
-	if err := journal.Start(boot); err != nil {
+	if err := o.notes.Start(boot); err != nil {
 		return err
 	}
-	if _, err := startOnce(ctx, appID, journal, tried); err != nil {
+	if _, err := o.startOnce(ctx, tried); err != nil {
 		return err
 	}
-	return checkUntilReady(ctx, appID, timeout, journal)
+	return o.checkUntilReady(ctx, timeout)
 }
 
 // findFirstAttempt writes Made.Tried down if an interruption came before the end of the first
 // attempt to start an app, and that attempt ended since. systemd goes on with an app without
 // Nori, and the time that the app has must not start over because of that.
-func findFirstAttempt(ctx context.Context, appID string, journal Journal) error {
-	made, err := journal.Made()
+func (o *operation) findFirstAttempt(ctx context.Context) error {
+	made, err := o.notes.Made()
 	if err != nil || made.Began.IsZero() || !made.Tried.IsZero() {
 		return err
 	}
-	now, err := look(ctx, appID)
+	now, err := look(ctx, o.order.App.ID)
 	if err != nil {
 		return err
 	}
@@ -833,7 +746,7 @@ func findFirstAttempt(ctx context.Context, appID string, journal Journal) error 
 	case now.failures == 0:
 		tried = time.Now().Add(-now.ran)
 	}
-	return journal.Keep(func(m *Made) { m.Tried = tried })
+	return o.notes.Keep(func(m *Made) { m.Tried = tried })
 }
 
 // tried is Made.Tried, for keptTime.
@@ -842,13 +755,13 @@ func tried(m *Made) *time.Time { return &m.Tried }
 // startOnce starts the container of an app, and returns when the first attempt ended,
 // which it keeps. An operation that did it before it was interrupted does it again only
 // if systemd does not run the app anymore, as after the machine started again.
-func startOnce(ctx context.Context, appID string, journal Journal, of func(*Made) *time.Time) (time.Time, error) {
-	made, err := journal.Made()
+func (o *operation) startOnce(ctx context.Context, of func(*Made) *time.Time) (time.Time, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return time.Time{}, err
 	}
 	if kept := *of(&made); !kept.IsZero() {
-		now, err := look(ctx, appID)
+		now, err := look(ctx, o.order.App.ID)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -856,44 +769,44 @@ func startOnce(ctx context.Context, appID string, journal Journal, of func(*Made
 			return kept, nil
 		}
 	}
-	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
+	if _, err := systemd.Control(ctx, "start", service(o.order.App.ID)); err != nil {
 		// Only the first attempt failed, so whether systemd makes another one decides.
-		slog.Warn("an app did not start at once", "app", appID, "error", err)
+		slog.Warn("an app did not start at once", "app", o.order.App.ID, "error", err)
 	}
-	return keptTime(journal, of)
+	return o.keptTime(of)
 }
 
 // checkUntilReady waits until an app is ready, unless it became so before the operation was
 // interrupted, and writes that down.
-func checkUntilReady(ctx context.Context, appID, timeout string, journal Journal) error {
-	if err := journal.Begin(app.Checking); err != nil {
+func (o *operation) checkUntilReady(ctx context.Context, timeout string) error {
+	if err := o.notes.Begin(app.Checking); err != nil {
 		return err
 	}
-	made, err := journal.Made()
+	made, err := o.notes.Made()
 	if err != nil || made.Stays {
 		return err
 	}
-	if err := findFirstAttempt(ctx, appID, journal); err != nil {
+	if err := o.findFirstAttempt(ctx); err != nil {
 		return err
 	}
-	since, err := keptTime(journal, tried)
+	since, err := o.keptTime(tried)
 	if err != nil {
 		return err
 	}
-	if err := waitUntilReady(ctx, appID, timeout, since); err != nil {
+	if err := waitUntilReady(ctx, o.order.App.ID, timeout, since); err != nil {
 		return err
 	}
-	return staysFromNowOn(journal)
+	return o.staysFromNowOn()
 }
 
 // staysFromNowOn writes Made.Stays down.
-func staysFromNowOn(journal Journal) error {
-	return journal.Keep(func(m *Made) { m.Stays = true })
+func (o *operation) staysFromNowOn() error {
+	return o.notes.Keep(func(m *Made) { m.Stays = true })
 }
 
 // keptTime returns a time of an operation, which is now if the operation has none yet.
-func keptTime(journal Journal, of func(*Made) *time.Time) (time.Time, error) {
-	made, err := journal.Made()
+func (o *operation) keptTime(of func(*Made) *time.Time) (time.Time, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -901,7 +814,10 @@ func keptTime(journal Journal, of func(*Made) *time.Time) (time.Time, error) {
 		return kept, nil
 	}
 	now := time.Now()
-	return now, journal.Keep(func(m *Made) { *of(m) = now })
+	if err := o.notes.Keep(func(m *Made) { *of(m) = now }); err != nil {
+		return time.Time{}, err
+	}
+	return now, nil
 }
 
 // whereToLook says how a person finds out what happened to an app, besides what the app
@@ -926,121 +842,4 @@ func wait(ctx context.Context, interval time.Duration) error {
 	case <-time.After(interval):
 		return nil
 	}
-}
-
-// States returns the status of each app of this machine that did not end for good, or
-// that is not as the server recorded it. systemd forgets the others, or says that they
-// failed. While Podman cannot list the containers, the ones that failed and the jobs that
-// ended are there too, and each one has the reason.
-//
-// It asks Podman for the containers only if an app needs one. It then asks how they are too,
-// and leaves out what is different in them if Podman does not say it in time.
-func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
-	ready, err := time.ParseDuration(readyTime)
-	if err != nil {
-		return nil, err
-	}
-	seen, err := lookAtAll(ctx, slices.Sorted(maps.Keys(recorded))...)
-	if err != nil {
-		return nil, err
-	}
-	limited, cancel := context.WithTimeout(ctx, statesLimit)
-	defer cancel()
-	found, err := healthOf(limited, seen)
-	unlisted, isUnlisted := errors.AsType[ListingError](err)
-	if err != nil && !isUnlisted {
-		return nil, err
-	}
-	if isUnlisted {
-		slog.Error("could not find out how the apps are", "error", err)
-	}
-	statuses := app.Statuses{}
-	for id, now := range seen {
-		goesOn := now.phase != ended && now.phase != endedWell
-		switch {
-		case isUnlisted && (goesOn || now.failed || now.phase == endedWell):
-			statuses[id] = now.statusBecause(unlisted.Cause.stateReason())
-		case goesOn:
-			statuses[id] = now.status(ready, found[id])
-		}
-	}
-	var containers map[string]app.Drift
-	if !isUnlisted {
-		containers, err = compareContainers(limited, recorded, seen)
-	}
-	// That Podman does not say how the containers are is no drift, and hides no other one.
-	_, isUnchecked := errors.AsType[uncheckedContainerError](err)
-	if err != nil && !isUnlisted && !isUnchecked {
-		return nil, err
-	}
-	drift, err := findDrift(ctx, recorded, seen, containers)
-	if err != nil {
-		return nil, err
-	}
-	for id, differences := range drift {
-		status, isThere := statuses[id]
-		switch {
-		case isThere:
-		case seen[id].failed:
-			status.State = app.StateFailed
-		default:
-			status.State = app.StateStopped
-		}
-		status.Drift = differences
-		statuses[id] = status
-	}
-	return statuses, nil
-}
-
-// healthOf is healthOfApps for the apps of a machine as systemd sees them. If none runs, it
-// only finds out whether Podman can list the containers, for the ones that systemd starts
-// or gave up on: that can be why they do not run. A job that ended needs it too, because
-// Podman has to say how.
-func healthOf(ctx context.Context, seen map[string]appearance) (map[string]health, error) {
-	runs, isTried := false, false
-	for _, now := range seen {
-		runs = runs || now.phase == running
-		isTried = isTried || now.phase != ended || now.failed
-	}
-	switch {
-	case runs:
-		return healthOfApps(ctx)
-	case isTried:
-		return nil, checkListingWithin(ctx, statesLimit)
-	default:
-		return nil, nil //nolint:nilnil // no app runs, so none has a health
-	}
-}
-
-// ForgetFailures makes systemd forget how many times an app failed, once it ran for
-// long enough in a row. Then the next wait is the shortest one again. The container
-// goes on as it is. It does so until ctx is done.
-func ForgetFailures(ctx context.Context) error {
-	stable, err := time.ParseDuration(stableTime)
-	if err != nil {
-		return err
-	}
-	for ctx.Err() == nil {
-		next := stable
-		seen, err := lookAtAll(ctx)
-		if err != nil && ctx.Err() == nil {
-			slog.Error("could not see which apps run well again", "error", err)
-		}
-		for id, now := range seen {
-			if now.phase != running || now.failures == 0 {
-				continue // if it starts later than this, it is not stable before the next look
-			}
-			if now.ran < stable {
-				next = min(next, stable-now.ran)
-				continue
-			}
-			if err := forgetFailures(ctx, id); err != nil && ctx.Err() == nil {
-				slog.Error("could not forget the failures of an app that runs well again", "app", id, "error", err)
-			}
-		}
-		if err := wait(ctx, next); err != nil {
-			return nil //nolint:nilerr // the agent is stopping
-		}
-	}
-	return nil
 }

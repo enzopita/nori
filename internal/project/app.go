@@ -327,7 +327,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove, a.Removing:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
-	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing.Changes() || a.Changing.GivesAgain()) && a.ShouldRun:
+	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing.Changes() || a.Changing.AlwaysGivesAgain()) && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return failed
