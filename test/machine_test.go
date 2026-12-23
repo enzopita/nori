@@ -122,6 +122,13 @@ type machine struct {
 	LastSeen      time.Time `json:"last_seen"`
 	Architecture  string    `json:"architecture"`
 	PodmanVersion string    `json:"podman_version"`
+	Refusal       *refusal  `json:"refusal"`
+}
+
+// refusal is what the list says of an agent that the server refused.
+type refusal struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
 }
 
 func (c *computer) machines() []machine {

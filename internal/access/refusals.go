@@ -28,9 +28,12 @@ type refusals struct {
 // refusal is what makes two refusals the same.
 type refusal struct {
 	entry store.AuditEntry
-	// machine is the removed machine that was refused, if any. Another one could
-	// have the same name, which is all that the entry says.
+	// machine is the one whose agent was refused, if the server knows it. Another
+	// one could have the same name, which is all that the entry says.
 	machine trust.Fingerprint
+	// reason tells apart why an agent of a machine that was not removed was
+	// refused, so that each reason is recorded at once.
+	reason string
 }
 
 func newRefusals(s *store.Store) *refusals {

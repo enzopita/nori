@@ -49,10 +49,40 @@ type Machine struct {
 	Online   bool        `json:"online" doc:"Whether the agent of the machine is connected to the server"`
 	LastSeen time.Time   `json:"last_seen" doc:"When the server last heard from the machine"`
 	MachineDescription
+	Refusal *Refusal `json:"refusal,omitempty" doc:"Present if the server refused the agent of the machine and accepted none since, so the machine is offline"`
+}
+
+// Refusal says why the server refused the agent of a machine. The agent goes on
+// trying, and can be accepted.
+type Refusal struct {
+	ID     string        `json:"id" doc:"Identifies the agent and the reason, to accept that agent"`
+	Reason RefusalReason `json:"reason" doc:"With old-number, the agent does not have the number that the server gave on the last connection of the machine. It is a copy, or the machine or the server was restored from a backup"`
+}
+
+// RefusalReason is why the server refused an agent.
+type RefusalReason string
+
+// ReasonOldNumber means that an agent does not have the number of the last
+// connection of its machine.
+const ReasonOldNumber RefusalReason = access.ReasonOldNumber
+
+// Schema lists the reasons.
+func (RefusalReason) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Enum: []any{string(ReasonOldNumber)}}
+}
+
+// Acceptance is what a caller says to accept an agent that the server refused.
+type Acceptance struct {
+	Refusal string `json:"refusal" maxLength:"64" doc:"ID of the refusal of the machine, as the list of machines has it. If the agent or the reason changed since, nothing is accepted"`
 }
 
 func machineOf(machine access.Machine) Machine {
+	var refusal *Refusal
+	if machine.Refusal != nil {
+		refusal = &Refusal{ID: machine.Refusal.ID, Reason: RefusalReason(machine.Refusal.Reason)}
+	}
 	return Machine{
+		Refusal:       refusal,
 		Name:          MachineName(machine.Name),
 		Online:        machine.Online,
 		LastSeen:      machine.LastSeen,
@@ -112,6 +142,24 @@ func (r routes) registerMachines() {
 	},
 	) (*struct{}, error) {
 		if err := r.control.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
+			return nil, apiError(err)
+		}
+		return nil, nil //nolint:nilnil // Huma answers that there is no content
+	})
+
+	register(r.api, huma.Operation{
+		OperationID:   "accept-machine",
+		Method:        http.MethodPost,
+		Path:          MachinesPath + "/{name}/accept",
+		Summary:       "Accept the agent of a machine that the server refused, which then connects by itself",
+		DefaultStatus: http.StatusNoContent,
+		Errors:        []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+	}, func(ctx context.Context, request *struct {
+		Name MachineName `path:"name" doc:"Name of the machine"`
+		Body Acceptance
+	},
+	) (*struct{}, error) {
+		if err := r.control.AcceptAgent(ctx, identityFrom(ctx), string(request.Name), request.Body.Refusal); err != nil {
 			return nil, apiError(err)
 		}
 		return nil, nil //nolint:nilnil // Huma answers that there is no content

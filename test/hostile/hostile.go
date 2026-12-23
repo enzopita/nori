@@ -4,36 +4,61 @@
 package hostile
 
 import (
+	"cmp"
 	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
+	"sync"
 )
 
 // What a server asks an agent, by path.
 const (
-	Machine    = "/v1/machine"
-	Containers = "/v1/containers"
+	Description = "/v1/machine"
+	Containers  = "/v1/containers"
+
+	number = "/v1/number"
 )
 
 // HonestMachine is what the agent of an ordinary machine says of it.
 const HonestMachine = `{"architecture":"amd64","podman_version":"5.4.2"}`
 
-// Connect gives these answers to the server on the other side of a connection,
-// by path, as the machine that has the certificate. It does so until the caller
-// calls stop, which closes the connection.
-func Connect(server net.Conn, certificate tls.Certificate, answers map[string]string) (stop func()) {
+// HangsUp is when an agent hangs up on the server that gives it a number.
+type HangsUp int
+
+// When an agent hangs up.
+const (
+	Never HangsUp = iota
+	BeforeItKeepsTheNumber
+	BeforeItSaysThatItKeptTheNumber
+)
+
+// Machine is a machine that someone else controls.
+type Machine struct {
+	Certificate tls.Certificate
+	Answers     map[string]string // to what the server asks, by path
+	HangsUp     HangsUp
+	Delay       func() // runs before the machine keeps a number, unless it is nil
+	// LastConnection is what the machine keeps of its last connection, as the file
+	// of an agent has it, or empty before the first one.
+	LastConnection string
+}
+
+// Connect poses as the agent of the machine to the server on the other side of a
+// connection. It does so until the caller calls stop, which closes the connection.
+func (m *Machine) Connect(server net.Conn) (stop func()) {
 	conn := tls.Client(server, &tls.Config{
 		InsecureSkipVerify: true,
 		NextProtos:         []string{"nori-agent"},
-		Certificates:       []tls.Certificate{certificate},
+		Certificates:       []tls.Certificate{m.Certificate},
 	})
-	agent := &http.Server{
-		Protocols: new(http.Protocols),
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			io.WriteString(w, answers[r.URL.Path]) //nolint:errcheck // it fails when the server hangs up on the agent
-		}),
-	}
+	var answering sync.Mutex // Close does not wait for the answers
+	agent := &http.Server{Protocols: new(http.Protocols)}
+	agent.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answering.Lock()
+		defer answering.Unlock()
+		m.answer(w, r, agent)
+	})
 	agent.Protocols.SetUnencryptedHTTP2(true) // the connection is encrypted already
 	served := make(chan struct{})
 	go func() {
@@ -43,6 +68,35 @@ func Connect(server net.Conn, certificate tls.Certificate, answers map[string]st
 	return func() {
 		agent.Close()
 		<-served
+		answering.Lock()
+		defer answering.Unlock()
+	}
+}
+
+func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Server) {
+	switch {
+	case r.URL.Path == number && r.Method == http.MethodGet:
+		io.WriteString(w, cmp.Or(m.LastConnection, "{}")) //nolint:errcheck // it fails when the server hangs up on the agent
+	case r.URL.Path == number:
+		if m.Delay != nil {
+			m.Delay()
+		}
+		if m.HangsUp == BeforeItKeepsTheNumber {
+			agent.Close()
+			return
+		}
+		given, err := io.ReadAll(r.Body)
+		if err != nil {
+			return // the server hung up
+		}
+		m.LastConnection = string(given)
+		if m.HangsUp == BeforeItSaysThatItKeptTheNumber {
+			agent.Close()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		io.WriteString(w, m.Answers[r.URL.Path]) //nolint:errcheck // as above
 	}
 }
 

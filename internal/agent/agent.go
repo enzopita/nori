@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
@@ -35,6 +36,7 @@ type Machine struct {
 	Name    string
 	Server  string   // address of the server
 	Exposed []string // files with the data of the agent that other users can read
+	Refused error    // why the server does not accept the agent for now, or nil
 }
 
 // Run joins the server if config says so, and stays connected to it until ctx
@@ -52,17 +54,23 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 // CheckOrJoin finds out whether Run can work later: it joins the server if config
 // says so, and otherwise asks the server whether it still accepts the machine. A
 // server that cannot be reached is no reason to fail, because Run waits for it.
+// Neither is one that refuses the agent for now, which the machine then says.
 func CheckOrJoin(ctx context.Context, config Config) (Machine, error) {
 	m, err := prepare(ctx, config)
 	if err != nil {
 		return Machine{}, err
 	}
+	checked := m.machine()
 	if config.Join == nil {
-		if err := m.tryToConnect(ctx); err != nil && !isTemporary(err) {
+		err := m.tryToConnect(ctx)
+		if err != nil && !isTemporary(err) {
 			return Machine{}, err
 		}
+		if errors.Is(err, ErrNotAccepted) {
+			checked.Refused = err
+		}
 	}
-	return m.machine(), nil
+	return checked, nil
 }
 
 // prepare returns the membership that Run needs: a new one if config says to
@@ -109,14 +117,20 @@ func (m membership) connect(ctx context.Context, connected func(Machine) error) 
 	if err != nil {
 		return fmt.Errorf("%w: %w", errNotConnected, err)
 	}
-	err = link.Serve(ctx, conn, link.Machine{Describe: describe, Containers: containers}, func() error {
-		return connected(m.machine())
-	})
-	if errors.Is(err, ErrRefused) {
+	machine := link.Machine{Describe: describe, Containers: containers, Number: m.number, KeepNumber: m.keepNumber}
+	err = link.Serve(ctx, conn, machine, func() error { return connected(m.machine()) })
+	switch {
+	case errors.Is(err, ErrRefused):
 		return fmt.Errorf("%w: it was removed, or %s does not know it. "+
 			"Join it again with the command that nori machine add prints", err, m.Server)
+	case errors.Is(err, link.ErrAnotherAgent):
+		return fmt.Errorf("%w. If nobody started a second one here, someone has a copy of %s", err, filepath.Dir(m.path))
+	case errors.Is(err, link.ErrOldNumber):
+		return fmt.Errorf("%w. This agent is a copy, or this machine or the server was restored from a backup. "+
+			"An administrator who knows that it is the right one can let it in: nori machine accept %s", err, m.Name)
+	default:
+		return err
 	}
-	return err
 }
 
 // tryToConnect returns why the server does not accept the machine, or nothing if
@@ -139,6 +153,8 @@ func (m membership) requireRemoved(ctx context.Context) error {
 		return fmt.Errorf("this machine already joined the server at %s, as %s, so it needs no --server and no --join-token", m.Server, m.Name)
 	case errors.Is(err, ErrRefused):
 		return nil
+	case errors.Is(err, ErrNotAccepted):
+		return fmt.Errorf("this machine already joined the server at %s, as %s, and was not removed: %w", m.Server, m.Name, err)
 	case isTemporary(err):
 		return fmt.Errorf("this machine joined the server at %s, which cannot say whether it was removed: %w. "+
 			"If you do not use that server anymore, delete %s", m.Server, err, m.path)
@@ -147,13 +163,20 @@ func (m membership) requireRemoved(ctx context.Context) error {
 	}
 }
 
-// isTemporary reports whether connecting again later can work.
+// isTemporary reports whether connecting again later can work. An agent that is
+// not accepted goes on trying, because the other one can leave, and an
+// administrator can let it in.
 func isTemporary(err error) bool {
-	return errors.Is(err, errNotConnected) || errors.Is(err, link.ErrDisconnected)
+	return errors.Is(err, errNotConnected) || errors.Is(err, link.ErrDisconnected) || errors.Is(err, ErrNotAccepted)
 }
 
-// ErrRefused means that the server does not accept this machine anymore.
-var ErrRefused = link.ErrRefused
+var (
+	// ErrRefused means that the server does not know this machine anymore.
+	ErrRefused = link.ErrRefused
+	// ErrNotAccepted means that the server knows this machine, and refused its
+	// agent.
+	ErrNotAccepted = link.ErrNotAccepted
+)
 
 // errNotConnected means that the agent could not connect to its server.
 var errNotConnected = errors.New("cannot connect")

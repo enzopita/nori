@@ -166,7 +166,7 @@ func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fin
 	case err != nil:
 		return "", err
 	case machine.Removed:
-		refused := refusal{nobody.entry(actionConnectMachine, machine.Name, resultDenied), fingerprint}
+		refused := refusal{entry: nobody.entry(actionConnectMachine, machine.Name, resultDenied), machine: fingerprint}
 		if err := c.refusals.record(ctx, refused); err != nil {
 			return "", err
 		}

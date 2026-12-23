@@ -57,6 +57,15 @@ func agentDataWarning(machine agent.Machine) string {
 	return exposedWarning("the data of the agent", machine.Exposed)
 }
 
+// refusedWarning is empty unless the server does not accept the agent for now. The
+// service goes on trying.
+func refusedWarning(machine agent.Machine) string {
+	if machine.Refused == nil {
+		return ""
+	}
+	return machine.Refused.Error()
+}
+
 var agentService = service.Service{
 	Name:        "nori-agent",
 	Description: "Nori agent",
@@ -95,9 +104,9 @@ add prints. After that, nori agent install needs no flags.`,
 			if err != nil {
 				return err
 			}
-			exposed := agentDataWarning(machine)
-			warn(command, exposed, lingering)
-			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: joinWarnings(exposed, lingering)},
+			exposed, refused := agentDataWarning(machine), refusedWarning(machine)
+			warn(command, exposed, lingering, refused)
+			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: joinWarnings(exposed, lingering, refused)},
 				fmt.Sprintf("The machine %s joined the server at %s\n%s", machine.Name, machine.Server, runsAsService("agent", agentService)))
 		}),
 	}

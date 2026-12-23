@@ -17,53 +17,91 @@ import (
 
 // connectedAgents holds the agents that are connected. A machine has two while
 // the server has not noticed that the first one ended, while a person runs a
-// second one, or if someone copied its certificate.
+// second one, or if someone copied its certificate. The server uses one of them.
 type connectedAgents struct {
-	mu   sync.Mutex
-	open map[trust.Fingerprint][]*connectedAgent // the newest last
+	mu       sync.Mutex
+	machines map[trust.Fingerprint]*connections
+}
+
+// connections are the ones of a machine.
+type connections struct {
+	open     []*connectedAgent
+	accepted *connectedAgent // the only one that the server uses, or nil
+	turn     chan struct{}   // has something while the server decides whether to accept an agent
 }
 
 type connectedAgent struct {
 	*link.Agent
-	end      context.CancelCauseFunc // ends the connection
-	accepted bool                    // whether the server knows its machine: until then, nobody uses it
+	end  context.CancelCauseFunc // ends the connection
+	gone chan struct{}           // closed once the server does not hold the agent anymore
 }
 
 func newConnectedAgents() *connectedAgents {
-	return &connectedAgents{open: map[trust.Fingerprint][]*connectedAgent{}}
+	return &connectedAgents{machines: map[trust.Fingerprint]*connections{}}
 }
 
 // add holds an agent until remove is called.
 func (a *connectedAgents) add(machine trust.Fingerprint, agent *connectedAgent) (remove func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.open[machine] = append(a.open[machine], agent)
+	m, found := a.machines[machine]
+	if !found {
+		m = &connections{turn: make(chan struct{}, 1)}
+		a.machines[machine] = m
+	}
+	m.open = append(m.open, agent)
 	return func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.open[machine] = slices.DeleteFunc(a.open[machine], func(other *connectedAgent) bool { return other == agent })
-		if len(a.open[machine]) == 0 {
-			delete(a.open, machine)
+		defer close(agent.gone)
+		m.open = slices.DeleteFunc(m.open, func(other *connectedAgent) bool { return other == agent })
+		if m.accepted == agent {
+			m.accepted = nil
+		}
+		if len(m.open) == 0 {
+			delete(a.machines, machine)
 		}
 	}
 }
 
-func (a *connectedAgents) accept(agent *connectedAgent) {
+// connectionsOf returns the ones of a machine with an agent that add holds.
+func (a *connectedAgents) connectionsOf(machine trust.Fingerprint) *connections {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	agent.accepted = true
+	return a.machines[machine]
 }
 
-// newest returns the agent that connected last from a machine, if there is one.
-func (a *connectedAgents) newest(machine access.Machine) (agent *link.Agent, connected bool) {
+// takeTurn waits until the server does not decide about another agent of the
+// machine, and returns what ends the turn of this one. It fails if the agent
+// leaves before.
+func (a *connectedAgents) takeTurn(ctx context.Context, machine trust.Fingerprint, agent *connectedAgent) (end func(), err error) {
+	turn := a.connectionsOf(machine).turn
+	select {
+	case turn <- struct{}{}:
+		return func() { <-turn }, nil
+	case <-agent.Disconnected():
+		return nil, link.ErrDisconnected
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
+// accept makes an agent the one that the server uses. The one before has to be
+// gone.
+func (a *connectedAgents) accept(machine trust.Fingerprint, agent *connectedAgent) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, agent := range slices.Backward(a.open[machine.Fingerprint]) {
-		if agent.accepted {
-			return agent.Agent, true
-		}
+	a.machines[machine].accepted = agent
+}
+
+// accepted returns the agent that the server uses for a machine, or nil.
+func (a *connectedAgents) accepted(machine trust.Fingerprint) *connectedAgent {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if m, found := a.machines[machine]; found {
+		return m.accepted
 	}
-	return nil, false
+	return nil
 }
 
 // LastSeen returns when each machine that is connected was last seen.
@@ -71,11 +109,9 @@ func (a *connectedAgents) LastSeen() map[trust.Fingerprint]time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	lastSeen := map[trust.Fingerprint]time.Time{}
-	for machine, agents := range a.open {
-		for _, agent := range agents {
-			if at := agent.LastSeen(); agent.accepted && at.After(lastSeen[machine]) {
-				lastSeen[machine] = at
-			}
+	for machine, m := range a.machines {
+		if m.accepted != nil {
+			lastSeen[machine] = m.accepted.LastSeen()
 		}
 	}
 	return lastSeen
@@ -88,16 +124,18 @@ var errRemoved = errors.New("the machine was removed")
 func (a *connectedAgents) Disconnect(machine trust.Fingerprint) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, agent := range a.open[machine] {
-		agent.end(errRemoved)
+	if m, found := a.machines[machine]; found {
+		for _, agent := range m.open {
+			agent.end(errRemoved)
+		}
 	}
 }
 
 // Containers asks the agent of a machine for its containers, and writes to the
 // log why a connected one did not answer.
 func (a *connectedAgents) Containers(ctx context.Context, machine access.Machine) (containers []api.ContainerDescription, answered bool) {
-	agent, connected := a.newest(machine)
-	if !connected {
+	agent := a.accepted(machine.Fingerprint)
+	if agent == nil {
 		return nil, false
 	}
 	containers, err := agent.Containers(ctx)

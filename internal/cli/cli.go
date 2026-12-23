@@ -37,7 +37,7 @@ func exitCode(err error) int {
 	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken), errors.Is(err, errTokenInJournal),
 		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
 		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined),
-		errors.Is(err, agent.ErrRefused):
+		errors.Is(err, agent.ErrRefused), errors.Is(err, agent.ErrNotAccepted):
 		return exitUnauthenticated
 	case errors.Is(err, trust.ErrUntrustedServer):
 		return exitUntrusted

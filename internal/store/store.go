@@ -82,6 +82,16 @@ var migrations = []string{
 		result            TEXT NOT NULL,
 		repeats           INTEGER NOT NULL
 	) STRICT;`,
+	// The last connection of a machine gave its agent a number, and the next one
+	// has to show it. The offered number is one that the agent may have or not,
+	// because the connection broke before it said so. Both are NULL until there is
+	// one. The refused columns are of the agent that was refused last, unless one
+	// was accepted since.
+	`ALTER TABLE machines ADD COLUMN number INTEGER;
+	ALTER TABLE machines ADD COLUMN offered_number INTEGER;
+	ALTER TABLE machines ADD COLUMN refused_number INTEGER;
+	ALTER TABLE machines ADD COLUMN refused_reason TEXT;
+	ALTER TABLE machines ADD COLUMN refusal_id TEXT;`,
 }
 
 // Store is an open database.

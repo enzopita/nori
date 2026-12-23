@@ -2,7 +2,6 @@ package test
 
 import (
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 )
@@ -42,17 +41,14 @@ func TestRemovedMachineIsDisconnected(t *testing.T) {
 	checkRefusedMachine(t, agent.exitCode(), agent.stderr.String())
 }
 
-// Someone can copy the certificate of a machine, and connect at the same time.
-func TestEveryAgentOfARemovedMachineIsDisconnected(t *testing.T) {
+// Someone can copy the certificate of a machine, and try to connect meanwhile.
+func TestCopyOfARemovedMachineIsRefusedForGood(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	m := newMachine(t, "5.4.2")
 	first := m.join(admin, "db")
-	stolen := newMachine(t, "5.4.2")
-	if err := os.CopyFS(stolen.home+"/.local", os.DirFS(m.home+"/.local")); err != nil {
-		t.Fatal(err)
-	}
-	second := stolen.startAgent("agent")
+	second := newCopy(t, m.backUpAgent()).startAgentOffline()
+	second.waitForMessage(saysAnotherIsConnected)
 
 	admin.removeMachine("db")
 	checkRefusedMachine(t, first.exitCode(), first.stderr.String())

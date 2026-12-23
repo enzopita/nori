@@ -345,16 +345,22 @@ func TestMachineThatAnswersAgainIsListed(t *testing.T) {
 }
 
 // Someone can run the agent by hand on a machine where it runs already.
-func TestSecondAgentThatStopsLeavesTheFirstOne(t *testing.T) {
+func TestSecondAgentLeavesTheFirstOne(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	web := newMachine(t, "5.4.2")
 	web.hasContainers(podmanContainer{"site", "nginx", "running", 0})
 	web.join(admin, "web")
-	web.startAgent("agent").stop()
+	second := web.startAgentOffline()
+	second.waitForMessage(saysAnotherIsConnected)
 
-	// The server may notice a moment later that the second one stopped.
-	waitUntil(t, "the first agent answers", func() bool { return len(admin.containers().Containers) == 1 })
+	if got := len(admin.containers().Containers); got != 1 {
+		t.Errorf("container list has %d containers while the second one runs, want 1", got)
+	}
+	second.stop()
+	if got := len(admin.containers().Containers); got != 1 {
+		t.Errorf("container list has %d containers after the second one stopped, want 1", got)
+	}
 }
 
 func TestAgentStopsAPodmanThatHangs(t *testing.T) {

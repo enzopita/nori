@@ -5,6 +5,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,11 +20,14 @@ import (
 	"github.com/enzopita/nori/internal/api"
 )
 
-// The operations that an agent offers. The list is fixed: none of them changes
-// anything on the machine, or runs a command that the server chooses.
+// The operations that an agent offers. The list is fixed: none of them runs a
+// command that the server chooses, or changes anything on the machine besides the
+// number that the agent keeps.
 const (
 	describePath   = "/v1/machine"
 	containersPath = "/v1/containers"
+	numberPath     = "/v1/number"
+	lifePath       = "/v1/sign-of-life"
 	refusePath     = "/v1/refusal"
 )
 
@@ -46,8 +50,31 @@ const (
 // ErrDisconnected means that a connection ended before anyone asked for it.
 var ErrDisconnected = errors.New("the connection ended")
 
-// ErrRefused means that the server does not accept the machine of the agent.
+// ErrRefused means that the server does not know the machine of the agent, or
+// that the machine was removed. Only then can the machine join again.
 var ErrRefused = errors.New("the server refused this machine")
+
+// ErrNotAccepted means that the server refused an agent of a machine that it
+// knows, and that it can accept the agent later. The errors below say why.
+var ErrNotAccepted = errors.New("the server refused this agent")
+
+var (
+	// ErrAnotherAgent means that an agent with the same certificate is connected,
+	// and gave a sign of life.
+	ErrAnotherAgent = fmt.Errorf("%w, because another agent of this machine is connected", ErrNotAccepted)
+	// ErrOldNumber means that the agent does not show the number that the server
+	// gave on the last connection of the machine.
+	ErrOldNumber = fmt.Errorf("%w, because it does not have the number of the last connection of this machine", ErrNotAccepted)
+	// errUnknownReason is for a reason that only a newer server has.
+	errUnknownReason = fmt.Errorf("%w, for a reason that only a newer version of Nori knows", ErrNotAccepted)
+)
+
+// reasons are the errors that a server can give, as they go over the connection.
+var reasons = map[string]error{"removed": ErrRefused, "another-agent": ErrAnotherAgent, "old-number": ErrOldNumber}
+
+type refusal struct {
+	Reason string `json:"reason"`
+}
 
 // errSilent is why a connection ended if the network failed.
 var errSilent = errors.New("the other side stopped answering")
@@ -58,13 +85,24 @@ type Machine struct {
 	// has at that moment.
 	Describe   func(ctx context.Context) (api.MachineDescription, error)
 	Containers func(ctx context.Context) ([]api.ContainerDescription, error)
+	// Number returns the number that the server gave on the last connection, or 0
+	// before the first one. KeepNumber replaces it, and returns once not even a
+	// loss of power brings the one before back. Neither runs after Serve returns.
+	Number     func() (int64, error)
+	KeepNumber func(number int64) error
+}
+
+// connectionNumber tells an agent that has everything of the last connection of
+// its machine from a copy that was made before.
+type connectionNumber struct {
+	Number int64 `json:"number"`
 }
 
 // Serve answers the calls of the server over a connection that the agent opened,
 // until ctx is done, the connection ends, which is ErrDisconnected, or the server
-// refuses the machine, which is ErrRefused. It calls accepted once, when it first
-// answers what the server asks about the machine, because the server asks only an
-// agent that it accepts. It gives up if accepted fails.
+// refuses the agent, which is ErrRefused or ErrNotAccepted. It calls accepted once,
+// when it first answers what the server asks about the machine, because the server
+// asks only an agent that it accepts. It gives up if accepted fails.
 func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() error) error {
 	watched := watch(conn)
 	defer watched.Close()
@@ -78,10 +116,24 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+refusePath, func(w http.ResponseWriter, _ *http.Request) {
-		fail(ErrRefused)
+	mux.HandleFunc("POST "+refusePath, func(w http.ResponseWriter, r *http.Request) {
+		told, err := read[refusal](r.Body)
+		if err != nil {
+			http.Error(w, "the refusal is not clear", http.StatusBadRequest)
+			return
+		}
+		why, known := reasons[told.Reason]
+		if !known {
+			why = errUnknownReason
+		}
+		fail(why)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET "+lifePath, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	numbers := numbers{machine: machine}
+	defer numbers.end()
+	mux.HandleFunc("GET "+numberPath, numbers.show)
+	mux.HandleFunc("PUT "+numberPath, numbers.keep)
 	mux.HandleFunc("GET "+describePath, func(w http.ResponseWriter, r *http.Request) {
 		answer(w, r, func(ctx context.Context) (api.MachineDescription, error) {
 			description, err := machine.Describe(ctx)
@@ -119,16 +171,66 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	}
 }
 
-// answer answers a call with what read returns.
-func answer[T any](w http.ResponseWriter, r *http.Request, read func(context.Context) (T, error)) {
-	found, err := read(r.Context())
+// numbers answers what the server asks about the number of the connection, until
+// the connection ends. A call that is left behind could otherwise replace the
+// number of the next connection.
+type numbers struct {
+	machine Machine
+	mu      sync.Mutex
+	ended   bool
+}
+
+// end waits for the call that is being answered, and refuses the ones after it.
+func (n *numbers) end() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.ended = true
+}
+
+func (n *numbers) show(w http.ResponseWriter, r *http.Request) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	answer(w, r, func(context.Context) (connectionNumber, error) {
+		if n.ended {
+			return connectionNumber{}, ErrDisconnected
+		}
+		number, err := n.machine.Number()
+		return connectionNumber{number}, err
+	})
+}
+
+func (n *numbers) keep(w http.ResponseWriter, r *http.Request) {
+	given, err := read[connectionNumber](r.Body)
 	if err != nil {
-		slog.Error("could not answer the server", "error", err)
-		http.Error(w, "the agent failed, and its log says why", http.StatusInternalServerError)
+		http.Error(w, "the number is not clear", http.StatusBadRequest)
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.ended {
+		return // nobody is there to answer
+	}
+	if err := n.machine.KeepNumber(given.Number); err != nil {
+		answerFailure(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// answer answers a call with what find returns.
+func answer[T any](w http.ResponseWriter, r *http.Request, find func(context.Context) (T, error)) {
+	found, err := find(r.Context())
+	if err != nil {
+		answerFailure(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(found) //nolint:errcheck // it fails when the server hung up, and nobody is there to tell
+}
+
+func answerFailure(w http.ResponseWriter, err error) {
+	slog.Error("could not answer the server", "error", err)
+	http.Error(w, "the agent failed, and its log says why", http.StatusInternalServerError)
 }
 
 // Agent is an agent that is connected to the server.
@@ -162,17 +264,42 @@ func (a *Agent) Disconnected() <-chan struct{} { return a.conn.closed }
 // LastSeen returns when the agent last sent something.
 func (a *Agent) LastSeen() time.Time { return a.conn.lastRead() }
 
-// Refuse tells the agent that the server does not accept its machine, so that it
-// stops connecting. It is for the caller to close the agent, which can fail to
-// hear it.
-func (a *Agent) Refuse(ctx context.Context) error {
+// Refuse tells the agent why the server does not accept it, which is
+// ErrRefused, ErrAnotherAgent or ErrOldNumber. It is for the caller to close the
+// agent, which can fail to hear it.
+func (a *Agent) Refuse(ctx context.Context, why error) error {
 	ctx, cancel := context.WithTimeout(ctx, refusalTimeout)
 	defer cancel()
-	response, err := a.call(ctx, http.MethodPost, refusePath)
-	if err != nil {
-		return err
+	for reason, err := range reasons {
+		if errors.Is(why, err) {
+			return a.tell(ctx, http.MethodPost, refusePath, refusal{reason})
+		}
 	}
-	return response.Body.Close()
+	return fmt.Errorf("an agent cannot be told this: %w", why)
+}
+
+// GivesSignOfLife asks the agent for a sign of life, and reports whether it
+// answers in time.
+func (a *Agent) GivesSignOfLife(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	response, err := a.call(ctx, http.MethodGet, lifePath, http.NoBody)
+	return err == nil && response.Body.Close() == nil
+}
+
+// Number asks the agent for the number that it got on its last connection, which
+// is 0 if it never got one.
+func (a *Agent) Number(ctx context.Context) (int64, error) {
+	shown, err := ask[connectionNumber](ctx, a, numberPath)
+	return shown.Number, err
+}
+
+// KeepNumber gives the agent the number to show on its next connection. After an
+// error, the agent may have it or not.
+func (a *Agent) KeepNumber(ctx context.Context, number int64) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return a.tell(ctx, http.MethodPut, numberPath, connectionNumber{number})
 }
 
 // Describe asks the agent about its machine. The answer is safe to show, even if
@@ -205,26 +332,49 @@ func (a *Agent) Containers(ctx context.Context) ([]api.ContainerDescription, err
 
 // ask calls an operation of the agent and returns its answer, or only an error.
 func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
-	var answer, nothing T
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	response, err := a.call(ctx, http.MethodGet, path)
+	response, err := a.call(ctx, http.MethodGet, path, http.NoBody)
 	if err != nil {
+		var nothing T
 		return nothing, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		var nothing T
 		return nothing, fmt.Errorf("the agent answered %s", response.Status)
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, maxAnswer)).Decode(&answer); err != nil {
+	return read[T](response.Body)
+}
+
+// tell gives something to the agent, and returns once the agent has it.
+func (a *Agent) tell(ctx context.Context, method, path string, value any) error {
+	content, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	response, err := a.call(ctx, method, path, bytes.NewReader(content))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusNoContent {
+		err = fmt.Errorf("the agent answered %s", response.Status)
+	}
+	return errors.Join(err, response.Body.Close())
+}
+
+// read reads what the other side sent, or returns only an error.
+func read[T any](body io.Reader) (T, error) {
+	var value, nothing T
+	if err := json.NewDecoder(io.LimitReader(body, maxAnswer)).Decode(&value); err != nil {
 		return nothing, err
 	}
-	return answer, nil
+	return value, nil
 }
 
 // call asks something of the agent. The caller closes the answer.
-func (a *Agent) call(ctx context.Context, method, path string) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, http.NoBody)
+func (a *Agent) call(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, body)
 	if err != nil {
 		return nil, err
 	}

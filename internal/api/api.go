@@ -25,7 +25,7 @@ const (
 	AccessTokensPath = "/api/v1/access-tokens" //nolint:gosec // G101: a path, not a credential
 	// AuditLogPath is where the audit log is read.
 	AuditLogPath = "/api/v1/audit-log"
-	// MachinesPath is where machines are listed and removed.
+	// MachinesPath is where machines are listed, accepted and removed.
 	MachinesPath = "/api/v1/machines"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
@@ -182,7 +182,7 @@ func apiError(err error) error {
 	case errors.Is(err, access.ErrTokenNotFound), errors.Is(err, access.ErrMachineNotFound):
 		return huma.Error404NotFound(err.Error())
 	case errors.Is(err, access.ErrTokenNameTaken), errors.Is(err, access.ErrLastAdminToken),
-		errors.Is(err, access.ErrMachineNameTaken):
+		errors.Is(err, access.ErrMachineNameTaken), errors.Is(err, access.ErrOtherRefusal):
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, access.ErrNotCertificateRequest):
 		return huma.Error422UnprocessableEntity(err.Error())

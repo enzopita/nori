@@ -16,6 +16,7 @@ const (
 	actionAddMachine     = "add-machine"
 	actionJoinMachine    = "join-machine"
 	actionConnectMachine = "connect-machine"
+	actionAcceptMachine  = "accept-machine"
 	actionRemoveMachine  = "remove-machine"
 
 	actionListenOnPublicAddress = "listen-on-public-address"

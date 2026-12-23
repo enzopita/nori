@@ -99,6 +99,14 @@ Remove a machine, and it loses access at once. Its containers stay as they are. 
 nori machine remove web
 ```
 
+The server uses one agent of each machine. When a second one connects as the same machine, the server refuses it while the first one answers. It also gives the agent a new number on each connection, and refuses an agent that does not have the last one: it is a copy, or the machine or the server was restored from a backup. `nori machine list` then shows the machine as `offline (old-number)`, the log of the agent says why, and the audit log has the attempt. If you know that this agent is the right one, let it in, with an access token that has `admin` permission:
+
+```sh
+nori machine accept web
+```
+
+It shows the reason and asks first. In a script, add `--yes`. The agent goes on trying, so it connects by itself within half a minute, and from then on the server refuses the one that was connected before. After you restore the server from a backup, accept each machine that connected since the backup. A machine that was refused like this does not join again: remove it first.
+
 Your session has your access token, in `~/.config/nori/session.json`. If other users can read it, each command that uses it warns you, and says how to change that.
 
 Every command answers in JSON with `--json`. There, only `nori login` and `nori whoami` have the warning about your session.

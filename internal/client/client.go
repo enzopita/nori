@@ -32,6 +32,12 @@ var (
 	ErrJoinTokenRefused = errors.New("the server refused the join token")
 )
 
+// ConflictError means that the server changed nothing, because what it has does
+// not go with the request.
+type ConflictError struct{ Message string }
+
+func (e ConflictError) Error() string { return e.Message }
+
 // Client calls one server with one access token, or with the join token of a
 // machine that joins.
 type Client struct {
@@ -171,6 +177,15 @@ func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
 	return fetch[api.Machines](ctx, c, http.MethodGet, api.MachinesPath, nil)
 }
 
+// AcceptMachine accepts the agent of a machine that the server refused. It returns
+// a ConflictError if the last refusal of the machine is not the one with this ID.
+func (c *Client) AcceptMachine(ctx context.Context, name, refusal string) error {
+	if err := api.MachineName(name).Check(); err != nil {
+		return err
+	}
+	return c.call(ctx, http.MethodPost, api.MachinesPath+"/"+url.PathEscape(name)+"/accept", api.Acceptance{Refusal: refusal}, nil)
+}
+
 // RemoveMachine removes a machine.
 func (c *Client) RemoveMachine(ctx context.Context, name string) error {
 	if err := api.MachineName(name).Check(); err != nil {
@@ -270,6 +285,9 @@ func (c *Client) refusal(response *http.Response) error {
 	}
 	if response.StatusCode == http.StatusForbidden {
 		return fmt.Errorf("%w: %s", ErrDenied, message.String())
+	}
+	if response.StatusCode == http.StatusConflict {
+		return ConflictError{message.String()}
 	}
 	return errors.New(message.String())
 }
