@@ -475,3 +475,24 @@ func TestListShowsTheAppsOfAMachineThatDoesNotAnswerAsUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestSecondAgentInTheSameFolderDoesNotRepeatAnOperation(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	release := i.web.holdsDownloads()
+	started := i.admin.startsApp()
+	i.admin.waitForStep(started.ID, "downloading")
+
+	i.agent.signal(syscall.SIGSTOP) // the server uses the second one, because this one does not answer
+	i.web.startAgent("agent")
+	i.server.waitForMessage("does not say how an operation goes")
+	i.agent.signal(syscall.SIGCONT)
+	release()
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+	if o := i.admin.operation(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if downloads := i.web.downloads(); downloads != 1 {
+		t.Errorf("the machine downloaded the image %d times, want 1", downloads)
+	}
+}
