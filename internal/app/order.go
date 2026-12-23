@@ -14,6 +14,7 @@ type Action string
 // actions, and a method of the project package that starts it.
 const (
 	Create  Action = "create"
+	Change  Action = "change"
 	Start   Action = "start"
 	Stop    Action = "stop"
 	Restart Action = "restart"
@@ -22,7 +23,7 @@ const (
 
 // Downloads reports whether the action downloads the image of the app. Only then does
 // the machine need the credential of the registry.
-func (a Action) Downloads() bool { return a == Create }
+func (a Action) Downloads() bool { return a == Create || a == Change }
 
 // Project is what a machine needs to know of the project of an app.
 type Project struct {
@@ -49,7 +50,17 @@ type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
 	App       App       `json:"app"`
-	Document  *Document `json:"document,omitempty"` // only for Create
+	Document  *Document `json:"document,omitempty"` // only for Create and Change
+	// Image is the exact version that the app has. It is only for Change, and only if
+	// the document names the same image as before, so that the app keeps the version.
+	Image string `json:"image,omitempty"`
+	// Stopped says that nobody wants the app to run. It is only for Change, which then
+	// starts nothing.
+	Stopped bool `json:"stopped,omitempty"`
+	// ReadyTimeout is how long the revision that the app has now has to become ready, as
+	// its document has it. It is only for Start and Restart, and for Change, which can go
+	// back to that revision.
+	ReadyTimeout string `json:"ready_timeout,omitempty"`
 }
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
@@ -67,16 +78,21 @@ const (
 	Stopping    Step = "stopping"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
+	GoingBack   Step = "going-back"
 )
 
 // Result is how an operation ended, or that it did not.
 type Result string
 
-// The results. An agent says only Succeeded or Failed. The server finds the others.
+// The results. An agent says only Succeeded, Undone or Failed. The server finds the
+// others.
 const (
 	Running   Result = "running"
 	Succeeded Result = "succeeded"
-	Failed    Result = "failed"
+	// Undone means that the app did not become ready after a change, and that it is as
+	// it was before, and ready.
+	Undone Result = "undone"
+	Failed Result = "failed"
 	// Unknown is while the server let the machine begin, and cannot ask it how the
 	// operation goes. It is not an end, and the server never keeps it.
 	Unknown Result = "unknown"
@@ -86,12 +102,12 @@ const (
 
 // Outcome is how the part of an agent in an operation ended.
 type Outcome struct {
-	Result Result `json:"result"`           // Succeeded or Failed
-	Reason string `json:"reason,omitempty"` // for a person, if it failed
+	Result Result `json:"result"`           // Succeeded, Undone or Failed
+	Reason string `json:"reason,omitempty"` // for a person, if it did not succeed
 	// Applied says that the app is as the order says from now on, also if it does not
 	// work like that. Otherwise, what a person wanted of it before still holds.
 	Applied bool   `json:"applied"`
-	Image   string `json:"image,omitempty"` // exact version that the app has, if Create was applied
+	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
 }
 
 // Progress is how far an agent is with an operation.
@@ -129,7 +145,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Stopping, Starting, Checking:
+		case Downloading, Stopping, Starting, Checking, GoingBack:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -137,11 +153,18 @@ func (p Progress) Check() error {
 	if p.Outcome == nil {
 		return nil
 	}
-	if p.Outcome.Result != Succeeded && p.Outcome.Result != Failed {
+	switch p.Outcome.Result {
+	case Succeeded:
+		if !p.Outcome.Applied {
+			return errors.New("the operation succeeded, and did nothing")
+		}
+	case Undone:
+		if p.Outcome.Applied {
+			return errors.New("the operation was undone, and changed the app")
+		}
+	case Failed:
+	default:
 		return errors.New("the operation ended with a result that no operation ends with")
-	}
-	if p.Outcome.Result == Succeeded && !p.Outcome.Applied {
-		return errors.New("the operation succeeded, and did nothing")
 	}
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
@@ -149,7 +172,7 @@ func (p Progress) Check() error {
 	if p.Outcome.Image == "" {
 		return nil
 	}
-	if full, err := FullImage(p.Outcome.Image); err != nil || full != p.Outcome.Image {
+	if !IsExact(p.Outcome.Image) {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
 	return nil
@@ -184,15 +207,17 @@ type State string
 // time that someone wants to know.
 const (
 	StateStarting   State = "starting"
-	StateRunning    State = "running"
+	StateRunning    State = "running" // if the app has no health check
+	StateHealthy    State = "healthy"
+	StateUnhealthy  State = "unhealthy"
 	StateRestarting State = "restarting"
 	StateStopped    State = "stopped"
 	StateFailed     State = "failed"
 	StateUnknown    State = "unknown"
 )
 
-// Status is what a machine says of an app: StateStarting, StateRunning or
-// StateRestarting.
+// Status is what a machine says of an app: StateStarting, StateRunning, StateHealthy,
+// StateUnhealthy or StateRestarting.
 type Status struct {
 	State State `json:"state"`
 	// Failures is how many times the app ended by itself since someone started it, or
@@ -208,7 +233,7 @@ type Statuses map[string]Status
 func (s Statuses) Check() error {
 	for id, status := range s {
 		switch status.State {
-		case StateStarting, StateRunning, StateRestarting:
+		case StateStarting, StateRunning, StateHealthy, StateUnhealthy, StateRestarting:
 		default:
 			return errors.New("the machine has an app in a state that nobody knows")
 		}

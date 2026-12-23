@@ -9,11 +9,13 @@
 
 Nori is being built as one place to run and look after your apps across one or more Linux machines. When apps are spread around, you end up connecting to each machine just to find what is running. Existing platforms can demand root access everywhere, use a large share of a small machine's memory, and leave little record of who changed what.
 
-Nori creates apps from images, and starts, stops, and removes them, but does not configure or update them yet, and there is no web interface. Today it gives you a command line view of your machines, their apps and containers, access, and activity.
+Nori creates apps from images, and changes, starts, stops, and removes them, but does not give them storage, open their ports, or keep their secrets yet, and there is no web interface. Today it gives you a command line view of your machines, their apps and containers, access, and activity.
 
 ## What works today
 
 Create an app from an image with one command, on the machine that you choose. Nori downloads the image, starts the app, and tells you whether it keeps running. You see the state of your apps on every machine. They come back on their own when they fail or when a machine restarts, even if Nori is stopped. One that you stopped stays stopped until you start it. Apps of the same project reach each other by name, and those of another project cannot reach them.
+
+Change an app without fear. Nori downloads the new image before it stops anything, and if the new version does not become ready, it goes back to the previous one by itself. An app can have a health check that says whether it really works. When two people change the same app, neither overwrites the other. You also read what your apps write without connecting to their machines.
 
 See every machine, whether it is online, and when an offline machine was last seen. Nori shows the containers that run under its own user on all of them, including stopped ones. The ones that root or other users run do not show up. You can give each person or tool its own access with only the permissions it needs, then revoke that access at any time. The audit log shows who did what and when, including actions Nori refused. It cannot be edited or deleted through Nori.
 
@@ -27,7 +29,7 @@ Nori is designed to leave the memory for your apps, and its tests fail when it u
 
 ## What's next
 
-The next work is configuring and updating apps, and reading their logs, first from the command line and then through a web interface. After that come publishing apps on your own domain with automatic HTTPS and updates that keep them online, deploying straight from a Git repository, backups, and letting AI assistants work with Nori within the access you grant.
+The next work is storage, ports, and secrets for apps, first from the command line and then through a web interface. After that come publishing apps on your own domain with automatic HTTPS and updates that keep them online, deploying straight from a Git repository, backups, and letting AI assistants work with Nori within the access you grant.
 
 ## Learn more
 

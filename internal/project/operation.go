@@ -193,13 +193,25 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 	return nil, "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"
 }
 
-// orderOf returns what a machine receives of an operation. The document has the ports
-// that Nori chose too, because the machine chooses none.
+// orderOf is what the machine of an operation is asked to do. The app is still as it
+// was when the operation was accepted, because it has only one at a time. The document
+// has the ports that Nori chose too, because the machine chooses none.
 func orderOf(operation Operation) app.Order {
 	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App}
 	if operation.Document != nil {
 		document := operation.Document.WithPorts(operation.App.ChosenPorts)
 		order.Document = &document
+	}
+	switch operation.Action {
+	case app.Start, app.Restart, app.Change:
+		order.ReadyTimeout = operation.App.Document.ReadyTimeout
+	case app.Create, app.Stop, app.Remove: // no revision from before has to become ready
+	}
+	if operation.Action == app.Change {
+		order.Stopped = !operation.App.ShouldRun
+		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
+			order.Image = operation.App.Revision.Image
+		}
 	}
 	return order
 }
@@ -304,10 +316,16 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 // checkOutcome returns why an operation with an action cannot have ended like this, if it
 // cannot. Someone else can control the machine that says it.
 func checkOutcome(action app.Action, outcome *app.Outcome) error {
-	if action == app.Create && outcome != nil && outcome.Applied && outcome.Image == "" {
+	switch {
+	case outcome == nil:
+		return nil
+	case outcome.Result == app.Undone && action != app.Change:
+		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
+	default:
+		return nil
 	}
-	return nil
 }
 
 // insist asks something of an agent until it works, and reports whether it did before
@@ -390,15 +408,21 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
-		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
+		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
+	case app.Change:
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // of an abandoned one, only the revision from before is known
+		}
+		tried := change.Operation.App.ShouldRun
+		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
 		}
-		if err := change.SetShouldRun(ctx, true); err != nil || outcome.Result != app.Succeeded {
+		if err := change.SetShouldRun(ctx, true); err != nil {
 			return err
 		}
-		return change.MarkReady(ctx)
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Stop:
 		if !outcome.Applied {
 			return nil

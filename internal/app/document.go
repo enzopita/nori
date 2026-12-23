@@ -5,6 +5,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -23,6 +25,11 @@ type Document struct {
 	// Variables are as a person wrote them. Environment says what the app receives.
 	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that $${ becomes ${. Any other ${ is refused, because it is kept for secrets. A variable has at most 128 KiB, with its name, and all of them have at most 1 MiB together"`
 	Ports     []Port            `json:"ports,omitempty" maxItems:"100" doc:"Ports of the container that are also open on 127.0.0.1 of the machine, and on no other address"`
+	// HealthCheck is nil if nobody chose anything about it.
+	HealthCheck *HealthCheck `json:"health_check,omitempty" doc:"How the machine finds out whether the app works. Without it, the app has the health check of its image, if Podman finds one there"`
+	// ReadyTimeout is as a person wrote it. ReadyTime reads it.
+	ReadyTimeout     string `json:"ready_timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long the app has to become ready, such as 5m, from 10 seconds to 1 day. It counts from the first attempt to start the container, with the attempts that fail. Without it, 2 minutes"`
+	StayAfterFailure bool   `json:"stay_after_failure,omitempty" doc:"Whether the app stays at a new revision that does not become ready, and its machine goes on trying it. Otherwise, Nori goes back to the revision from before by itself"`
 }
 
 // InvalidError says what is wrong with an option of a document. It never has the
@@ -46,7 +53,25 @@ func (d Document) Check() error {
 	if _, err := d.Environment(); err != nil {
 		return err
 	}
+	if d.HealthCheck != nil {
+		if err := d.HealthCheck.check(); err != nil {
+			return err
+		}
+	}
+	if _, err := ReadyTime(d.ReadyTimeout); err != nil {
+		return InvalidError{"ready_timeout", err}
+	}
 	return d.checkPorts()
+}
+
+// Is reports whether two documents say the same, however they were written.
+func (d Document) Is(other Document) bool {
+	one, err := json.Marshal(d)
+	if err != nil {
+		return false
+	}
+	another, err := json.Marshal(other)
+	return err == nil && bytes.Equal(one, another)
 }
 
 var errNotImage = errors.New("it is not the name of an image, such as nginx:1.29 or ghcr.io/owner/site:2, in lowercase except for the tag")
@@ -60,6 +85,28 @@ func FullImage(name string) (string, error) {
 		return "", errNotImage // the one of the library can have the name
 	}
 	return named.String(), nil
+}
+
+// IsSameImage reports whether two names mean the same image, such as nginx and
+// docker.io/library/nginx:latest. A tag can move, so they can still mean two versions
+// at two moments.
+func IsSameImage(a, b string) bool {
+	first, err := FullImage(a)
+	if err != nil {
+		return false
+	}
+	second, err := FullImage(b)
+	return err == nil && first == second
+}
+
+// IsExact reports whether a name is one that ExactImage returns.
+func IsExact(name string) bool {
+	named, err := reference.ParseDockerRef(name)
+	if err != nil || named.String() != name {
+		return false
+	}
+	_, hasDigest := named.(reference.Canonical)
+	return hasDigest
 }
 
 // ExactImage names the version of an image that has a digest. Its tag can move to

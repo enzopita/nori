@@ -173,6 +173,10 @@ var migrations = []string{
 		PRIMARY KEY (project_id, registry)
 	) STRICT, WITHOUT ROWID;`,
 
+	// A revision of an app that was stopped was not tried until the app starts.
+	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
+	UPDATE revisions SET tried_at = created_at;`,
+
 	// A port of a machine belongs to one app, whether the app runs or not. One that
 	// Nori chose stays with the app until the app is removed, also while no revision
 	// that the app has uses it, so that going back finds it again.
