@@ -33,7 +33,7 @@ type Agents interface {
 // an operation goes, and what the agent does at each call.
 type Agent interface {
 	Accept(ctx context.Context, order app.Order) error
-	Allow(ctx context.Context, operation string) error
+	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
 	States(ctx context.Context) (app.Statuses, error)
@@ -127,6 +127,13 @@ func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 		if refused == "" && !m.isConnected(machine, agent) {
 			refused = wentOffline
 		}
+		if refused == "" {
+			// Without this, the machine could begin what it can never finish.
+			if _, err := confidentialFor(ctx, change); err != nil {
+				slog.Error("could not read what an operation needs", "operation", operation.ID, "error", err)
+				refused = "the server could not let the machine begin, and nothing changed. The log of the server says why"
+			}
+		}
 		if refused != "" {
 			return end(ctx, change, notBegun(refused))
 		}
@@ -168,6 +175,39 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 	return nil, "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"
 }
 
+// confidentialFor returns what the machine of an operation needs for it at this moment.
+// It returns store.ErrNotFound if the operation ended.
+func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (confidential app.Confidential, err error) {
+	err = m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) (err error) {
+		confidential, err = confidentialFor(ctx, change)
+		return err
+	})
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	return confidential, nil
+}
+
+// confidentialFor returns what the machine of an operation needs for it, and nobody may
+// see. It is what the project has at this moment.
+func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
+	if !change.Operation.Action.Downloads() {
+		return app.Confidential{}, nil
+	}
+	registry, err := app.RegistryOf(change.Operation.Document.Image)
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	credential, err := change.RegistryCredential(ctx, registry)
+	if errors.Is(err, store.ErrNotFound) {
+		return app.Confidential{}, nil // the image can be public
+	}
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	return app.Confidential{Registry: &credential}, nil
+}
+
 const (
 	// retryInterval is how long the server waits before it does again what did not
 	// work.
@@ -182,7 +222,22 @@ const (
 // operation goes, and the next connection follows it. Two can follow the same one at
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
-	if !m.insist(ctx, agent, operation, func() error { return agent.Allow(ctx, operation.ID) }) {
+	ended := false
+	allowed := m.insist(ctx, agent, operation, func() error {
+		confidential, err := m.confidentialFor(ctx, operation)
+		if errors.Is(err, store.ErrNotFound) {
+			ended = true // for the server, while the agent did not hear it
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return agent.Allow(ctx, operation.ID, confidential)
+	})
+	if ended {
+		m.close(ctx, agent, operation)
+	}
+	if ended || !allowed {
 		return
 	}
 	for seen := len(operation.Steps); ; {
