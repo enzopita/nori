@@ -121,6 +121,45 @@ func (m *podmanMachine) signalsJob(of app, signal string) {
 	m.run("podman", "kill", "--signal", signal, appPrefix+of.ID)
 }
 
+func TestPodmanJobHasItsOptionsAndSecretsEachTimeThatItRuns(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	admin.createSecret("blog/KEY", secretValue)
+	conf := admin.personFile("migrate.conf", "level = info", 0o600)
+	started := readJSON[appOperation](admin, slices.Concat([]string{
+		"app", "create", "blog/migrate", "--job", "--no-wait", "--image", image,
+		"-e", "KEY=" + asSecret("KEY"), "--secret-file", "KEY:/run/secrets/key:user=1000,mode=0400", "--file", conf + ":/etc/migrate.conf", "--stop-timeout", "2m",
+	}, everyOption)...)
+	for time := 1; ; time++ {
+		admin.waitForJob(started.ID)
+		job := admin.jobNow()
+		m.checkEveryOption(job)
+		m.checkEnvironment(job, map[string]string{"KEY": secretValue})
+		if owner, content := m.fileOf(job, "/run/secrets/key"); owner != "1000 0 0400" || content != secretValue {
+			t.Errorf("time %d has the secret %q of %q in a file", time, content, owner)
+		}
+		if _, content := m.fileOf(job, "/etc/migrate.conf"); content != "level = info" {
+			t.Errorf("time %d has the config file %q", time, content)
+		}
+		if limit := m.property(job, "TimeoutStopUSec"); limit != "3min" {
+			t.Errorf("systemd ends the container after %s, want 3min", limit)
+		}
+		m.checkShowsNoSecret(job)
+		m.signalsJob(job, "TERM")
+		waitAtMost(t, operationPatience, "the job ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		if o := admin.operation(started.ID); o.Result != "succeeded" {
+			t.Fatalf("time %d has %s (%s)", time, o.Result, o.Reason)
+		}
+		m.checkGone("migrate", job)
+		if time == 2 {
+			return
+		}
+		started = readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
+	}
+}
+
 func TestPodmanJobGoesOnWithoutItsAgent(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
