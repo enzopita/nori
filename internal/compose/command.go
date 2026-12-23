@@ -1,0 +1,393 @@
+package compose
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/compose-spec/compose-go/v2/types"
+)
+
+// assignment is a variable of a service as the file has it. If it has no value, its
+// value is the variable of the same name.
+type assignment struct{ name, value string }
+
+// environmentOf returns the variables of an environment. A list has texts such as
+// NAME=value, where Compose also replaces variables in the name.
+func environmentOf(value any) []assignment {
+	var found []assignment
+	switch value := value.(type) {
+	case map[string]any:
+		for _, name := range slices.Sorted(maps.Keys(value)) {
+			switch content := value[name].(type) {
+			case nil:
+				found = append(found, assignment{name, "${" + name + "}"})
+			case string:
+				found = append(found, assignment{name, content})
+			default:
+				found = append(found, assignment{name, fmt.Sprint(content)})
+			}
+		}
+	case []any:
+		for _, item := range value {
+			name, content, hasValue := strings.Cut(fmt.Sprint(item), "=")
+			if !hasValue {
+				content = "${" + name + "}"
+			}
+			found = append(found, assignment{name, content})
+		}
+	}
+	return found
+}
+
+func (s *service) environment(key string, value any) {
+	for _, variable := range environmentOf(value) {
+		s.used[variable.name] = true
+		at := key + "." + variable.name
+		if variable.name == "" || strings.Contains(variable.name, "$") {
+			s.stopAt(key, "a variable has no name, or a name that another variable gives")
+			continue
+		}
+		if text, isWhole := s.expand(at, variable.value); isWhole {
+			s.setVariable(variable.name, text)
+		}
+	}
+}
+
+func (s *service) setVariable(name string, text Text) {
+	if why := s.whySecret(name); why != "" && text.Value() != "" {
+		text = s.asSecret(name, text, why)
+	}
+	for i := range s.document.Variables {
+		if s.document.Variables[i].Name == name {
+			s.document.Variables[i].Value = text
+			return
+		}
+	}
+	s.document.Variables = append(s.document.Variables, Variable{name, text})
+}
+
+// envFiles gives the service the variables of the files that it names, which the caller
+// sent. The library would open them.
+func (s *service) envFiles(key string, value any) {
+	items, isList := value.([]any)
+	if !isList {
+		items = []any{value}
+	}
+	for _, item := range items {
+		loaded, ok := s.load(key, []any{item})
+		if !ok {
+			continue
+		}
+		for _, file := range loaded.EnvFiles {
+			s.envFile(key, loaded.text(file.Path), bool(file.Required))
+		}
+	}
+}
+
+func (s *service) envFile(key string, from Text, isRequired bool) {
+	found, ok := s.beside(key, from)
+	if !ok {
+		return
+	}
+	switch found.Kind {
+	case FoundFile:
+	case FoundNothing:
+		if isRequired {
+			s.stopAt(key, fmt.Sprintf("there is no file %s", from))
+		}
+		return
+	default:
+		s.stopAt(key, notUsable(from, found.Kind))
+		return
+	}
+	values, missing, err := envFile(found.Content, func(name string) (string, bool) {
+		if value, isGiven := s.given[name]; isGiven {
+			return value, true
+		}
+		value, isOwn := s.own[name]
+		return value, isOwn
+	})
+	if err != nil {
+		s.stopAt(key, fmt.Sprintf("%s: %s", from, err))
+		return
+	}
+	for _, name := range missing {
+		s.note(s.name, Text{[]part{{kind: missingPart, name: name}}})
+	}
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		s.used[name] = true
+		var text Text
+		if values[name] != "" {
+			text = hidden(name, values[name])
+		}
+		s.setVariable(name, text)
+	}
+}
+
+// command converts the command or the entrypoint of a service. An empty one is there on
+// purpose, and takes away the one of the image.
+func (s *service) command(key string, value any) {
+	words := []Text{}
+	switch value := value.(type) {
+	case string:
+		text, isWhole := s.expand(key, value)
+		if !isWhole {
+			return
+		}
+		split, err := text.words()
+		if err != nil {
+			s.stopAt(key, err.Error())
+			return
+		}
+		for _, p := range text.parts {
+			if p.kind == secretPart && strings.ContainsAny(p.value, splitters) {
+				s.differ(s.name, key, fmt.Sprintf("Docker would split the value of %s, because of its spaces, quotes or symbols. Nori keeps it whole", p.name))
+			}
+		}
+		words = append(words, split...)
+	case []any:
+		for _, item := range value {
+			content, isText := item.(string)
+			if !isText {
+				s.stopAt(key, notCompose)
+				return
+			}
+			text, isWhole := s.expand(key, content)
+			if !isWhole {
+				return
+			}
+			words = append(words, text)
+		}
+	default:
+		s.stopAt(key, notCompose)
+		return
+	}
+	if key == "entrypoint" {
+		s.document.Entrypoint = words
+		return
+	}
+	s.document.Command = words
+}
+
+// splitters are the characters that Compose does not take for part of a word.
+const splitters = " \t\r\n\\\"'`();&|<>"
+
+var errNotWords = errors.New("it is not a command that Compose can split into words")
+
+// letter is a character of a text, or a whole secret, which nothing splits.
+type letter struct {
+	r     rune // 0 for a secret
+	index int  // of its part
+}
+
+// words splits a command into words as Compose does. The library does not say where
+// each word came from, so it is done here, and a test compares both.
+func (t Text) words() ([]Text, error) {
+	var letters []letter
+	for i, p := range t.parts {
+		if p.kind == secretPart {
+			letters = append(letters, letter{index: i})
+			continue
+		}
+		for _, r := range p.value {
+			letters = append(letters, letter{r, i})
+		}
+	}
+	var (
+		words                                             []Text
+		word                                              []letter
+		started                                           bool // whether there is a word, which can be empty
+		escaped, inSingle, inDouble, inBacktick, inDollar bool
+	)
+scan:
+	for _, l := range letters {
+		isQuoted := inSingle || inDouble || inBacktick || inDollar
+		switch {
+		case escaped:
+			escaped = false
+		case l.r == '\\' && !inSingle:
+			escaped = true
+			continue
+		case l.r == ' ', l.r == '\t', l.r == '\r', l.r == '\n':
+			if isQuoted {
+				word = append(word, l)
+			} else if started {
+				words = append(words, t.textOf(word))
+				word, started = nil, false
+			}
+			continue
+		case l.r == '`' && !inSingle && !inDouble && !inDollar:
+			inBacktick = !inBacktick
+		case l.r == ')' && !inSingle && !inDouble && !inBacktick:
+			inDollar = !inDollar
+		case l.r == '(' && !inSingle && !inDouble && !inBacktick:
+			if inDollar || len(word) == 0 || word[len(word)-1].r != '$' {
+				return nil, errNotWords
+			}
+			inDollar = true
+		case l.r == '"' && !inSingle && !inDollar:
+			started = started || inDouble
+			inDouble = !inDouble
+			continue
+		case l.r == '\'' && !inDouble && !inDollar:
+			started = started || inSingle
+			inSingle = !inSingle
+			continue
+		case (l.r == ';' || l.r == '&' || l.r == '|' || l.r == '<' || l.r == '>') && !isQuoted:
+			if l.r == '>' && len(word) > 0 && isDigit(word[0].r) {
+				started = false // 2> is where errors go, and not a word
+			}
+			break scan // Compose ignores the rest
+		}
+		word, started = append(word, l), true
+	}
+	if escaped || inSingle || inDouble || inBacktick || inDollar {
+		return nil, errNotWords
+	}
+	if started {
+		words = append(words, t.textOf(word))
+	}
+	return words, nil
+}
+
+// textOf returns the text that some letters of t make.
+func (t Text) textOf(letters []letter) Text {
+	var parts []part
+	last := -1
+	for _, l := range letters {
+		if l.r == 0 {
+			parts, last = append(parts, t.parts[l.index]), -1
+			continue
+		}
+		if l.index != last {
+			from := t.parts[l.index]
+			from.value = ""
+			parts, last = append(parts, from), l.index
+		}
+		parts[len(parts)-1].value += string(l.r)
+	}
+	return Text{parts}
+}
+
+func (s *service) healthCheck(key string, value any) {
+	configuration, isMapping := value.(map[string]any)
+	if !isMapping {
+		s.stopAt(key, notCompose)
+		return
+	}
+	times := maps.Clone(configuration)
+	delete(times, "test")
+	loaded := option{ServiceConfig: &types.ServiceConfig{}}
+	if len(times) != 0 {
+		var ok bool
+		if loaded, ok = s.load(key, times); !ok {
+			return
+		}
+	}
+	check, found := &HealthCheck{}, loaded.HealthCheck
+	if found == nil {
+		found = &types.HealthCheckConfig{}
+	}
+	test, isWhole := s.healthTest(configuration["test"])
+	switch {
+	case !isWhole:
+		return
+	case found.Disable || len(test) == 1 && test[0].Value() == "NONE":
+		s.document.HealthCheck = &HealthCheck{Disabled: true}
+		return
+	case len(times) == 1 && times["disable"] != nil && len(test) == 0:
+		return // it is not disabled, and says nothing else
+	case len(test) == 0:
+		s.stopAt(key+".test", "it is missing, and Nori does not know the one of the image")
+		return
+	}
+	check.Test = test
+	check.Interval, check.Timeout, check.StartPeriod = timeOf(loaded, found.Interval), timeOf(loaded, found.Timeout), timeOf(loaded, found.StartPeriod)
+	if found.Retries != nil {
+		check.Retries = number(loaded, *found.Retries)
+	}
+	s.document.HealthCheck = check
+}
+
+func timeOf(o option, value *types.Duration) Number[time.Duration] {
+	if value == nil {
+		return Number[time.Duration]{}
+	}
+	return number(o, time.Duration(*value))
+}
+
+func (s *service) healthTest(value any) ([]Text, bool) {
+	const key = "healthcheck.test"
+	switch value := value.(type) {
+	case nil:
+		return nil, true
+	case string:
+		text, isWhole := s.expand(key, value)
+		return []Text{literal("CMD-SHELL"), text}, isWhole
+	case []any:
+		var test []Text
+		for _, item := range value {
+			content, isText := item.(string)
+			if !isText {
+				s.stopAt(key, notCompose)
+				return nil, false
+			}
+			text, isWhole := s.expand(key, content)
+			if !isWhole {
+				return nil, false
+			}
+			test = append(test, text)
+		}
+		if len(test) == 0 || !slices.Contains([]string{"NONE", "CMD", "CMD-SHELL"}, test[0].Value()) {
+			s.stopAt(key, "it has to start with CMD, CMD-SHELL or NONE")
+			return nil, false
+		}
+		return test, true
+	default:
+		s.stopAt(key, notCompose)
+		return nil, false
+	}
+}
+
+// tmpfs gives the app folders in memory.
+func (s *service) tmpfs(key string, value any) {
+	loaded, ok := s.load(key, value)
+	if !ok {
+		return
+	}
+	for _, item := range loaded.Tmpfs {
+		folder, options, _ := strings.Cut(item, ":")
+		if !s.claim(key, folder) {
+			continue
+		}
+		made := Tmpfs{Folder: loaded.text(folder)}
+		if options != "" {
+			made.Options = loaded.textsOf(strings.Split(options, ","))
+		}
+		s.document.Tmpfs = append(s.document.Tmpfs, made)
+	}
+}
+
+// claim reports whether nothing else is at a path of the app yet.
+func (s *service) claim(key, target string) bool {
+	if !path.IsAbs(target) {
+		s.stopAt(key, "the path in the container is not one from its root, such as /data")
+		return false
+	}
+	target = path.Clean(target)
+	if other, isTaken := s.targets[target]; isTaken {
+		text := "two of them are at the same path of the container"
+		if other != key {
+			text = "it is at the same path of the container as something of " + other
+		}
+		s.stopAt(key, text)
+		return false
+	}
+	s.targets[target] = key
+	return true
+}
