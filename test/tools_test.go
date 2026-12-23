@@ -100,6 +100,34 @@ func TestCommandsFailInJSON(t *testing.T) {
 	}
 }
 
+func TestCommandWithoutAnOptionThatItNeedsIsInvalid(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		args   []string
+		option string // the one that is missing
+	}{
+		"an app without its image":              {[]string{"app", "create", "blog/web"}, "image"},
+		"a registry credential without a user":  {[]string{"registry", "add", "blog", "ghcr.io"}, "user"},
+		"an agent with a server and no token":   {[]string{"agent", "--server", "192.0.2.1"}, "join-token"},
+		"a service of an agent without a token": {[]string{"agent", "install", "--server", "192.0.2.1"}, "join-token"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", append(test.args, "--json")...)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			refused := parseFailure(t, r.stderr)
+			if want := "invalid-command"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if !strings.Contains(refused.Error, test.option) {
+				t.Errorf("printed %q, want it to name %q", refused.Error, test.option)
+			}
+		})
+	}
+}
+
 func TestCommandThatOnlyGroupsOthersNamesThemInJSON(t *testing.T) {
 	t.Parallel()
 	ofToken := []string{"nori token create", "nori token list", "nori token revoke"}
