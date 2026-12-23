@@ -206,6 +206,16 @@ func TestEveryCommandAndOptionOfTheInstructionsExists(t *testing.T) {
 	checkMentioned(t, instructions(t))
 }
 
+func TestInstructionsAskForJSONInEachCommand(t *testing.T) {
+	t.Parallel()
+	commands, _ := mentioned(t, instructions(t))
+	for _, words := range commands {
+		if !slices.Contains(words, "--json") {
+			t.Errorf("the instructions have %q, want it with --json", words)
+		}
+	}
+}
+
 func TestEveryCommandAndOptionOfTheDocumentsExists(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"docs/guide.md"} {
