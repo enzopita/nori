@@ -27,12 +27,7 @@ func (i *interrupted) startRemoval(t *testing.T) *removal {
 	for _, m := range pair {
 		i.home.must(t, m.create("db", databaseImage)+writtenVariables)
 		r.apps = append(r.apps, m.app(t, "db"))
-		has := r.left(t, m)
-		for _, want := range []string{".container", "container ", "network ", "volume "} { // or checkIsGone would see nothing
-			if !strings.Contains(has, want) {
-				t.Fatalf("%s has this of the project, want a unit, a container, a network and a volume:\n%s", m.system, has)
-			}
-		}
+		m.checkHasProject(t, r.project)
 		if !m.hasDatabaseImage(t) {
 			t.Fatalf("%s does not list the image of its database", m.system)
 		}
@@ -88,12 +83,31 @@ func (r *removal) checkIsPartlyRemoved(t *testing.T) {
 	}
 }
 
-// left returns what a machine has of the project, besides its secrets, one thing per line.
+// left is partsOf for the project that is removed.
 func (r *removal) left(t *testing.T, of *machine) string {
 	t.Helper()
-	ofProject := " --filter label=nori.project=" + r.project
-	return of.must(t, "sudo -iu nori sh -c '"+strings.Join([]string{ // in one line, because sudo joins them
-		"cd .config/containers/systemd && grep --files-with-matches " + r.project + " *",
+	return of.partsOf(t, r.project)
+}
+
+// checkHasProject checks that a machine has something of every kind that partsOf lists.
+// Without it, a later check that nothing is left could pass because it sees nothing.
+func (m *machine) checkHasProject(t *testing.T, project string) {
+	t.Helper()
+	has := m.partsOf(t, project)
+	for _, want := range []string{".container", "container ", "network ", "volume "} {
+		if !strings.Contains(has, want) {
+			t.Fatalf("%s has this of the project, want a unit, a container, a network and a volume:\n%s", m.system, has)
+		}
+	}
+}
+
+// partsOf returns what a machine has of the project with an ID, besides its secrets, one
+// thing per line.
+func (m *machine) partsOf(t *testing.T, project string) string {
+	t.Helper()
+	ofProject := " --filter label=nori.project=" + project
+	return m.must(t, "sudo -iu nori sh -c '"+strings.Join([]string{ // in one line, because sudo joins them
+		"cd .config/containers/systemd && grep --files-with-matches " + project + " *",
 		"podman ps --all" + ofProject + ` --format "container {{.Names}}"`,
 		"podman network ls" + ofProject + ` --format "network {{.Name}}"`,
 		"podman volume ls" + ofProject + ` --format "volume {{.Name}}"`,
