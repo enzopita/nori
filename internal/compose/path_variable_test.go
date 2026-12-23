@@ -2,6 +2,7 @@ package compose_test
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -139,5 +140,16 @@ func TestThePathOfAFileCanBeNoSecretBecauseAPersonSaysSo(t *testing.T) {
 	plan := planOf(t, withMounts("environment: {DB_PASSWORD_FILE: /run/secrets/pw}, secrets: [pw]", ""), compose.Choices{NotSecrets: []string{"DB_PASSWORD_FILE"}})
 	if got, want := secretsOf(plan), []string{"pw"}; !slices.Equal(got, want) {
 		t.Errorf("the secrets are %q, want %q", got, want)
+	}
+}
+
+// Without a value, nothing says that it would be the path.
+func TestAMissingPathOfAFileIsAskedForAsASecret(t *testing.T) {
+	t.Parallel()
+	source := withMounts("environment: {DB_PASSWORD_FILE: '${DB_PASSWORD_FILE}'}, secrets: [pw]", "")
+	plan := compose.Convert(source, compose.Choices{}, compose.Machine{Architecture: "amd64"})
+	want := []compose.Missing{{Name: "DB_PASSWORD_FILE", Secret: true, Services: []string{"web"}}}
+	if !reflect.DeepEqual(plan.Missing, want) {
+		t.Errorf("what is missing is %+v, want %+v", plan.Missing, want)
 	}
 }
