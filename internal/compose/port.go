@@ -191,7 +191,7 @@ func (c *converter) checkPorts() {
 		for _, port := range c.apps[name].Document.Ports {
 			ports = append(ports, app.Port{Container: port.Container.Value, Machine: port.Machine.Value})
 		}
-		if err := whyInvalid(app.Document{Ports: ports}.CheckPorts()); err != nil {
+		if err := reasonOf(app.Document{Ports: ports}.CheckPorts()); err != nil {
 			c.stop(name, "ports", err.Error())
 		}
 	}

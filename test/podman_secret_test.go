@@ -202,6 +202,38 @@ func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
 	waitUntilForgotten(t, m.data)
 }
 
+func TestPodmanCommandReceivesItsSecretsExactly(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"end", "3", "0s"}})
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
+	mark := rand.Text()
+	command, want := []string{"serve", "hello"}, []string{"/" + appProgram, "serve", "hello"}
+	for _, name := range slices.Sorted(maps.Keys(hostileValues)) {
+		if name == "NOT_CHARACTERS" { // no unit can have these
+			continue
+		}
+		value := mark + hostileValues[name]
+		tool.createSecretExactly(token, name, value)
+		command = append(command, asSecret(name), "$"+asSecret(name)+asSecret(name)+asSecret(name)+" b")
+		want = append(want, value, asSecret(name)+value+value+" b")
+	}
+
+	created := admin.createdApp("blog/web", slices.Concat([]string{"--image", image, "--"}, command)...)
+	exposesSecrets(t, created.ID)
+	m.checkArguments(created, want)
+	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+	m.checkArguments(created, want)
+	admin.changed("change", "blog/web", "-e", "LEVEL=debug")
+	m.checkArguments(admin.appNow(), want)
+	// It keeps the arguments of the programs that write to it.
+	if strings.Contains(m.journalWith(created), mark) {
+		t.Error("the journal has a secret")
+	}
+	waitUntilForgotten(t, m.data)
+}
+
 func TestPodmanAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)

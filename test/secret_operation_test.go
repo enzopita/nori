@@ -8,12 +8,15 @@ import (
 	"testing"
 )
 
-// secretToken is the value of the secret that a health check has in these tests.
+// secretToken is the value of the secret that a health check and a command have in these
+// tests.
 const secretToken = "walrus-8-of-the-check"
 
-// withSecrets are the options of an app that receives secrets in every way.
+// withSecrets are the options of an app that receives secrets in every way. The last ones
+// are its command, so nothing goes after them.
 var withSecrets = []string{
 	"-e", "A=" + asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/a", "--health-cmd", "check " + asSecret("TOKEN"),
+	"--", "run", asSecret("TOKEN"),
 }
 
 // createsSecrets stores the secrets of withSecrets.
@@ -46,6 +49,7 @@ func (c *computer) checkReceivesSecrets(appID string) {
 	if unit := c.unitOfApp(appID); !strings.Contains(unit, `check `+secretToken+`\"]`) {
 		c.t.Errorf("the health check does not have its secret:\n%s", unit)
 	}
+	checkUnitHas(c.t, c.unitOfApp(appID), `Exec="run" "`+secretToken+`"`)
 }
 
 func TestOperationThatIsCancelledLeavesNoSecret(t *testing.T) {
@@ -128,11 +132,11 @@ func TestAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
 				w.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 				w.machine().hasPrivateImages("ghcr.io", "octocat", registryPassword)
 				before := w.machine().secretsOfPodman()
-				args := append([]string{"app", action, "blog/web", "--image", "ghcr.io/owner/site:2", "--no-wait"}, withSecrets...)
+				args := []string{"app", action, "blog/web", "--image", "ghcr.io/owner/site:2", "--no-wait"}
 				if action == "create" {
 					args = append(args, "--depends-on", "db=healthy")
 				}
-				started := readJSON[appOperation](w.admin, args...)
+				started := readJSON[appOperation](w.admin, append(args, withSecrets...)...)
 				w.admin.waitForStep(started.ID, "waiting")
 
 				if got := w.machine().secretsOfPodman(); !slices.Equal(got, before) {

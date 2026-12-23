@@ -21,8 +21,6 @@ type SecretFile struct {
 
 const (
 	defaultMode = "0444"
-	// lastUserID is the number of the last user that an app can have (ADR 0013).
-	lastUserID = 65535
 	// maxPath is how many bytes the path of a file can have.
 	maxPath = 1024
 	// maxSecretFiles is far more than any app needs. Each one takes a call of Podman.
@@ -33,14 +31,13 @@ const (
 )
 
 var (
-	modePattern = regexp.MustCompile("^0?[0-7]{3}$")
+	// fileModePattern has no setuid, setgid or sticky bit, unlike the mode of a folder.
+	fileModePattern = regexp.MustCompile("^0?[0-7]{3}$")
 
 	errNotSecretName = errors.New("it is not the name of a secret, which has up to 255 letters, digits and underscores, and starts with a letter or an underscore")
 	errNotFile       = errors.New(`it is not the path of a file where a secret can be: it needs to start with /, without . or .. in it and without / at the end, ` +
 		`and it cannot have spaces, quotes, or any of : , \ % $`)
-	errSameFile       = errors.New("another file of a secret is in the same place, or in a folder with this name")
-	errFileOfVolume   = errors.New("a volume is in the same place, or in a folder with this name")
-	errNotUserID      = fmt.Errorf("it is not the number of a user or a group, from 0 to %d", lastUserID)
+	errNotUserID      = fmt.Errorf("it is not the number of a user or a group, from 0 to %d", lastID)
 	errNotMode        = errors.New("it is not a mode, such as 0400 for a file that only its owner can read")
 	errTooManyFiles   = fmt.Errorf("an app can have at most %d files with secrets", maxSecretFiles)
 	errFilesTooLarge  = errors.New("the files with secrets have more than 1 MiB together")
@@ -55,35 +52,35 @@ func (f SecretFile) ModeOrDefault() string {
 	return f.Mode
 }
 
-// File is a file of an app with its content.
-type File struct {
+// FilledFile is a file of an app with the value of its secret.
+type FilledFile struct {
 	SecretFile
 	Content Hidden
 }
 
-// Files returns the files of the app that have secrets, with their values. It returns an
-// InvalidError that names the first one that no app can have, if there is one.
-func (d Document) Files(secrets map[string]Hidden) ([]File, error) {
+// FilledFiles returns the files of the app that have secrets, with their values. It
+// returns an InvalidError that names the first one that no app can have, if there is one.
+func (d Document) FilledFiles(secrets map[string]Hidden) ([]FilledFile, error) {
 	if err := d.checkSecretFiles(); err != nil {
 		return nil, err
 	}
 	if err := d.checkSizeOfFiles(sizesOf(secrets)); err != nil {
 		return nil, err
 	}
-	files := make([]File, 0, len(d.SecretFiles))
+	files := make([]FilledFile, 0, len(d.SecretFiles))
 	for _, file := range d.SecretFiles {
-		files = append(files, File{file, secrets[file.Secret]})
+		files = append(files, FilledFile{file, secrets[file.Secret]})
 	}
 	return files, nil
 }
 
 // checkSecretFiles returns an InvalidError that names the first file that is wrong,
-// whatever the secrets are.
+// whatever the secrets are. Whether something else is in the same place is for
+// checkPlaces.
 func (d Document) checkSecretFiles() error {
 	if len(d.SecretFiles) > maxSecretFiles {
 		return InvalidError{"secret_files", errTooManyFiles}
 	}
-	files, folders := map[string]bool{}, map[string]bool{}
 	for i, file := range d.SecretFiles {
 		option := fmt.Sprintf("secret_files[%d]", i)
 		switch {
@@ -91,35 +88,12 @@ func (d Document) checkSecretFiles() error {
 			return InvalidError{option + ".secret", errNotSecretName}
 		case !isFile(file.Path):
 			return InvalidError{option + ".path", errNotFile}
-		case file.User < 0 || file.User > lastUserID:
+		case file.User < 0 || file.User > lastID:
 			return InvalidError{option + ".user", errNotUserID}
-		case file.Group < 0 || file.Group > lastUserID:
+		case file.Group < 0 || file.Group > lastID:
 			return InvalidError{option + ".group", errNotUserID}
-		case file.Mode != "" && !modePattern.MatchString(file.Mode):
+		case file.Mode != "" && !fileModePattern.MatchString(file.Mode):
 			return InvalidError{option + ".mode", errNotMode}
-		}
-		taken := files[file.Path] || folders[file.Path]
-		files[file.Path] = true
-		for folder := path.Dir(file.Path); folder != "/"; folder = path.Dir(folder) {
-			taken = taken || files[folder]
-			folders[folder] = true
-		}
-		if taken {
-			return InvalidError{option + ".path", errSameFile}
-		}
-	}
-	return nil
-}
-
-// checkFilesBesideVolumes returns an InvalidError that names the first file with a secret
-// that is where a volume needs a folder. A file can be inside a volume. The files and the
-// volumes were checked.
-func (d Document) checkFilesBesideVolumes() error {
-	for i, file := range d.SecretFiles {
-		for _, volume := range d.Volumes {
-			if strings.HasPrefix(volume.Folder+"/", file.Path+"/") {
-				return InvalidError{fmt.Sprintf("secret_files[%d].path", i), errFileOfVolume}
-			}
 		}
 	}
 	return nil

@@ -158,6 +158,9 @@ func TestSecretFileThatNoAppCanHaveIsRefused(t *testing.T) {
 		"around another one":                {first + `{"secret":"A","path":"/run"}`, "invalid-request", "body.document.secret_files[1].path"},
 		"where a volume is":                 {first + `{"secret":"A","path":"/data/zebra"}`, "invalid-request", "body.document.secret_files[1].path"},
 		"around a volume":                   {first + `{"secret":"A","path":"/data"}`, "invalid-request", "body.document.secret_files[1].path"},
+		"where a config file is":            {first + `{"secret":"A","path":"/zebra"}`, "invalid-request", "body.document.secret_files[1].path"},
+		"inside a config file":              {first + `{"secret":"A","path":"/zebra/a"}`, "invalid-request", "body.document.secret_files[1].path"},
+		"where a tmpfs is":                  {first + `{"secret":"A","path":"/tmp/zebra"}`, "invalid-request", "body.document.secret_files[1].path"},
 		"of a user that does not exist":     {`{"secret":"A","path":"/run/b","user":65536}`, "invalid-request", "body.document.secret_files[0].user"},
 		"of a group below all":              {`{"secret":"A","path":"/run/b","group":-1}`, "invalid-request", "body.document.secret_files[0].group"},
 		"with a mode in letters":            {`{"secret":"A","path":"/run/b","mode":"u=r"}`, "invalid-request", "body.document.secret_files[0].mode"},
@@ -165,7 +168,7 @@ func TestSecretFileThatNoAppCanHaveIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			answered := readAll(t, newTool(t, s).createWith("web", `{"image":"nginx:1.29","volumes":[{"name":"data","folder":"/data/zebra"}],"secret_files":[`+test.files+`]}`))
+			answered := readAll(t, newTool(t, s).createWith("web", `{"image":"nginx:1.29","volumes":[{"name":"data","folder":"/data/zebra"}],"files":[{"path":"/zebra","content":""}],"tmpfs":[{"folder":"/tmp/zebra"}],"secret_files":[`+test.files+`]}`))
 			refused := parseFailure(t, answered)
 			if refused.Code != test.code {
 				t.Errorf("the code is %q, want %q", refused.Code, test.code)

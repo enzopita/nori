@@ -410,8 +410,15 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	showOne("Processes", number("processes", whole(app.Processes)))
 	showOne("/dev/shm", number("shm_size", bytesText(app.ShmSize)))
 	lines = nil
-	for _, t := range app.Tmpfs {
-		lines = append(lines, strings.TrimSuffix(t.Folder+" "+strings.Join(t.Options, ","), " "))
+	for i, t := range app.Tmpfs {
+		line := t.Folder
+		if size := number("tmpfs."+strconv.Itoa(i)+".size", bytesText(t.Size)); size != "" {
+			line += ", up to " + size
+		}
+		if t.Mode != "" {
+			line += ", with the mode " + t.Mode
+		}
+		lines = append(lines, line)
 	}
 	show("In memory", lines...)
 	lines = nil
