@@ -36,7 +36,8 @@ type AppState string
 
 // Schema lists the states.
 func (AppState) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.StateStarting, app.StateRunning, app.StateRestarting, app.StateStopped, app.StateFailed, app.StateUnknown)
+	return enumOf(app.StateStarting, app.StateRunning, app.StateHealthy, app.StateUnhealthy, app.StateRestarting,
+		app.StateStopped, app.StateFailed, app.StateUnknown)
 }
 
 // enumOf is a text that is one of these values.
@@ -50,7 +51,7 @@ type App struct {
 	Project  ProjectName  `json:"project" doc:"Name of the project of the app"`
 	Name     AppName      `json:"name" doc:"Name of the app, which no other app of the project has. The other apps of the project on the same machine reach it by this name"`
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
-	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time, restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
+	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
@@ -60,6 +61,7 @@ type App struct {
 // Revision describes a revision of an app.
 type Revision struct {
 	Number    int64     `json:"number" doc:"Number of the revision, which counts from 1 for each app"`
+	Tried     bool      `json:"tried" doc:"Whether the app was started with this revision. A change of a stopped app makes one that was not, until someone starts the app"`
 	Ready     bool      `json:"ready" doc:"Whether the app became ready with this revision"`
 	Operation string    `json:"operation" doc:"ID of the operation that made the revision"`
 	CreatedAt time.Time `json:"created_at" doc:"When the revision was made"`
@@ -73,7 +75,7 @@ func appOf(a project.App) App {
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
 		described.Revision = &Revision{
-			Number: a.Revision.Number, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
+			Number: a.Revision.Number, Tried: a.Revision.Tried, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
 		}
 	}
 	return described
@@ -92,13 +94,34 @@ type NewApp struct {
 }
 
 const (
-	// maxNewApp is how many bytes the request that creates an app can have: a whole
-	// document, and room for what is beside it.
-	maxNewApp = app.MaxDocument + 16<<10
+	// maxWithDocument is how many bytes a request with the document of an app can have:
+	// a whole document, and room for what is beside it.
+	maxWithDocument = app.MaxDocument + 16<<10
 	// documentTimeout is how long a document can take to arrive. The server ends the
 	// connection 30 seconds after the request began, and has to answer before that.
 	documentTimeout = 20 * time.Second
 )
+
+// SeenApp says which revision of an app someone knows.
+type SeenApp struct {
+	ID       AppID `json:"id" doc:"ID of the app"`
+	Revision int64 `json:"revision" minimum:"0" doc:"Number of its current revision, or 0 if it has none yet"`
+}
+
+// Seen says which revision of the app this is.
+func (a *App) Seen() SeenApp {
+	seen := SeenApp{ID: AppID(a.ID)}
+	if a.Revision != nil {
+		seen.Revision = a.Revision.Number
+	}
+	return seen
+}
+
+// ChangedApp is what a caller sends to change an app.
+type ChangedApp struct {
+	SeenApp               // from which the document was made
+	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
+}
 
 func (r routes) registerApps() {
 	type listResponse struct{ Body Apps }
@@ -156,7 +179,7 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that creates an app",
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
-		MaxBodyBytes:  maxNewApp,
+		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
 	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
@@ -178,6 +201,35 @@ func (r routes) registerApps() {
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
 
+	register(r.api, huma.Operation{
+		OperationID: "change-app",
+		Method:      http.MethodPut,
+		Path:        ProjectsPath + "/{project}/apps/{app}",
+		Summary:     "Start the operation that changes an app",
+		Description: "The document replaces the whole one of the app. The ID and the revision are the ones that the app had when the caller read it. " +
+			"If they are not the current ones anymore, nothing changes, and the answer says which ones are. " +
+			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had. " +
+			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed.",
+		DefaultStatus: http.StatusAccepted,
+		MaxBodyBytes:  maxWithDocument,
+		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		Body    ChangedApp
+	},
+	) (*operationResponse, error) {
+		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
+			return nil, err
+		}
+		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
+		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+
 	r.registerAppChange("start", "Start the operation that starts an app",
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
@@ -193,13 +245,15 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that removes an app",
 		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, appChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-		ID      AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project  ProjectName `path:"project" doc:"Name of the project"`
+		App      AppName     `path:"app" doc:"Name of the app"`
+		ID       AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
+		Revision int64       `query:"revision" required:"true" minimum:"0" doc:"Number of the revision that the app had when it was confirmed, or 0 if it had none. If it has another one now, nothing is removed"`
 	},
 	) (*operationResponse, error) {
-		started, err := r.projects.RemoveApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), string(request.ID))
+		confirmed := project.Seen{App: string(request.ID), Revision: request.Revision}
+		started, err := r.projects.RemoveApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), confirmed)
 		if err != nil {
 			return nil, err
 		}

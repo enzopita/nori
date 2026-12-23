@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,12 +24,13 @@ type downloaded struct {
 	program app.Program
 }
 
-// download downloads the image of an order. It fails if an app cannot run it here.
+// download downloads the image of an order, which has to be one that an app can run here.
+// If the app keeps the version that it has, it downloads that one.
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
 func download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (downloaded, error) {
-	full, err := app.FullImage(order.Document.Image)
+	full, err := app.FullImage(cmp.Or(order.Image, order.Document.Image))
 	if err != nil {
 		return downloaded{}, err
 	}

@@ -20,7 +20,7 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 	} else {
 		release = i.web.holdsChecks()
 	}
-	args := []string{"app", action, "blog/web", "--no-wait"}
+	args := append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)
 	if action == "remove" {
 		args = append(args, "--yes")
 	}
@@ -31,6 +31,8 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 	case "stop":
 		// The agent asks for this right after it changed the unit. Without it, nothing reads the unit.
 		waitUntil(i.t, "the agent asks systemd to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+	case "change": // which already started the new container
+		i.admin.waitForStep(i.operation, "checking")
 	case "restart":
 		waitUntil(i.t, "the container stops", func() bool { return i.web.systemd().appState(appPrefix+appID).Active == "inactive" })
 	case "remove":
@@ -71,7 +73,7 @@ func (c *computer) stateOfOnlyApp() string {
 
 func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "remove": removed} {
+	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "remove": removed} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
@@ -134,6 +136,8 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 		"a stop that ended":                 {"stop", true, "stopped", "stopped"},
 		"a restart that only stopped it":    {"restart", false, "failed", "running"},
 		"a restart that ended":              {"restart", true, "running", "running"},
+		"a change that was not ready yet":   {"change", false, "running", "running"},
+		"a change that ended":               {"change", true, "running", "running"},
 		"a removal that did not begin":      {"remove", false, "running", removed},
 		"a removal that left nothing of it": {"remove", true, "failed", removed},
 	} {
@@ -169,7 +173,7 @@ func TestAppWhoseChangeWasAbandonedCanBeChangedAgain(t *testing.T) {
 				t.Errorf("the code of another app with the name is %q, want %q", got, want)
 			}
 
-			if r := i.admin.change(test.action, "blog/web"); r.exitCode != 0 {
+			if r := i.admin.change(test.action, "blog/web", argumentsOf[test.action]...); r.exitCode != 0 {
 				t.Fatalf("app %s once more exited with %d: %s", test.action, r.exitCode, r.stderr)
 			}
 			if state := i.admin.stateOfOnlyApp(); state != test.again {

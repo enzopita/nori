@@ -18,9 +18,10 @@ type Operation struct {
 	Action   app.Action
 	App      App           // as it is now
 	Document *app.Document // the one that the operation gives to the app, if it does
+	Revision int64         // number of the one that the operation made, or 0 if it made none
 	Steps    []BegunStep
 	Result   app.Result
-	Reason   string // why it failed or was abandoned, if it was
+	Reason   string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
 	Allowed   bool
 	CreatedAt time.Time
@@ -33,7 +34,8 @@ type BegunStep struct {
 	At   int64    `json:"at"` // seconds since 1970, when the server learned it
 }
 
-const operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
+const operationColumns = appColumns + `, operations.id, operations.action, operations.document,
+	coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0), operations.steps, operations.result,
 	operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at`
 
 const operationTables = appTables + ` JOIN operations ON operations.app_id = apps.id`
@@ -51,7 +53,7 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		var document, steps string
 		var createdAt int64
 		var endedAt sql.NullInt64
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &o.Revision, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
 		if err != nil {
 			return nil, err
 		}
@@ -141,6 +143,16 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 	return findOperation(ctx, c.tx, `operations.id = ?`, id)
 }
 
+// EndAtOnce ends an operation that this change started, because there is nothing to do.
+// The audit log has only the entry of the change, with the result.
+func (c *ProjectChange) EndAtOnce(ctx context.Context, operation Operation) (Operation, error) {
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, ended_at = unixepoch() WHERE id = ?`, app.Succeeded, operation.ID); err != nil {
+		return Operation{}, err
+	}
+	c.entry.Result = string(app.Succeeded)
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
 // OperationChange is an open change to an operation that did not end. The server
 // makes it on its own, because of what someone was allowed to start.
 type OperationChange struct {
@@ -188,11 +200,12 @@ func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 }
 
 // AddRevision gives the app the document of the operation, as its new current
-// revision.
-func (c *OperationChange) AddRevision(ctx context.Context, image string, ready bool) error {
-	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document, image, ready, created_at)
-		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document, ?, ?, unixepoch()
-		FROM operations WHERE id = ?`, image, ready, c.Operation.ID)
+// revision. It says whether the app was tried with it, and whether it became ready.
+func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, ready bool) error {
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document, image, tried_at, ready, created_at)
+		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document, ?,
+			iif(?, unixepoch(), NULL), ?, unixepoch()
+		FROM operations WHERE id = ?`, image, tried, ready, c.Operation.ID)
 	if err != nil {
 		return err
 	}
@@ -206,10 +219,11 @@ func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) erro
 	return err
 }
 
-// MarkReady records that the app became ready with its current revision.
-func (c *OperationChange) MarkReady(ctx context.Context) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET ready = TRUE
-		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID)
+// MarkTried records that the app was started with its current revision, and whether it
+// became ready with it now. One that was ready before stays so.
+func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET tried_at = coalesce(tried_at, unixepoch()), ready = ready OR ?2
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID, ready)
 	return err
 }
 

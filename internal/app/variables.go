@@ -36,7 +36,7 @@ var (
 	variablePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,254}$`)
 	errVariableName = errors.New("the name of a variable has up to 255 letters, digits, _, . and -, and starts with a letter or _")
 	errTooMany      = errors.New("an app can have at most 1000 variables")
-	errNUL          = errors.New("it has the character NUL, which ends a text for Linux")
+	errNUL          = errors.New("it has the character NUL, which no program can receive")
 	errKept         = errors.New("it has ${, which is kept for secrets, and Nori has none yet. Write $${ where the app has to receive ${")
 	errTooLarge     = errors.New("it has more than 128 KiB with its name, and Linux starts no program with that. A larger value has to be a file")
 	errTooLargeAll  = errors.New("the variables have more than 1 MiB together, with the entrypoint and the command, and Linux may start no program with that. Larger values have to be files")

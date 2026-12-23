@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +26,8 @@ var (
 	// readyTime is how long an app without a health check has to run in a row to be
 	// ready.
 	readyTime = "10s"
-	// readyLimit is how long an app has to become ready, since it was first tried.
+	// readyLimit is how long an app has to become ready, since it was first tried, if
+	// its document does not say it.
 	readyLimit = "2m"
 	// stableTime is how long an app has to run in a row for its failures to be
 	// forgotten.
@@ -52,11 +54,22 @@ type Made struct {
 	// Image is the exact version of the image that the operation gives to the app. It
 	// is empty until all that the container needs is ready.
 	Image string `json:"image,omitempty"`
+	// Unit is the one that the app had before a change, and Next is the one that the
+	// change gives it. They stay here only until the operation is closed.
+	Unit string `json:"unit,omitempty"`
+	Next string `json:"next,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
-	// Started says that the operation started its own container. From then on, systemd
-	// starts it again if it ends.
-	Started bool `json:"started,omitempty"`
+	// Failure is why a change goes back, or empty if it does not.
+	Failure string `json:"failure,omitempty"`
+	// Restored says that the change stopped its own container for good.
+	Restored bool `json:"restored,omitempty"`
+	// Tried is when the first attempt to start the container ended, and TriedAgain is
+	// the same for the one that a change goes back to. From then on, systemd starts it
+	// again if it ends. The time that the app has to become ready counts from there,
+	// however often the operation is interrupted.
+	Tried      time.Time `json:"tried,omitzero"`
+	TriedAgain time.Time `json:"tried_again,omitzero"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -71,14 +84,16 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	switch order.Action {
 	case app.Create:
 		return a.create(ctx, order, confidential, journal)
+	case app.Change:
+		return change(ctx, order, confidential, journal)
 	case app.Start:
-		applied, err := start(ctx, order.App.ID, journal)
+		applied, err := start(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Stop:
 		applied, err := stop(ctx, order.App.ID, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Restart:
-		applied, err := restart(ctx, order.App.ID, journal)
+		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
@@ -132,7 +147,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order.App)))
 		}
 	}
-	err = startUnit(ctx, order.App.ID, journal)
+	err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
 	if err == nil {
 		_, err = startWithMachine(ctx, order.App.ID, true)
 	}
@@ -153,35 +168,12 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 // the image. It can run again after an interruption. If it fails, what is left goes
 // with clear, except for the image and the settings that all apps share.
 func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image string, err error) {
-	variables, err := deliver(order)
+	made, err := obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return "", err
 	}
-	if err := checkLimits(ctx, *order.Document); err != nil {
-		return "", err
-	}
-	if err := journal.Begin(app.Downloading); err != nil {
-		return "", err
-	}
-	got, err := download(ctx, order, confidential.Registry)
+	content, err := made.unit()
 	if err != nil {
-		return "", err
-	}
-	arguments, err := order.Document.Arguments(got.program)
-	if err != nil {
-		return "", err
-	}
-	files, err := writeFiles(order)
-	if err != nil {
-		return "", err
-	}
-	content, err := configuration{
-		app: order.App, operation: order.Operation, document: *order.Document, image: got.exact, arguments: arguments, variables: variables, files: files,
-	}.unit()
-	if err != nil {
-		return "", err
-	}
-	if err := createSecrets(ctx, order.App, variables); err != nil {
 		return "", err
 	}
 	a.reserving.Lock()
@@ -192,7 +184,46 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		return "", err
 	}
-	return got.exact, journal.Keep(func(m *Made) { m.Image = got.exact })
+	return made.image, journal.Keep(func(m *Made) { m.Image = made.image })
+}
+
+// obtain downloads the image of an order, and gives Podman what the unit of the app
+// needs besides it. It changes nothing that runs, and can run again after an
+// interruption. If it fails, what is left are the image, and the config files and secrets
+// of the operation.
+func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
+	variables, err := deliver(order)
+	if err != nil {
+		return configuration{}, err
+	}
+	if err := checkLimits(ctx, *order.Document); err != nil {
+		return configuration{}, err
+	}
+	if err := journal.Begin(app.Downloading); err != nil {
+		return configuration{}, err
+	}
+	got, err := download(ctx, order, confidential.Registry)
+	if err != nil {
+		return configuration{}, err
+	}
+	arguments, err := order.Document.Arguments(got.program)
+	if err != nil {
+		return configuration{}, err
+	}
+	files, err := writeFiles(order)
+	if err != nil {
+		return configuration{}, err
+	}
+	c := configuration{
+		app: order.App, operation: order.Operation, document: *order.Document,
+		// The registry was asked whether the project can still have the version that the
+		// app keeps, which can have two digests.
+		image: cmp.Or(order.Image, got.exact), arguments: arguments, variables: variables, files: files,
+	}
+	if _, err := c.unit(); err != nil {
+		return configuration{}, err
+	}
+	return c, createSecrets(ctx, order.App, variables)
 }
 
 // clear removes what prepare left of an app that will not exist, except for the image.
@@ -204,16 +235,18 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 	if err != nil {
 		return err
 	}
+	err = removeUnfinishedUnit(of.ID)
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
-		err = removeUnit(ctx, of.ID)
+		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
-	return errors.Join(err, removeSecrets(ctx, secretsOf(of.ID)), removeFiles(of.ID), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID), removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
 // already goes on as it is. One that is waiting for its next attempt gets it at once.
 // If the app does not become ready, systemd goes on trying.
-func start(ctx context.Context, appID string, journal Journal) (applied bool, err error) {
+func start(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
+	appID := order.App.ID
 	if err := refuseContainerOfOthers(ctx, appID); err != nil {
 		return false, err
 	}
@@ -225,18 +258,18 @@ func start(ctx context.Context, appID string, journal Journal) (applied bool, er
 		return false, err
 	}
 	if now.phase == running {
-		return true, checkUntilReady(ctx, appID, journal)
+		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, journal)
 	}
 	made, err := journal.Made()
 	if err != nil {
 		return true, err
 	}
-	if now.phase == waiting && !made.Started {
+	if now.phase == waiting && made.Tried.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
 	}
-	return true, startUnit(ctx, appID, journal)
+	return true, startUnit(ctx, appID, order.ReadyTimeout, journal)
 }
 
 // stop makes an app stay stopped until someone starts it, also when the machine
@@ -260,7 +293,7 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 }
 
 // restart stops the container of an app, if it runs, and then does what start does.
-func restart(ctx context.Context, appID string, journal Journal) (applied bool, err error) {
+func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
 		return false, err
@@ -269,14 +302,14 @@ func restart(ctx context.Context, appID string, journal Journal) (applied bool, 
 		if err := journal.Begin(app.Stopping); err != nil {
 			return false, err
 		}
-		if err := stopUnit(ctx, appID); err != nil {
+		if err := stopUnit(ctx, order.App.ID); err != nil {
 			return false, err
 		}
 		if err := journal.Keep(func(m *Made) { m.Replaced = true }); err != nil {
 			return false, err
 		}
 	}
-	return start(ctx, appID, journal)
+	return start(ctx, order, journal)
 }
 
 // remove removes an app with all that Nori created for it, and the network of its
@@ -322,7 +355,7 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := removeUnit(ctx, of.ID); err != nil {
 		return false, err
 	}
-	if err := errors.Join(removeSecrets(ctx, secretsOf(of.ID)), removeFiles(of.ID)); err != nil {
+	if err := errors.Join(removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID)); err != nil {
 		return false, err
 	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {
@@ -359,89 +392,66 @@ func stopUnit(ctx context.Context, appID string) error {
 }
 
 // startUnit starts the container of an app that does not run, and returns why the
-// app did not become ready, if it did not. systemd goes on trying then. An operation
-// that did it before it was interrupted only waits.
-func startUnit(ctx context.Context, appID string, journal Journal) error {
-	started, err := isStarted(ctx, appID, journal)
-	if err != nil {
+// app did not become ready in its time, if it did not. systemd goes on trying then.
+func startUnit(ctx context.Context, appID, timeout string, journal Journal) error {
+	if err := journal.Begin(app.Starting); err != nil {
 		return err
 	}
-	if !started {
-		if err := journal.Begin(app.Starting); err != nil {
-			return err
-		}
-		if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
-			// Only the first attempt failed, so whether systemd makes another one decides.
-			slog.Warn("an app did not start at once", "app", appID, "error", err)
-		}
-		if err := journal.Keep(func(m *Made) { m.Started = true }); err != nil {
-			return err
-		}
+	if _, err := startOnce(ctx, appID, journal, tried); err != nil {
+		return err
 	}
-	return checkUntilReady(ctx, appID, journal)
+	return checkUntilReady(ctx, appID, timeout, journal)
 }
 
-// isStarted reports whether an operation started the container of an app, and systemd
-// still runs it or tries to. It does not after the machine started again.
-func isStarted(ctx context.Context, appID string, journal Journal) (bool, error) {
+// tried is Made.Tried, for keptTime.
+func tried(m *Made) *time.Time { return &m.Tried }
+
+// startOnce starts the container of an app, and returns when the first attempt ended,
+// which it keeps. An operation that did it before it was interrupted does it again only
+// if systemd does not run the app anymore, as after the machine started again.
+func startOnce(ctx context.Context, appID string, journal Journal, of func(*Made) *time.Time) (time.Time, error) {
 	made, err := journal.Made()
-	if err != nil || !made.Started {
-		return false, err
+	if err != nil {
+		return time.Time{}, err
 	}
-	now, err := look(ctx, appID)
-	return now.phase != ended, err
+	if kept := *of(&made); !kept.IsZero() {
+		now, err := look(ctx, appID)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if now.phase != ended {
+			return kept, nil
+		}
+	}
+	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
+		// Only the first attempt failed, so whether systemd makes another one decides.
+		slog.Warn("an app did not start at once", "app", appID, "error", err)
+	}
+	return keptTime(journal, of)
 }
 
-func checkUntilReady(ctx context.Context, appID string, journal Journal) error {
+func checkUntilReady(ctx context.Context, appID, timeout string, journal Journal) error {
 	if err := journal.Begin(app.Checking); err != nil {
 		return err
 	}
-	return waitUntilReady(ctx, appID)
+	since, err := keptTime(journal, tried)
+	if err != nil {
+		return err
+	}
+	return waitUntilReady(ctx, appID, timeout, since)
 }
 
-// waitUntilReady waits until an app that systemd started ran for long enough in a
-// row, or returns why it did not. The app can end meanwhile, and systemd starts it
-// again: the limit includes those attempts and the waits between them. It counts from
-// the end of the first attempt to start the container, because before that, Podman
-// can take minutes to prepare the files of a large image.
-func waitUntilReady(ctx context.Context, appID string) error {
-	ready, err := time.ParseDuration(readyTime)
+// keptTime returns a time of an operation, which is now if the operation has none yet.
+func keptTime(journal Journal, of func(*Made) *time.Time) (time.Time, error) {
+	made, err := journal.Made()
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	limit, err := time.ParseDuration(readyLimit)
-	if err != nil {
-		return err
+	if kept := *of(&made); !kept.IsZero() {
+		return kept, nil
 	}
-	deadline, exitCode := time.Now().Add(limit), ""
-	for {
-		now, err := look(ctx, appID)
-		if err != nil {
-			return err
-		}
-		if now.phase == waiting {
-			exitCode = now.exitCode // systemd forgets it with the next attempt
-		}
-		left := time.Until(deadline)
-		switch {
-		case now.phase == running && now.ran >= ready:
-			return nil
-		case now.phase == ended:
-			return fmt.Errorf("the container does not start. %s", whereToLook(appID))
-		case left <= 0 && exitCode == "":
-			return fmt.Errorf("it did not run for %s in a row within %s. %s", readyTime, readyLimit, whereToLook(appID))
-		case left <= 0:
-			return fmt.Errorf("it did not run for %s in a row within %s. It ended by itself %s with the exit code %s. %s",
-				readyTime, readyLimit, times(now.failures), exitCode, whereToLook(appID))
-		}
-		next := min(left, checkInterval)
-		if now.phase == running {
-			next = min(next, ready-now.ran)
-		}
-		if err := wait(ctx, next); err != nil {
-			return err
-		}
-	}
+	now := time.Now()
+	return now, journal.Keep(func(m *Made) { *of(m) = now })
 }
 
 // whereToLook says how a person finds out what happened to an app, besides what the app
@@ -479,10 +489,19 @@ func States(ctx context.Context) (app.Statuses, error) {
 	if err != nil {
 		return nil, err
 	}
+	var found map[string]health
+	for _, now := range seen {
+		if now.phase == running {
+			if found, err = healthOfApps(ctx); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
 		if now.phase != ended {
-			statuses[id] = now.status(ready)
+			statuses[id] = now.status(ready, found[id])
 		}
 	}
 	return statuses, nil

@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
@@ -48,9 +49,8 @@ func (o *optionFlags) addTo(command *cobra.Command) {
 }
 
 // apply changes the options of a document whose flags a person gave, and its command if
-// there is a -- with words after it, which are the arguments of the command. It fails as
-// the API does.
-func (o *optionFlags) apply(command *cobra.Command, words []string, document *app.Document) error {
+// there is a --, with the words after it as its arguments. It fails as the API does.
+func (o *optionFlags) apply(flags *pflag.FlagSet, document *app.Document, words []string) error {
 	for _, flag := range []struct {
 		name string
 		read func() error
@@ -85,14 +85,14 @@ func (o *optionFlags) apply(command *cobra.Command, words []string, document *ap
 		{"stop-signal", func() error { return readInto(&document.StopSignal, "stop_signal", o.stopSignal, readFilled) }},
 		{"stop-timeout", func() error { return readInto(&document.StopTimeout, "stop_timeout", o.stopTimeout, readFilled) }},
 	} {
-		if !command.Flags().Changed(flag.name) {
+		if !flags.Changed(flag.name) {
 			continue
 		}
 		if err := flag.read(); err != nil {
 			return api.InvalidDocument(err)
 		}
 	}
-	if command.ArgsLenAtDash() >= 0 {
+	if flags.ArgsLenAtDash() >= 0 {
 		document.Command = append([]string{}, words...)
 	}
 	return nil
