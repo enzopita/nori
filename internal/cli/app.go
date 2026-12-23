@@ -282,6 +282,9 @@ An app keeps the exact version of its image until you use this command, or name
 another image with nori app change. If there is no newer one, nothing changes, and the
 command says so.
 
+If the app has a capability that others do not have, or --gain-new-privileges, this
+needs admin permission over the whole installation, as any new revision of it does.
+
 If the app does not become ready, it ends as nori app change does. If someone else
 changes the app at the same time, nothing changes, and the command exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
