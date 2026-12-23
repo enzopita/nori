@@ -350,9 +350,13 @@ func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
 	if again := readJSON[appOperation](admin, "project", "remove", "blog", "--no-wait"); again.ID != removing.ID {
 		t.Errorf("removing it again gave the operation %s, want %s, which goes on", again.ID, removing.ID)
 	}
+	following := start(t, admin.command(context.Background(), "project", "remove", "blog")) // which asks nothing, because it was asked
+	waitUntil(t, "project remove follows the removal", func() bool {
+		return strings.Contains(following.stderr.String(), "Deleting the volumes on web")
+	})
 	web.goesOn()
-	if r := admin.removeProject("blog"); r.exitCode != 0 { // which asks nothing, because it was asked
-		t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	if code := following.exitCode(); code != 0 {
+		t.Errorf("project remove exited with %d: %s", code, following.stderr.String())
 	}
 	if !admin.removedAll(web) {
 		t.Error("the project was not removed")
