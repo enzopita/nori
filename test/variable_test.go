@@ -222,6 +222,36 @@ func TestVariableThatNoAppCanReceiveIsRefused(t *testing.T) {
 	}
 }
 
+// JSON that is not in Unicode, or that repeats a name, does not say which text the
+// app has to receive. Most programs that read JSON choose one and say nothing.
+func TestAPIRefusesATextThatItWouldChange(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	for name, variables := range map[string]string{
+		"with half of a character":     `{"B":"hunter2\ud800"}`,
+		"with bytes that are not text": "{\"B\":\"hunter2\xff\"}",
+		"that is there twice":          `{"B":"hunter2","B":"hunter2"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answered := readAll(t, newTool(t, s).createWith("web", `{"image":"nginx:1.29","variables":`+variables+`}`))
+			refused := parseFailure(t, answered)
+			if want := "malformed-request"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if want := "its text in Unicode, and no name twice"; !strings.Contains(refused.Detail, want) {
+				t.Errorf("answered %q, want it to say %q", refused.Detail, want)
+			}
+			if strings.Contains(answered, "hunter2") {
+				t.Errorf("repeats the value: %s", answered)
+			}
+			if apps := admin.in(t).apps(); len(apps) != 0 {
+				t.Errorf("the server has the apps %+v, want none", apps)
+			}
+		})
+	}
+}
+
 func TestVariableThatTheCommandCannotSendIsRefused(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
