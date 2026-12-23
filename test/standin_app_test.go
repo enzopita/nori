@@ -59,13 +59,27 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
 "container inspect nori-app-"*)
-	unit="$HOME/.config/containers/systemd/$3.container" check=null
-	if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
-		check='{"Test":["CMD","/of-the-app"]}'
-	elif [ -e "$HOME/image-has-check" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
-		check='{"Test":["CMD-SHELL","/of-the-image"]}'
-	fi
-	echo "[{\"Config\":{\"Healthcheck\":$check}}]" ;;
+	shift 2
+	list= missing=
+	for name; do
+		unit="$HOME/unit-in-container-$name" check=null
+		if [ ! -e "$unit" ]; then
+			missing=$name
+			continue
+		fi
+		if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
+			check='{"Test":["CMD","/of-the-app"]}'
+		elif [ -e "$HOME/image-has-check" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
+			check='{"Test":["CMD-SHELL","/of-the-image"]}'
+		fi
+		memory=$(cat "$HOME/memory-of-$name" 2>/dev/null || echo 0)
+		list="$list,{\"Name\":\"$name\",\"Image\":\"6829467b9c16\",\"HostConfig\":{\"Memory\":$memory},\"Config\":{\"Healthcheck\":$check,$(cat "$HOME/config-of-$name")}}"
+	done
+	echo "[${list#,}]"
+	if [ -n "$missing" ]; then
+		echo "Error: no such container $missing" >&2
+		exit 125
+	fi ;;
 "healthcheck run nori-app-"*)
 	if ! (. "$HOME/check.sh"); then
 		echo unhealthy
@@ -180,6 +194,43 @@ func (s systemd) countContainer(unit string) error {
 	return errors.Join(err, file.Close())
 }
 
+// createContainer gives Podman the container of an app, from the service that systemd has
+// in memory.
+func (s systemd) createContainer(unit string) error {
+	service, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	if err != nil {
+		return err
+	}
+	var variables, command []string
+	started, _, _ := strings.Cut(string(service), "\n[Install]\n") // which is for systemd, and not for Podman
+	for line := range strings.Lines(started) {
+		command = append(command, line)
+		if quoted, isVariable := strings.CutPrefix(strings.TrimSpace(line), `Environment="`); isVariable {
+			variables = append(variables, strings.TrimSuffix(quoted, `"`))
+		}
+	}
+	config, err := json.Marshal(map[string]any{
+		"Env": variables, "CreateCommand": command, "Labels": map[string]string{"nori.app": strings.TrimPrefix(unit, appPrefix)},
+	})
+	if err != nil {
+		return err
+	}
+	return errors.Join(
+		s.removeContainer(unit),
+		os.WriteFile(filepath.Join(s.home, "config-of-"+unit), bytes.TrimSuffix(bytes.TrimPrefix(config, []byte("{")), []byte("}")), 0o600),
+		os.WriteFile(filepath.Join(s.home, "unit-in-container-"+unit), service, 0o600),
+	)
+}
+
+// removeContainer removes the container of an app, with what podman update changed in it.
+func (s systemd) removeContainer(unit string) error {
+	return errors.Join(
+		os.RemoveAll(filepath.Join(s.home, "unit-in-container-"+unit)),
+		os.RemoveAll(filepath.Join(s.home, "config-of-"+unit)),
+		os.RemoveAll(filepath.Join(s.home, "memory-of-"+unit)),
+	)
+}
+
 // containersOf returns how many containers the app with an ID had since it was created,
 // without the ones that systemd started again by itself.
 func (c *computer) containersOf(id string) int {
@@ -216,7 +267,7 @@ func (s systemd) runForApp(command, unit string) error {
 		if s.appState(unit).Active == "active" {
 			return nil
 		}
-		if err := s.countContainer(unit); err != nil {
+		if err := errors.Join(s.countContainer(unit), s.createContainer(unit)); err != nil {
 			return err
 		}
 		if s.failsToRun(unit) {
@@ -224,7 +275,7 @@ func (s systemd) runForApp(command, unit string) error {
 		}
 		return s.keepAppState(unit, runningApp(0))
 	case "stop":
-		return s.keepAppState(unit, stoppedApp)
+		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, stoppedApp))
 	case "reset-failed":
 		state := s.appState(unit)
 		state.Restarts = 0

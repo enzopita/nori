@@ -21,6 +21,8 @@ import (
 type written struct {
 	Unit  app.Unit `json:"unit"`
 	Lines []option `json:"lines"`
+	// Container is the one that the app got with the unit, or nil if nobody saw it run.
+	Container *madeContainer `json:"container,omitempty"`
 }
 
 const writtenName = "written.json"
@@ -63,9 +65,18 @@ func readWritten(appID string) (written, error) {
 	return kept, nil
 }
 
-// keepWritten keeps what Nori gives to an app as its unit.
+// keepWritten keeps what Nori gives to an app as its unit. If only whether the app starts
+// with the machine changes, its container is still the same.
 func keepWritten(appID, content string) error {
-	return keep(appID, written{Unit: unitOf(content), Lines: linesOf(content)})
+	kept, err := readWritten(appID)
+	if err != nil {
+		return err
+	}
+	now := written{Unit: unitOf(content), Lines: linesOf(content)}
+	if kept.Unit.Digest == now.Unit.Digest {
+		now.Container = kept.Container
+	}
+	return keep(appID, now)
 }
 
 func keep(appID string, w written) error {

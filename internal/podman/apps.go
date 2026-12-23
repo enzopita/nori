@@ -93,6 +93,7 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	if err != nil || order.Action == app.Remove || !outcome.Applied && order.Recorded == nil {
 		return outcome, err
 	}
+	keepContainer(ctx, order.App.ID)
 	kept, err := readWritten(order.App.ID)
 	if err != nil {
 		return app.Outcome{}, err

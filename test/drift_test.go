@@ -213,6 +213,51 @@ func TestAppThatSystemdStoppedOrStartedIsDrift(t *testing.T) {
 	}
 }
 
+// updatesContainer changes how much memory the container of an app can use, as podman
+// update does.
+func (c *computer) updatesContainer(id string) {
+	c.t.Helper()
+	c.keepsFile("memory-of-"+appPrefix+id, "1073741824")
+}
+
+func TestContainerThatIsNotAsItsRevisionIsDrift(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		happens func(web *computer, id string)
+		options []string
+	}{
+		"because of podman update": {(*computer).updatesContainer, []string{"Memory"}},
+		"because it started from a unit that is as it was again": {func(web *computer, id string) {
+			web.editsUnit(id, "LEVEL=info", "LEVEL=hunter2")
+			web.asksSystemd("stop", id)
+			web.asksSystemd("start", id)
+			web.editsUnit(id, "LEVEL=hunter2", "LEVEL=info")
+		}, []string{"CreateCommand", "Environment LEVEL"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--variable", "LEVEL=info")
+			admin.createdApp("blog/other")
+			test.happens(web, created.ID)
+
+			now := admin.appNow()
+			if len(now.Drift) != 1 {
+				t.Fatalf("the app has the drift %+v, want one difference", now.Drift)
+			}
+			if got := now.Drift[0]; got.Kind != "container-changed" || !slices.Equal(got.Options, test.options) {
+				t.Errorf("the drift is %+v, want container-changed with %v", got, test.options)
+			}
+			if other := readJSON[app](admin, "app", "show", "blog/other"); len(other.Drift) != 0 {
+				t.Errorf("the other app has the drift %+v, want none", other.Drift)
+			}
+			if r := admin.change("restart", "blog/web"); r.exitCode != exitConflict {
+				t.Errorf("app restart exited with %d, want %d", r.exitCode, exitConflict)
+			}
+		})
+	}
+}
+
 // What systemd does by itself, and what an operation left, are not drift.
 func TestAppThatNobodyChangedHasNoDrift(t *testing.T) {
 	t.Parallel()
@@ -224,7 +269,15 @@ func TestAppThatNobodyChangedHasNoDrift(t *testing.T) {
 		// systemd sees that the container ended, and starts another one.
 		"after podman stop":              {func(_, web *computer, a app) { web.endsApp(a.ID, 1) }, "restarting"},
 		"once it runs after podman stop": {func(_, web *computer, a app) { web.startsAppAgain(a.ID, 0) }, "running"},
-		"after nori stopped it":          {func(admin, _ *computer, _ app) { admin.changed("stop", "blog/web") }, "stopped"},
+		"after systemctl restart": {func(_, web *computer, a app) {
+			web.asksSystemd("stop", a.ID)
+			web.asksSystemd("start", a.ID)
+		}, "running"},
+		"after an update of Podman, which says the same in other words": {func(_, web *computer, a app) {
+			web.installPodman("5.7.0")
+			web.keepsFile("memory-of-"+appPrefix+a.ID, "null")
+		}, "running"},
+		"after nori stopped it": {func(admin, _ *computer, _ app) { admin.changed("stop", "blog/web") }, "stopped"},
 		"after nori started it again": {func(admin, _ *computer, _ app) {
 			admin.changed("stop", "blog/web")
 			admin.changed("start", "blog/web")
@@ -436,6 +489,7 @@ var driftOfApp = map[string]func(web *computer, id string){
 	"someone used systemctl edit --full": func(web *computer, id string) {
 		web.writes(filepath.Join(web.systemd().units(), appPrefix+id+".service"), "[Service]\nExecStart=/usr/bin/true\n")
 	},
+	"someone used podman update": (*computer).updatesContainer,
 	"someone added a file for Quadlet": func(web *computer, id string) {
 		web.writes(filepath.Join(web.unitPath(id)+".d", "10-mine.conf"), "[Container]\nEnvironment=LEVEL=debug\n")
 	},

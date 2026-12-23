@@ -14,12 +14,19 @@ import (
 // findDrift returns what is not as the server recorded it in each app that has something
 // like that. How systemd sees each of the apps is in seen. It changes nothing.
 func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string][]app.Difference, error) {
+	containers, err := compareContainers(ctx, recorded, seen)
+	if err != nil {
+		return nil, err
+	}
 	drift := map[string][]app.Difference{}
 	stops := false
 	for _, id := range slices.Sorted(maps.Keys(recorded)) {
 		found, err := compareUnit(id, recorded[id], seen[id])
 		if err != nil {
 			return nil, err
+		}
+		if different, ok := containers[id]; ok {
+			found = append(found, different)
 		}
 		if len(found) > 0 {
 			drift[id] = found
@@ -33,7 +40,7 @@ func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appea
 	return drift, nil
 }
 
-// compareUnit returns how the unit of an app, and whether the app runs, are not as the
+// compareUnit returns, with room for one more difference, how the unit of an app, and whether the app runs, are not as the
 // server recorded them.
 func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Difference, error) {
 	path, err := unitPath(appID)
@@ -78,7 +85,7 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Differe
 	case exists && unit.Digest == recorded.Digest && unit.Starts != recorded.Starts:
 		found = append(found, app.Difference{Kind: app.UnitChanged, File: path, Options: []string{"WantedBy"}})
 	}
-	return found[:min(len(found), app.MaxDifferences)], nil
+	return found[:min(len(found), app.MaxDifferences-1)], nil
 }
 
 // unitAdditions returns the files that Quadlet adds to the unit of an app alone. Nori
