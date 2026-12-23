@@ -13,7 +13,7 @@ import (
 type HealthCheck struct {
 	Disabled bool `json:"disabled,omitempty" doc:"Whether the app has no health check, not even the one of its image. It takes no other option then"`
 	// Test is as a person wrote it. Command says what runs.
-	Test        []string `json:"test,omitempty" maxItems:"1000" doc:"What runs in the app, and ends with the exit code 0 if the app works. As in Docker, it is CMD with a program and its arguments, or CMD-SHELL with one text for the shell of the app. In each text, ${NAME} becomes the value of the secret NAME of the project, which every user of the machine can then see, and $${ becomes ${. Any other ${ is refused. All of them have at most 16 KiB together, with the values of the secrets"`
+	Test        []string `json:"test,omitempty" maxItems:"1000" doc:"What runs in the app, and ends with the exit code 0 if the app works. As in Docker, it is CMD with a program and its arguments, or CMD-SHELL with one text for the shell of the app. In each text but the name of the program after CMD, ${NAME} becomes the value of the secret NAME of the project, which every user of the machine can then see, and $${ becomes ${. Any other ${ is refused. All of them have at most 16 KiB together, with the values of the secrets"`
 	Interval    string   `json:"interval,omitempty" minLength:"1" maxLength:"64" doc:"How long the machine waits from one check to the next, such as 1m30s, from 1 second to 1 day. Without it, 30 seconds. While Nori waits for the app to become ready, it also checks more often"`
 	Timeout     string   `json:"timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long a check can take before it counts as failed, from 1 second to 1 day. Without it, 30 seconds"`
 	StartPeriod string   `json:"start_period,omitempty" minLength:"1" maxLength:"64" doc:"For how long after the start of its container the checks that fail do not make the app unhealthy, up to 1 day. Without it, 0s"`
@@ -31,6 +31,10 @@ const (
 	// maxTime is the longest time that a document can have.
 	maxTime = 24 * time.Hour
 )
+
+// ErrSecretCheck is why no app can have a secret in the name of the program of its health
+// check. An import says it in its own words, as ErrSecretProgram.
+var ErrSecretCheck = errors.New("the name of the program of a health check cannot have a secret, because it is in the logs of the machine if the program cannot run. Give it the secret in an argument, or in a variable or a file of the app that it reads")
 
 var (
 	errDisabledCheck = errors.New("a health check that is disabled has no other option")
@@ -51,6 +55,12 @@ const (
 	forProgram = "CMD"
 	forShell   = "CMD-SHELL"
 )
+
+// IsLogged reports whether the journal of the machine can get a text of a test, by its
+// kind and its place after the kind, from 1 on. If the program of a check cannot run, some
+// versions of Podman write its name there each time that they try. Nothing writes the
+// arguments, or the text for the shell, whose program is always the same.
+func IsLogged(kind string, place int) bool { return kind == forProgram && place == 1 }
 
 // Command returns the program that the health check runs, with its arguments and the
 // values of the secrets, or nil if it is disabled. It returns an InvalidError if no app
@@ -110,10 +120,13 @@ func (h HealthCheck) parseTest() ([]template, error) {
 		return nil, InvalidError{testOption, errTest}
 	}
 	texts := make([]template, 0, len(written))
-	for _, text := range written {
+	for i, text := range written {
 		parsed, err := parse(text)
 		if err != nil {
 			return nil, InvalidError{testOption, err}
+		}
+		if IsLogged(kind, i+1) && len(parsed.secrets()) > 0 {
+			return nil, InvalidError{testOption, ErrSecretCheck}
 		}
 		texts = append(texts, parsed)
 	}
@@ -168,8 +181,7 @@ func (h HealthCheck) check() error {
 	if err := checkTest(texts, func(string) (int, bool) { return 0, true }); err != nil {
 		return err
 	}
-	// Only the machine knows the name of a program that has a secret.
-	if !h.Disabled && len(texts[0].secrets()) == 0 {
+	if !h.Disabled {
 		if err := checkProgram(h.fill(texts, nil)); err != nil {
 			return err
 		}
