@@ -114,7 +114,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 }
 
 // Clear removes what Create left of an app whose container never started, and that will
-// not exist, except for the image.
+// not exist, except for the image and the settings that all apps share.
 func (a *Apps) Clear(ctx context.Context, of app.App) error {
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
