@@ -59,7 +59,7 @@ func TestPodmanAppReceivesItsVariablesExactly(t *testing.T) {
 	if i := strings.IndexFunc(unit, func(r rune) bool { return r != '\n' && !unicode.IsPrint(r) }); i >= 0 {
 		t.Errorf("the unit has the character %q", unit[i:min(len(unit), i+4)])
 	}
-	for option, times := range map[string]int{"Network": 1, "ExecStartPre": 0, "[Service]": 1} {
+	for option, times := range map[string]int{"Network=": 1, "ExecStartPre=": 0, "[Service]": 1} {
 		if got := strings.Count(unit, "\n"+option); got != times {
 			t.Errorf("the unit has %d lines that start with %s, want %d:\n%s", got, option, times, unit)
 		}
@@ -71,12 +71,12 @@ func TestPodmanAppReceivesItsVariablesExactly(t *testing.T) {
 func TestPodmanAppReceivesTheLargestVariables(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
-	s, admin, _ := m.joinWithProjects("blog")
+	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
 	want := largeVariables(0)
 
-	waitForSuccess(t, admin, readAll(t, newTool(t, s).createWith("web", documentOf(t, image, want))))
-	m.checkEnvironment(readJSON[app](admin, "app", "show", "blog/web"), want)
+	created := admin.createdApp("blog/web", append([]string{"--image", image}, variableArguments(want)...)...)
+	m.checkEnvironment(created, want)
 }
 
 // Another limit would let an app through that Linux does not start.
@@ -87,7 +87,7 @@ func TestPodmanLimitOfAVariableIsTheOneOfLinux(t *testing.T) {
 		t.Skip("Linux takes larger variables here, and Nori has the same limit on every machine")
 	}
 	for size, want := range map[int]error{largestVariable: nil, largestVariable + 1: syscall.E2BIG} {
-		program := exec.CommandContext(m.t.Context(), os.Args[0], "-test.list", "^$")
+		program := exec.CommandContext(m.t.Context(), "true")
 		program.Env = []string{"LARGE=" + variableOf("LARGE", size)}
 		if err := program.Run(); !errors.Is(err, want) {
 			t.Errorf("starting a program with a variable of %d bytes gives %v, want %v", size, err, want)
