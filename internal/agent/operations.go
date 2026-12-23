@@ -248,4 +248,4 @@ func (o *operations) Confirm(id string) error {
 	return o.update(id, func(r *record) { r.Confirmed = true })
 }
 
-func (o *operations) States(ctx context.Context) (app.States, error) { return podman.States(ctx) }
+func (o *operations) States(ctx context.Context) (app.Statuses, error) { return podman.States(ctx) }

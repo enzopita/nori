@@ -39,7 +39,7 @@ type AppState string
 
 // Schema lists the states.
 func (AppState) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.StateStarting, app.StateRunning, app.StateStopped, app.StateFailed, app.StateUnknown)
+	return enumOf(app.StateStarting, app.StateRunning, app.StateRestarting, app.StateStopped, app.StateFailed, app.StateUnknown)
 }
 
 // enumOf is a text that is one of these values.
@@ -53,7 +53,8 @@ type App struct {
 	Project  ProjectName  `json:"project" doc:"Name of the project of the app"`
 	Name     AppName      `json:"name" doc:"Name of the app, which no other app of the project has. The other apps of the project on the same machine reach it by this name"`
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
-	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time, failed if it ended although nobody stopped it, and unknown if its machine does not answer"`
+	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time, restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
+	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
@@ -70,7 +71,7 @@ type Revision struct {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Document: a.Document,
+		State: AppState(a.State), Failures: a.Failures, Document: a.Document,
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image

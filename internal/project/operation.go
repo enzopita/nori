@@ -32,8 +32,8 @@ type Agents interface {
 	Progress(ctx context.Context, machine trust.Fingerprint, operation string, seen int) (app.Progress, error)
 	// Confirm tells the agent that the server has the result.
 	Confirm(ctx context.Context, machine trust.Fingerprint, operation string) error
-	// States returns the state of each app of the machine that did not end.
-	States(ctx context.Context, machine trust.Fingerprint) (app.States, error)
+	// States returns the status of each app of the machine that did not end for good.
+	States(ctx context.Context, machine trust.Fingerprint) (app.Statuses, error)
 }
 
 // Operation describes the operation with an ID. It returns ErrOperationNotFound if

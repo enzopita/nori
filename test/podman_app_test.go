@@ -146,7 +146,7 @@ func TestPodmanAppThatEndsBeforeItIsReadyFails(t *testing.T) {
 			if r.exitCode != exitNotDone {
 				t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
 			}
-			if want := "ended by itself with the exit code " + test.code; !strings.Contains(r.stderr, want) {
+			if want := "with the exit code " + test.code + "."; !strings.Contains(r.stderr, want) {
 				t.Errorf("app create printed %q, want it to say %q", r.stderr, want)
 			}
 			failed := readJSON[app](admin, "app", "show", "blog/web")

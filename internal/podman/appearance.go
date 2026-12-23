@@ -1,0 +1,125 @@
+package podman
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/systemd"
+)
+
+// service is what systemd calls an app.
+func service(appID string) string { return containerName(appID) + ".service" }
+
+// appearance is what systemd says of an app at one moment.
+type appearance struct {
+	phase    phase
+	failures int           // how many times it ended by itself
+	ran      time.Duration // for how long it is running in a row
+	exitCode string        // of the last time that it ended, unless it started again
+}
+
+// phase is where an app is between one start and the next.
+type phase int
+
+const (
+	ended    phase = iota // and nothing starts it again
+	starting              // the container does not run yet
+	running
+	waiting // it ended by itself, and systemd will start it again
+)
+
+// status is what the server is told of an app that did not end for good. One that
+// failed shows as running only once it is ready again.
+func (a appearance) status(ready time.Duration) app.Status {
+	state := app.StateRunning
+	switch {
+	case a.phase == waiting, a.failures > 0 && (a.phase == starting || a.ran < ready):
+		state = app.StateRestarting
+	case a.phase == starting:
+		state = app.StateStarting
+	}
+	return app.Status{State: state, Failures: a.failures}
+}
+
+// propertiesOfApps are the ones that appearanceOf reads.
+const propertiesOfApps = "--property=Id,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus"
+
+func look(ctx context.Context, appID string) (appearance, error) {
+	output, err := systemd.Control(ctx, "show", propertiesOfApps, service(appID))
+	if err != nil {
+		return appearance{}, err
+	}
+	return appearanceOf(readProperties(output))
+}
+
+// lookAtAll returns how each app that systemd has in memory is, by its ID.
+func lookAtAll(ctx context.Context) (map[string]appearance, error) {
+	output, err := systemd.Control(ctx, "show", propertiesOfApps, containerPrefix+"*.service")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]appearance{}
+	for text := range strings.SplitSeq(output, "\n\n") {
+		properties := readProperties(text)
+		id := strings.TrimSuffix(strings.TrimPrefix(properties["Id"], containerPrefix), ".service")
+		if !app.IsID(id) {
+			continue // someone else gave it a name that begins like the ones of Nori
+		}
+		if seen[id], err = appearanceOf(properties); err != nil {
+			return nil, err
+		}
+	}
+	return seen, nil
+}
+
+// appearanceOf reads what systemd says of the service of an app.
+func appearanceOf(properties map[string]string) (appearance, error) {
+	restarts, err := strconv.Atoi(properties["NRestarts"])
+	if err != nil {
+		return appearance{}, fmt.Errorf("systemd does not say how many times it started an app again: %w", err)
+	}
+	seen := appearance{failures: restarts, exitCode: properties["ExecMainStatus"]}
+	switch properties["ActiveState"] {
+	case "active", "reloading", "refreshing":
+		seen.phase = running
+		since, err := strconv.ParseInt(properties["ActiveEnterTimestampMonotonic"], 10, 64)
+		if err != nil {
+			return appearance{}, fmt.Errorf("systemd does not say since when an app runs: %w", err)
+		}
+		var now unix.Timespec
+		if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &now); err != nil {
+			return appearance{}, err
+		}
+		seen.ran = time.Duration(now.Nano()) - time.Duration(since)*time.Microsecond
+	case "activating":
+		seen.phase = starting
+		if properties["SubState"] == "auto-restart" {
+			seen.phase = waiting
+			seen.failures++ // systemd counts it once the wait ends
+		}
+	case "deactivating":
+		if properties["Job"] != "" {
+			seen.phase = running // until whoever asked systemd to stop it has it stopped
+			break
+		}
+		seen.phase = waiting
+		seen.failures++
+	}
+	return seen, nil
+}
+
+// readProperties reads what systemctl show says of one unit.
+func readProperties(text string) map[string]string {
+	properties := map[string]string{}
+	for line := range strings.Lines(text) {
+		name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		properties[name] = value
+	}
+	return properties
+}

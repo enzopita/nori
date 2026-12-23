@@ -151,22 +151,37 @@ type State string
 // The states. Only a machine knows whether an app runs, so the server asks it each
 // time that someone wants to know.
 const (
-	StateStarting State = "starting"
-	StateRunning  State = "running"
-	StateStopped  State = "stopped"
-	StateFailed   State = "failed"
-	StateUnknown  State = "unknown"
+	StateStarting   State = "starting"
+	StateRunning    State = "running"
+	StateRestarting State = "restarting"
+	StateStopped    State = "stopped"
+	StateFailed     State = "failed"
+	StateUnknown    State = "unknown"
 )
 
-// States says which apps of a machine are StateStarting or StateRunning, by their
-// ID. The others ended, and the server knows whether someone wanted that.
-type States map[string]State
+// Status is what a machine says of an app: StateStarting, StateRunning or
+// StateRestarting.
+type Status struct {
+	State State `json:"state"`
+	// Failures is how many times the app ended by itself since someone started it, or
+	// since it ran for long enough for the machine to forget the ones before.
+	Failures int `json:"failures,omitempty"`
+}
 
-// Check returns why the states are not safe to show, if they are not.
-func (s States) Check() error {
-	for id, state := range s {
-		if !IsID(id) || state != StateStarting && state != StateRunning {
+// Statuses says what happens to each app of a machine that did not end for good, by
+// its ID. The server knows whether someone wanted that of the others.
+type Statuses map[string]Status
+
+// Check returns why the statuses are not safe to show, if they are not.
+func (s Statuses) Check() error {
+	for id, status := range s {
+		switch status.State {
+		case StateStarting, StateRunning, StateRestarting:
+		default:
 			return errors.New("the machine has an app in a state that nobody knows")
+		}
+		if !IsID(id) || status.Failures < 0 {
+			return errors.New("the machine says something of an app that cannot be")
 		}
 	}
 	return nil

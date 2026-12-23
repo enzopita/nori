@@ -18,7 +18,7 @@ import (
 // App is what the server knows of an app.
 type App struct {
 	store.App
-	State app.State // at this moment
+	app.Status // at this moment
 }
 
 // NewApp is what a caller chooses when creating an app.
@@ -114,7 +114,7 @@ func (m *Manager) withStates(ctx context.Context, stored []store.App) []App {
 	asking.Wait()
 	described := make([]App, 0, len(stored))
 	for i := range stored {
-		described = append(described, App{App: stored[i], State: machines[stored[i].Machine.Fingerprint].of(stored[i])})
+		described = append(described, App{stored[i], machines[stored[i].Machine.Fingerprint].of(stored[i])})
 	}
 	return described
 }
@@ -122,35 +122,35 @@ func (m *Manager) withStates(ctx context.Context, stored []store.App) []App {
 // machineStates are what a machine says of its apps, if it answers.
 type machineStates struct {
 	machine  store.Machine
-	states   app.States
+	statuses app.Statuses
 	answered bool
 }
 
 func (s *machineStates) ask(ctx context.Context, agents Agents) {
-	states, err := agents.States(ctx, s.machine.Fingerprint)
+	statuses, err := agents.States(ctx, s.machine.Fingerprint)
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, ErrMachineOffline) { // otherwise, whoever asked hung up
 			slog.Error("could not ask a machine for the states of its apps", "machine", s.machine.Name, "error", err)
 		}
 		return
 	}
-	s.states, s.answered = states, true
+	s.statuses, s.answered = statuses, true
 }
 
-func (s *machineStates) of(a store.App) app.State {
+func (s *machineStates) of(a store.App) app.Status {
 	if !s.answered {
-		return app.StateUnknown
+		return app.Status{State: app.StateUnknown}
 	}
-	state, runs := s.states[a.ID]
+	status, goesOn := s.statuses[a.ID]
 	switch {
 	case a.Revision == nil:
-		return app.StateStarting // the operation that creates it did not end
-	case runs:
-		return state
+		return app.Status{State: app.StateStarting} // the operation that creates it did not end
+	case goesOn:
+		return status
 	case a.ShouldRun:
-		return app.StateFailed
+		return app.Status{State: app.StateFailed}
 	default:
-		return app.StateStopped
+		return app.Status{State: app.StateStopped}
 	}
 }
 

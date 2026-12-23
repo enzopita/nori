@@ -77,6 +77,7 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	u.text.WriteString("# Written by nori, which replaces it.\n")
 	u.section("Unit")
 	fmt.Fprintf(&u.text, "Description=Nori app %s\n", of.FullName()) // the names were checked
+	u.set("StartLimitIntervalSec", "0")                              // systemd would give up on an app that keeps failing
 
 	u.section("Container")
 	u.set("ContainerName", name)
@@ -97,6 +98,13 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
+	// An app that ends by itself starts again after 1 second, and then after about
+	// twice as long each time: 2, 4, 8, 15, 30 and 60 seconds, which is the longest.
+	// This needs systemd 254, which nori doctor checks.
+	u.set("Restart", "always")
+	u.set("RestartSec", "1")
+	u.set("RestartSteps", "6")
+	u.set("RestartMaxDelaySec", "60")
 	if startsWithMachine {
 		u.section("Install")
 		u.set("WantedBy", "default.target")
