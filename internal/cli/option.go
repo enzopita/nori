@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -67,7 +66,7 @@ func (o *optionFlags) apply(command *cobra.Command, words []string, document *ap
 		{"working-directory", func() error {
 			return readInto(&document.WorkingDirectory, "working_directory", o.workingDirectory, readFilled)
 		}},
-		{"memory", func() error { return readInto(&document.Memory, "memory", o.memory, readSize) }},
+		{"memory", func() error { return readInto(&document.Memory, "memory", o.memory, app.ParseSize) }},
 		{"cpus", func() error { return readInto(&document.CPUs, "cpus", o.cpus, readCPUs) }},
 		{"processes", func() error {
 			document.Processes = o.processes
@@ -76,7 +75,7 @@ func (o *optionFlags) apply(command *cobra.Command, words []string, document *ap
 			}
 			return nil
 		}},
-		{"shm-size", func() error { return readInto(&document.ShmSize, "shm_size", o.shmSize, readSize) }},
+		{"shm-size", func() error { return readInto(&document.ShmSize, "shm_size", o.shmSize, app.ParseSize) }},
 		{"tmpfs", func() error { return readAllInto(&document.Tmpfs, "tmpfs", o.tmpfs, readTmpfs) }},
 		{"file", func() error { return readAllInto(&document.Files, "files", o.files, readFile) }},
 		{"ulimit", func() error { return readAllInto(&document.Ulimits, "ulimits", o.ulimits, readUlimit) }},
@@ -139,41 +138,6 @@ func readCPUs(text string) (float64, error) {
 	return cpus, nil
 }
 
-// sizeUnits are how a person writes a size, as in Docker: each one is 1024 of the one
-// before.
-const sizeUnits = "bkmgt"
-
-var errSize = errors.New("it is not a size, such as 512m or 2g, where the units are b, k, m, g and t")
-
-// readSize reads a size, such as 512m or 1.5GiB.
-func readSize(text string) (int64, error) {
-	number, unit := strings.ToLower(text), 0
-	if digits := strings.TrimRight(number, "abcdefghijklmnopqrstuvwxyz"); digits != number {
-		suffix := number[len(digits):]
-		unit = strings.IndexByte(sizeUnits, suffix[0])
-		if rest := suffix[1:]; unit < 0 || rest != "" && (unit == 0 || rest != "b" && rest != "ib") {
-			return 0, errSize
-		}
-		number = digits
-	}
-	size, err := strconv.ParseFloat(number, 64)
-	size *= math.Pow(1024, float64(unit))
-	if err != nil || size < 1 || size >= math.MaxInt64 || size != math.Trunc(size) {
-		return 0, errSize
-	}
-	return int64(size), nil
-}
-
-// shownSize writes a size as readSize reads it.
-func shownSize(size int64) string {
-	unit := 0
-	for size%1024 == 0 && unit < len(sizeUnits)-1 {
-		size /= 1024
-		unit++
-	}
-	return strconv.FormatInt(size, 10) + strings.TrimPrefix(sizeUnits[unit:unit+1], "b")
-}
-
 func readTmpfs(text string) (app.Tmpfs, error) {
 	errTmpfs := errors.New("it is not a folder with its options, as in /tmp:size=64m,mode=1777")
 	folder, options, found := strings.Cut(text, ":")
@@ -185,7 +149,7 @@ func readTmpfs(text string) (app.Tmpfs, error) {
 		name, value, _ := strings.Cut(option, "=")
 		switch {
 		case name == "size":
-			size, err := readSize(value)
+			size, err := app.ParseSize(value)
 			if err != nil {
 				return app.Tmpfs{}, errTmpfs
 			}
@@ -203,7 +167,7 @@ func readTmpfs(text string) (app.Tmpfs, error) {
 func shownTmpfs(t app.Tmpfs) string {
 	var options []string
 	if t.Size != 0 {
-		options = append(options, "size="+shownSize(t.Size))
+		options = append(options, "size="+app.FormatSize(t.Size))
 	}
 	if t.Mode != "" {
 		options = append(options, "mode="+t.Mode)
@@ -293,10 +257,10 @@ func shownOptions(d app.Document) string {
 	show("command", shownWords(d.Command), d.Command != nil)
 	show("user", d.User, d.User != "")
 	show("working_directory", d.WorkingDirectory, d.WorkingDirectory != "")
-	show("memory", shownSize(d.Memory), d.Memory != 0)
+	show("memory", app.FormatSize(d.Memory), d.Memory != 0)
 	show("cpus", fmt.Sprint(d.CPUs), d.CPUs != 0)
 	show("processes", fmt.Sprint(d.Processes), d.Processes != 0)
-	show("shm_size", shownSize(d.ShmSize), d.ShmSize != 0)
+	show("shm_size", app.FormatSize(d.ShmSize), d.ShmSize != 0)
 	for _, folder := range d.Tmpfs {
 		show("tmpfs", shownTmpfs(folder), true)
 	}
