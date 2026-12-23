@@ -301,6 +301,7 @@ func TestVolumeFollowsTheRules(t *testing.T) {
 				if r.exitCode != 0 {
 					t.Errorf("exited with %d: %s", r.exitCode, r.stderr)
 				}
+				admin.in(t).waitForEndOf(r.stdout)
 				return
 			}
 			refused := parseFailure(t, r.stderr)
