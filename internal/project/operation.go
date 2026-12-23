@@ -852,7 +852,7 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		}
 		return change.SetShouldRun(ctx, false)
 	case app.Apply, app.ReplaceSecret:
-		if change.Operation.Replaces != (store.SecretName{}) {
+		if change.Operation.ReplacesSecret() {
 			return nil // each part decides about its app
 		}
 		if !outcome.Applied || outcome.Result == app.Abandoned {

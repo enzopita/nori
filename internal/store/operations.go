@@ -86,6 +86,13 @@ type AppWithoutPart struct {
 // GivesAgain is the one of app.Order.
 func (o *Operation) GivesAgain() bool { return o.Action.GivesAgain() || o.RunsAnew }
 
+// ReplacesSecret reports whether the operation is the one that replaces a secret, and not a
+// part of it.
+func (o *Operation) ReplacesSecret() bool { return o.Replaces.ID != "" }
+
+// hasMachine reports whether one machine carries the operation out. Otherwise, its parts do.
+func (o *Operation) hasMachine() bool { return o.App.Machine.Name != "" }
+
 // OldRevision is a revision that an app had before.
 type OldRevision struct {
 	Number int64
@@ -148,7 +155,7 @@ func operationsInOutline(ctx context.Context, db querier, condition string, args
 		return nil, err
 	}
 	for i := range found {
-		if found[i].App.Machine != (Machine{}) { // only one machine carries it out
+		if found[i].hasMachine() {
 			continue
 		}
 		if found[i].Parts, err = operationsWithoutParts(ctx, db, `operations.part_of = ?`, found[i].ID); err != nil {

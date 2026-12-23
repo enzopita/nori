@@ -29,7 +29,7 @@ func Subject(o Operation) string {
 		return o.App.ID
 	case o.Deletes.ID != "":
 		return o.Deletes.ID
-	case o.Replaces.ID != "":
+	case o.ReplacesSecret():
 		return o.Replaces.ID
 	default:
 		return o.App.Project.ID
@@ -64,7 +64,7 @@ func (m *Manager) AsNow(ctx context.Context, by access.Identity, o Operation) (E
 		}
 		found.exists[volume.ID] = err == nil
 	}
-	if o.Replaces.ID != "" {
+	if o.ReplacesSecret() {
 		secret, err := view.Secret(ctx, of.ID, o.Replaces.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return EndedOperation{}, err
