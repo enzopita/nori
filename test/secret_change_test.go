@@ -51,7 +51,7 @@ func TestSecretFileThatTheAppDoesNotHaveIsNotRemoved(t *testing.T) {
 	_, admin, _ := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
 	r := admin.change("change", "blog/web", "--remove-secret-file", "/run/nothing", "--json")
-	if got, want := parseFailure(t, r.stderr), "the app has no file with a secret at \"/run/nothing\""; got.Error != want {
+	if got, want := parseFailure(t, r.stderr), "--remove-secret-file names a file with a secret that the app does not have"; got.Error != want {
 		t.Errorf("printed %q, want %q", got.Error, want)
 	}
 	if now := admin.appNow(); *now.Revision != *created.Revision {

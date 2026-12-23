@@ -275,7 +275,7 @@ func (m *machine) losePower(t *testing.T) {
 // can damage the database of Podman, which fails at everything from then on, so the
 // test would fail now and then for a reason that is not Nori. It happened with Linux
 // 7.2.11 and 7.3.10, to plain SQLite as well, and never on the ext4 of Debian and
-// Ubuntu. The file podman-database-damage.md of the notes of phase 1 has the facts.
+// Ubuntu.
 func (m *machine) losePowerExceptOnFedora(t *testing.T) {
 	t.Helper()
 	if m.system != "fedora" {

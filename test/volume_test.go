@@ -229,24 +229,27 @@ func TestAppHasTheSameVolumeInTwoFolders(t *testing.T) {
 	}
 }
 
-func TestVolumeOfAnotherMachineIsRefused(t *testing.T) {
+func TestVolumeOfAnotherMachineIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	newMachine(t, "5.4.2").join(admin, "db")
 	admin.createdApp("blog/web", "--machine", "web", "--volume", "data:/data")
 
 	admin.createdApp("blog/other", "--machine", "db")
-	for _, args := range [][]string{
+	for _, args := range [][]string{ //nolint:paralleltest // the cases share a server
 		{"create", "blog/db", "--machine", "db", "--image", "nginx", "--volume", "data:/data", "--json"},
 		{"change", "blog/other", "--volume", "data:/data", "--json"},
 	} {
-		refused := parseFailure(t, admin.nori("", append([]string{"app"}, args...)...).stderr)
-		if want := "volume-on-another-machine"; refused.Code != want {
-			t.Errorf("app %s: the code is %q, want %q", args[0], refused.Code, want)
-		}
-		if want := "the volume data is on the machine web"; !strings.Contains(refused.Error, want) {
-			t.Errorf("app %s printed %q, want it to say %q", args[0], refused.Error, want)
-		}
+		t.Run("app "+args[0], func(t *testing.T) {
+			admin := admin.in(t)
+			refused := parseFailure(t, admin.nori("", append([]string{"app"}, args...)...).stderr)
+			if want := "volume-on-another-machine"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if want := "the volume data is on the machine web"; !strings.Contains(refused.Error, want) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, want)
+			}
+		})
 	}
 	if apps := admin.apps(); len(apps) != 2 {
 		t.Errorf("the server has the apps %+v, want only blog/web and blog/other", apps)
@@ -510,6 +513,31 @@ func TestImageWithAFolderThatNoVolumeCanHaveIsRefusedWithoutItsName(t *testing.T
 	}
 }
 
+// The server accepts no result with more volumes than that, so the machine must not create
+// them.
+func TestImageWithMoreFoldersThanAnAppCanHaveVolumesIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	folders := make([]string, 0, 101)
+	for number := range cap(folders) {
+		folders = append(folders, fmt.Sprintf("/data-%d", number))
+	}
+	web.keepsDataIn(folders...)
+
+	started := admin.startsApp()
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	o := admin.operation(started.ID)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s, want failed", o.Result)
+	}
+	if want := "the image nginx:1.29 keeps data in 101 folders where the app has nothing, and Nori creates volumes for at most 100 of them"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the operation failed because %q, want it to say %q", o.Reason, want)
+	}
+	if kept := web.keptVolumes(); len(kept) != 0 {
+		t.Errorf("the machine has %d volumes, want none", len(kept))
+	}
+}
+
 func TestVolumesOfAnAppThatDidNotBecomeReadyAreKept(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
@@ -551,11 +579,9 @@ func TestVolumesThatAMachineCannotHaveCreatedAreNotKept(t *testing.T) {
 		t.Parallel()
 		admin := hostileMachine(t, created+`["/\u001b[2J"]}}`, nil)
 		started := admin.startsApp()
-		for range 5 { // a server that believes it would show it by then
-			time.Sleep(100 * time.Millisecond)
-			if o := admin.operation(started.ID); o.Result != "running" || len(o.Volumes) != 0 {
-				t.Fatalf("the operation is %+v, want it to be running and to say nothing", o)
-			}
+		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		if o := admin.operation(started.ID); o.Result != "abandoned" || len(o.Volumes) != 0 {
+			t.Errorf("the operation has %s and the volumes %v, want abandoned and none", o.Result, o.Volumes)
 		}
 	})
 }

@@ -33,6 +33,12 @@ func (c *computer) unitPath(id string) string {
 	return filepath.Join(c.systemd().quadlets(), appPrefix+id+".container")
 }
 
+// writtenOfApp returns where the machine keeps a description of the unit that Nori gave to an
+// app.
+func (c *computer) writtenOfApp(id string) string {
+	return filepath.Join(c.home, ".local", "share", "nori-apps", id, "written.json")
+}
+
 // editsUnit changes a text in the unit of an app, as a person does with an editor and
 // then with systemctl daemon-reload. The app goes on as it was.
 func (c *computer) editsUnit(id, from, to string) {
@@ -444,30 +450,33 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 			}
 
 			for _, action := range []string{"change", "go-back", "update-image", "start", "stop", "restart"} {
-				start := len(admin.auditLog())
-				r := admin.change(action, "blog/web", append(slices.Clone(argumentsOf[action]), "--json")...)
-				if r.exitCode != exitConflict {
-					t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitConflict)
-				}
-				var refused struct {
-					Text  string  `json:"error"`
-					Code  string  `json:"code"`
-					Drift []drift `json:"drift"`
-				}
-				if err := json.Unmarshal([]byte(r.stderr), &refused); err != nil {
-					t.Fatal(err)
-				}
-				if refused.Code != "drift" {
-					t.Errorf("the code of app %s is %q, want drift", action, refused.Code)
-				}
-				if got, want := kindsOf(refused.Drift), []string{test.kind}; !slices.Equal(got, want) {
-					t.Errorf("app %s was refused with the drift %v, want %v", action, got, want)
-				}
-				if want := "nori app apply blog/web"; !strings.Contains(refused.Text, want) {
-					t.Errorf("app %s was refused with %q, want it to say what to do: %s", action, refused.Text, want)
-				}
-				checkEntries(t, admin.auditLog()[start:], []entry{
-					{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"},
+				t.Run(action, func(t *testing.T) {
+					admin := admin.in(t)
+					start := len(admin.auditLog())
+					r := admin.change(action, "blog/web", append(slices.Clone(argumentsOf[action]), "--json")...)
+					if r.exitCode != exitConflict {
+						t.Errorf("exited with %d, want %d", r.exitCode, exitConflict)
+					}
+					var refused struct {
+						Text  string  `json:"error"`
+						Code  string  `json:"code"`
+						Drift []drift `json:"drift"`
+					}
+					if err := json.Unmarshal([]byte(r.stderr), &refused); err != nil {
+						t.Fatal(err)
+					}
+					if refused.Code != "drift" {
+						t.Errorf("the code is %q, want drift", refused.Code)
+					}
+					if got, want := kindsOf(refused.Drift), []string{test.kind}; !slices.Equal(got, want) {
+						t.Errorf("it was refused with the drift %v, want %v", got, want)
+					}
+					if want := "nori app apply blog/web"; !strings.Contains(refused.Text, want) {
+						t.Errorf("it was refused with %q, want it to say what to do: %s", refused.Text, want)
+					}
+					checkEntries(t, admin.auditLog()[start:], []entry{
+						{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/web", Result: "denied"},
+					})
 				})
 			}
 
@@ -711,13 +720,77 @@ func TestNothingStaysOfWhatAnAgentDidNotFinishToKeep(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	unfinished := filepath.Join(web.home, ".local", "share", "nori-apps", created.ID, "written.json-1662682173")
+	unfinished := web.writtenOfApp(created.ID) + "-1662682173"
 	if err := os.WriteFile(unfinished, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	admin.changed("change", "blog/web", "--variable", "A=1")
 	if _, err := os.Stat(unfinished); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("reading the unfinished file gives %v, want it gone", err)
+	}
+}
+
+// A machine says everything of its apps in one answer.
+func TestAppWhoseFilesCannotBeReadHidesNoOther(t *testing.T) {
+	t.Parallel()
+	folderInstead := func(path string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o700)) }
+	for name, test := range map[string]struct {
+		damage func(web *computer, id string) error
+		drift  []string
+	}{
+		"because its unit is a folder": {func(web *computer, id string) error { return folderInstead(web.unitPath(id)) }, []string{"unit-changed"}},
+		"because a file has the place of its folder": {func(web *computer, id string) error {
+			folder := filepath.Dir(web.fileOfApp(id))
+			return errors.Join(os.RemoveAll(folder), os.WriteFile(folder, nil, 0o600))
+		}, []string{"file-changed"}},
+		"because what Nori keeps of its unit is damaged": {func(web *computer, id string) error {
+			return os.WriteFile(web.writtenOfApp(id), []byte("{"), 0o600)
+		}, []string{}},
+		"because what Nori keeps of its unit is a folder": {func(web *computer, id string) error {
+			return folderInstead(web.writtenOfApp(id))
+		}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			damaged := admin.createdApp("blog/web", "--file", admin.personFile("x.conf", "level=1", 0o600)+":/etc/x.conf")
+			admin.createdApp("blog/db")
+			if err := test.damage(web, damaged.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			listed := map[string]app{}
+			for _, a := range admin.apps() {
+				listed[a.Name] = a
+			}
+			if state := listed["db"].State; state != "running" {
+				t.Errorf("the other app is %s, want running", state)
+			}
+			now := listed["web"]
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if got := kindsOf(now.Drift); !slices.Equal(got, test.drift) {
+				t.Errorf("the app has the drift %v, want %v", got, test.drift)
+			}
+		})
+	}
+}
+
+func TestDamagedDescriptionOfAUnitIsReplacedByTheNextChange(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.writes(web.writtenOfApp(created.ID), "{")
+	admin.changed("change", "blog/web", "--variable", "A=1")
+
+	web.editsUnit(created.ID, "A=1", "A=2")
+	drift := admin.appNow().Drift
+	if len(drift) != 1 {
+		t.Fatalf("the app has the drift %+v, want one difference", drift)
+	}
+	if got, want := drift[0].Options, []string{"Environment A"}; !slices.Equal(got, want) {
+		t.Errorf("the drift names %q, want %q", got, want)
 	}
 }
 

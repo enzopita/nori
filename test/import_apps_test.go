@@ -146,15 +146,18 @@ func TestImportAsksInATerminal(t *testing.T) {
 	}
 }
 
-func TestImportCreatesNothingOutsideATerminalWithoutBeingTold(t *testing.T) {
+func TestImportCreatesNothingOutsideATerminalWithoutBeingTold(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	path := admin.writeCompose(umamiOn(freePort(t)), besideUmami)
-	for _, args := range [][]string{{"import", path}, {"import", path, "--json"}} {
-		if r := admin.nori("", args...); r.exitCode != 0 {
-			t.Errorf("%v exited with %d: %s", args, r.exitCode, r.stderr)
-		}
-		admin.checkNothingImported(web)
+	for _, args := range [][]string{{"import", path}, {"import", path, "--json"}} { //nolint:paralleltest // the cases share a server
+		t.Run("nori import "+strings.Join(args[2:], ""), func(t *testing.T) {
+			admin := admin.in(t)
+			if r := admin.nori("", args...); r.exitCode != 0 {
+				t.Errorf("%v exited with %d: %s", args, r.exitCode, r.stderr)
+			}
+			admin.checkNothingImported(web)
+		})
 	}
 }
 
@@ -273,6 +276,69 @@ func TestImportShowsThePlanAgainIfItChangedWhileThePersonRead(t *testing.T) {
 	i.admin.checkNothingImported(i.web)
 }
 
+// checkKeyIsOf checks that the command with the key finds the import that it started only
+// with the files that were imported, and not with the ones that it began with.
+func (i *plannedImport) checkKeyIsOf(imported, begunWith []byte) {
+	i.t.Helper()
+	repeats := func(content []byte) result {
+		if err := os.WriteFile(i.path, content, 0o600); err != nil {
+			i.t.Fatal(err)
+		}
+		return i.admin.nori("", "import", i.path, "--no-wait", "--json", "--request-key", "key-1")
+	}
+	checkFailureSays(i.t, repeats(begunWith), "request-key-reused", "")
+	again := repeats(imported)
+	if again.exitCode != 0 {
+		i.t.Fatalf("the same command exited with %d: %s", again.exitCode, again.stderr)
+	}
+	if o := parseJSON(i.t, again.stdout); o["action"] != "import" {
+		i.t.Errorf("the same command printed %s, want the operation that it started", again.stdout)
+	}
+}
+
+func (i *plannedImport) content() []byte {
+	i.t.Helper()
+	content, err := os.ReadFile(i.path)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return content
+}
+
+func TestRequestKeyIsOfTheFilesOfThePlanThatThePersonAccepted(t *testing.T) {
+	t.Parallel()
+	i := plansImport(t)
+	begunWith := i.content()
+	term := i.admin.openTerminal("import", i.path, "--no-wait", "--request-key", "key-1")
+	term.waitFor("[y/N] ")
+	i.replaces("compose.yaml", "postgres:16-alpine", "postgres:17-alpine")
+	term.typeKeys("yes\r")
+	asksAgain := regexp.MustCompile(`(?s)Nothing was created.*\[y/N\] $`)
+	waitUntil(t, "it asks again", func() bool { return asksAgain.MatchString(term.screen.String()) })
+	term.typeKeys("yes\r")
+	if code := term.exitCode(); code != 0 {
+		t.Fatalf("import exited with %d: %s", code, term.screen.String())
+	}
+	i.checkKeyIsOf(i.content(), begunWith)
+}
+
+func TestRequestKeyIsOfTheFilesAfterThePersonTypedTheValues(t *testing.T) {
+	t.Parallel()
+	i := plansImport(t)
+	begunWith := []byte("services:\n  web:\n    image: nginx:1\n    volumes: [\"./${SITE_NAME}.conf:/etc/nginx/nginx.conf\"]\n")
+	i.path = i.admin.writeCompose(string(begunWith), map[string]string{"blog.conf": "events {}"})
+	term := i.admin.openTerminal("import", i.path, "--no-wait", "--request-key", "key-1")
+	term.waitFor("SITE_NAME (web): ")
+	i.replaces("compose.yaml", "nginx:1", "nginx:2")
+	term.typeKeys("blog\r")
+	term.waitFor("[y/N] ")
+	term.typeKeys("yes\r")
+	if code := term.exitCode(); code != 0 {
+		t.Fatalf("import exited with %d: %s", code, term.screen.String())
+	}
+	i.checkKeyIsOf(i.content(), begunWith)
+}
+
 func TestOnlyTheServerCanMakeTheMarkOfAPlan(t *testing.T) {
 	t.Parallel()
 	first, second := plansImport(t), plansImport(t)
@@ -326,19 +392,21 @@ func TestImportDownloadsPrivateImages(t *testing.T) {
 	t.Parallel()
 	const says = "nori import --registry ghcr.io=<user>"
 	for name, test := range map[string]struct {
+		file     string
 		password string // that the person gives, if any
 		result   string
 		reason   string
 	}{
-		"with the right credential": {registryPassword, "succeeded", ""},
-		"but not with a wrong one":  {"another-password", "failed", "the registry ghcr.io refused the credential"},
-		"but not without one":       {"", "failed", "the import has no credential for ghcr.io"},
+		"with the right credential":                         {privateSite, registryPassword, "succeeded", ""},
+		"of a registry that the file names in another case": {strings.Replace(privateSite, "ghcr.io", "GHCR.io", 1), registryPassword, "succeeded", ""},
+		"but not with a wrong one":                          {privateSite, "another-password", "failed", "the registry ghcr.io refused the credential"},
+		"but not without one":                               {privateSite, "", "failed", "the import has no credential for ghcr.io"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
 			web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
-			args := []string{"import", admin.writeCompose(privateSite, nil), "--yes", "--no-wait", "--json"}
+			args := []string{"import", admin.writeCompose(test.file, nil), "--yes", "--no-wait", "--json"}
 			if test.password != "" {
 				args = append(args, "--registry", "ghcr.io=octocat")
 			}
@@ -425,10 +493,17 @@ func TestPlanNamesTheRegistriesWithACredential(t *testing.T) {
 	if all := shown.stdout + shown.stderr + inJSON.stdout + inJSON.stderr; strings.Contains(all, registryPassword) {
 		t.Errorf("the plan has the password:\n%s", all)
 	}
+}
 
-	other := admin.nori(registryPassword, "import", path, "--registry", "quay.io=octocat")
-	if want := "--registry quay.io=octocat: no image is of this registry"; other.exitCode != exitFailure || !strings.Contains(other.stdout, want) {
-		t.Errorf("import exited with %d and printed:\n%s\nwant %d and %q", other.exitCode, other.stdout, exitFailure, want)
+func TestPlanRefusesACredentialForARegistryOfNoImage(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	r := admin.nori(registryPassword, "import", admin.writeCompose(privateSite, nil), "--registry", "quay.io=octocat")
+	if r.exitCode != exitFailure {
+		t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+	}
+	if want := "--registry names a registry that no image is from"; !strings.Contains(r.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have %q", r.stdout, want)
 	}
 }
 

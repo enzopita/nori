@@ -308,6 +308,11 @@ func TestPortOfAnotherProgramIsRefused(t *testing.T) {
 		"in a container with many ports": {
 			"127.0.0.1", func(port int) string { return postgres(port-9, 10) }, "", "the container postgres has it",
 		},
+		"in a container with a longer name than anyone reads": {
+			"127.0.0.1", func(port int) string {
+				return strings.Replace(postgres(port, 1), "postgres", strings.Repeat("p", 2000), 1)
+			}, "", "the container " + strings.Repeat("p", 999) + "… has it",
+		},
 		"beside the ones of a container": {
 			"127.0.0.1", func(port int) string { return postgres(port-10, 10) }, "", "another program of the machine has it",
 		},

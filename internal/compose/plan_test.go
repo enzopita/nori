@@ -252,26 +252,38 @@ func TestStops(t *testing.T) {
 
 func TestAnOptionThatChangesNothingStops(t *testing.T) {
 	t.Parallel()
-	for want, choices := range map[string]compose.Choices{
-		"--without wed: the file has no service with this name":                    {Without: []string{"wed"}},
-		"--job wed: the plan has no service with this name":                        {Jobs: []string{"wed"}},
-		"--not-job wed: the plan has no service with this name":                    {NotJobs: []string{"wed"}},
-		"--not-job web: it would not become a job, so there is nothing to correct": {NotJobs: []string{"web"}},
-		"--secret DB_PAS: no service has or uses this variable":                    {Secrets: []string{"DB_PAS"}},
-		"--not-secret DB_PAS: no service has or uses this variable":                {NotSecrets: []string{"DB_PAS"}},
-		"--folder conf=files: no service has this folder, or it has nothing in it": {Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
+	const wrong = "hunter2" // which a person can put in the wrong place
+	folder := []compose.FolderChoice{{Path: "conf", Use: compose.FolderAsFiles}}
+	for name, test := range map[string]struct {
+		choices compose.Choices
+		want    finding
+	}{
+		"--without":                 {compose.Choices{Without: []string{wrong, wrong + "2"}}, finding{text: "--without names a service that the file does not have"}},
+		"--job":                     {compose.Choices{Jobs: []string{wrong}}, finding{text: "--job names a service that the plan does not have"}},
+		"--not-job":                 {compose.Choices{NotJobs: []string{wrong}}, finding{text: "--not-job names a service that the plan does not have"}},
+		"--not-job of an app":       {compose.Choices{NotJobs: []string{"web"}}, finding{service: "web", text: "--not-job changes nothing, because it would not become a job"}},
+		"--secret":                  {compose.Choices{Secrets: []string{wrong, wrong + "2"}}, finding{text: "--secret names a variable that no service has or uses"}},
+		"--not-secret":              {compose.Choices{NotSecrets: []string{wrong}}, finding{text: "--not-secret names a variable that no service has or uses"}},
+		"--folder":                  {compose.Choices{Folders: []compose.FolderChoice{{Path: wrong, Use: compose.FolderAsFiles}}}, finding{text: "--folder names a folder that no service has"}},
+		"--folder of a file":        {compose.Choices{Folders: folder}, finding{"web", "volumes", "--folder changes nothing, because ./conf is not a folder with something in it", ""}},
+		"--port":                    {compose.Choices{Ports: []compose.PortChoice{{Service: wrong, Machine: 9000, Container: 80}}}, finding{key: "ports", text: "--port must match one TCP port of a service in the plan"}},
+		"--port twice for the same": {compose.Choices{Ports: []compose.PortChoice{{Service: wrong, Machine: 9000, Container: 80}, {Service: wrong, Machine: 9000, Container: 80}}}, finding{key: "ports", text: "--port sets this container port more than once"}},
+		"--registry":                {compose.Choices{Registries: map[string]string{"quay.io": wrong, "ghcr.io": wrong}}, finding{text: "--registry names a registry that no image is from"}},
 	} {
-		t.Run(want, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			stops := convert(t, source("services: {web: {image: nginx}}", nil), choices).Stops
-			if len(stops) != 1 {
-				t.Fatalf("the import is stopped by %+v, want one reason", stops)
+			plan := convert(t, source("services: {web: {image: nginx, volumes: ['./conf:/conf']}}", map[string]string{"conf": "text"}), test.choices)
+			if len(plan.Stops) != 1 {
+				t.Fatalf("the import is stopped by %+v, want one reason", plan.Stops)
 			}
-			if stops[0].Text != want {
-				t.Errorf("the reason is %q, want %q", stops[0].Text, want)
+			if !test.want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, test.want)
 			}
-			if len(stops[0].Options) != 0 {
-				t.Errorf("the plan names %q, which changes nothing", stops[0].Options)
+			if len(plan.Stops[0].Options) != 0 {
+				t.Errorf("the plan names %q, which changes nothing", plan.Stops[0].Options)
+			}
+			if shown := fmt.Sprintf("%+v", plan); strings.Contains(shown, wrong) {
+				t.Errorf("the plan repeats what the option got: %s", shown)
 			}
 		})
 	}
@@ -301,6 +313,64 @@ services:
 		if !want.isIn(plan.Stops) {
 			t.Errorf("%s of %s does not stop the import: %+v", want.key, want.service, plan.Stops)
 		}
+	}
+}
+
+// A key without a value says that a service has nothing there, so it changes nothing if Nori
+// knows it. It is still a key that Nori does not know, or one that no app can have.
+func TestKeysWithoutAValue(t *testing.T) {
+	t.Parallel()
+	for key, test := range map[string]struct{ value, stop string }{
+		"mystery":     {"null", "Nori does not know this option"},
+		"hostname":    {"null", "Nori cannot set the host name"},
+		"devices":     {"", "an app has no device of the machine"},
+		"pid":         {"~", "an app does not share this with the machine"},
+		"environment": {"null", ""},
+		"ports":       {"", ""},
+		"x-note":      {"null", ""},
+		"labels":      {"null", ""},
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source(withKey(key+": "+test.value), nil), compose.Choices{})
+			if test.stop == "" {
+				if len(plan.Stops) != 0 {
+					t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+				}
+				return
+			}
+			if want := (finding{"web", key, test.stop, ""}); !want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		})
+	}
+}
+
+func TestKeysWithoutAValueOutsideOfAService(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		service, rest string
+		stop          finding // or none
+	}{
+		"a volume, unknown": {"volumes: ['data:/data']", "volumes: {data: {mystery: null}}", finding{key: "volumes.data.mystery", text: "has no options"}},
+		"a volume":          {"volumes: ['data:/data']", "volumes: {data: {driver: null, driver_opts: null, external: null, labels: null, name: null}}", finding{}},
+		"a config, unknown": {"configs: [a]", "configs: {a: {content: b, mystery: null}}", finding{service: "web", key: "configs.a.mystery", text: "does not know"}},
+		"a config":          {"configs: [a]", "configs: {a: {content: b, file: null, environment: null, external: null, labels: null, name: null}}", finding{}},
+		"a secret, unknown": {"secrets: [a]", "secrets: {a: {content: b, mystery: null}}", finding{service: "web", key: "secrets.a.mystery", text: "does not know"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source("{services: {web: {image: nginx, "+test.service+"}}, "+test.rest+"}", nil), compose.Choices{})
+			if test.stop == (finding{}) {
+				if len(plan.Stops) != 0 {
+					t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+				}
+				return
+			}
+			if !test.stop.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, test.stop)
+			}
+		})
 	}
 }
 
@@ -368,7 +438,7 @@ services:
 	if len(plan.Differences) != 0 {
 		t.Errorf("the differences are %+v, want none", plan.Differences)
 	}
-	if !appOf(t, plan, "web").Document.Init {
+	if !appOf(t, plan, "web").Document.Init.Value {
 		t.Errorf("the app does not have what an anchor of YAML gives it")
 	}
 }
@@ -413,8 +483,8 @@ services:
 		"working directory": {document.WorkingDirectory, "/app"},
 		"stop signal":       {document.StopSignal, "SIGINT"},
 		"stop timeout":      {document.StopTimeout.Value, "1m30s"},
-		"init":              {document.Init, true},
-		"read only":         {document.ReadOnly, true},
+		"init":              {document.Init.Value, true},
+		"read only":         {document.ReadOnly.Value, true},
 		"memory":            {document.Memory.Value, 512 << 20},
 		"CPUs":              {document.CPUs.Value, 0.1},
 		"processes":         {document.Processes.Value, 200},
@@ -426,7 +496,7 @@ services:
 		"extra hosts":       {document.ExtraHosts, "[{host.docker.internal host-gateway}]"},
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN]"},
 		"less capabilities": {document.DropCapabilities, "[ALL]"},
-		"tmpfs":             {document.Tmpfs, "[{/tmp {67108864 []} 1777} {/run {0 []} }]"},
+		"tmpfs":             {document.Tmpfs, "[{/tmp 67108864 1777} {/run 0 }]"},
 		"entrypoint":        {fmt.Sprintf("%q", document.Entrypoint), `["/entry" "a b"]`},
 		"command":           {fmt.Sprintf("%q", document.Command), `["serve" "--name" "two words"]`},
 		"health check":      {fmt.Sprintf("%q", document.HealthCheck.Test), `["CMD-SHELL" "curl -f http://localhost || exit 1"]`},
@@ -442,6 +512,70 @@ services:
 			}
 		})
 	}
+}
+
+// A file can say each limit in two places. As in Compose, 0 is no limit, and two limits that
+// are not the same are a mistake.
+func TestLimitsInTwoPlaces(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		own, ofDeploy string
+		want          string // the CPUs, the bytes and the processes of the app
+		stop          string // key that stops the import, if any
+	}{
+		"the same":               {"cpus: 0.5, mem_limit: 1g, pids_limit: 50", "cpus: '0.5', memory: 1G, pids: 50", "0.5 1073741824 50", ""},
+		"other CPUs":             {"cpus: 1", "cpus: '2'", "", "cpus"},
+		"other memory":           {"mem_limit: 1g", "memory: 2g", "", "mem_limit"},
+		"other processes":        {"pids_limit: 50", "pids: 60", "", "pids_limit"},
+		"no limit and one":       {"cpus: 0, mem_limit: 0, pids_limit: 0", "cpus: '0.5', memory: 1G, pids: 50", "0.5 1073741824 50", ""},
+		"one and no limit":       {"cpus: 0.5, mem_limit: 1g, pids_limit: 50", "cpus: '0', memory: '0', pids: 0", "0.5 1073741824 50", ""},
+		"no limit of the kernel": {"pids_limit: 50", "pids: -1", "", "pids_limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source(withKey(test.own+", deploy: {resources: {limits: {"+test.ofDeploy+"}}}"), nil), compose.Choices{})
+			if test.stop != "" {
+				if want := (finding{"web", test.stop, "it is not the same as deploy.resources.limits", ""}); !want.isIn(plan.Stops) {
+					t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+				}
+				return
+			}
+			if len(plan.Stops) != 0 {
+				t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+			}
+			if d := appOf(t, plan, "web").Document; fmt.Sprint(d.CPUs, d.Memory, d.Processes) != test.want {
+				t.Errorf("the app has the limits %v %v %v, want %s", d.CPUs, d.Memory, d.Processes, test.want)
+			}
+		})
+	}
+}
+
+func TestAnAppAlwaysHasALimitOfProcesses(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ service, key string }{
+		"none":                      {"pids_limit: 0", "pids_limit"},
+		"none of the kernel":        {"pids_limit: -1", "pids_limit"},
+		"none of deploy":            {"deploy: {resources: {limits: {pids: 0}}}", "deploy.resources.limits.pids"},
+		"none of the kernel, there": {"deploy: {resources: {limits: {pids: -1}}}", "deploy.resources.limits.pids"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, source(withKey(test.service), nil), compose.Choices{})
+			if want := (finding{"web", test.key, "2048", ""}); !want.isIn(plan.Differences) {
+				t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+			}
+			if got := appOf(t, plan, "web").Document.Processes.Value; got != 0 {
+				t.Errorf("the app can have %d processes, want the limit of every app", got)
+			}
+		})
+	}
+	t.Run("and a file that says nothing is no difference", func(t *testing.T) {
+		t.Parallel()
+		plan := planOf(t, source(withKey("deploy: {resources: {limits: {cpus: '1'}}}"), nil), compose.Choices{})
+		if len(plan.Differences) != 0 {
+			t.Errorf("the differences are %+v, want none", plan.Differences)
+		}
+	})
 }
 
 func TestLimitsOfDeploy(t *testing.T) {

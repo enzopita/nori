@@ -307,38 +307,39 @@ func TestPodmanImageThatAnAppCannotUseIsRefused(t *testing.T) {
 	}
 }
 
-func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) {
+func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog", "shop")
 	apps := m.createServing(admin, "blog/web", "blog/db", "shop/db", "shop/site")
 
-	for _, test := range []struct{ from, address, answer string }{
-		{"blog/web", "http://db:8080", "blog/db"},
-		{"shop/site", "http://db:8080", "shop/db"},
-		{"blog/web", m.addressOf(apps["blog/db"]), "blog/db"},
-		{"blog/web", "http://site:8080", ""},
-		{"blog/web", m.addressOf(apps["shop/db"]), ""},
-		{"shop/db", m.addressOf(apps["blog/web"]), ""},
+	for name, test := range map[string]struct{ from, address, answer string }{ //nolint:paralleltest // the cases share a server
+		"an app of its project by name":                  {"blog/web", "http://db:8080", "blog/db"},
+		"an app of another project from there":           {"shop/site", "http://db:8080", "shop/db"},
+		"an app of its project by address":               {"blog/web", m.addressOf(apps["blog/db"]), "blog/db"},
+		"an app of another project by name":              {"blog/web", "http://site:8080", ""},
+		"an app of another project by address":           {"blog/web", m.addressOf(apps["shop/db"]), ""},
+		"an app of the first project from the other one": {"shop/db", m.addressOf(apps["blog/web"]), ""},
 	} {
-		got, err := m.fetch(apps[test.from], test.address)
-		if test.answer == "" {
-			if err == nil {
-				t.Errorf("%s reaches %s of another project, which answers %q", test.from, test.address, got)
+		t.Run(name, func(t *testing.T) {
+			got, err := m.in(t).fetch(apps[test.from], test.address)
+			if test.answer == "" {
+				if err == nil {
+					t.Errorf("%s reaches %s of another project, which answers %q", test.from, test.address, got)
+				}
+				return
 			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("%s does not reach %s: %v", test.from, test.address, err)
-			continue
-		}
-		if got != test.answer {
-			t.Errorf("%s receives %q from %s, want %q", test.from, got, test.address, test.answer)
-		}
+			if err != nil {
+				t.Fatalf("%s does not reach %s: %v", test.from, test.address, err)
+			}
+			if got != test.answer {
+				t.Errorf("%s receives %q from %s, want %q", test.from, got, test.address, test.answer)
+			}
+		})
 	}
 }
 
-func TestPodmanProjectsStayApartWhenAnotherOneStops(t *testing.T) {
+func TestPodmanProjectsStayApartWhenAnotherOneStops(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	m.useIptables() // where the end of one network opens the others
@@ -346,13 +347,20 @@ func TestPodmanProjectsStayApartWhenAnotherOneStops(t *testing.T) {
 	apps := m.createServing(admin, "blog/web", "shop/web", "docs/web")
 
 	m.run("systemctl", "--user", "stop", appPrefix+apps["docs/web"].ID)
-	for from, to := range map[string]string{"blog/web": "shop/web", "shop/web": "blog/web"} {
-		if got, err := m.fetch(apps[from], "http://web:8080"); err != nil || got != from {
-			t.Errorf("%s answers %q to itself: %v", from, got, err)
-		}
-		if got, err := m.fetch(apps[from], m.addressOf(apps[to])); err == nil {
-			t.Errorf("%s reaches %s of another project, which answers %q", from, to, got)
-		}
+	for from, to := range map[string]string{"blog/web": "shop/web", "shop/web": "blog/web"} { //nolint:paralleltest // the cases share a server
+		t.Run(from+" and "+to, func(t *testing.T) {
+			m := m.in(t)
+			got, err := m.fetch(apps[from], "http://web:8080")
+			if err != nil {
+				t.Errorf("it does not reach itself: %v", err)
+			}
+			if got != from {
+				t.Errorf("it answers %q to itself, want %q", got, from)
+			}
+			if got, err := m.fetch(apps[from], m.addressOf(apps[to])); err == nil {
+				t.Errorf("it reaches the app of another project, which answers %q", got)
+			}
+		})
 	}
 }
 

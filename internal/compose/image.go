@@ -1,7 +1,6 @@
 package compose
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -9,7 +8,7 @@ import (
 
 // pullPolicy says what becomes of when Docker would download the image of a service. None
 // of the texts has the policy, because the .env can give it.
-func (s *service) pullPolicy(key string, loaded option) {
+func (s *service) pullPolicy(key said, loaded option) {
 	switch policy, _, err := loaded.GetPullPolicy(); {
 	case err != nil: // the error has the policy
 		s.stopAt(key, notCompose)
@@ -25,17 +24,17 @@ func (s *service) pullPolicy(key string, loaded option) {
 
 // platform compares the platform of a service with the one of the machine, which is the
 // only one that the plan names. An empty one is none, as in Compose.
-func (s *service) platform(key, platform string) {
+func (s *service) platform(key said, platform string) {
 	if platform == "" {
 		return
 	}
-	architecture := s.machine.Architecture
+	architecture := written(s.machine.Architecture)
 	if !s.machine.runs(platform) {
-		s.stopAt(key, fmt.Sprintf(
+		s.stopAt(key, say(
 			"Nori can only run images for linux/%s on this machine. Choose a matching machine or change platform.", architecture))
 		return
 	}
-	s.differ(s.name, key, fmt.Sprintf("Nori uses the machine's platform, linux/%s. It does not save a platform override.", architecture))
+	s.differ(s.name, key, say("Nori uses the machine's platform, linux/%s. It does not save a platform override.", architecture))
 }
 
 // runs reports whether a platform is the one of the machine. Any variant but v8 of arm64

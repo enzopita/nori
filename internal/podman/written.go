@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -80,13 +81,25 @@ func unitOf(content string) app.Unit {
 }
 
 // readWritten returns what the machine keeps of the unit that Nori last gave to an app.
-// It is empty if Nori gave it none.
+// It is empty if Nori gave it none, or if nobody can read it anymore. Without it, nobody can
+// name what someone changes in the app, but Nori can still say everything else of the app,
+// and change it.
 func readWritten(appID string) (written, error) {
 	folder, err := filesOf(appID)
 	if err != nil {
 		return written{}, err
 	}
-	content, err := os.ReadFile(filepath.Join(folder, writtenName))
+	kept, err := writtenAt(filepath.Join(folder, writtenName))
+	if err != nil {
+		slog.Warn("cannot read what the machine keeps of the unit of an app, so what someone changes in it has no name", "app", appID, "error", err)
+		return written{}, nil
+	}
+	return kept, nil
+}
+
+// writtenAt does what readWritten does with a file, but fails if nobody can read it.
+func writtenAt(path string) (written, error) {
+	content, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return written{}, nil
 	}
@@ -95,12 +108,13 @@ func readWritten(appID string) (written, error) {
 	}
 	var kept written
 	if err := json.Unmarshal(content, &kept); err != nil {
-		return written{}, fmt.Errorf("what Nori keeps of the unit of the app %s is damaged: %w", appID, err)
+		return written{}, fmt.Errorf("the file %s is damaged: %w", path, err)
 	}
 	return kept, nil
 }
 
-// imagesOfApps returns the images that the machine keeps of the unit of each app.
+// imagesOfApps returns the images that the machine keeps of the unit of each app. It fails
+// if nobody can read that of an app, which can need an image that nothing else names.
 func imagesOfApps() ([]unitImages, error) {
 	folder, err := filesOf("")
 	if err != nil {
@@ -118,7 +132,7 @@ func imagesOfApps() ([]unitImages, error) {
 		if !app.IsID(entry.Name()) {
 			continue
 		}
-		kept, err := readWritten(entry.Name())
+		kept, err := writtenAt(filepath.Join(folder, entry.Name(), writtenName))
 		if err != nil {
 			return nil, err
 		}

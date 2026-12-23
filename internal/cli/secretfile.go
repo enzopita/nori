@@ -79,7 +79,7 @@ func removeSecretFiles(document *app.Document, paths []string) error {
 	for _, path := range paths {
 		at := slices.IndexFunc(document.SecretFiles, func(file app.SecretFile) bool { return file.Path == path })
 		if at < 0 {
-			return usageError{fmt.Errorf("the app has no file with a secret at %q", path)}
+			return doesNotHave("remove-secret-file", "a file with a secret")
 		}
 		document.SecretFiles = slices.Delete(document.SecretFiles, at, at+1)
 	}

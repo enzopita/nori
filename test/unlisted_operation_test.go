@@ -401,7 +401,7 @@ func TestWaitDoesNotRepeatWhatPodmanSays(t *testing.T) {
 	}
 }
 
-func TestNoOperationRepeatsWhatPodmanSays(t *testing.T) {
+func TestNoOperationRepeatsWhatPodmanSays(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	admin.createSecret("blog/PASSWORD", secretValue)
@@ -413,7 +413,7 @@ func TestNoOperationRepeatsWhatPodmanSays(t *testing.T) {
 	admin.createdApp("blog/db", "--volume", "data:/data")
 	admin.changed("remove", "blog/db")
 	web.breaksPodman(saysPrivate)
-	for _, args := range [][]string{
+	for _, args := range [][]string{ //nolint:paralleltest // the cases share a server
 		{"app", "restart", "blog/web"},
 		{"app", "change", "blog/web", "--variable", "C=1"},
 		{"app", "update-image", "blog/web"},
@@ -427,13 +427,19 @@ func TestNoOperationRepeatsWhatPodmanSays(t *testing.T) {
 		{"app", "remove", "blog/old", "--yes"},
 		{"project", "remove", "blog", "--yes", "--delete-volumes"},
 	} {
-		r := admin.operateWith(newSecretValue, args...)
-		if r.exitCode != exitNotDone || !strings.Contains(r.stdout+r.stderr, endsUnlisted) {
-			t.Errorf("nori %v exited with %d, want %d because %q: %s%s", args, r.exitCode, exitNotDone, endsUnlisted, r.stdout, r.stderr)
-		}
-		if strings.Contains(r.stdout+r.stderr, privateName) {
-			t.Errorf("nori %v printed what Podman said: %s%s", args, r.stdout, r.stderr)
-		}
+		t.Run(strings.Join(args[:3], " "), func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.operateWith(newSecretValue, args...)
+			if r.exitCode != exitNotDone {
+				t.Errorf("exited with %d, want %d: %s%s", r.exitCode, exitNotDone, r.stdout, r.stderr)
+			}
+			if !strings.Contains(r.stdout+r.stderr, endsUnlisted) {
+				t.Errorf("printed %q and %q, want one of them to say %q", r.stdout, r.stderr, endsUnlisted)
+			}
+			if strings.Contains(r.stdout+r.stderr, privateName) {
+				t.Errorf("printed what Podman said: %s%s", r.stdout, r.stderr)
+			}
+		})
 	}
 }
 

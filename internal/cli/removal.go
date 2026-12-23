@@ -52,14 +52,11 @@ func removeProject(command *cobra.Command, c *client.Client, with *client.Change
 			report(command, "The project is being removed already")
 			return c.Operation(command.Context(), string(found.Removal))
 		}
-		deletes := deleteVolumes
-		online := !slices.ContainsFunc(found.Machines, func(m api.ContentMachine) bool { return !m.Online })
-		if !yes && online { // otherwise the server refuses, and says why
-			if deletes, err = confirmRemoval(command, name, found, deleteVolumes); err != nil {
-				return api.Operation{}, err
-			}
+		asksAboutVolumes := !yes && !deleteVolumes && len(found.Volumes) > 0
+		if err := consent(command, yes, found.CheckOnline(), questionsOfRemoval(name, found, asksAboutVolumes)...); err != nil {
+			return api.Operation{}, err
 		}
-		started, err := with.RemoveProject(command.Context(), name, found.Seen, deletes)
+		started, err := with.RemoveProject(command.Context(), name, found.Seen, deleteVolumes || asksAboutVolumes)
 		refused, ok := errors.AsType[*api.Error](err)
 		if ok && refused.Code == "revision-changed" && !yes {
 			fmt.Fprintln(command.ErrOrStderr(), "Nothing was removed: meanwhile, the project got or lost something.") //nolint:errcheck // the question that follows fails too
@@ -72,11 +69,9 @@ func removeProject(command *cobra.Command, c *client.Client, with *client.Change
 	}
 }
 
-// confirmRemoval asks whether to remove a project, and then whether to delete its
-// volumes, unless the person said so before. It reports whether they said that volumes are
-// deleted, which nobody asked if the project has none. It returns errNotConfirmed if an
-// answer is not yes.
-func confirmRemoval(command *cobra.Command, name string, found api.ProjectContents, deleteVolumes bool) (deletesVolumes bool, err error) {
+// questionsOfRemoval are whether to remove a project, and then whether to delete its volumes,
+// unless nobody has to be asked about them.
+func questionsOfRemoval(name string, found api.ProjectContents, aboutVolumes bool) []string {
 	apps := each(found.Apps, func(a api.ContentApp) string { return fmt.Sprintf("%s on %s", a.Name, a.Machine) })
 	volumes := each(found.Volumes, func(v api.ContentVolume) string { return fmt.Sprintf("%s on %s", v.Name, v.Machine) })
 	secrets := each(found.Secrets, func(s api.ContentSecret) string { return string(s.Name) })
@@ -85,19 +80,10 @@ func confirmRemoval(command *cobra.Command, name string, found api.ProjectConten
 	questions := []string{fmt.Sprintf("This removes the project %s with all that it has. Nothing brings it back.\n"+
 		"  Machines:             %s\n  Apps:                 %s\n  Volumes:              %s\n  Secrets:              %s\n  Registry credentials: %s\nRemove it?",
 		name, shownList(machines), shownList(apps), shownList(volumes), shownList(secrets), shownList(registries))}
-	if len(volumes) > 0 && !deleteVolumes {
+	if aboutVolumes {
 		questions = append(questions, fmt.Sprintf("Its volumes go with all their data: %s.\nDelete that data too?", shownList(volumes)))
 	}
-	for _, question := range questions {
-		confirmed, err := confirm(command, question)
-		if err != nil {
-			return false, err
-		}
-		if !confirmed {
-			return false, errNotConfirmed
-		}
-	}
-	return deleteVolumes || len(volumes) > 0, nil
+	return questions
 }
 
 func shownList(texts []string) string { return cmp.Or(strings.Join(texts, ", "), "-") }

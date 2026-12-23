@@ -176,7 +176,9 @@ func TestPodmanImportStartsAnAppOnceThatStillStartsWhenItsAgentIsBack(t *testing
 	release := i.m.holdsStartOf(db.ID)
 	releaseImage()
 
-	i.m.restartAgentDuringStart(i.agent, db, release)
+	if !i.m.restartAgentDuringStart(i.agent, db, release) {
+		t.Error("systemd started the database again, and the first start had not ended")
+	}
 	i.m.signalsJob(i.waitForJob(), "TERM")
 	if o := i.ended(); o.Result != "succeeded" {
 		t.Errorf("the import has %s (%s), want succeeded", o.Result, o.Reason)
@@ -248,7 +250,7 @@ func TestPodmanImportWithoutAnImageLeavesNothing(t *testing.T) {
 	}
 }
 
-func TestPodmanImportDownloadsPrivateImages(t *testing.T) {
+func TestPodmanImportDownloadsPrivateImages(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.startServerWithRanges(3) // one for each import
@@ -259,20 +261,26 @@ func TestPodmanImportDownloadsPrivateImages(t *testing.T) {
 	path := admin.writeCompose("name: umami\nservices: {web: {image: "+image+", restart: always}}\n", nil)
 	option := "--registry " + registry.host() + "="
 
-	for name, test := range map[string]struct {
+	for name, test := range map[string]struct { //nolint:paralleltest // the cases share a server
 		password string
 		args     []string
 	}{
 		"without a credential": {"", nil},
 		"with a wrong one":     {rand.Text(), []string{"--registry", registry.host() + "=octocat"}},
 	} {
-		r := admin.importWith(test.password, append([]string{path, "--yes"}, test.args...)...)
-		if r.exitCode != exitNotDone || !strings.Contains(r.stderr, option) {
-			t.Errorf("%s, import exited with %d and printed %q, want %d and the option %q", name, r.exitCode, r.stderr, exitNotDone, option)
-		}
-		if projects := admin.projects(); len(projects) != 0 {
-			t.Errorf("%s, the server has the projects %+v, want none", name, projects)
-		}
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.importWith(test.password, append([]string{path, "--yes"}, test.args...)...)
+			if r.exitCode != exitNotDone {
+				t.Errorf("import exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			if !strings.Contains(r.stderr, option) {
+				t.Errorf("import printed %q, want the option %q", r.stderr, option)
+			}
+			if projects := admin.projects(); len(projects) != 0 {
+				t.Errorf("the server has the projects %+v, want none", projects)
+			}
+		})
 	}
 
 	r := admin.importWith(asks.password, path, "--yes", "--registry", registry.host()+"=octocat")

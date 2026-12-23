@@ -46,7 +46,7 @@ func UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
 		for _, c := range containers {
 			has := func(p publishedPort) bool { return p.conflictsWith(used[i].Port) }
 			if c.State == "running" && slices.ContainsFunc(c.Ports, has) {
-				used[i].Container, used[i].App = c.name(), c.appID()
+				used[i].Container, used[i].App = app.Printable(c.name()), c.appID()
 				break
 			}
 		}

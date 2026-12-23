@@ -319,7 +319,7 @@ func TestLostAnswerToAQuestionIsAFailure(t *testing.T) {
 
 func TestCommandDoesNotRepeatAValueThatItRefuses(t *testing.T) {
 	t.Parallel()
-	_, admin := startServerAndSignIn(t)
+	_, admin, _, _ := startServerWithApp(t)
 	for name, args := range map[string][]string{
 		"in the name of a new access token": {"token", "create", secret},
 		"in the name of an access token":    {"token", "revoke", secret},
@@ -333,6 +333,17 @@ func TestCommandDoesNotRepeatAValueThatItRefuses(t *testing.T) {
 		"in the user of an app":             {"app", "create", "blog/web", "--image", "nginx", "--user", secret},
 		"in a config file":                  {"app", "create", "blog/web", "--image", "nginx", "--file", secret + ":/x"},
 		"in the place of a config file":     {"app", "create", "blog/web", "--image", "nginx", "--file", "/dev/null:/" + secret},
+		"in a variable to remove":           {"app", "change", "blog/web", "--remove-variable", "PASSWORD=" + secret},
+		"in a file with a secret to remove": {"app", "change", "blog/web", "--remove-secret-file", secret},
+		"in a volume to remove":             {"app", "change", "blog/web", "--remove-volume", secret},
+		"in a dependency to remove":         {"app", "change", "blog/web", "--remove-dependency", secret},
+		"in a tmpfs to remove":              {"app", "change", "blog/web", "--remove-tmpfs", secret},
+		"in a config file to remove":        {"app", "change", "blog/web", "--remove-file", secret},
+		"in a ulimit to remove":             {"app", "change", "blog/web", "--remove-ulimit", secret},
+		"in a capability to remove":         {"app", "change", "blog/web", "--remove-capability", secret},
+		"in an extra host to remove":        {"app", "change", "blog/web", "--remove-extra-host", secret},
+		"in a port to remove":               {"app", "change", "blog/web", "--remove-port", secret},
+		"in a dependency that is repeated":  {"app", "change", "blog/web", "--depends-on", secret, "--depends-on", secret},
 		"in the age of a log":               {"app", "logs", "blog/web", "--since", secret},
 		"in the operation of a log":         {"app", "logs", "blog/web", "--operation", secret},
 		"in the app of a log":               {"app", "logs", secret, "--follow"},
@@ -360,7 +371,7 @@ func TestCommandDoesNotRepeatAValueThatItRefuses(t *testing.T) {
 				t.Error("exited with 0")
 			}
 			for word := range strings.FieldsSeq(secret) {
-				if strings.Contains(r.stdout+r.stderr, word) {
+				if strings.Contains(strings.ToLower(r.stdout+r.stderr), word) {
 					t.Errorf("printed %q: %s%s", word, r.stdout, r.stderr)
 				}
 			}

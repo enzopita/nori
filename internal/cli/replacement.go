@@ -3,12 +3,9 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
@@ -53,7 +50,7 @@ others stay outdated.`,
 		if err := checkShow(show, generate); err != nil {
 			return "", err
 		}
-		if !yes && !asksPeople(command) { // before anybody gives a value
+		if _, canAsk := terminalOf(command); !yes && !canAsk { // before anybody gives a value
 			return "", errNeedsYes
 		}
 		if generate {
@@ -76,12 +73,6 @@ others stay outdated.`,
 	})
 }
 
-// asksPeople reports whether there is a person at a terminal to ask.
-func asksPeople(command *cobra.Command) bool {
-	file, ok := command.InOrStdin().(*os.File)
-	return ok && term.IsTerminal(int(file.Fd()))
-}
-
 // replaceSecret shows which apps use a secret, and starts the operation that replaces it
 // if the person says so.
 func replaceSecret(
@@ -92,17 +83,10 @@ func replaceSecret(
 		if err != nil {
 			return api.StartedReplacement{}, err
 		}
-		offline := slices.ContainsFunc(found.Apps, func(a api.SecretUser) bool { return !a.Online })
-		refused := found.Replacement != "" || offline && !replacement.SkipOffline // by the server, which says why
-		if !yes && !refused {
-			confirmed, err := confirm(command, fmt.Sprintf("This replaces the secret %s of the project %s, %s\n"+
-				"It does not change the password inside a database, or in any other service that checks it.\nReplace it?", name, project, usersText(found.Apps)))
-			if err != nil {
-				return api.StartedReplacement{}, err
-			}
-			if !confirmed {
-				return api.StartedReplacement{}, errNotConfirmed
-			}
+		question := fmt.Sprintf("This replaces the secret %s of the project %s, %s\n"+
+			"It does not change the password inside a database, or in any other service that checks it.\nReplace it?", name, project, usersText(found.Apps))
+		if err := consent(command, yes, found.CheckReplaceable(name, replacement.SkipOffline), question); err != nil {
+			return api.StartedReplacement{}, withSkipOffline(err)
 		}
 		replacement.Seen = found.Seen
 		started, err := with.ReplaceSecret(command.Context(), project, name, replacement)
@@ -111,11 +95,17 @@ func replaceSecret(
 			fmt.Fprintln(command.ErrOrStderr(), "Nothing was replaced: meanwhile, an app began or stopped using the secret, or someone replaced it.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
-		if ok && failed.Code == "machine-offline" && !replacement.SkipOffline {
-			failed.Detail += ". To leave those apps with the value that they have, use --skip-offline"
-		}
-		return started, err
+		return started, withSkipOffline(err)
 	}
+}
+
+// withSkipOffline adds what a person can do to the error of a replacement, if a machine is
+// not online.
+func withSkipOffline(err error) error {
+	if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "machine-offline" {
+		refused.Detail += ". To leave those apps with the value that they have, use --skip-offline"
+	}
+	return err
 }
 
 // usersText says what replacing a secret does to each app that uses it.

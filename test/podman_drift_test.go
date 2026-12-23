@@ -147,7 +147,7 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	}
 }
 
-func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
+func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -161,22 +161,29 @@ func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
 	if err != nil || len(files) != 1 {
 		t.Fatalf("the machine has the files %q (%v), want one", files, err)
 	}
-	for kind, command := range map[string][]string{
+	for kind, command := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"file-changed": {"sed", "--in-place", "s/1/2/"},
 		"file-missing": {"rm", "--force"},
 	} {
-		m.run(command[0], append(command[1:], files...)...)
-		drift := m.checkDrift(admin, kind)
-		if want := []string{"/etc/x.conf"}; !slices.Equal(drift[0].Options, want) {
-			t.Errorf("the drift names %v, want %v", drift[0].Options, want)
-		}
-		m.repairs(admin, web)
-		if got := m.read(web, "/etc/x.conf"); got != "level=1" {
-			t.Errorf("the app reads %q, want level=1", got)
-		}
-		if files, err = filepath.Glob(filepath.Join(m.filesOf(appPrefix+web.ID), "*", "1")); err != nil || len(files) != 1 {
-			t.Fatalf("the machine has the files %q (%v), want one", files, err)
-		}
+		t.Run(kind, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			m.run(command[0], append(command[1:], files...)...)
+			drift := m.checkDrift(admin, kind)
+			if want := []string{"/etc/x.conf"}; !slices.Equal(drift[0].Options, want) {
+				t.Errorf("the drift names %v, want %v", drift[0].Options, want)
+			}
+			m.repairs(admin, web)
+			if got := m.read(web, "/etc/x.conf"); got != "level=1" {
+				t.Errorf("the app reads %q, want level=1", got)
+			}
+			if files, err = filepath.Glob(filepath.Join(m.filesOf(appPrefix+web.ID), "*", "1")); err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 1 {
+				t.Fatalf("the machine has the files %q, want one", files)
+			}
+		})
 	}
 }
 

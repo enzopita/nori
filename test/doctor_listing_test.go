@@ -125,15 +125,18 @@ func TestDoctorShowsNothingOfWhatPodmanSays(t *testing.T) {
 			s := readySystem()
 			s.podman = podman
 			for _, args := range [][]string{nil, {"--json"}} {
-				r := newComputer(t).doctor(s, args...)
-				if r.exitCode != 6 {
-					t.Errorf("exited with %d, want 6: %s", r.exitCode, r.stderr)
-				}
-				for _, raw := range []string{"\x1b", "u001b", "secret-of-another-project", "hunter2"} {
-					if strings.Contains(r.stdout+r.stderr, raw) {
-						t.Errorf("printed %q, which Podman said:\n%s%s", raw, r.stdout, r.stderr)
+				t.Run("nori doctor "+strings.Join(args, ""), func(t *testing.T) {
+					t.Parallel()
+					r := newComputer(t).doctor(s, args...)
+					if r.exitCode != 6 {
+						t.Errorf("exited with %d, want 6: %s", r.exitCode, r.stderr)
 					}
-				}
+					for _, raw := range []string{"\x1b", "u001b", "secret-of-another-project", "hunter2"} {
+						if strings.Contains(r.stdout+r.stderr, raw) {
+							t.Errorf("printed %q, which Podman said:\n%s%s", raw, r.stdout, r.stderr)
+						}
+					}
+				})
 			}
 		})
 	}

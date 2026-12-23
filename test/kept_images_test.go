@@ -110,6 +110,25 @@ func TestAppWhoseUnitIsGoneKeepsItsImages(t *testing.T) {
 	}
 }
 
+// Then nothing says which images the app needs, so Nori deletes none until it knows again.
+func TestNoImageIsDeletedWhileNobodyKnowsWhichOnesAnAppNeeds(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	i.web.updatesTo(i.admin, version2)
+	i.web.deletesUnit(created.ID)
+	i.web.writes(i.web.writtenOfApp(created.ID), "{")
+
+	i.web.downloadsVersion(version3, runtime.GOARCH)
+	i.admin.createdApp("blog/other")
+	i.admin.changed("remove", "blog/other")
+	i.agent.waitForMessage("could not delete the images that nothing needs anymore")
+	i.web.waitForImages(version1, version2, version3)
+
+	i.admin.changed("apply", "blog/web")
+	i.web.waitForImages(version2)
+}
+
 // Someone can write anything in a unit, and that must not keep the app from being repaired.
 func TestAppWhoseUnitNamesNoPreviousImageIsAppliedAgain(t *testing.T) {
 	t.Parallel()

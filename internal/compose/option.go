@@ -18,8 +18,8 @@ const anyImage = "nori"
 
 // documentOption is an option of a service as the document of its app gets it.
 type documentOption struct {
-	key   string // of the service, or empty if what the document says is wrong with it names the key
-	about string // which one it is, for a person, if the key does not say it
+	key   said // of the service, or empty if what the document says is wrong with it names the key
+	about said // which one it is, for a person, if the key does not say it
 	to    func(*app.Document)
 }
 
@@ -48,13 +48,13 @@ func (c *converter) createDocuments() {
 			one := app.Document{Image: anyImage}
 			option.to(&one)
 			if err := check(one); err != nil {
-				c.stop(name, cmp.Or(option.key, keyOf(err)), option.about+reasonOf(err).Error())
+				c.stop(name, cmp.Or(option.key, keyOf(err)), option.about+reasonOf(err))
 				areFine = false
 			}
 			option.to(whole)
 		}
 		if err := check(*whole); areFine && err != nil { // each one is fine without the others
-			c.stop(name, keyOf(err), reasonOf(err).Error())
+			c.stop(name, keyOf(err), reasonOf(err))
 		}
 		c.warnOfRelaxed(name, whole.Relaxed())
 	}
@@ -77,8 +77,8 @@ func (c *converter) warnOfRelaxed(name string, relaxed app.Relaxed) {
 func (c *converter) optionsOf(name string) []documentOption {
 	d := &c.apps[name].Document
 	var all []documentOption
-	add := func(key string, to func(*app.Document)) { all = append(all, documentOption{key: key, to: to}) }
-	addText := func(key string, text Text, to func(*app.Document) *string) {
+	add := func(key said, to func(*app.Document)) { all = append(all, documentOption{key: key, to: to}) }
+	addText := func(key said, text Text, to func(*app.Document) *string) {
 		add(key, func(document *app.Document) { *to(document) = text.Value() })
 	}
 
@@ -87,7 +87,7 @@ func (c *converter) optionsOf(name string) []documentOption {
 		addText("image", d.Image, func(document *app.Document) *string { return &document.Image })
 	}
 	for _, v := range d.Variables {
-		add("environment."+v.Name, func(document *app.Document) {
+		add(say("environment.%s", written(v.Name)), func(document *app.Document) {
 			if document.Variables == nil {
 				document.Variables = map[string]string{}
 			}
@@ -97,7 +97,7 @@ func (c *converter) optionsOf(name string) []documentOption {
 	add("entrypoint", func(document *app.Document) { document.Entrypoint = documentsOf(d.Entrypoint) })
 	add("command", func(document *app.Document) { document.Command = documentsOf(d.Command) })
 	for _, file := range d.SecretFiles {
-		all = append(all, documentOption{key: "secrets", about: file.Path.Shown() + ": ", to: func(document *app.Document) {
+		all = append(all, documentOption{key: "secrets", about: say("%s: ", file.Path), to: func(document *app.Document) {
 			document.SecretFiles = append(document.SecretFiles, app.SecretFile{
 				Secret: file.Secret, Path: file.Path.Value(), User: idOf(file.User), Group: idOf(file.Group), Mode: fmt.Sprintf("%04o", file.Mode.Value),
 			})
@@ -120,12 +120,12 @@ func (c *converter) optionsOf(name string) []documentOption {
 		})
 	}
 	for _, limit := range d.Ulimits {
-		add("ulimits."+limit.Name, func(document *app.Document) {
+		add(say("ulimits.%s", written(limit.Name)), func(document *app.Document) {
 			document.Ulimits = append(document.Ulimits, app.Ulimit{Name: limit.Name, Soft: int64(limit.Soft.Value), Hard: int64(limit.Hard.Value)})
 		})
 	}
-	add("init", func(document *app.Document) { document.Init = d.Init })
-	add("read_only", func(document *app.Document) { document.ReadOnly = d.ReadOnly })
+	add("init", func(document *app.Document) { document.Init = d.Init.Value })
+	add("read_only", func(document *app.Document) { document.ReadOnly = d.ReadOnly.Value })
 	for _, capability := range d.AddCapabilities {
 		add("cap_add", func(document *app.Document) {
 			document.AddCapabilities = append(document.AddCapabilities, capability.Value())
@@ -136,7 +136,7 @@ func (c *converter) optionsOf(name string) []documentOption {
 			document.DropCapabilities = append(document.DropCapabilities, capability.Value())
 		})
 	}
-	add("security_opt", func(document *app.Document) { document.GainNewPrivileges = d.GainNewPrivileges })
+	add("security_opt", func(document *app.Document) { document.GainNewPrivileges = d.GainNewPrivileges.Value })
 	for _, host := range d.ExtraHosts {
 		add("extra_hosts", func(document *app.Document) {
 			document.ExtraHosts = append(document.ExtraHosts, app.ExtraHost{Name: host.Name.Value(), Address: host.Address.Value()})
@@ -145,19 +145,19 @@ func (c *converter) optionsOf(name string) []documentOption {
 	addText("stop_signal", d.StopSignal, func(document *app.Document) *string { return &document.StopSignal })
 	add("stop_grace_period", func(document *app.Document) { document.StopTimeout = timeText(d.StopTimeout) })
 	for _, file := range d.Files {
-		all = append(all, documentOption{about: file.Path.Shown() + ": ", to: func(document *app.Document) {
-			document.Files = append(document.Files, app.File{Path: file.Path.Value(), Content: file.Content, Executable: file.Executable})
+		all = append(all, documentOption{about: say("%s: ", file.Path), to: func(document *app.Document) {
+			document.Files = append(document.Files, app.File{Path: file.Path.Value(), Content: file.Content, Executable: file.Executable.Value})
 		}})
 	}
 	for _, volume := range d.Volumes {
-		all = append(all, documentOption{key: "volumes", about: volume.Folder.Shown() + ": ", to: func(document *app.Document) {
+		all = append(all, documentOption{key: "volumes", about: say("%s: ", volume.Folder), to: func(document *app.Document) {
 			document.Volumes = append(document.Volumes, app.UsedVolume{Name: volume.Volume, Folder: path.Clean(volume.Folder.Value())})
 		}})
 	}
 	if check := d.HealthCheck; check != nil {
 		add("", func(document *app.Document) {
 			document.HealthCheck = &app.HealthCheck{
-				Disabled: check.Disabled, Test: documentsOf(check.Test), Interval: timeText(check.Interval), Timeout: timeText(check.Timeout),
+				Disabled: check.Disabled.Value, Test: documentsOf(check.Test), Interval: timeText(check.Interval), Timeout: timeText(check.Timeout),
 				StartPeriod: timeText(check.StartPeriod), Retries: int(min(check.Retries.Value, math.MaxInt32)),
 			}
 		})
@@ -179,14 +179,17 @@ func documentsOf(texts []Text) []string {
 	return all
 }
 
-// idOf returns the number of a user or of a group, or one that no document can have.
+// invalidID is a number that no user and no group of a document can have.
+const invalidID = -1
+
+// idOf returns the number of a user or of a group, or invalidID if the text is none.
 func idOf(text Text) int {
 	if text.Value() == "" {
 		return 0
 	}
 	id, err := strconv.Atoi(text.Value())
 	if err != nil {
-		return -1
+		return invalidID
 	}
 	return id
 }
@@ -200,24 +203,27 @@ func timeText(value Number[time.Duration]) string {
 }
 
 // limitKey returns which of the two keys gave a service one of its limits.
-func (c *converter) limitKey(name, own, ofDeploy string) string {
-	if c.services[name][own] != nil {
+func (c *converter) limitKey(name string, own, ofDeploy said) said {
+	if c.services[name][string(own)] != nil {
 		return own
 	}
-	return "deploy.resources.limits." + ofDeploy
+	return say("deploy.resources.limits.%s", ofDeploy)
 }
 
 // reasonOf returns why no app can have an option. It never has the value of the option.
-func reasonOf(err error) error {
-	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-		return invalid.Reason
+func reasonOf(err error) said {
+	if errors.Is(err, app.ErrCharacter) {
+		return reason(app.ErrCharacter)
 	}
-	return err
+	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
+		return reason(invalid.Reason)
+	}
+	return reason(err)
 }
 
 // keyOf returns the key of a service for the option of a document that an error is about,
 // or nothing for the files, which several keys give.
-func keyOf(err error) string {
+func keyOf(err error) said {
 	invalid, _ := errors.AsType[app.InvalidError](err)
 	option, inside, _ := strings.Cut(invalid.Option, ".")
 	option, _, _ = strings.Cut(option, "[")
@@ -233,11 +239,11 @@ func keyOf(err error) string {
 	case "secret_files":
 		return "secrets"
 	case "health_check":
-		return strings.TrimSuffix("healthcheck."+inside, ".")
+		return written(strings.TrimSuffix("healthcheck."+inside, "."))
 	case "dependencies":
 		return "depends_on"
 	default:
-		return option
+		return written(option)
 	}
 }
 

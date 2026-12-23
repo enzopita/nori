@@ -13,7 +13,7 @@ Hoje, você usa o Nori pela linha de comando. Ele cria apps a partir de imagens,
 
 ## O que já funciona
 
-Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os dados dos apps ficam em volumes, e um banco de dados ganha o seu mesmo que você não tenha pedido. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
+Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os dados dos apps ficam em volumes, e um banco de dados ganha o seu mesmo que você não tenha pedido. Os apps de um mesmo projeto na mesma máquina se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
 
 Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa e, se a nova versão não ficar pronta, volta sozinho para a anterior. Um app pode ter uma verificação de saúde, que diz se ele está mesmo funcionando, ou ser um job, como a migração de um banco de dados, que roda uma vez e nunca se repete sozinho. Quando duas pessoas alteram o mesmo app, uma não sobrescreve o que a outra fez. Cada alteração fica guardada como uma revisão, com quem a fez e o que mudou, e um comando leva o app de volta a uma anterior. Se alguém mexer em um app direto na máquina dele, o Nori mostra o que está diferente e só desfaz quando você pedir. Você também lê o que seus apps escrevem sem precisar entrar nas máquinas. Quando um projeto não for mais necessário, um só comando remove tudo dele em todas as máquinas e pergunta à parte sobre os dados.
 
@@ -29,7 +29,7 @@ Agentes de IA também podem usar o Nori. Ele gera instruções que sempre combin
 
 Para adicionar uma máquina, basta um comando. Ela não abre nenhuma porta e se reconecta sozinha quando a rede cai e volta. Se algo não estiver pronto, o Nori explica o problema, por que ele importa e qual comando resolve.
 
-A preparação da máquina usa root uma vez. O script mostra cada mudança e pede sua autorização antes de aplicar. Depois, o Nori roda como um usuário comum, então uma falha nele não entrega a máquina inteira. Os containers que ele não criou continuam do jeito que estão, e tanto eles quanto os seus apps seguem no ar mesmo se o Nori parar ou receber uma atualização.
+A preparação da máquina usa root uma vez. O script mostra cada mudança e pede sua autorização antes de aplicar. Depois, o Nori roda como um usuário comum, então uma falha nele não entrega a máquina inteira. Os containers que ele não gerencia continuam do jeito que estão, desde que nenhum tenha um nome que o Nori reserva para os apps dele, `nori-app-<id>`. Tanto eles quanto os seus apps seguem no ar mesmo se o Nori parar ou receber uma atualização.
 
 O Nori foi pensado para deixar a memória livre para os apps, e os testes do projeto falham quando ele consome mais do que o planejado. Você escolhe onde cada app roda. O Nori não monta um cluster nem muda apps de máquina por conta própria.
 

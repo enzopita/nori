@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/enzopita/nori/test/hostile"
 )
 
 // podmanContainer is what Podman says of a container.
@@ -438,21 +440,59 @@ func TestContainerListShowsALongName(t *testing.T) {
 	}
 }
 
-// Someone else may control a machine, and choose what it answers.
-func TestContainerListCannotTakeControlOfTheTerminal(t *testing.T) {
+// Podman limits neither the name of a container nor the path of an archive that it was
+// created from, and Nori does not choose what other people create.
+func TestStrangeContainerHidesNoOther(t *testing.T) {
 	t.Parallel()
 	const clearScreen = "\x1b[2J"
-	for name, unclear := range map[string]podmanContainer{
-		"with a name":   {clearScreen, "nginx", "running", 0},
-		"with an image": {"site", clearScreen, "running", 0},
-		"with a state":  {"site", "nginx", clearScreen, 0},
+	long := strings.Repeat("n", 2000)
+	cut := strings.Repeat("n", 999) + "…"
+	for name, test := range map[string]struct {
+		strange             podmanContainer
+		wantName, wantImage string
+	}{
+		"with a long name":                       {podmanContainer{long, "nginx", "running", 0}, cut, "nginx"},
+		"with a name that is not one":            {podmanContainer{clearScreen, "nginx", "running", 0}, "\ufffd[2J", "nginx"},
+		"with a long image":                      {podmanContainer{"other", long, "running", 0}, "other", cut},
+		"with an image from a path with a space": {podmanContainer{"other", "docker-archive:/srv/my images/ação.tar", "running", 0}, "other", "docker-archive:/srv/my images/ação.tar"},
+		"with an image that is not one":          {podmanContainer{"other", clearScreen, "running", 0}, "other", "\ufffd[2J"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin := startServerAndSignIn(t)
 			web := newMachine(t, "5.4.2")
-			web.hasContainers(unclear)
+			web.hasContainers(test.strange, podmanContainer{"site", "nginx", "running", 0})
 			web.join(admin, "web")
+
+			found := map[string]string{}
+			for _, c := range admin.containers().Containers {
+				found[c.Name] = c.Image
+			}
+			if want := map[string]string{test.wantName: test.wantImage, "site": "nginx"}; !maps.Equal(found, want) {
+				t.Errorf("container list has %q, want %q", found, want)
+			}
+			if r := admin.nori("", "container", "list"); strings.Contains(r.stdout, "\x1b") {
+				t.Errorf("container list shows a control character:\n%q", r.stdout)
+			}
+		})
+	}
+}
+
+// Someone else may control a machine, and choose what it answers.
+func TestContainerListCannotTakeControlOfTheTerminal(t *testing.T) {
+	t.Parallel()
+	const site = `{"name":"site","image":"nginx","state":"running","created_at":"2026-01-01T00:00:00Z"}`
+	for name, hidden := range map[string]string{
+		"with a name":   strings.Replace(site, "site", `\u001b[2J`, 1),
+		"with an image": strings.Replace(site, "nginx", `\u001b[2J`, 1),
+		"with a state":  strings.Replace(site, "running", `\u001b[2J`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			admin.joinHostileMachine(s, "web", map[string]string{
+				hostile.Description: hostile.HonestMachine, hostile.Containers: "[" + hidden + "]",
+			})
 
 			r := admin.nori("", "container", "list")
 			if strings.Contains(r.stdout, "\x1b") {

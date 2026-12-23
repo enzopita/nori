@@ -51,7 +51,8 @@ const podmanForApps = `"volume ls --format json")
 	done ;;
 "secret rm --ignore "*)
 	shift 3
-	for name; do rm -f "$HOME/secret-$name"; done ;;
+	for name; do rm -f "$HOME/secret-$name"; done
+	while [ -e "$HOME/rm-secret-held" ]; do touch "$HOME/rm-secret-waits"; sleep 0.02; done ;;
 "info --format json")
 	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
 "info --format {{.Store.VolumePath}}") echo "$HOME/volumes" ;;
@@ -853,14 +854,20 @@ func authFile(registry, user, password string) string {
 // credential for them.
 func (c *computer) hasPrivateImages(registry, user, password string) {
 	c.t.Helper()
-	c.pullsWith(`case "$5" in
+	c.pullsWith(givesPrivateImages(registry, user, password))
+}
+
+// givesPrivateImages is the script of hasPrivateImages.
+func givesPrivateImages(registry, user, password string) string {
+	return `case "$5" in
 "` + registry + `"/*)
 	if [ "$(cat "$4")" != '` + authFile(registry, user, password) + `' ]; then
 		echo 'Error: unable to copy from source: reading manifest 1 in site: unauthorized' >&2; exit 125
 	fi ;;
 *)
 	if grep -q '"auth":' "$4"; then echo "Error: a credential was given for another registry" >&2; exit 125; fi ;;
-esac`)
+esac
+`
 }
 
 // leavesUnitUnfinished leaves what an agent leaves that is killed while it writes the

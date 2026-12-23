@@ -29,7 +29,7 @@ func with(t *testing.T, choices compose.Choices, option string) compose.Choices 
 		choices.NotJobs = append(slices.Clone(choices.NotJobs), value)
 	case "--folder":
 		folder, use, _ := strings.Cut(value, "=")
-		choices.Folders = map[string]compose.FolderUse{folder: compose.FolderUse(use)}
+		choices.Folders = []compose.FolderChoice{{Path: folder, Use: compose.FolderUse(use)}}
 	case "--port":
 		service, ports, _ := strings.Cut(value, "=")
 		chosen := compose.PortChoice{Service: service}
@@ -105,10 +105,10 @@ secrets: {CERT: {content: certificate}}
 		return hasFinding(plan.Choices, choice)
 	}
 	for name, choices := range map[string]compose.Choices{
-		"of Nori": {Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
+		"of Nori": {Folders: []compose.FolderChoice{{Path: "conf", Use: compose.FolderAsFiles}}},
 		"of a person": {
 			Secrets: []string{"CODE"}, NotSecrets: []string{"API_KEY"}, Jobs: []string{"migrate"}, NotJobs: []string{"init"},
-			Folders: map[string]compose.FolderUse{"conf": compose.FolderAsVolume}, Ports: []compose.PortChoice{{Service: "web", Machine: 9100, Container: 80}},
+			Folders: []compose.FolderChoice{{Path: "conf", Use: compose.FolderAsVolume}}, Ports: []compose.PortChoice{{Service: "web", Machine: 9100, Container: 80}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

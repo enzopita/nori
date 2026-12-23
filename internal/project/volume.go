@@ -22,11 +22,25 @@ var (
 	// different machines.
 	ErrVolumeElsewhere = errors.New("an app can only use the volumes of its own machine")
 	// ErrVolumeInUse means that a volume cannot be deleted, because apps use it.
+	// A VolumeInUseError says which ones.
 	ErrVolumeInUse = errors.New("so it cannot be deleted")
 	// ErrOtherVolume means that the volume that was confirmed is not the one that has
 	// the name now.
 	ErrOtherVolume = errors.New("another volume has this name now, and nothing was deleted")
 )
+
+// VolumeInUseError is ErrVolumeInUse with the names of the apps, also of the ones that are
+// stopped or being created.
+type VolumeInUseError struct{ Apps []string }
+
+func (e VolumeInUseError) Error() string {
+	if len(e.Apps) == 1 {
+		return fmt.Sprintf("the app %s uses the volume, %s", e.Apps[0], ErrVolumeInUse)
+	}
+	return fmt.Sprintf("the apps %s use the volume, %s", strings.Join(e.Apps, " and "), ErrVolumeInUse)
+}
+
+func (VolumeInUseError) Unwrap() error { return ErrVolumeInUse }
 
 // Volumes describes every volume that the access token covers.
 func (m *Manager) Volumes(ctx context.Context, by access.Identity) ([]Volume, error) {
@@ -94,10 +108,7 @@ func (m *Manager) DeleteVolume(ctx context.Context, by access.Identity, project,
 // not a value in the wrong place.
 func volumeRefusal(err error) error {
 	if used, ok := errors.AsType[store.UsedVolumeError](err); ok {
-		if len(used.Apps) == 1 {
-			return access.RefusedError{Reason: fmt.Errorf("the app %s uses the volume, %w", used.Apps[0], ErrVolumeInUse)}
-		}
-		return access.RefusedError{Reason: fmt.Errorf("the apps %s use the volume, %w", strings.Join(used.Apps, " and "), ErrVolumeInUse)}
+		return access.RefusedError{Reason: VolumeInUseError{used.Apps}}
 	}
 	if elsewhere, ok := errors.AsType[store.VolumeElsewhereError](err); ok {
 		return access.RefusedError{Reason: fmt.Errorf("%w, and %w", ErrVolumeElsewhere, elsewhere)}

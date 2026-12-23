@@ -229,18 +229,21 @@ func TestJobWaitsForTheAppsThatItNeeds(t *testing.T) {
 	}
 }
 
-func TestWhatAnAppWaitsForDependsOnWhetherTheOtherIsAJob(t *testing.T) {
+func TestWhatAnAppWaitsForDependsOnWhetherTheOtherIsAJob(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.checksAppsWith("true")
 	admin.createdApp("blog/migrate", "--job")
 	admin.createdApp("blog/db", "--health-cmd", "ready")
-	for needs, says := range map[string]string{
+	for needs, says := range map[string]string{ //nolint:paralleltest // the cases share a server
 		"migrate":         "the app is a job, so another one can only wait until it ended well: --depends-on migrate=ended-well",
 		"migrate=healthy": "the app is a job, so another one can only wait until it ended well: --depends-on migrate=ended-well",
 		"db=ended-well":   "the app is not a job, so it never ends well. Wait until it started or is healthy",
 	} {
-		r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", needs, "--json")
-		checkFailureSays(t, r, "invalid-request", says+" (body.document.dependencies[0].until)")
+		t.Run(needs, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", needs, "--json")
+			checkFailureSays(t, r, "invalid-request", says+" (body.document.dependencies[0].until)")
+		})
 	}
 }

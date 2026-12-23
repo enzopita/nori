@@ -89,17 +89,23 @@ func TestStoppedAppStaysStoppedWhenItGoesBack(t *testing.T) {
 	}
 }
 
-func TestGoingBackToWhatTheAppIsChangesNothing(t *testing.T) {
+func TestGoingBackToWhatTheAppIsChangesNothing(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
 	admin.changed("change", "blog/web", "--variable", "A=1")
 	admin.changed("change", "blog/web", "--remove-variable", "A")
-	for _, number := range []string{"3", "1"} {
-		r := admin.change("go-back", "blog/web", number)
-		if want := fmt.Sprintf("The app blog/web is as its revision %s already, so nothing changed\n", number); r.exitCode != 0 || r.stdout != want {
-			t.Errorf("app go-back exited with %d and printed %q, want %q", r.exitCode, r.stdout, want)
-		}
+	for _, number := range []string{"3", "1"} { //nolint:paralleltest // the cases share a server
+		t.Run("to the revision "+number, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.change("go-back", "blog/web", number)
+			if r.exitCode != 0 {
+				t.Errorf("app go-back exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := fmt.Sprintf("The app blog/web is as its revision %s already, so nothing changed\n", number); r.stdout != want {
+				t.Errorf("app go-back printed %q, want %q", r.stdout, want)
+			}
+		})
 	}
 	if now := admin.appNow(); now.Revision.Number != 3 {
 		t.Errorf("the app is at the revision %d, want still 3", now.Revision.Number)

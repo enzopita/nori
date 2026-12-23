@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -53,7 +54,7 @@ TARGET says which protections it relaxes.`,
 					target += " (covers " + scopeText(*e.GrantedScope) + ")"
 				}
 				if e.Relaxed != nil {
-					target += " (relaxes " + e.Relaxed.String() + ")"
+					target += " (relaxes " + app.Relaxed(*e.Relaxed).String() + ")"
 				}
 				if e.Operation != "" {
 					target += " (operation " + e.Operation + ")"

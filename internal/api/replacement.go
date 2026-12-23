@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -28,6 +29,26 @@ type SecretUses struct {
 	Apps        []SecretUser `json:"apps" doc:"Apps that use the secret, in their current revision or in an operation that did not end, by name"`
 	Seen        SeenUses     `json:"seen" doc:"What replacing the secret takes, so that only what was seen here happens. It changes whenever an app starts or stops using the secret, or someone replaces it"`
 	Replacement OperationID  `json:"replacement,omitempty" doc:"ID of the operation that is replacing the secret. It is missing if none is"`
+}
+
+// CheckReplaceable returns why the API would refuse to replace the secret, which has this
+// name, if it is being replaced, or if an app is on a machine that is not online and not to
+// be skipped. A client checks it before it asks a person to confirm what cannot happen.
+func (u SecretUses) CheckReplaceable(name SecretName, skipOffline bool) error {
+	if u.Replacement != "" {
+		return operationRunning.answer(project.BusyError{What: "the secret " + string(name), Operation: string(u.Replacement)})
+	}
+	var offline []string
+	for i := range u.Apps {
+		if !u.Apps[i].Online {
+			offline = append(offline, string(u.Apps[i].Machine))
+		}
+	}
+	if len(offline) == 0 || skipOffline {
+		return nil
+	}
+	slices.Sort(offline)
+	return machineOffline.answer(project.UsersOfflineError{Machines: slices.Compact(offline)})
 }
 
 // SecretUser is an app that uses a secret.

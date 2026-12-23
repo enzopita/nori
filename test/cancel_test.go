@@ -103,30 +103,33 @@ func TestCommandWhoseOperationWasCancelledFails(t *testing.T) {
 	}
 }
 
-func TestOperationIsNotCancelledOnceItsContainerStarts(t *testing.T) {
+func TestOperationIsNotCancelledOnceItsContainerStarts(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	release := web.holdsStarts()
 	started := admin.startsApp()
 	admin.waitForStep(started.ID, "starting")
 
-	for name, inJSON := range map[string]bool{"while it runs": false, "in JSON": true} {
-		var args []string
-		if inJSON {
-			args = []string{"--json"}
-		}
-		r := admin.cancel(started.ID, args...)
-		if r.exitCode != exitConflict {
-			t.Errorf("%s, operation cancel exited with %d, want %d", name, r.exitCode, exitConflict)
-		}
-		if want := "it began to change the container of the app"; !strings.Contains(r.stderr, want) {
-			t.Errorf("%s, it printed %q, want it to say %q", name, r.stderr, want)
-		}
-		if inJSON {
-			if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
-				t.Errorf("the code is %q, want %q", got, want)
+	for name, inJSON := range map[string]bool{"while it runs": false, "in JSON": true} { //nolint:paralleltest // the cases share a server
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			var args []string
+			if inJSON {
+				args = []string{"--json"}
 			}
-		}
+			r := admin.cancel(started.ID, args...)
+			if r.exitCode != exitConflict {
+				t.Errorf("operation cancel exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			if want := "it began to change the container of the app"; !strings.Contains(r.stderr, want) {
+				t.Errorf("it printed %q, want it to say %q", r.stderr, want)
+			}
+			if inJSON {
+				if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
+					t.Errorf("the code is %q, want %q", got, want)
+				}
+			}
+		})
 	}
 	release()
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
@@ -593,7 +596,7 @@ func TestStartIsTooLateToCancelOnceItChangesTheMachine(t *testing.T) {
 }
 
 // The app can only be stopped once nori gave up on its start.
-func TestStartThatIsCheckedIsNotCancelledOrStopped(t *testing.T) {
+func TestStartThatIsCheckedIsNotCancelledOrStopped(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.checksAppsWith("true")
@@ -607,20 +610,22 @@ func TestStartThatIsCheckedIsNotCancelledOrStopped(t *testing.T) {
 	waitUntil(t, "nori checks the app", func() bool { return web.checks() > checks })
 	admin.waitForStep(started.ID, "checking")
 
-	for code, r := range map[string]result{
+	for code, r := range map[string]result{ //nolint:paralleltest // the cases share a server
 		"too-late-to-cancel": admin.cancel(started.ID, "--json"),
 		"operation-running":  admin.nori("", "app", "stop", "blog/web", "--json"),
 	} {
-		if r.exitCode != exitConflict {
-			t.Errorf("the command that %s refuses exited with %d, want %d: %s", code, r.exitCode, exitConflict, r.stderr)
-		}
-		refused := parseFailure(t, r.stderr)
-		if refused.Code != code {
-			t.Errorf("the code is %q, want %q", refused.Code, code)
-		}
-		if code == "operation-running" && refused.Operation != started.ID {
-			t.Errorf("app stop was refused because of the operation %q, want the start, %s", refused.Operation, started.ID)
-		}
+		t.Run(code, func(t *testing.T) {
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != code {
+				t.Errorf("the code is %q, want %q", refused.Code, code)
+			}
+			if code == "operation-running" && refused.Operation != started.ID {
+				t.Errorf("app stop was refused because of the operation %q, want the start, %s", refused.Operation, started.ID)
+			}
+		})
 	}
 
 	waitAtMost(t, limit+patience, "the start ends", func() bool { return admin.operation(started.ID).EndedAt != "" })

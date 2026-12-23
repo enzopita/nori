@@ -145,38 +145,49 @@ func TestCreatingAJobSaysHowItEnded(t *testing.T) {
 	}
 }
 
-func TestWhetherAnAppIsAJobCannotChange(t *testing.T) {
+func TestWhetherAnAppIsAJobCannotChange(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	job, web := admin.createdApp("blog/migrate", "--job"), admin.createdApp("blog/web")
 	tool := newTool(t, s)
-	for name, response := range map[string]*http.Response{
+	for name, response := range map[string]*http.Response{ //nolint:paralleltest // the cases share a server
 		"a job":              tool.replace(job, `{"image":"nginx:1.30"}`),
 		"an app that is not": tool.replace(web, `{"image":"nginx:1.30","job":true}`),
 	} {
-		refused := parseFailure(t, readAll(t, response))
-		if refused.Code != "invalid-request" || !slices.Equal(locationsOf(refused), []string{"body.document.job"}) {
-			t.Errorf("%s: the code is %q and blames %q, want invalid-request and body.document.job", name, refused.Code, locationsOf(refused))
-		}
+		t.Run(name, func(t *testing.T) {
+			refused := parseFailure(t, readAll(t, response))
+			if refused.Code != "invalid-request" {
+				t.Errorf("the code is %q, want invalid-request", refused.Code)
+			}
+			if got, want := locationsOf(refused), []string{"body.document.job"}; !slices.Equal(got, want) {
+				t.Errorf("blames %q, want %q", got, want)
+			}
+		})
 	}
 	if now := admin.jobNow(); *now.Revision != *job.Revision || now.State != "finished" {
 		t.Errorf("the job is %s with the revision %+v, want finished with %+v", now.State, now.Revision, job.Revision)
 	}
 }
 
-func TestJobRefusesWhatOnlyAnAppThatGoesOnCanHave(t *testing.T) {
+func TestJobRefusesWhatOnlyAnAppThatGoesOnCanHave(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for option, args := range map[string][]string{
+	for option, args := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"health_check":       {"--health-cmd", "ready"},
 		"ready_timeout":      {"--ready-timeout", "1m"},
 		"stay_after_failure": {"--stay-after-failure"},
 	} {
-		r := admin.createApp(append([]string{"blog/migrate", "--image", "nginx:1.29", "--job", "--json"}, args...)...)
-		refused := parseFailure(t, r.stderr)
-		if want := []string{"body.document." + option}; refused.Code != "invalid-request" || !slices.Equal(locationsOf(refused), want) {
-			t.Errorf("with %v, the code is %q and blames %q, want invalid-request and %q", args, refused.Code, locationsOf(refused), want)
-		}
+		t.Run(option, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.createApp(append([]string{"blog/migrate", "--image", "nginx:1.29", "--job", "--json"}, args...)...)
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != "invalid-request" {
+				t.Errorf("the code is %q, want invalid-request", refused.Code)
+			}
+			if got, want := locationsOf(refused), []string{"body.document." + option}; !slices.Equal(got, want) {
+				t.Errorf("blames %q, want %q", got, want)
+			}
+		})
 	}
 	if apps := admin.apps(); len(apps) != 0 {
 		t.Errorf("the server has the apps %+v, want none", apps)
@@ -222,7 +233,7 @@ func TestRunningAJobNeedsOperate(t *testing.T) {
 	}
 }
 
-func TestActionOfAnotherKindOfAppIsRefused(t *testing.T) {
+func TestActionOfAnotherKindOfAppIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	job, goesOn := admin.createdApp("blog/migrate", "--job"), admin.createdApp("blog/web")
@@ -231,9 +242,12 @@ func TestActionOfAnotherKindOfAppIsRefused(t *testing.T) {
 		{"restart", "blog/migrate", "app-is-job", "nori app run"},
 		{"run", "blog/web", "app-is-not-job", "nori app start"},
 	} {
-		checkFailureSays(t, admin.change(test.action, test.name, "--json"), test.code, test.says)
+		t.Run(test.action+" "+test.name, func(t *testing.T) {
+			admin := admin.in(t)
+			checkFailureSays(t, admin.change(test.action, test.name, "--json"), test.code, test.says)
+		})
 	}
-	for _, id := range []string{job.ID, goesOn.ID} {
+	for _, id := range []string{job.ID, goesOn.ID} { //nolint:paralleltest // the cases above share a server
 		if got := web.containersOf(id); got != 1 {
 			t.Errorf("the app %s had %d containers, want only the one of its creation", id, got)
 		}
@@ -359,7 +373,7 @@ func TestJobHasNoTimeLimit(t *testing.T) {
 	}
 }
 
-func TestLogsOfEachTimeThatAJobRanAreReadApart(t *testing.T) {
+func TestLogsOfEachTimeThatAJobRanAreReadApart(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.holdsJobs()
@@ -382,10 +396,13 @@ func TestLogsOfEachTimeThatAJobRanAreReadApart(t *testing.T) {
 			t.Errorf("app logs printed %q of one time, want %q", got, want)
 		}
 	}
-	for revision, want := range map[string]string{"1": "of the creation\nof the second time\n", "2": "of the change\nafter the change\n"} {
-		if got := admin.logsOf("blog/migrate", "--revision", revision).stdout; got != want {
-			t.Errorf("app logs printed %q of the revision %s, want %q", got, revision, want)
-		}
+	for revision, want := range map[string]string{"1": "of the creation\nof the second time\n", "2": "of the change\nafter the change\n"} { //nolint:paralleltest // the cases share a server
+		t.Run("the revision "+revision, func(t *testing.T) {
+			admin := admin.in(t)
+			if got := admin.logsOf("blog/migrate", "--revision", revision).stdout; got != want {
+				t.Errorf("app logs printed %q, want %q", got, want)
+			}
+		})
 	}
 }
 

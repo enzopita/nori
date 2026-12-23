@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
+	"net/http"
 	"os/exec"
 	"reflect"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // followsLogs starts nori app logs --follow, which runs until the test ends it.
@@ -70,19 +70,19 @@ func TestFollowingBeginsWithTheLinesThatWereAskedFor(t *testing.T) {
 func TestFollowingMissesNothingAndRepeatsNothing(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
-	const last = 400
-	writing := make(chan struct{})
-	go func() {
-		defer close(writing)
-		for number := 1; number <= last; number++ {
-			web.appWrites(created.ID, numbered(number, number)...)
-			time.Sleep(2 * time.Millisecond) // so that the app writes while the command begins
+	last := 100
+	web.appWrites(created.ID, numbered(1, last)...)
+	following := admin.followsLogs("--lines", "100000")
+	// Some of these lines are between the ones that it asked for and the ones that it waits for.
+	waitUntil(t, "the command shows a line", func() bool {
+		for range 5 {
+			last++
+			web.appWrites(created.ID, numbered(last, last)...)
 		}
-	}()
-	waitUntil(t, "the app wrote something", func() bool { return admin.logsOf("blog/web").stdout != "" })
-	following := admin.followsLogs("--lines", fmt.Sprint(last))
-	<-writing
-	following.waitForOutput(textOf(numbered(1, last)))
+		return following.stdout.String() != ""
+	})
+	web.appWrites(created.ID, numbered(last+1, last+5)...)
+	following.waitForOutput(textOf(numbered(1, last+5)))
 }
 
 func TestFollowingGoesOnThroughAChange(t *testing.T) {
@@ -119,6 +119,39 @@ func TestFollowingInJSONGivesAnObjectForEachLine(t *testing.T) {
 	}
 	if said := following.stderr.String(); said != "" {
 		t.Errorf("app logs said %q, although a tool asked", said)
+	}
+}
+
+// A server, or what is between it and nori, can send the end together with the last lines.
+func TestFollowingShowsTheLinesThatCameWithTheEnd(t *testing.T) {
+	t.Parallel()
+	const line = `{"line":{"at":"2026-12-23T10:00:00Z","stream":"stdout","text":"last words","operation":"abcdefgh2345"}}` + "\n"
+	for name, test := range map[string]struct {
+		sent, code string
+	}{
+		"when the server ends it":  {line + `{"end":{"status":404,"code":"app-not-found","detail":"the project has no app with this name"}}` + "\n", "app-not-found"},
+		"when the server hangs up": {line + `{"line":{"at":"2026`, "server-unreachable"},
+	} {
+		for how, args := range map[string][]string{"for a person": nil, "in JSON": {"--json"}} {
+			t.Run(name+" "+how, func(t *testing.T) {
+				t.Parallel()
+				c := newComputer(t)
+				c.signInToStandIn(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, test.sent) }) //nolint:errcheck // then the command shows nothing
+				r := c.nori("", append([]string{"app", "logs", "blog/web", "--follow", "--lines", "0"}, args...)...)
+				if r.exitCode != exitFailure {
+					t.Errorf("app logs exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+				}
+				if got := strings.Count(r.stdout, "last words"); got != 1 {
+					t.Errorf("app logs printed %q, want the last line once", r.stdout)
+				}
+				if args == nil {
+					return
+				}
+				if got := parseFailure(t, r.stderr).Code; got != test.code {
+					t.Errorf("the code is %q, want %q", got, test.code)
+				}
+			})
+		}
 	}
 }
 
