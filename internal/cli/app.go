@@ -50,35 +50,30 @@ stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29 --port 80\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
 		Args:    cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitFullName(args[0])
-			if err != nil {
-				return err
-			}
-			if command.Flags().Changed("machine") {
-				// An empty name would otherwise ask the server to choose.
-				if err := api.InvalidField("body.machine", api.MachineName(machine).Check()); err != nil {
-					return err
-				}
-			}
-			var document app.Document
-			if err := options.change(&document); err != nil {
-				return err
-			}
-			started, err := c.CreateApp(command.Context(), project, api.NewApp{
-				Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
-			})
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	options.addTo(command)
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitFullName(args[0])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		if command.Flags().Changed("machine") {
+			// An empty name would otherwise ask the server to choose.
+			if err := api.InvalidField("body.machine", api.MachineName(machine).Check()); err != nil {
+				return api.Operation{}, err
+			}
+		}
+		var document app.Document
+		if err := options.change(&document); err != nil {
+			return api.Operation{}, err
+		}
+		return with.CreateApp(command.Context(), project, api.NewApp{
+			Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
+		})
+	}, following.follow)
 }
 
 // documentFlags are the options of an app that a person can write in a command. Each
@@ -169,40 +164,6 @@ exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app change blog/web --image nginx:1.30 --variable LEVEL=debug",
 		Args:    cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitFullName(args[0])
-			if err != nil {
-				return err
-			}
-			found, err := c.App(command.Context(), project, name)
-			if err != nil {
-				return err
-			}
-			change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document}
-			for _, variable := range removed {
-				if _, exists := change.Document.Variables[variable]; !exists {
-					return usageError{fmt.Errorf("the app has no variable %q", variable)}
-				}
-				delete(change.Document.Variables, variable)
-			}
-			if change.Document.Ports, err = withoutPorts(change.Document.Ports, closed); err != nil {
-				return err
-			}
-			if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
-				return err
-			}
-			if err := removeDependencies(&change.Document, unneeded); err != nil {
-				return err
-			}
-			if err := options.change(&change.Document); err != nil {
-				return err
-			}
-			started, err := c.ChangeApp(command.Context(), project, name, change)
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
@@ -210,7 +171,36 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
 	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitFullName(args[0])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		found, err := c.App(command.Context(), project, name)
+		if err != nil {
+			return api.Operation{}, err
+		}
+		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document}
+		for _, variable := range removed {
+			if _, exists := change.Document.Variables[variable]; !exists {
+				return api.Operation{}, usageError{fmt.Errorf("the app has no variable %q", variable)}
+			}
+			delete(change.Document.Variables, variable)
+		}
+		if change.Document.Ports, err = withoutPorts(change.Document.Ports, closed); err != nil {
+			return api.Operation{}, err
+		}
+		if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
+			return api.Operation{}, err
+		}
+		if err := removeDependencies(&change.Document, unneeded); err != nil {
+			return api.Operation{}, err
+		}
+		if err := options.change(&change.Document); err != nil {
+			return api.Operation{}, err
+		}
+		return with.ChangeApp(command.Context(), project, name, change)
+	}, following.follow)
 }
 
 func newAppListCommand() *cobra.Command {
@@ -289,14 +279,14 @@ of them does not get there, the app stays as it was.
 An app has 2 minutes to become ready, unless it has a --ready-timeout of its own. If
 it does not, the command exits with 7, and the machine goes on starting it. To end
 that, stop the app.
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StartApp)
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).StartApp)
 }
 
 func newAppStopCommand() *cobra.Command {
 	return newAppActionCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
 Its configuration and its revision stay as they are.
 
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StopApp)
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).StopApp)
 }
 
 func newAppRestartCommand() *cobra.Command {
@@ -304,7 +294,7 @@ func newAppRestartCommand() *cobra.Command {
 starts. It goes on running while it waits for the apps that it depends on. It ends as
 nori app start does.
 
-Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).RestartApp)
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).RestartApp)
 }
 
 func newAppRemoveCommand() *cobra.Command {
@@ -323,26 +313,21 @@ gets the name, it removes nothing, and asks again.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app remove blog/web",
 		Args:    cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitFullName(args[0])
-			if err != nil {
-				return err
-			}
-			started, err := removeApp(command, c, project, name, yes)
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "remove the app without asking")
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitFullName(args[0])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		return removeApp(command, c, with, project, name, yes)
+	}, following.follow)
 }
 
 // removeApp shows an app, and starts the operation that removes it if the person says
 // so.
-func removeApp(command *cobra.Command, c *client.Client, project, name string, yes bool) (api.Operation, error) {
+func removeApp(command *cobra.Command, c *client.Client, with *client.Change, project, name string, yes bool) (api.Operation, error) {
 	for {
 		found, err := c.App(command.Context(), project, name)
 		if err != nil {
@@ -358,7 +343,7 @@ func removeApp(command *cobra.Command, c *client.Client, project, name string, y
 				return api.Operation{}, errNotConfirmed
 			}
 		}
-		started, err := c.RemoveApp(command.Context(), project, name, found.Seen())
+		started, err := with.RemoveApp(command.Context(), project, name, found.Seen())
 		refused, ok := errors.AsType[*api.Error](err)
 		if !ok || refused.Code != "revision-changed" || yes {
 			return started, err
@@ -374,7 +359,7 @@ func removeApp(command *cobra.Command, c *client.Client, project, name string, y
 // newAppActionCommand returns a command that starts an operation on an app that
 // exists, and that needs nothing but its name.
 func newAppActionCommand(action, short, long string,
-	start func(c *client.Client, ctx context.Context, project, name string) (api.Operation, error),
+	start func(with *client.Change, ctx context.Context, project, name string) (api.Operation, error),
 ) *cobra.Command {
 	var following followFlags
 	command := &cobra.Command{
@@ -383,20 +368,15 @@ func newAppActionCommand(action, short, long string,
 		Long:    long,
 		Example: "  nori app " + action + " blog/web",
 		Args:    cobra.ExactArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitFullName(args[0])
-			if err != nil {
-				return err
-			}
-			started, err := start(c, command.Context(), project, name)
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitFullName(args[0])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		return start(with, command.Context(), project, name)
+	}, following.follow)
 }
 
 // stateText says what happens to an app, and how often it failed. An app that runs

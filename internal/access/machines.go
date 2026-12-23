@@ -67,12 +67,12 @@ func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 // authenticated.
 func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string, leave func(*store.OperationChange) error) error {
 	var fingerprint trust.Fingerprint
-	err := c.ChangeInstallation(ctx, by, actionRemoveMachine, name, func(change *store.InstallationChange) (err error) {
+	_, err := c.ChangeInstallation(ctx, by, actionRemoveMachine, name, func(change *store.InstallationChange) (_ Nothing, err error) {
 		fingerprint, err = change.RemoveMachine(ctx, name, leave)
 		if errors.Is(err, store.ErrNotFound) {
-			return ErrMachineNotFound
+			return Nothing{}, ErrMachineNotFound
 		}
-		return err
+		return Nothing{}, err
 	})
 	if err != nil {
 		return err
@@ -81,24 +81,28 @@ func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string, l
 	return nil
 }
 
+// NewJoinToken is a new join token, with its only copy.
+type NewJoinToken struct {
+	Secret    string // the join token itself
+	ExpiresAt time.Time
+}
+
 // CreateJoinToken creates a join token, with which one machine can join until it
 // expires. The join token is not kept anywhere, so the caller receives the only
 // copy. It returns ErrUnauthenticated, and records the attempt in the audit
 // log, if the access token that asks has the permission, and was revoked since
 // it was authenticated.
-func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (joinToken string, expiresAt time.Time, err error) {
-	if err := c.requireAdmin(ctx, by, actionAddMachine, ""); err != nil {
-		return "", time.Time{}, err
+func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (NewJoinToken, error) {
+	joinToken := trust.NewCredential(c.authority.Fingerprint())
+	created, err := c.ChangeInstallation(ctx, by, actionAddMachine, "", func(change *store.InstallationChange) (NewJoinToken, error) {
+		expiresAt := time.Now().Add(joinTokenLifetime).UTC().Truncate(time.Second)
+		return NewJoinToken{ExpiresAt: expiresAt}, change.CreateJoinToken(ctx, hash(joinToken), expiresAt)
+	})
+	if err != nil {
+		return NewJoinToken{}, err
 	}
-	joinToken = trust.NewCredential(c.authority.Fingerprint())
-	expiresAt = time.Now().Add(joinTokenLifetime).UTC().Truncate(time.Second)
-	switch err := c.store.CreateJoinToken(ctx, by.accessTokenID, hash(joinToken), expiresAt, by.entry(actionAddMachine, "", resultSuccess)); {
-	case errors.Is(err, store.ErrRevoked):
-		return "", time.Time{}, c.deny(ctx, by, actionAddMachine, "", ErrUnauthenticated)
-	case err != nil:
-		return "", time.Time{}, err
-	}
-	return joinToken, expiresAt, nil
+	created.Secret = joinToken
+	return created, nil
 }
 
 // Joining is a machine that has shown a join token that it can use.

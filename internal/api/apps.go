@@ -175,7 +175,7 @@ func (r routes) registerApps() {
 		return &showResponse{Body: appOf(found)}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID:   "create-app",
 		Method:        http.MethodPost,
 		Path:          ProjectsPath + "/{project}/apps",
@@ -183,27 +183,24 @@ func (r routes) registerApps() {
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning, portInUse}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
-	) (*operationResponse, error) {
+	) (project.Operation, error) {
 		if err := InvalidField("body.name", request.Body.Name.Check()); err != nil {
-			return nil, err
+			return project.Operation{}, err
 		}
 		if err := invalidDocument(request.Body.Document.Check()); err != nil {
-			return nil, err
+			return project.Operation{}, err
 		}
-		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
+		started, err := r.projects.CreateApp(ctx, by, string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
-		if err != nil {
-			return nil, whyNotStarted(err)
-		}
-		return &operationResponse{Body: operationOf(started)}, nil
+		return started, whyNotStarted(err)
 	})
 
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID: "change-app",
 		Method:      http.MethodPut,
 		Path:        ProjectsPath + "/{project}/apps/{app}",
@@ -215,21 +212,18 @@ func (r routes) registerApps() {
 			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline, portInUse}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
 	},
-	) (*operationResponse, error) {
+	) (project.Operation, error) {
 		if err := invalidDocument(request.Body.Document.Check()); err != nil {
-			return nil, err
+			return project.Operation{}, err
 		}
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
-		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
-		if err != nil {
-			return nil, whyNotStarted(err)
-		}
-		return &operationResponse{Body: operationOf(started)}, nil
+		started, err := r.projects.ChangeApp(ctx, by, string(request.Project), string(request.App), from, request.Body.Document)
+		return started, whyNotStarted(err)
 	})
 
 	r.registerAppChange("start", "Start the operation that starts an app", []failure{dependencyGone},
@@ -240,49 +234,41 @@ func (r routes) registerApps() {
 	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{dependencyGone},
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
 
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID:   "remove-app",
 		Method:        http.MethodDelete,
 		Path:          ProjectsPath + "/{project}/apps/{app}",
 		Summary:       "Start the operation that removes an app",
 		Description:   "It removes the container of the app and what Nori created for it on the machine, except its volumes, which stay with their data. The name is then free for another app. An app that others depend on cannot be removed.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, appInUse, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, appInUse, operationRunning, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project  ProjectName `path:"project" doc:"Name of the project"`
 		App      AppName     `path:"app" doc:"Name of the app"`
 		ID       AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
 		Revision int64       `query:"revision" required:"true" minimum:"0" doc:"Number of the revision that the app had when it was confirmed, or 0 if it had none. If it has another one now, nothing is removed"`
 	},
-	) (*operationResponse, error) {
+	) (project.Operation, error) {
 		confirmed := project.Seen{App: string(request.ID), Revision: request.Revision}
-		started, err := r.projects.RemoveApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), confirmed)
-		if err != nil {
-			return nil, err
-		}
-		return &operationResponse{Body: operationOf(started)}, nil
+		return r.projects.RemoveApp(ctx, by, string(request.Project), string(request.App), confirmed)
 	})
 }
 
 // registerAppChange registers an operation that starts one of Nori, on an app that
 // exists.
 func (r routes) registerAppChange(action, summary string, also []failure, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID:   action + "-app",
 		Method:        http.MethodPost,
 		Path:          ProjectsPath + "/{project}/apps/{app}/" + action,
 		Summary:       summary,
 		Description:   description,
 		DefaultStatus: http.StatusAccepted,
-	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), func(ctx context.Context, request *struct {
+	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 	},
-	) (*operationResponse, error) {
-		started, err := start(ctx, identityFrom(ctx), string(request.Project), string(request.App))
-		if err != nil {
-			return nil, err
-		}
-		return &operationResponse{Body: operationOf(started)}, nil
+	) (project.Operation, error) {
+		return start(ctx, by, string(request.Project), string(request.App))
 	})
 }
 
