@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -78,7 +79,7 @@ func (j *jobsOf) check(t *testing.T, m *machine) {
 	if now := m.job(t, "running"); now.State != "failed" || now.LastRun.Operation != j.operation.ID {
 		t.Errorf("the job that was interrupted is %+v, want it failed in the operation %s", now, j.operation.ID)
 	}
-	if now := m.job(t, "ended"); now != j.ended || now.State != "finished" {
+	if now := m.job(t, "ended"); !reflect.DeepEqual(now, j.ended) || now.State != "finished" {
 		t.Errorf("the job that had ended is %+v, want finished, and still %+v", now, j.ended)
 	}
 

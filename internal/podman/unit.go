@@ -205,6 +205,9 @@ func (c configuration) unit() ([]byte, error) {
 		}
 		u.setText("Environment", v.name+"="+v.value)
 	}
+	for _, port := range c.document.Ports {
+		u.set("PublishPort", fmt.Sprintf("%s:%d", port.Address(), port.Container))
+	}
 	if err := c.writeHealthCheck(&u); err != nil {
 		return nil, err
 	}

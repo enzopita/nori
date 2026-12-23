@@ -78,6 +78,7 @@ type Operation struct {
 	VolumeID        string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
 	Machine         MachineName       `json:"machine" doc:"Name of the machine where the operation happens"`
 	Document        *app.Document     `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
+	Ports           []OpenPort        `json:"ports" doc:"Ports that the document opens on the machine, with the ones that Nori chose. Those are missing once the app does not exist"`
 	Volumes         []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
 	Revision        int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
 	Result          OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
@@ -92,11 +93,15 @@ type Operation struct {
 func operationOf(o project.Operation) Operation {
 	described := Operation{
 		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
-		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested, StopRequested: o.StopRequested,
+		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Ports: []OpenPort{},
+		Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested, StopRequested: o.StopRequested,
 		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),
 		CreatedAt: o.CreatedAt,
+	}
+	if o.Document != nil {
+		described.Ports = openPorts(*o.Document, o.App)
 	}
 	if !o.EndedAt.IsZero() {
 		described.EndedAt = &o.EndedAt

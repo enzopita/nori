@@ -37,9 +37,9 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
+	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
 	check=
 	[ -e "$HOME/image-has-check" ] && check=',"Healthcheck":{"Test":["CMD-SHELL","/of-the-image"]}'
-	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
 	cat "$HOME/image.json" 2>/dev/null ||
 	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}'"$check"'}]' ;;
 "volume ls --format json")

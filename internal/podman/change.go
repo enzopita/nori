@@ -42,7 +42,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {
 			cleanBefore(ctx, order)
-			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, ImageHasCheck: made.ImageHasCheck, DataFolders: made.DataFolders}, nil
+			return app.Outcome{Result: app.Succeeded, Applied: true, Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck}, nil
 		}
 		if interrupted(ctx) {
 			return app.Outcome{}, ErrInterrupted
@@ -56,7 +56,10 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	if made.Replaced && order.Document.StayAfterFailure {
 		cleanBefore(ctx, order)
-		return app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true, Image: made.Image, ImageHasCheck: made.ImageHasCheck, DataFolders: made.DataFolders}, nil
+		return app.Outcome{
+			Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true,
+			Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
+		}, nil
 	}
 	err = goBack(ctx, order, made, journal)
 	if err != nil && interrupted(ctx) {
@@ -86,12 +89,17 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 	if err != nil {
 		return err
 	}
+	if !order.Stopped { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
+	}
 	unit, err := readUnit(order.App.ID)
 	if err != nil {
 		return err
 	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.ImageHasCheck, m.DataFolders, m.Unit = prepared.image, prepared.imageHasCheck, prepared.dataFolders, unit
+		m.Image, m.DataFolders, m.ImageHasCheck, m.Unit = prepared.image, prepared.dataFolders, prepared.imageHasCheck, unit
 	})
 }
 

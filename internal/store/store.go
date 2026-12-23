@@ -199,6 +199,29 @@ var migrations = []string{
 		PRIMARY KEY (project_id, registry)
 	) STRICT, WITHOUT ROWID;`,
 
+	// A revision of an app that was stopped was not tried until the app starts.
+	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
+	UPDATE revisions SET tried_at = created_at;`,
+
+	// Whether the image of a revision has a health check, or NULL if nobody knows.
+	`ALTER TABLE revisions ADD COLUMN image_has_check INTEGER;`,
+
+	// A port of a machine belongs to one app, whether the app runs or not. One that
+	// Nori chose stays with the app until the app is removed, also while its current
+	// revision does not use it, so that going back finds it again. The operation is the
+	// one that gave the port to the app, and takes it away if it changes nothing.
+	`CREATE TABLE ports (
+		machine_id     INTEGER NOT NULL REFERENCES machines (id),
+		port           INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+		app_id         TEXT NOT NULL REFERENCES apps (id),
+		container_port INTEGER NOT NULL,
+		chosen_by_nori INTEGER NOT NULL,
+		operation_id   TEXT NOT NULL REFERENCES operations (id),
+		PRIMARY KEY (machine_id, port)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX ports_of_apps ON ports (app_id);
+	CREATE UNIQUE INDEX ports_that_nori_chose ON ports (app_id, container_port) WHERE chosen_by_nori;`,
+
 	// What a request with a key did, and what the server answered. The content and the
 	// intent are digests that need the key of the data, because they can have a secret
 	// that is easy to guess. The project is NULL if the change belongs to none, and the
@@ -218,13 +241,6 @@ var migrations = []string{
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
 	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
-
-	// A revision of an app that was stopped was not tried until the app starts.
-	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
-	UPDATE revisions SET tried_at = created_at;`,
-
-	// Whether the image of a revision has a health check, or NULL if nobody knows.
-	`ALTER TABLE revisions ADD COLUMN image_has_check INTEGER;`,
 
 	// Each time that a job ran, or may do so because of an operation that did not end. The
 	// ID grows with each one, and never comes back. The operation says how it ended. The

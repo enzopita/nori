@@ -54,6 +54,7 @@ type App struct {
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer. A job that does not run is finished if it ended well the last time that it ran, failed if it did not, and unknown if nobody will ever know"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
+	Ports    []OpenPort   `json:"ports" doc:"Ports of the app that are open on its machine, with the ones that Nori chose"`
 	Volumes  []AppVolume  `json:"volumes" doc:"Which volume is in each folder of the app, also the ones that nobody chose. The document has only the ones that a person chose"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
@@ -79,7 +80,8 @@ type Revision struct {
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Failures: a.Failures, Document: a.Document, Volumes: each(a.Volumes, appVolumeOf),
+		State: AppState(a.State), Failures: a.Failures, Document: a.Document, Ports: openPorts(a.Document, a.App),
+		Volumes: each(a.Volumes, appVolumeOf),
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
@@ -128,6 +130,15 @@ type ChangedApp struct {
 	SeenApp               // from which the document was made
 	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
 	Run      bool         `json:"run,omitempty" doc:"Whether a job also runs once with the document, even if it has that one already. Without this, a change never runs a job. An app that is not a job cannot have it"`
+}
+
+// whyNotStarted is why an operation with a document did not start. If a port of the
+// document is not free, or the app cannot depend on another one, it says which one.
+func whyNotStarted(err error) error {
+	if inUse, ok := errors.AsType[project.PortInUseError](err); ok {
+		return portInUse.inField("body.document."+inUse.Option, inUse.Reason)
+	}
+	return invalidDocument(err)
 }
 
 func (r routes) registerApps() {
@@ -187,7 +198,7 @@ func (r routes) registerApps() {
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, operationRunning, machineOffline, volumeElsewhere}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
@@ -201,7 +212,7 @@ func (r routes) registerApps() {
 		started, err := r.projects.CreateApp(ctx, by, string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
-		return started, invalidDocument(err)
+		return started, whyNotStarted(err)
 	})
 
 	registerChange(r, huma.Operation{
@@ -217,7 +228,7 @@ func (r routes) registerApps() {
 			"A job runs only if the request says so. The operation then lasts until the job ends, and nothing goes back if the job fails.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
@@ -231,7 +242,7 @@ func (r routes) registerApps() {
 		if errors.Is(err, project.ErrRunsOnlyJob) {
 			return project.Operation{}, InvalidField("body.run", project.ErrRunsOnlyJob)
 		}
-		return started, invalidDocument(err)
+		return started, whyNotStarted(err)
 	})
 
 	r.registerAppChange("start", "Start the operation that starts an app", []failure{dependencyGone, appIsJob},

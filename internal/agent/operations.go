@@ -222,6 +222,9 @@ func check(order app.Order) error {
 	if order.Action != app.Create && order.Action != app.Change && (order.Document != nil || len(order.Volumes) > 0) {
 		return errors.New("the server sent an order with a configuration that its action does not use")
 	}
+	if err := checkDependencies(order); err != nil {
+		return err
+	}
 	if order.Action == app.DeleteVolume { // which is about no app
 		if !app.IsID(order.Volume) {
 			return errWrongID
@@ -239,6 +242,9 @@ func check(order app.Order) error {
 		if order.Document == nil {
 			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
+		if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
+			return errors.New("the server sent an order with a port that it did not choose")
+		}
 		return errors.Join(order.Document.Check(), order.CheckMounts(), checkDependencies(order))
 	case app.Start, app.Stop, app.Restart, app.Run, app.Remove:
 		return checkDependencies(order)
@@ -246,6 +252,8 @@ func check(order app.Order) error {
 		return errors.New("the server sent an order for an action that this agent does not know")
 	}
 }
+
+var errWrongID = errors.New("the server sent an order with an ID that it does not create")
 
 // checkDependencies returns why the apps for which an order waits are not ones that this
 // machine can wait for.
@@ -278,8 +286,6 @@ func checkDependencies(order app.Order) error {
 	}
 	return nil
 }
-
-var errWrongID = errors.New("the server sent an order with an ID that it does not create")
 
 // resume goes on with the operations that stopped the container of an app when the agent
 // ended, without waiting for the server: the app comes back only once they end, and it
@@ -643,6 +649,10 @@ func (o *operations) forgetOld() error {
 	return nil
 }
 
+func (o *operations) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
+	return podman.UsedPorts(ctx, ports)
+}
+
 func (o *operations) States(ctx context.Context) (app.Statuses, error) { return podman.States(ctx) }
 
 // journal is where an operation that this process carries out writes down how far it
@@ -739,6 +749,10 @@ func (o onlyKept) StopJob(string) error                 { return errOnlyChecks }
 func (o onlyKept) Close(string) error                   { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks
+}
+
+func (o onlyKept) UsedPorts(context.Context, []int) ([]app.UsedPort, error) {
+	return nil, errOnlyChecks
 }
 func (o onlyKept) States(context.Context) (app.Statuses, error) { return nil, errOnlyChecks }
 func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {

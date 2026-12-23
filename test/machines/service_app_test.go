@@ -23,6 +23,9 @@ type listedApp struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 	Image string `json:"image"`
+	Ports []struct {
+		Machine int `json:"machine"`
+	} `json:"ports"`
 }
 
 // listedOperation is what "nori operation show" says about an operation.
@@ -98,7 +101,7 @@ func (m *machine) createApps(t *testing.T) appsOf {
 	ended, failing := start(m.create("ended", endsAtOnce)), start(m.create("failing", endsAtOnce))
 	m.must(t, m.create("db", webImage)+writtenVariables)
 	m.must(t, m.create("stopped", webImage))
-	m.must(t, fmt.Sprintf("%s --depends-on %s-db --depends-on %[2]s-stopped", m.create("web", webImage), m.system))
+	m.must(t, fmt.Sprintf("%s --port 80 --depends-on %s-db --depends-on %[2]s-stopped", m.create("web", webImage), m.system))
 	m.must(t, "nori app stop blog/"+m.system+"-stopped")
 	m.fails(t, ended)
 	m.fails(t, failing)
@@ -123,6 +126,10 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 		return strings.Contains(r.stdout, "Welcome to nginx")
 	}
 	waitUntil(t, "the apps of "+m.system+" reach each other by name", reachable)
+	waitUntil(t, "the app of "+m.system+" answers at the port that it had when it was created", func() bool {
+		r := m.run(t, fmt.Sprintf("curl --silent --max-time 2 http://127.0.0.1:%d", apps.web.Ports[0].Machine))
+		return strings.Contains(r.stdout, "Welcome to nginx")
+	})
 	if got := m.must(t, "sudo -iu nori podman exec nori-app-"+apps.db.ID+" printenv IN_UNIT IN_SECRET"); got != receivedVariables {
 		t.Errorf("the app received the variables %q, want %q", got, receivedVariables)
 	}
@@ -175,7 +182,15 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 	if r := fetch(apps.web, address); r.exitCode != 0 {
 		t.Errorf("an app does not reach another one of its project at %s: %s", address, r.stderr)
 	}
-	for _, host := range []string{m.system + "-db", address} {
+	hosts := []string{m.system + "-db", address}
+	gateway := strings.TrimSpace(m.must(t, "sudo -iu nori podman container inspect"+
+		" --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' nori-app-"+outsider.ID))
+	// The port of an app is open on the machine, which each version of Podman lets its
+	// containers reach in its own way.
+	for _, host := range []string{"127.0.0.1", "host.containers.internal", gateway, m.private} {
+		hosts = append(hosts, fmt.Sprintf("%s:%d", host, apps.web.Ports[0].Machine))
+	}
+	for _, host := range hosts {
 		if r := fetch(outsider, host); r.exitCode == 0 {
 			t.Errorf("an app reaches one of another project at %s", host)
 		}

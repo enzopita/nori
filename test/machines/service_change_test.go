@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -58,7 +59,7 @@ func TestAppsAreChangedOnEverySystem(t *testing.T) {
 		if r.exitCode != notDone || !strings.Contains(r.stderr, `"undone"`) {
 			t.Errorf("a change that does not work exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
 		}
-		if now := m.app(t, "web"); now != before {
+		if now := m.app(t, "web"); !reflect.DeepEqual(now, before) {
 			t.Errorf("the app is %+v, want %+v", now, before)
 		}
 		if got := m.variable(t, before, "CHANGED"); got != "1" {

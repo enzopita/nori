@@ -31,18 +31,18 @@ type Operation struct {
 	Reason string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
 	Allowed bool
+	// Awaited are the apps for which the machine waits before it starts this one. They
+	// are here only until the operation is given to the machine, right after it was
+	// accepted, because the machine has them from then on.
+	Awaited []app.Awaited
 	// CancelRequested says that someone cancelled it, and that it did not end since. It ends
 	// as app.Cancelled only if the machine hears that in time.
 	CancelRequested bool
 	// StopRequested says the same of the job that the operation runs, which is all that
 	// was stopped.
 	StopRequested bool
-	// Awaited are the apps for which the machine waits before it starts this one. They
-	// are here only until the operation is given to the machine, right after it was
-	// accepted, because the machine has them from then on.
-	Awaited   []app.Awaited
-	CreatedAt time.Time
-	EndedAt   time.Time // zero while it runs
+	CreatedAt     time.Time
+	EndedAt       time.Time // zero while it runs
 }
 
 // BegunStep is a step that an operation began.
@@ -331,8 +331,11 @@ func (c *OperationChange) ForgetRun(ctx context.Context) error {
 	return err
 }
 
-// RemoveApp removes the app, whose name another one can then have.
+// RemoveApp removes the app, whose name and ports others can then have.
 func (c *OperationChange) RemoveApp(ctx context.Context) error {
+	if _, err := c.tx.ExecContext(ctx, `DELETE FROM ports WHERE app_id = ?`, c.Operation.App.ID); err != nil {
+		return err
+	}
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, c.Operation.App.ID)
 	return err
 }

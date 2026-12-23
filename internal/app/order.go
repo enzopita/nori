@@ -98,7 +98,8 @@ const (
 )
 
 // Replaces reports whether an operation that begins the step changes what runs, so that
-// it cannot be cancelled anymore. A step that is not known counts as one that does.
+// it cannot be cancelled anymore. Until then, the app is as it was. A step that is not
+// known counts as one that does.
 func (s Step) Replaces() bool { return s != Downloading && s != Waiting }
 
 // Result is how an operation ended, or that it did not.
@@ -132,9 +133,6 @@ type Outcome struct {
 	// still holds.
 	Applied bool   `json:"applied"`
 	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
-	// ImageHasCheck says whether the image has a health check, if Create or Change was
-	// applied.
-	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// KeepsVolumes says that the volumes that the operation created are on the machine
 	// although it was not applied, because the app had them for a while. They can have
 	// data. If it was applied, they are always there.
@@ -142,6 +140,9 @@ type Outcome struct {
 	// DataFolders are the ones where the image keeps data, and where the order had no
 	// volume. The agent created the DataVolume of each one, if the volumes are there.
 	DataFolders []string `json:"data_folders,omitempty"`
+	// ImageHasCheck says whether the image has a health check, if Create or Change was
+	// applied.
+	ImageHasCheck bool `json:"image_has_check,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.

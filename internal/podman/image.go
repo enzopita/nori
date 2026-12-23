@@ -21,8 +21,8 @@ import (
 // downloaded is an image that the machine has.
 type downloaded struct {
 	exact    string   // the version that the machine got
-	hasCheck bool     // whether the image has a health check of its own
 	folders  []string // where it keeps data, in order
+	hasCheck bool     // whether the image has a health check of its own
 }
 
 // download downloads the image of an order. It fails if an app cannot run it here. If
@@ -78,7 +78,7 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 	if err != nil {
 		return downloaded{}, err
 	}
-	return downloaded{exact: exact, hasCheck: found[0].Healthcheck.exists(), folders: slices.Compact(folders)}, nil
+	return downloaded{exact: exact, folders: slices.Compact(folders), hasCheck: found[0].Healthcheck.exists()}, nil
 }
 
 // pull downloads an image, and returns its ID.

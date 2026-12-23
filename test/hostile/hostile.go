@@ -18,6 +18,7 @@ const (
 	Description = "/v1/machine"
 	Containers  = "/v1/containers"
 	Apps        = "/v1/apps"
+	Ports       = "/v1/ports"
 	Logs        = "/logs" // of any app: only the end of the path
 
 	number     = "/v1/number"
@@ -56,6 +57,7 @@ type Machine struct {
 	WritesLog func(server io.Writer)
 	HangsUp   HangsUp
 	Delay     func() // runs before the machine keeps a number, unless it is nil
+	Hesitate  func() // runs before the machine accepts an order, unless it is nil
 	// LastConnection is what the machine keeps of its last connection, as the file
 	// of an agent has it, or empty before the first one.
 	LastConnection string
@@ -124,6 +126,9 @@ func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Ser
 	case strings.HasPrefix(r.URL.Path, operations) && r.Method == http.MethodGet:
 		io.WriteString(w, m.Progress) //nolint:errcheck // as above
 	case strings.HasPrefix(r.URL.Path, operations) && m.Progress != "":
+		if m.Hesitate != nil {
+			m.Hesitate()
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(r.URL.Path, following):
 		http.NewResponseController(w).Flush() //nolint:errcheck // as above

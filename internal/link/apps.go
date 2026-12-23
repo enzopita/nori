@@ -65,6 +65,9 @@ type Apps interface {
 	// does not count anymore. The agent never begins it or goes on with it after that,
 	// not even if a late copy of the order arrives. It does not stop one that runs.
 	Close(operation string) error
+	// UsedPorts returns which of these ports of app.Loopback something of the machine
+	// has now.
+	UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error)
 	// States returns the status of each app that did not end for good.
 	States(ctx context.Context) (app.Statuses, error)
 	// Logs returns the newest lines that a query allows, or app.ErrLogsUnreadable.
@@ -82,6 +85,7 @@ const (
 	cancelPath    = operationPath + "/cancellation"
 	stopJobPath   = operationPath + "/job-stop"
 	seenParameter = "seen"
+	portParameter = "port"
 )
 
 // offerApps answers what the server asks about apps, until the connection ends.
@@ -136,6 +140,18 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 			return
 		}
 		answer(w, r, func(context.Context) (app.Progress, error) { return progress, nil })
+	})
+	mux.HandleFunc("GET "+portsPath, func(w http.ResponseWriter, r *http.Request) {
+		var ports []int
+		for _, text := range r.URL.Query()[portParameter] {
+			port, err := strconv.ParseUint(text, 10, 16)
+			if err != nil {
+				http.Error(w, "one of the ports is not clear", http.StatusBadRequest)
+				return
+			}
+			ports = append(ports, int(port))
+		}
+		answer(w, r, func(ctx context.Context) ([]app.UsedPort, error) { return apps.UsedPorts(ctx, ports) })
 	})
 	mux.HandleFunc("GET "+appsPath, func(w http.ResponseWriter, r *http.Request) { answer(w, r, apps.States) })
 	offerLogs(mux, apps)
@@ -225,6 +241,25 @@ func (a *Agent) CloseOperation(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	return a.tell(ctx, http.MethodDelete, pathOf(operation), struct{}{})
+}
+
+// UsedPorts asks the agent which of these ports something of its machine has now. The
+// answer is safe to show, even if someone else controls the machine.
+func (a *Agent) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
+	asked := url.Values{}
+	for _, port := range ports {
+		asked.Add(portParameter, strconv.Itoa(port))
+	}
+	used, err := ask[[]app.UsedPort](ctx, a, portsPath+"?"+asked.Encode())
+	if err != nil {
+		return nil, err
+	}
+	for _, port := range used {
+		if err := port.Check(); err != nil {
+			return nil, err
+		}
+	}
+	return used, nil
 }
 
 // States asks the agent for the status of each app that did not end for good. The

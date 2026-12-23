@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -115,7 +116,7 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 		if o := answerOf[listedOperation](t, m, "operation show "+started.ID); o.Result != "cancelled" {
 			t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
 		}
-		if now := m.app(t, "web"); now != before {
+		if now := m.app(t, "web"); !reflect.DeepEqual(now, before) {
 			t.Errorf("the app is %+v, want %+v", now, before)
 		}
 		if now := m.must(t, container); now != running {

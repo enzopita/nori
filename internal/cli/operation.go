@@ -289,7 +289,7 @@ func doneText(o api.Operation) string {
 		if began(o, api.StepRunning) {
 			return fmt.Sprintf("Created the job %s on %s, and it ended well\n", subject(o), o.Machine) + createdVolumesText(o)
 		}
-		return "Created " + where + ", and it is running\n" + createdVolumesText(o)
+		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Change:
 		if o.Revision == 0 {
 			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", subject(o))
@@ -300,7 +300,7 @@ func doneText(o api.Operation) string {
 		if !began(o, api.StepStarting) {
 			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision) + createdVolumesText(o)
 		}
-		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o)
+		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:

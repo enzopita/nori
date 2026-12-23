@@ -45,6 +45,9 @@ each one for as long as that one has to become ready, and a job that runs for as
 it takes. It never starts them. If one of them does not get there, the app is not
 created.
 
+A port of the app opens only on 127.0.0.1 of its machine, and the answer has the
+command that opens it on another computer.
+
 If the app does not become ready within 2 minutes, or within its --ready-timeout, it
 stays stopped, and the command exits with 7.
 
@@ -52,7 +55,7 @@ With --job, the app runs once and ends, such as a migration. The command waits u
 ends, however long that takes, and exits with 7 if it ends with an error. Nori never
 runs it again by itself.
 Ctrl+C stops only the watching: the operation goes on.`,
-		Example: "  nori app create blog/web --image nginx:1.29\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
+		Example: "  nori app create blog/web --image nginx:1.29 --port 80\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
 		Args:    cobra.ExactArgs(1),
 	}
 	options.addTo(command)
@@ -87,6 +90,7 @@ type documentFlags struct {
 	flags     *pflag.FlagSet
 	image     string
 	variables []string
+	ports     []string
 	volumes   []string
 	health    healthFlags
 	needs     []string
@@ -98,6 +102,7 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags = command.Flags()
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
+	f.flags.StringArrayVarP(&f.ports, "port", "p", nil, "port of the app to open on its machine, such as 80, or 8080:80 to choose the one of the machine (repeat it for each one)")
 	f.flags.StringArrayVar(&f.volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data (repeat it for each one)")
 	f.health.addTo(command)
 	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy, or job that has to end well, as migrate=ended-well (repeat it for each one)")
@@ -117,16 +122,21 @@ func (f *documentFlags) change(document *app.Document) error {
 		document.Variables = map[string]string{}
 	}
 	maps.Copy(document.Variables, variables)
-	dependencies, err := readDependencies(f.needs)
+	ports, err := readPorts(f.ports)
 	if err != nil {
 		return err
 	}
-	addDependencies(document, dependencies)
+	document.Ports = withPorts(document.Ports, ports)
 	volumes, err := readVolumes(f.volumes)
 	if err != nil {
 		return err
 	}
 	document.Volumes = withVolumes(document.Volumes, volumes)
+	dependencies, err := readDependencies(f.needs)
+	if err != nil {
+		return err
+	}
+	addDependencies(document, dependencies)
 	if f.flags.Changed("ready-timeout") {
 		document.ReadyTimeout = f.timeout
 	}
@@ -138,7 +148,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed, unneeded, emptied []string
+	var removed, closed, emptied, unneeded []string
 	var run bool
 	var following followFlags
 	command := &cobra.Command{
@@ -154,6 +164,10 @@ exits with 7. Going back restores the configuration and the image, never data. W
 --stay-after-failure, the app stays at the new revision, and the machine goes on
 starting it.
 
+The app keeps each port that it has on its machine. With --port 8080:80, the port 80
+of the app moves to the 8080 of the machine. A port that something else has is
+refused before anything changes.
+
 A job does not run because of a change, unless there is --run. The command then waits
 until the job ends, and nothing goes back if the job fails.
 
@@ -166,8 +180,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
 	command.Flags().BoolVar(&run, "run", false, "also run the job once with the change")
-	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
+	command.Flags().StringArrayVar(&closed, "remove-port", nil, "port of the app that does not open on its machine anymore, such as 80 (repeat it for each one)")
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
+	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	following.addTo(command)
 	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
@@ -185,10 +200,13 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			}
 			delete(change.Document.Variables, variable)
 		}
-		if err := removeDependencies(&change.Document, unneeded); err != nil {
+		if change.Document.Ports, err = withoutPorts(change.Document.Ports, closed); err != nil {
 			return api.Operation{}, err
 		}
 		if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
+			return api.Operation{}, err
+		}
+		if err := removeDependencies(&change.Document, unneeded); err != nil {
 			return api.Operation{}, err
 		}
 		if err := options.change(&change.Document); err != nil {
@@ -220,10 +238,10 @@ failed if it did not.`,
 			if err != nil {
 				return err
 			}
-			rows := [][]string{{"NAME", "MACHINE", "STATE", "IMAGE"}}
+			rows := [][]string{{"NAME", "MACHINE", "STATE", "IMAGE", "PORTS"}}
 			for i := range list.Apps {
 				a := &list.Apps[i]
-				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), stateText(a), a.Document.Image})
+				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), stateText(a), a.Document.Image, shownPorts(a.Ports)})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -257,7 +275,8 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownRun(&found)+shownReadiness(found.Document)+shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownRun(&found)+portLines(found)+shownReadiness(found.Document)+
+				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables))
 		}),
 	}
 }

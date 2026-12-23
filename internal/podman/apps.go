@@ -69,12 +69,12 @@ type Made struct {
 	// Image is the exact version of the image that the operation gives to the app. It
 	// is empty until all that the container needs is ready.
 	Image string `json:"image,omitempty"`
+	// DataFolders are the ones of app.Outcome.
+	DataFolders []string `json:"data_folders,omitempty"`
 	// ImageHasCheck says whether that image has a health check.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// Waited says that the apps for which this one waits were ready.
 	Waited bool `json:"waited,omitempty"`
-	// DataFolders are the ones of app.Outcome.
-	DataFolders []string `json:"data_folders,omitempty"`
 	// Unit is the one that the app had before a change.
 	Unit string `json:"unit,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
@@ -210,7 +210,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image, outcome.ImageHasCheck, outcome.DataFolders = made.Image, made.ImageHasCheck, made.DataFolders
+	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = made.Image, made.DataFolders, made.ImageHasCheck
 	if err != nil && !order.Document.Job {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
@@ -233,6 +233,9 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
+	if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+		return err
+	}
 	if err := reserve(ctx, order.App); err != nil {
 		return err
 	}
@@ -240,14 +243,14 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 		return err
 	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.ImageHasCheck, m.DataFolders = prepared.image, prepared.imageHasCheck, prepared.dataFolders
+		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
 	})
 }
 
 // obtain downloads the image of an order, waits for the apps that it depends on, and gives
 // Podman what the unit of the app needs besides the image. It changes nothing that runs,
-// and can run again after an interruption. If it fails, what is left are the image,
-// secrets and volumes of the operation.
+// and can run again after an interruption. If it fails, what is left are the image, secrets
+// and volumes of the operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
