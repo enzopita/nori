@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -97,13 +98,18 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	if err != nil {
 		return Operation{}, err
 	}
-	project := found.App.Project.Name
-	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, app.FullName(project, found.App.Name),
+	project, tooLate := found.App.Project.Name, "it began to change the container of the app"
+	if found.Action == app.DeleteVolume {
+		tooLate = "it began to delete the data"
+	}
+	// What the operation is about is an app or a volume.
+	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name))
+	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
 		func(change *store.ProjectChange) (Operation, error) {
 			cancelled, err := change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
 				switch {
 				case slices.ContainsFunc(change.Operation.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() }):
-					return access.RefusedError{Reason: fmt.Errorf("%w: it began to change the container of the app", ErrTooLate)}
+					return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, tooLate)}
 				case !change.Operation.Allowed:
 					return end(ctx, change, app.Outcome{Result: app.Cancelled})
 				default:

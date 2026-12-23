@@ -29,7 +29,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation)))
+			return outcomeOf(ctx, false, errors.Join(err, clearChange(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -88,6 +88,12 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 		return err
 	}
 	return journal.Keep(func(m *Made) { m.Image, m.DataFolders, m.Unit = prepared.image, prepared.dataFolders, unit })
+}
+
+// clearChange removes what prepareChange left of a change that will not happen, except
+// for the image. The app has its unit from before.
+func clearChange(ctx context.Context, order app.Order) error {
+	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation))
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it

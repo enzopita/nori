@@ -117,8 +117,8 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 	case app.Create:
 		return a.clear(ctx, order)
 	case app.Change:
-		return removeSecrets(ctx, ofOperation(order)) // the app has its unit from before
-	case app.Start, app.Stop, app.Restart, app.Remove:
+		return clearChange(ctx, order)
+	case app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume:
 		return nil // they change nothing before a step that is too late to cancel
 	default:
 		return errors.New("the machine does not know the action of the operation")

@@ -2,6 +2,8 @@ package test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +26,12 @@ func checkNothingWasCreated(t *testing.T, admin, web *computer) {
 	}
 	if left := web.traces(); len(left) != 0 {
 		t.Errorf("the machine has %v, want nothing", left)
+	}
+	if volumes := admin.volumes(); len(volumes) != 0 {
+		t.Errorf("the server has the volumes %+v, want none", volumes)
+	}
+	if left := web.keptVolumes(); len(left) != 0 {
+		t.Errorf("the machine has the volumes %v, want none", left)
 	}
 }
 
@@ -48,6 +56,24 @@ func TestCreationThatStillDownloadsIsCancelled(t *testing.T) {
 	release()
 	if created := admin.createdApp("blog/web"); created.State != "running" {
 		t.Errorf("the next app with the name is %s, want running", created.State)
+	}
+}
+
+func TestCreationThatIsCancelledLeavesNoVolume(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data")
+	release := web.holdsVolumes()
+	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx", "--volume", "files:/files", "--no-wait")
+	waitUntil(t, "the machine has a volume", func() bool { return len(web.keptVolumes()) == 1 })
+
+	if r := admin.cancel(started.ID); r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	checkNothingWasCreated(t, admin, web)
+	release()
+	if volumes := admin.createdApp("blog/web", "--volume", "files:/files").Volumes; len(volumes) != 2 {
+		t.Errorf("the next app with the name has the volumes %+v, want its two", volumes)
 	}
 }
 
@@ -299,18 +325,21 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 			},
 			func(web *computer) bool { return len(web.secretsOfPodman()) == 3 },
 		},
+		"while Podman creates its volume": {
+			false, func(web *computer) { web.holdsVolumes() }, func(web *computer) bool { return len(web.keptVolumes()) == 2 },
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			before := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff")
+			before := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff", "--volume", "pages:/pages")
 			if test.stopped {
 				admin.changed("stop", "blog/web")
 				before = admin.appNow()
 			}
-			traces, unit := web.traces(), web.unitOfApp(before.ID)
+			traces, volumes, unit := web.traces(), web.keptVolumes(), web.unitOfApp(before.ID)
 			test.holds(web)
-			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--no-wait")
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--volume", "files:/files", "--no-wait")
 			waitUntil(t, "the change waits", func() bool { return test.held(web) })
 
 			r := admin.cancel(started.ID)
@@ -328,6 +357,12 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 			}
 			if got := web.traces(); !slices.Equal(got, traces) {
 				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if got := web.keptVolumes(); !slices.Equal(got, volumes) {
+				t.Errorf("the machine has the volumes %v, want %v", got, volumes)
+			}
+			if got := admin.volumes(); len(got) != 1 || got[0].ID != before.Volumes[0].ID {
+				t.Errorf("the server has the volumes %+v, want the one from before", got)
 			}
 			if got := web.unitOfApp(before.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
@@ -431,6 +466,43 @@ func TestStartIsTooLateToCancelOnceItChangesTheMachine(t *testing.T) {
 	}
 	if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)
+	}
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}
+
+func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	admin.leavesVolume()
+	operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
+	web.deletesVolumesWith(`while [ -e "$HOME/deletes-held" ]; do sleep 0.02; done`)
+	held := filepath.Join(web.home, "deletes-held")
+	if err := os.WriteFile(held, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := readJSON[appOperation](admin, "volume", "delete", "blog/data", "--yes", "--no-wait")
+	admin.waitForStep(started.ID, "deleting")
+	start := len(admin.auditLog())
+
+	r := admin.cancel(started.ID)
+	if r.exitCode != exitConflict {
+		t.Errorf("operation cancel exited with %d, want %d", r.exitCode, exitConflict)
+	}
+	if want := "it began to delete the data"; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	if r := operator.cancel(started.ID); r.exitCode != exitDenied {
+		t.Errorf("with operate, operation cancel exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
+		{User: "admin", AccessTokenName: "operator", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
+	})
+	if err := os.Remove(held); err != nil {
+		t.Fatal(err)
 	}
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	if o := admin.operation(started.ID); o.Result != "succeeded" {

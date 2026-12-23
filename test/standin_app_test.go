@@ -49,7 +49,8 @@ const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 		labels="$labels,\"${4%%=*}\":\"${4#*=}\""
 		verb=$1 kind=$2; shift 4; set -- "$verb" "$kind" "$@"
 	done
-	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3" ;;
+	echo "{\"Name\":\"$3\",\"Labels\":{${labels#,}}}" >"$HOME/volume-$3"
+	while [ -e "$HOME/volumes-held" ]; do sleep 0.02; done ;;
 "volume rm nori-volume-"*)
 	[ -e "$HOME/rm-volume.sh" ] && . "$HOME/rm-volume.sh"
 	rm "$HOME/volume-$3" ;;
@@ -450,6 +451,20 @@ func (c *computer) keepsFile(name, content string) {
 	}
 	if err := os.Rename(path+".new", path); err != nil {
 		c.t.Fatal(err)
+	}
+}
+
+// holdsVolumes makes Podman wait after it creates a volume, until release.
+func (c *computer) holdsVolumes() (release func()) {
+	c.t.Helper()
+	held := filepath.Join(c.home, "volumes-held")
+	if err := os.WriteFile(held, nil, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(held); err != nil {
+			c.t.Error(err)
+		}
 	}
 }
 
