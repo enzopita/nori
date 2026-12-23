@@ -205,7 +205,7 @@ func (s *service) stopAt(key, text said, options ...said) { s.stop(s.name, key, 
 // expand replaces the variables of a text of the service. It reports whether the text
 // is whole: Compose understands it, and every variable has a value.
 func (s *service) expand(key said, text string) (Text, bool) {
-	found, err := s.variables().expand(text)
+	found, err := s.variables(s.name).expand(text)
 	if err != nil {
 		s.stopAt(key, reason(err))
 		return Text{}, false

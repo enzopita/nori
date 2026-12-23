@@ -35,7 +35,8 @@ type converter struct {
 
 	secrets     []*secret
 	secretFiles []secretFile
-	volumes     map[string]*Volume // by what they come from
+	filePaths   map[string][]string // of the files of a service, by its name
+	volumes     map[string]*Volume  // by what they come from
 	ports       []*wantedPort
 	readChecks  map[string]bool // services with a healthcheck that is in the plan, or that says nothing
 	unreadPorts map[string]bool // services with a port that the plan does not have, because it has no value or is not valid
@@ -74,7 +75,7 @@ func newConverter(source Source, choices Choices, machine Machine) *converter {
 		source: source, choices: choices, machine: machine,
 		services: map[string]map[string]any{}, left: map[string]bool{},
 		own: map[string]string{}, given: map[string]string{}, origins: map[string]Origin{}, promoted: map[string]bool{},
-		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{}, unreadPorts: map[string]bool{}, readChecks: map[string]bool{},
+		missing: map[string]*Missing{}, used: map[string]bool{}, filePaths: map[string][]string{}, volumes: map[string]*Volume{}, unreadPorts: map[string]bool{}, readChecks: map[string]bool{},
 		apps: map[string]*App{}, runsOnce: map[string]said{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, asFiles: map[string]bool{}, usedFolders: map[string]bool{},
 	}
 }
@@ -85,6 +86,7 @@ func (c *converter) convert() {
 	}
 	c.readEnv()
 	c.nameProject()
+	c.findFiles()
 	c.promote()
 	for _, name := range c.names {
 		c.convertService(name)
@@ -312,7 +314,7 @@ func (c *converter) nameProject() {
 	name, why := c.source.Folder, said("the file does not name the project, so it is %s, as its folder")
 	if isText && text != "" {
 		why = ""
-		found, err := c.variables().expand(text)
+		found, err := c.variables("").expand(text)
 		switch {
 		case c.choices.Project != "":
 		case err != nil:
@@ -356,7 +358,7 @@ func (c *converter) note(service string, text Text) {
 			continue
 		}
 		if c.missing[p.name] == nil {
-			c.missing[p.name] = &Missing{Name: p.name, Secret: c.isSecret(p.name)}
+			c.missing[p.name] = &Missing{Name: p.name, Secret: c.isSecret(service, p.name, "")}
 		}
 		if m := c.missing[p.name]; !slices.Contains(m.Services, service) {
 			m.Services = append(m.Services, service)

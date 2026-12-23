@@ -86,7 +86,7 @@ func (s *service) environment(key said, value any) {
 }
 
 func (s *service) setVariable(name string, text Text) {
-	if why := s.whySecret(name); why != "" && text.Value() != "" {
+	if why := s.whySecret(s.name, name, text.Value()); why != "" && text.Value() != "" {
 		text = s.asSecret(name, text, why)
 	}
 	for i := range s.document.Variables {

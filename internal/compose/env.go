@@ -48,7 +48,7 @@ func (c *converter) readEnv() {
 		}
 	}
 	for _, name := range missing {
-		c.missing[name] = &Missing{Name: name, Secret: c.isSecret(name)}
+		c.missing[name] = &Missing{Name: name, Secret: c.isSecret("", name, "")}
 		c.used[name] = true
 	}
 	for _, name := range []string{"COMPOSE_FILE", "COMPOSE_PROFILES", projectVariable} {

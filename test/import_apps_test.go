@@ -132,6 +132,58 @@ func TestImportCreatesTheProjectOfItsPlan(t *testing.T) {
 	}
 }
 
+// The images of databases take the path of a file with the password.
+func TestImportKeepsThePathOfASecretAsText(t *testing.T) {
+	t.Parallel()
+	const (
+		password = "correct-horse"
+		file     = `
+services:
+  db:
+    image: postgres:17
+    environment: {POSTGRES_PASSWORD_FILE: /run/secrets/pw}
+    secrets: [pw]
+secrets: {pw: {file: ./pw.txt}}
+`
+	)
+	_, admin, web := startServerWithMachine(t)
+	beside := map[string]string{"pw.txt": password}
+	path := admin.writeCompose(file, beside)
+	shown := admin.nori("", "import", path)
+	if want := "POSTGRES_PASSWORD_FILE=/run/secrets/pw\n"; !strings.Contains(shown.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have %s", shown.stdout, want)
+	}
+	inJSON := admin.nori("", "import", path, "--json")
+	if want := `{"name":"POSTGRES_PASSWORD_FILE","value":"/run/secrets/pw"}`; !strings.Contains(inJSON.stdout, want) {
+		t.Errorf("import printed %s, want it to have %s", inJSON.stdout, want)
+	}
+	for _, all := range []string{shown.stdout, inJSON.stdout} {
+		if strings.Contains(all, password) {
+			t.Errorf("the plan has the password:\n%s", all)
+		}
+		if strings.Contains(all, "--not-secret POSTGRES_PASSWORD_FILE") {
+			t.Errorf("the plan takes the path for a secret:\n%s", all)
+		}
+	}
+	if got, want := admin.planOf(path).secretNames(), []string{"pw"}; !slices.Equal(got, want) {
+		t.Errorf("the plan has the secrets %q, want %q", got, want)
+	}
+
+	if r := admin.importsCompose(file, beside); r.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	created := readJSON[app](admin, "app", "show", "umami/db")
+	if got, want := created.Document.Variables["POSTGRES_PASSWORD_FILE"], "/run/secrets/pw"; got != want {
+		t.Errorf("the document has %q, want %q", got, want)
+	}
+	if got := len(created.Document.Files); got != 1 {
+		t.Errorf("the app has %d files with a secret, want one", got)
+	}
+	if unit := web.unitOfApp(created.ID); !strings.Contains(unit, "POSTGRES_PASSWORD_FILE=/run/secrets/pw") {
+		t.Errorf("the app does not receive the path:\n%s", unit)
+	}
+}
+
 func TestImportAsksInATerminal(t *testing.T) {
 	t.Parallel()
 	for answer, isCreated := range map[string]bool{"yes": true, "no": false, "": false} {

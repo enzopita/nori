@@ -185,9 +185,9 @@ func (t Text) slice(from, to int) Text {
 
 // variables replaces the variables of a Compose file.
 type variables struct {
-	given  map[string]string      // values that the plan hides, by name
-	own    map[string]string      // values that it shows, of variables that Compose sets
-	secret func(name string) bool // whether the value of a variable becomes a secret
+	given  map[string]string             // values that the plan hides, by name
+	own    map[string]string             // values that it shows, of variables that Compose sets
+	secret func(name, value string) bool // whether the value of a variable becomes a secret
 	keep   func(name, value string) *secret
 }
 
@@ -290,7 +290,7 @@ func (v variables) valueOf(name string) []part {
 		return []part{{kind: missingPart, name: name}}
 	case value == "":
 		return nil // there is nothing to hide, and no secret is empty
-	case v.secret(name):
+	case v.secret(name, value):
 		return []part{{kind: secretPart, name: name, value: value, use: v.keep(name, value)}}
 	default:
 		return []part{{kind: givenPart, name: name, value: value}}
@@ -304,7 +304,7 @@ func (v variables) defaultOf(name, text string) ([]part, error) {
 		return nil, err
 	}
 	value := expanded.Value()
-	if v.secret(name) && value != "" && !expanded.has(missingPart) && !expanded.isOneSecret() {
+	if v.secret(name, value) && value != "" && !expanded.has(missingPart) && !expanded.isOneSecret() {
 		return []part{{kind: secretPart, name: name, value: value, use: v.keep(name, value)}}, nil
 	}
 	for i := range expanded.parts {
