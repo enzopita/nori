@@ -141,7 +141,7 @@ nori app change blog/web --add-capability NET_ADMIN --gain-new-privileges
 
 More than the usual capabilities, or new privileges, relaxes a protection, which puts every project of the machine at risk. So it needs `admin` over the whole installation, again on each new revision of the app: also when you only name another image, ask for the newest version of the one that it has, or go back to a revision that had it. Whoever has `admin` only over the project can still change the app by putting the protections back in the same change, with `--remove-capability NET_ADMIN` and `--gain-new-privileges=false`. Starting, stopping, restarting, [applying again](#an-app-that-is-not-as-nori-recorded-it) and removing the app need the same as for any other. If a change fails, Nori still goes back to such a revision by itself. No option opens the network of a project to others, or changes its range of user IDs.
 
-The command shows what happens, and ends when the app is ready, which is when its [health check](#health-checks) passes. An app without one is ready once it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready, or as long as you say with `--ready-timeout 5m`. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
+The command shows what happens, and ends when the app is ready, which is when its [health check](#health-checks) passes. An app without one is ready once it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready, or as long as you say with `--ready-timeout 5m`. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote. Time while the machine is off counts. When the agent comes back, it checks whether the app is ready before it reports a timeout. If the machine restarts while Nori is going back, the previous revision gets its own full limit from when the user's systemd starts again.
 
 Creating an app is an operation, which goes on even if you close the terminal or the connection fails. Ctrl+C stops only the watching, and `--no-wait` does not watch at all. Both print how to follow the operation, which anyone who can read the project can do:
 
@@ -150,7 +150,7 @@ nori operation watch <id>
 nori operation show <id>
 ```
 
-The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. If the agent or the machine stops in the middle, the operation goes on when they are back and the server says that it still counts. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
+The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. After a restart the agent asks the server before continuing. If it cannot reach the server and a replacement already interrupted a running app, it can finish that replacement or go back on its own. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
 
 While the image is still downloading, or while the app waits for [others that it needs](#apps-that-need-others), you can cancel the operation, with the permission that starting it needs:
 
@@ -158,7 +158,7 @@ While the image is still downloading, or while the app waits for [others that it
 nori operation cancel <id>
 ```
 
-Nothing of a new app stays, and its name and its ports are free again. An app that you were changing or restarting goes on as it was, without an interruption, and one that you were starting stays stopped. Once Nori begins to change the container, or a stopped app, it is too late: the command exits with 8, and the operation goes on. Stopping and removing an app, and deleting a volume, neither download nor wait, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with what it had not begun.
+Nothing of a new app stays, and its name and its ports are free again. An app that you were changing or restarting goes on as it was, without an interruption, and one that you were starting stays stopped. Once Nori begins to change the container, or a stopped app, it is too late: the command exits with 8, and the operation goes on. Stopping and removing an app, and deleting a volume, neither download nor wait, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with what it had not begun. While Nori checks a start, wait for it to finish before you stop the app. The default readiness limit is two minutes. You can set it with `--ready-timeout`.
 
 The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address.
 
@@ -692,6 +692,8 @@ To add another one later, give all of them again, each with its own `--host`, be
 The server gives up on a tool that stalls. A request has 10 seconds to arrive as a whole, and the tool has 30 seconds, from when the header of the request arrived, to receive the whole answer. With HTTP/1.1, the connection ends then. With HTTP/2, the request ends, and the connection does after 2 minutes without another one.
 
 Following a log has no such limit. `/api/v1/projects/blog/apps/web/logs/follow` sends one JSON object in each line, and the last one says why it ended, with a `code` such as `too-slow`. The server drops a tool that leaves what it sends unread for 20 seconds, instead of keeping the lines for it, and follows at most 10 logs at the same time. To go on without missing a line, read `/api/v1/projects/blog/apps/web/logs`, and follow again with its `newest` as `after`.
+
+After connecting, the agent waits up to 30 seconds for the server to accept or refuse it. If the server does neither, the agent disconnects and tries again.
 
 ## Keep it running
 

@@ -592,6 +592,17 @@ func (c *computer) restartsMachine(release func()) {
 	}
 }
 
+// ranFor makes the container of the app with an ID run for some time already. If the time is
+// negative, it only begins after that long.
+func (c *computer) ranFor(id string, ran time.Duration) {
+	c.t.Helper()
+	state := runningApp(0)
+	state.Since -= ran.Microseconds()
+	if err := c.systemd().keepAppState(appPrefix+id, state); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // queuesApp leaves the app with an ID as it is while its machine starts, and systemd
 // first starts the ones that come before it.
 func (c *computer) queuesApp(id string) {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/enzopita/nori/test/hostile"
 )
@@ -588,6 +589,47 @@ func TestStartIsTooLateToCancelOnceItChangesTheMachine(t *testing.T) {
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	if o := admin.operation(started.ID); o.Result != "succeeded" {
 		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}
+
+// The app can only be stopped once nori gave up on its start.
+func TestStartThatIsCheckedIsNotCancelledOrStopped(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("true")
+	const limit = 10 * time.Second // so that a slow machine still has time for the commands below
+	created := admin.createdApp("blog/web", "--health-cmd", "true", "--ready-timeout", limit.String())
+	admin.changed("stop", "blog/web")
+	web.keepsFile("check-held", "")
+	web.checksAppsWith(`while [ -e "$HOME/check-held" ]; do sleep 0.02; done; exit 1`)
+	checks := web.checks()
+	started := readJSON[appOperation](admin, "app", "start", "blog/web", "--no-wait")
+	waitUntil(t, "nori checks the app", func() bool { return web.checks() > checks })
+	admin.waitForStep(started.ID, "checking")
+
+	for code, r := range map[string]result{
+		"too-late-to-cancel": admin.cancel(started.ID, "--json"),
+		"operation-running":  admin.nori("", "app", "stop", "blog/web", "--json"),
+	} {
+		if r.exitCode != exitConflict {
+			t.Errorf("the command that %s refuses exited with %d, want %d: %s", code, r.exitCode, exitConflict, r.stderr)
+		}
+		refused := parseFailure(t, r.stderr)
+		if refused.Code != code {
+			t.Errorf("the code is %q, want %q", refused.Code, code)
+		}
+		if code == "operation-running" && refused.Operation != started.ID {
+			t.Errorf("app stop was refused because of the operation %q, want the start, %s", refused.Operation, started.ID)
+		}
+	}
+
+	waitAtMost(t, limit+patience, "the start ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, "its health check did not pass within 10s") {
+		t.Errorf("the start has %s (%s), want it to have failed because the time was over", o.Result, o.Reason)
+	}
+	admin.changed("stop", "blog/web")
+	if state := web.systemd().appState(appPrefix + created.ID); state.Active != "inactive" {
+		t.Errorf("the app is %+v, want it stopped", state)
 	}
 }
 
