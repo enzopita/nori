@@ -31,8 +31,9 @@ func newAppCreateCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "create <project>/<app>",
 		Short: "Create an app from an image, and wait until it is ready",
-		Long: `Create an app from an image, and wait until it is ready, which is when it ran for
-10 seconds in a row.
+		Long: `Create an app from an image, and wait until it is ready, which is when its health
+check passes. An app without a health check is ready once it ran for 10 seconds in a
+row.
 
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
@@ -78,12 +79,14 @@ type documentFlags struct {
 	flags     *pflag.FlagSet
 	image     string
 	variables []string
+	health    healthFlags
 }
 
 func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags = command.Flags()
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
+	f.health.addTo(command)
 }
 
 func (f *documentFlags) change(document *app.Document) error {
@@ -98,7 +101,7 @@ func (f *documentFlags) change(document *app.Document) error {
 		document.Variables = map[string]string{}
 	}
 	maps.Copy(document.Variables, variables)
-	return nil
+	return f.health.apply(f.flags, document)
 }
 
 func newAppChangeCommand() *cobra.Command {
@@ -163,9 +166,12 @@ func newAppListCommand() *cobra.Command {
 		Long: `List the apps of every machine that you can see, with their state.
 
 The state comes from each machine at this moment. It is unknown if the machine does
-not answer. An app that ended by itself is restarting: the machine starts it again
-after 1 second, then after about twice as long each time, up to 1 minute. The number
-of times that it failed is forgotten once it ran for 10 minutes in a row.`,
+not answer. An app with a health check is healthy or unhealthy, and one without it is
+running. The machine does not restart an app because it is unhealthy.
+
+An app that ended by itself is restarting: the machine starts it again after 1 second,
+then after about twice as long each time, up to 1 minute. The number of times that it
+failed is forgotten once it ran for 10 minutes in a row.`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Apps(command.Context())
@@ -209,14 +215,15 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownHealthCheck(found.Document.HealthCheck)+shownVariables(found.Document.Variables))
 		}),
 	}
 }
 
 func newAppStartCommand() *cobra.Command {
-	return newAppActionCommand("start", "Start an app, and wait until it is ready", `Start an app, and wait until it is ready, which is when it ran for 10 seconds in a
-row. From then on, it also starts with its machine.
+	return newAppActionCommand("start", "Start an app, and wait until it is ready", `Start an app, and wait until it is ready, which is when its health check passes. An
+app without a health check is ready once it ran for 10 seconds in a row. From then on,
+the app also starts with its machine.
 
 An app that is running goes on as it is. One that is waiting for its next attempt
 after it failed starts at once.
@@ -360,8 +367,16 @@ func readVariables(texts []string) (map[string]string, error) {
 	return variables, nil
 }
 
-// shownVariables is how a person reads the variables of an app, one in each line. A
-// value that a line cannot show exactly is between quotes, as in Go.
+// shownText is a text of an app in one line. If the line cannot show it exactly, it is
+// between quotes, as in Go.
+func shownText(text string) string {
+	if quoted := strconv.Quote(text); quoted != `"`+text+`"` || strings.TrimSpace(text) != text {
+		return quoted
+	}
+	return text
+}
+
+// shownVariables is how a person reads the variables of an app, one in each line.
 func shownVariables(variables map[string]string) string {
 	if len(variables) == 0 {
 		return ""
@@ -369,11 +384,7 @@ func shownVariables(variables map[string]string) string {
 	var text strings.Builder
 	text.WriteString("Variables:\n")
 	for _, name := range slices.Sorted(maps.Keys(variables)) {
-		value := variables[name]
-		if quoted := strconv.Quote(value); quoted != `"`+value+`"` || strings.TrimSpace(value) != value {
-			value = quoted
-		}
-		fmt.Fprintf(&text, "  %s=%s\n", name, value)
+		fmt.Fprintf(&text, "  %s=%s\n", name, shownText(variables[name]))
 	}
 	return text.String()
 }

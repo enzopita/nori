@@ -2,11 +2,13 @@ package podman
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -131,6 +133,7 @@ type configuration struct {
 	app       app.App
 	image     string // exact version
 	variables []variable
+	document  app.Document // for the options that need nothing else
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -166,6 +169,9 @@ func (c configuration) unit() ([]byte, error) {
 		}
 		u.setText("Environment", v.name+"="+v.value)
 	}
+	if err := c.writeHealthCheck(&u); err != nil {
+		return nil, err
+	}
 
 	u.section("Service")
 	// %E is the folder of the configuration of the user.
@@ -181,6 +187,47 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
 	return u.content()
+}
+
+// writeHealthCheck gives the unit the health check that a person chose, if they did.
+// Podman never does more than say what it found, because nobody asks it to do
+// something if the check fails.
+func (c configuration) writeHealthCheck(u *unit) error {
+	check := c.document.HealthCheck
+	if check == nil {
+		return nil
+	}
+	command, err := check.Command()
+	if err != nil {
+		return err
+	}
+	if command == nil {
+		u.set("HealthCmd", "none")
+		return nil
+	}
+	// Podman reads a list in JSON as a program with its arguments, and gives any other
+	// text to a shell. Quadlet does not take a text with quotes in HealthCmd.
+	list, err := json.Marshal(command)
+	if err != nil {
+		return err
+	}
+	u.setText("PodmanArgs", "--health-cmd="+string(list))
+	times, err := check.Times()
+	if err != nil {
+		return err
+	}
+	for _, chosen := range []struct {
+		option string
+		time   time.Duration
+	}{{"HealthInterval", times.Interval}, {"HealthTimeout", times.Timeout}, {"HealthStartPeriod", times.StartPeriod}} {
+		if chosen.time != 0 {
+			u.set(chosen.option, chosen.time.String())
+		}
+	}
+	if check.Retries != 0 {
+		u.set("HealthRetries", strconv.Itoa(check.Retries))
+	}
+	return nil
 }
 
 // installSection is the end of the unit of an app that starts with the machine.

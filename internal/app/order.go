@@ -203,15 +203,17 @@ type State string
 // time that someone wants to know.
 const (
 	StateStarting   State = "starting"
-	StateRunning    State = "running"
+	StateRunning    State = "running" // if the app has no health check
+	StateHealthy    State = "healthy"
+	StateUnhealthy  State = "unhealthy"
 	StateRestarting State = "restarting"
 	StateStopped    State = "stopped"
 	StateFailed     State = "failed"
 	StateUnknown    State = "unknown"
 )
 
-// Status is what a machine says of an app: StateStarting, StateRunning or
-// StateRestarting.
+// Status is what a machine says of an app: StateStarting, StateRunning, StateHealthy,
+// StateUnhealthy or StateRestarting.
 type Status struct {
 	State State `json:"state"`
 	// Failures is how many times the app ended by itself since someone started it, or
@@ -227,7 +229,7 @@ type Statuses map[string]Status
 func (s Statuses) Check() error {
 	for id, status := range s {
 		switch status.State {
-		case StateStarting, StateRunning, StateRestarting:
+		case StateStarting, StateRunning, StateHealthy, StateUnhealthy, StateRestarting:
 		default:
 			return errors.New("the machine has an app in a state that nobody knows")
 		}

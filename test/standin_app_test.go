@@ -52,6 +52,26 @@ const podmanForApps = `"pull --quiet --authfile "*)
 "network create --opt isolate=strict --label "*)
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
+"container inspect nori-app-"*)
+	unit="$HOME/.config/containers/systemd/$3.container" check=null
+	if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
+		check='{"Test":["CMD","/of-the-app"]}'
+	elif [ -e "$HOME/image-has-check" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
+		check='{"Test":["CMD-SHELL","/of-the-image"]}'
+	fi
+	echo "[{\"Config\":{\"Healthcheck\":$check}}]" ;;
+"healthcheck run nori-app-"*)
+	if ! (. "$HOME/check.sh"); then
+		echo unhealthy
+		exit 1
+	fi
+	echo healthy >"$HOME/health-of-$3" ;;
+"ps --filter label=nori.app --format json")
+	list=
+	for app in "$HOME"/health-of-*; do
+		[ ! -e "$app" ] || list="$list,{\"Names\":[\"${app##*/health-of-}\"],\"Labels\":{\"nori.app\":\"${app##*/health-of-nori-app-}\"},\"Status\":\"Up 3 seconds ($(cat "$app"))\"}"
+	done
+	echo "[${list#,}]" ;;
 "rm --force --ignore --volumes nori-app-"*) ;;`
 
 // appPrefix is how the names of what Nori creates for an app begin.
@@ -333,13 +353,9 @@ func (c *computer) downloadsVersion(digest, architecture string) {
 // downloaded returns the images that nori asked Podman to download, in order.
 func (c *computer) downloaded() []string {
 	c.t.Helper()
-	asked, err := os.ReadFile(filepath.Join(c.home, "asked-of-podman"))
-	if err != nil {
-		c.t.Fatal(err)
-	}
 	var images []string
-	for line := range strings.Lines(string(asked)) {
-		if image, found := strings.CutPrefix(strings.TrimSpace(line), "pull --quiet --authfile /proc/self/fd/3 "); found {
+	for _, asked := range c.askedOfPodman() {
+		if image, found := strings.CutPrefix(asked, "pull --quiet --authfile /proc/self/fd/3 "); found {
 			images = append(images, image)
 		}
 	}
@@ -350,6 +366,50 @@ func (c *computer) downloaded() []string {
 func (c *computer) downloads() int {
 	c.t.Helper()
 	return len(c.downloaded())
+}
+
+// checksAppsWith runs a script for each health check of an app that nori asks for. The
+// check passes if the script ends well.
+func (c *computer) checksAppsWith(script string) {
+	c.t.Helper()
+	c.keepsFile("check.sh", script)
+}
+
+// findsApp makes Podman say from now on what its own checks found of the app with an ID:
+// healthy, unhealthy, or starting if none passed yet.
+func (c *computer) findsApp(id, health string) {
+	c.t.Helper()
+	c.keepsFile("health-of-"+appPrefix+id, health)
+}
+
+// hasImagesWithACheck gives a health check to every image.
+func (c *computer) hasImagesWithACheck() {
+	c.t.Helper()
+	c.keepsFile("image-has-check", "")
+}
+
+// checks returns how many times nori asked Podman to check an app.
+func (c *computer) checks() int {
+	c.t.Helper()
+	times := 0
+	for _, asked := range c.askedOfPodman() {
+		if strings.HasPrefix(asked, "healthcheck run ") {
+			times++
+		}
+	}
+	return times
+}
+
+// keepsFile gives the stand-ins of the computer a file, as a whole.
+func (c *computer) keepsFile(name, content string) {
+	c.t.Helper()
+	path := filepath.Join(c.home, name)
+	if err := os.WriteFile(path+".new", []byte(content), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // keepsSecretsWith runs a script each time that Podman creates a secret.

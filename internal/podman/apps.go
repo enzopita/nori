@@ -195,7 +195,7 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	// The registry was asked whether the project can still have the version that the
 	// app keeps, which can have two digests.
-	c := configuration{app: order.App, image: cmp.Or(order.Image, image), variables: variables}
+	c := configuration{app: order.App, image: cmp.Or(order.Image, image), variables: variables, document: *order.Document}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
@@ -372,51 +372,6 @@ func checkUntilReady(ctx context.Context, appID string, journal Journal) error {
 	return waitUntilReady(ctx, appID)
 }
 
-// waitUntilReady waits until an app that systemd started ran for long enough in a
-// row, or returns why it did not. The app can end meanwhile, and systemd starts it
-// again: the limit includes those attempts and the waits between them. It counts from
-// the end of the first attempt to start the container, because before that, Podman
-// can take minutes to prepare the files of a large image.
-func waitUntilReady(ctx context.Context, appID string) error {
-	ready, err := time.ParseDuration(readyTime)
-	if err != nil {
-		return err
-	}
-	limit, err := time.ParseDuration(readyLimit)
-	if err != nil {
-		return err
-	}
-	deadline, exitCode := time.Now().Add(limit), ""
-	for {
-		now, err := look(ctx, appID)
-		if err != nil {
-			return err
-		}
-		if now.phase == waiting {
-			exitCode = now.exitCode // systemd forgets it with the next attempt
-		}
-		left := time.Until(deadline)
-		switch {
-		case now.phase == running && now.ran >= ready:
-			return nil
-		case now.phase == ended:
-			return fmt.Errorf("the container does not start. %s", whereToLook(appID))
-		case left <= 0 && exitCode == "":
-			return fmt.Errorf("it did not run for %s in a row within %s. %s", readyTime, readyLimit, whereToLook(appID))
-		case left <= 0:
-			return fmt.Errorf("it did not run for %s in a row within %s. It ended by itself %s with the exit code %s. %s",
-				readyTime, readyLimit, times(now.failures), exitCode, whereToLook(appID))
-		}
-		next := min(left, checkInterval)
-		if now.phase == running {
-			next = min(next, ready-now.ran)
-		}
-		if err := wait(ctx, next); err != nil {
-			return err
-		}
-	}
-}
-
 // whereToLook says how a person finds out what happened to an app.
 func whereToLook(appID string) string {
 	return "Its log on the machine says why: journalctl --user --unit " + service(appID)
@@ -451,10 +406,19 @@ func States(ctx context.Context) (app.Statuses, error) {
 	if err != nil {
 		return nil, err
 	}
+	var found map[string]health
+	for _, now := range seen {
+		if now.phase == running {
+			if found, err = healthOfApps(ctx); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
 		if now.phase != ended {
-			statuses[id] = now.status(ready)
+			statuses[id] = now.status(ready, found[id])
 		}
 	}
 	return statuses, nil

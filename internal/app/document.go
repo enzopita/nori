@@ -24,6 +24,8 @@ type Document struct {
 	Image string `json:"image" maxLength:"1024" doc:"Image of the app, written as for Docker, such as nginx:1.29 or ghcr.io/owner/site:2. Without a registry it is of Docker Hub, and without a tag it is latest"`
 	// Variables are as a person wrote them. Environment says what the app receives.
 	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that $${ becomes ${. Any other ${ is refused, because it is kept for secrets. A variable has at most 128 KiB, with its name, and all of them have at most 1 MiB together"`
+	// HealthCheck is nil if nobody chose anything about it.
+	HealthCheck *HealthCheck `json:"health_check,omitempty" doc:"How the machine finds out whether the app works. Without it, the app has the health check of its image, if Podman finds one there"`
 }
 
 // InvalidError says what is wrong with an option of a document. It never has the
@@ -44,8 +46,13 @@ func (d Document) Check() error {
 	if _, err := FullImage(d.Image); err != nil {
 		return InvalidError{"image", err}
 	}
-	_, err := d.Environment()
-	return err
+	if _, err := d.Environment(); err != nil {
+		return err
+	}
+	if d.HealthCheck != nil {
+		return d.HealthCheck.check()
+	}
+	return nil
 }
 
 // Is reports whether two documents say the same, however they were written.

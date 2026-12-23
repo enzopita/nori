@@ -84,7 +84,7 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 	if err != nil {
 		return err
 	}
-	content, err := configuration{app: order.App, image: made.Image, variables: variables}.unit()
+	content, err := configuration{app: order.App, image: made.Image, variables: variables, document: *order.Document}.unit()
 	if err != nil {
 		return err
 	}
