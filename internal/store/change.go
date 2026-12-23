@@ -26,6 +26,7 @@ type InstallationChange struct{ change }
 type ProjectChange struct {
 	change
 	Project Project
+	partOf  string // ID of the operation that the ones that it starts are parts of, or empty
 }
 
 // ChangeInstallation makes a change on behalf of the access token with the id by,
@@ -50,7 +51,7 @@ func (s *Store) ChangeProject(ctx context.Context, by int64, name string, entry 
 			return err
 		}
 		open.project = project.ID
-		return do(&ProjectChange{open, project})
+		return do(&ProjectChange{change: open, Project: project})
 	})
 }
 

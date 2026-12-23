@@ -23,9 +23,14 @@ const (
 	DeleteVolume Action = "delete-volume"
 	// RemoveProject removes all that a project has on the machine.
 	RemoveProject Action = "remove-project"
+	// Import creates a project with all of its apps. No machine gets it: its parts are a
+	// Download, and then a Create for each app.
+	Import Action = "import"
+	// Download downloads the images of an import, and changes nothing else.
+	Download Action = "download"
 )
 
-// Downloads reports whether the action downloads the image of the app. Only then does
+// Downloads reports whether the action downloads the image of an app. Only then does
 // the machine need the credential of the registry.
 func (a Action) Downloads() bool { return a == Create || a == Change }
 
@@ -53,7 +58,7 @@ func FullName(project, name string) string { return project + "/" + name }
 type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
-	App       App       `json:"app"`                // for DeleteVolume and RemoveProject, only its project
+	App       App       `json:"app"`                // for DeleteVolume, RemoveProject and Download, only its project
 	Document  *Document `json:"document,omitempty"` // only for Create and Change
 	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
 	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
@@ -64,8 +69,15 @@ type Order struct {
 	// the project. It is not done on a machine that has some otherwise.
 	DeleteVolumes bool `json:"delete_volumes,omitempty"`
 	// Image is the exact version that the app has. It is only for Change, and only if
-	// the document names the same image as before, so that the app keeps the version.
+	// the document names the same image as before, so that the app keeps the version. For
+	// a Create of an import, it is the one that the import downloaded.
 	Image string `json:"image,omitempty"`
+	// Images are the complete names of the ones that Download downloads.
+	Images []string `json:"images,omitempty"`
+	// Import is the ID of the import that a Create is a part of, or empty. Such an app is
+	// also created if one that it depends on does not get where the document says, or if
+	// someone cancels the import before the app starts. Then it is not started.
+	Import string `json:"import,omitempty"`
 	// Stopped says that nobody wants the app to run, or that the job does not run now. It
 	// is only for Change, which then starts nothing.
 	Stopped bool `json:"stopped,omitempty"`
@@ -151,6 +163,9 @@ type Outcome struct {
 	// ImageHasCheck says whether the image has a health check, if Create or Change was
 	// applied.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
+	// Images are the exact versions of the ones that Download downloaded, by the names
+	// that the order has.
+	Images map[string]string `json:"images,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.
@@ -211,6 +226,11 @@ func (p Progress) Check() error {
 	}
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
+	}
+	for _, image := range p.Outcome.Images {
+		if !IsExact(image) {
+			return errors.New("the machine downloaded an image that is not an exact version")
+		}
 	}
 	if p.Outcome.Image == "" {
 		return nil

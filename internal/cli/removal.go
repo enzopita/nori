@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -113,7 +114,7 @@ func each[T any](items []T, text func(T) string) []string {
 func machinesText(o api.Operation) string { return namesOfMachines(o.Parts) }
 
 func namesOfMachines(parts []api.OperationPart) string {
-	return strings.Join(each(parts, func(p api.OperationPart) string { return string(p.Machine) }), " and ")
+	return strings.Join(slices.Compact(each(parts, func(p api.OperationPart) string { return string(p.Machine) })), " and ") // the ones of one machine come together
 }
 
 // silenceText says which machines do not say how an operation goes.
@@ -122,10 +123,11 @@ func silenceText(o api.Operation) string {
 		return fmt.Sprintf("the machine %s does not answer", o.Machine)
 	}
 	silent := slices.DeleteFunc(slices.Clone(o.Parts), func(p api.OperationPart) bool { return p.Result != api.OperationUnknown })
-	if len(silent) == 1 {
-		return fmt.Sprintf("the machine %s does not answer", silent[0].Machine)
+	names := namesOfMachines(silent)
+	if len(silent) > 0 && names == string(silent[0].Machine) {
+		return fmt.Sprintf("the machine %s does not answer", names)
 	}
-	return fmt.Sprintf("the machines %s do not answer", namesOfMachines(silent))
+	return fmt.Sprintf("the machines %s do not answer", names)
 }
 
 // partsText says where an operation happens and which steps it began, for each machine if
@@ -135,17 +137,22 @@ func partsText(o api.Operation) (machines, steps string) {
 	if o.Machine != "" {
 		return string(o.Machine), shownList(each(o.Steps, nameOf))
 	}
+	if app.Action(o.Action) == app.Import {
+		return machinesText(o), stepsOfImport(o)
+	}
 	machines = shownList(each(o.Parts, func(p api.OperationPart) string { return fmt.Sprintf("%s (%s)", p.Machine, p.Result) }))
 	var all []string
-	for _, part := range o.Parts {
-		all = append(all, each(part.Steps, func(s api.BegunStep) string { return nameOf(s) + " on " + string(part.Machine) })...)
+	for i := range o.Parts {
+		all = append(all, each(o.Parts[i].Steps, func(s api.BegunStep) string { return nameOf(s) + " on " + string(o.Parts[i].Machine) })...)
 	}
 	return machines, shownList(all)
 }
 
-// partStepText says to a person what a machine is doing in an operation that covers
-// several.
-func partStepText(part api.OperationPart, step api.OperationStep) string {
+// partStepText says to a person what a machine is doing in an operation that has parts.
+func partStepText(o api.Operation, part *api.OperationPart, step api.OperationStep) string {
+	if app.Action(o.Action) == app.Import {
+		return stepOfImportText(o, part, step)
+	}
 	switch step {
 	case api.StepStopping:
 		return "Removing the apps from " + string(part.Machine)

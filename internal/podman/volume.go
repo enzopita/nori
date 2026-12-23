@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -13,6 +14,10 @@ import (
 // volumeName is what Podman calls a volume. As with an app, the ID makes sure that
 // nothing has the name by accident.
 func volumeName(id string) string { return "nori-volume-" + id }
+
+// creatingVolumes is held from the check that the machine does not have a volume until it
+// does, because the apps of an import can share a new one.
+var creatingVolumes sync.Mutex
 
 // createVolumes creates the new volumes of an order on the machine. What an attempt
 // before left of the same order is not in the way. It fails if the machine does not have
@@ -22,6 +27,8 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 	if len(mounts) == 0 {
 		return nil
 	}
+	creatingVolumes.Lock()
+	defer creatingVolumes.Unlock()
 	kept, err := volumes(ctx)
 	if err != nil {
 		return err
@@ -29,11 +36,14 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 	project := order.App.Project
 	created := map[string]bool{} // by ID, because an app can have the same one twice
 	for _, mount := range mounts {
-		name := volumeName(mount.Volume)
+		name, creator := volumeName(mount.Volume), order.Operation
+		if mount.Shared {
+			creator = order.Import
+		}
 		i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
 		found := i >= 0
 		switch {
-		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != order.Operation):
+		case found && (kept[i].labels[projectLabel] != project.ID || mount.New && kept[i].labels[operationLabel] != creator):
 			return fmt.Errorf("the machine has %s, which Nori did not create for this app", kept[i])
 		case found || created[mount.Volume]:
 			continue
@@ -41,7 +51,7 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 			return fmt.Errorf("the machine does not have the volume %s anymore, which the app keeps in %s", name, mount.Folder)
 		}
 		if _, err := run(ctx, "volume", "create", "--label", projectLabel+"="+project.ID,
-			"--label", rangeLabel+"="+strconv.Itoa(project.IDRange), "--label", operationLabel+"="+order.Operation, name); err != nil {
+			"--label", rangeLabel+"="+strconv.Itoa(project.IDRange), "--label", operationLabel+"="+creator, name); err != nil {
 			return err
 		}
 		created[mount.Volume] = true

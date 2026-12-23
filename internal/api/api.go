@@ -45,6 +45,8 @@ const (
 	OperationsPath = "/api/v1/operations"
 	// ImportPlansPath is where a Compose file becomes a plan. It creates nothing.
 	ImportPlansPath = "/api/v1/import-plans"
+	// ImportsPath is where a Compose file becomes a project.
+	ImportsPath = "/api/v1/imports"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
 	// RequestKeysPath is where a caller learns what a request with a key did.
@@ -175,7 +177,7 @@ func register[I, O any](api huma.API, operation huma.Operation, named []failure,
 		operation.Middlewares = append(operation.Middlewares, refuseBody)
 	}
 	if operation.Method != http.MethodGet && strings.Contains(operation.Path, "{project}/") {
-		named = append(slices.Clone(named), projectBeingRemoved, projectPartlyRemoved) // nothing of such a project changes
+		named = append(slices.Clone(named), projectReserved, projectPartlyRemoved) // nothing of such a project changes
 	}
 	failures := failuresOf(named, takesBody)
 	described := describe(failures, api.OpenAPI().Components.Schemas)

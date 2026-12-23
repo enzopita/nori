@@ -71,6 +71,9 @@ type Choices struct {
 	Secrets, NotSecrets []string // names of variables
 	Jobs, NotJobs       []string // names of services
 	Folders             map[string]FolderUse
+	// Registries are the names of the users of the credentials that the import has, by the
+	// registry. Nothing here has their passwords.
+	Registries map[string]string
 }
 
 // FolderUse is what a folder with something in it becomes.
@@ -97,6 +100,7 @@ type Plan struct {
 	Apps        []App // each one after the ones that it needs
 	Volumes     []Volume
 	Secrets     []Secret
+	Registries  []Registry // the ones that the project would have a credential for
 	Missing     []Missing
 	Stops       []Finding // everything that keeps the file from being imported, besides Missing
 	Differences []Finding // everything that is not as in Docker
@@ -125,6 +129,13 @@ type Secret struct {
 	Value Text // which shows only its name
 	From  Origin
 	Apps  []string
+}
+
+// Registry is a registry that the project would have a credential for.
+type Registry struct {
+	Name string // such as ghcr.io
+	User string
+	Apps []string // the ones whose image is there
 }
 
 // Origin says where a value came from.

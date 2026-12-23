@@ -26,20 +26,60 @@ type downloaded struct {
 	hasCheck bool     // whether the image has a health check of its own
 }
 
-// download downloads the image of an order, which has to be one that an app can run here.
-// If the app keeps the version that it has, it downloads that one.
-//
-// It asks the registry even if the machine has the image already, because another
-// project can have downloaded it with a credential that this one does not have.
-func download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (downloaded, error) {
+// imageOf returns the image of the app of an order, which it downloads. If the app keeps
+// the version that it has, it downloads that one. An import downloaded it already.
+func imageOf(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (downloaded, error) {
 	full, err := app.FullImage(cmp.Or(order.Image, order.Document.Image))
 	if err != nil {
 		return downloaded{}, err
 	}
-	id, err := pull(ctx, source{image: full, project: order.App.Project.Name, credential: credential})
+	if order.Import != "" {
+		if got, err := inspect(ctx, full, full); err == nil {
+			return got, nil
+		} // otherwise, someone removed it since
+	}
+	if err := journal.Begin(app.Downloading); err != nil {
+		return downloaded{}, err
+	}
+	return download(ctx, source{image: full, project: order.App.Project.Name, credential: credential, importing: order.Import != ""})
+}
+
+// downloadAll downloads the images of an import. If one of them cannot be downloaded, it
+// says why, and the ones before it stay on the machine.
+func downloadAll(ctx context.Context, order app.Order, credentials map[string]app.RegistryCredential, journal Journal) (app.Outcome, error) {
+	if err := journal.Begin(app.Downloading); err != nil {
+		return outcomeOf(ctx, false, err)
+	}
+	exact := map[string]string{}
+	for _, image := range order.Images {
+		from := source{image: image, project: order.App.Project.Name, importing: true}
+		if credential, found := credentials[from.registry()]; found {
+			from.credential = &credential
+		}
+		got, err := download(ctx, from)
+		if err != nil {
+			return outcomeOf(ctx, false, err)
+		}
+		exact[image] = got.exact
+	}
+	return app.Outcome{Result: app.Succeeded, Applied: true, Images: exact}, nil
+}
+
+// download downloads an image, which has to be one that an app can run here.
+//
+// It asks the registry even if the machine has the image already, because another
+// project can have downloaded it with a credential that this one does not have.
+func download(ctx context.Context, from source) (downloaded, error) {
+	id, err := pull(ctx, from)
 	if err != nil {
 		return downloaded{}, err
 	}
+	return inspect(ctx, id, from.image)
+}
+
+// inspect describes an image that the machine has, by its ID or its exact version. It
+// fails if no app can run it here. The errors have its complete name.
+func inspect(ctx context.Context, id, full string) (downloaded, error) {
 	output, err := run(ctx, "image", "inspect", id)
 	if err != nil {
 		return downloaded{}, fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
@@ -171,8 +211,16 @@ func (s source) refusedWith(status int) error {
 	case status == http.StatusUnauthorized, status == http.StatusForbidden:
 		// Many registries say the same of an image that does not exist.
 		if s.credential == nil {
-			return fmt.Errorf("the image %s does not exist, or it is private, and the project %s has no credential for %s. To add one: %s",
-				s.image, s.project, s.registry(), s.howToAddCredential())
+			who := "the project " + s.project + " has"
+			if s.importing {
+				who = "the import has"
+			}
+			return fmt.Errorf("the image %s does not exist, or it is private, and %s no credential for %s. To add one: %s",
+				s.image, who, s.registry(), s.howToAddCredential())
+		}
+		if s.importing {
+			return fmt.Errorf("the registry %s refused the credential that the import has for the image %s: the password is wrong or no longer valid, or its user cannot see this image, or the image does not exist. To give another credential: %s",
+				s.registry(), s.image, s.howToAddCredential())
 		}
 		return fmt.Errorf("the registry %s refused the credential of the project %s for the image %s: the password is wrong or no longer valid, or its user cannot see this image, or the image does not exist. To give another credential: nori registry replace %s %s",
 			s.registry(), s.project, s.image, s.project, s.registry())
@@ -192,6 +240,9 @@ func (s source) refusedWith(status int) error {
 }
 
 func (s source) howToAddCredential() string {
+	if s.importing {
+		return "nori import --registry " + s.registry() + "=<user>"
+	}
 	return "nori registry add " + s.project + " " + s.registry() + " --user <user>"
 }
 

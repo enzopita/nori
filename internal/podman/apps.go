@@ -46,7 +46,8 @@ type Journal interface {
 	// Commit does what Begin does for a step that replaces what runs, for an operation
 	// that changes an app without any such step: from here on, it is too late to cancel.
 	Commit() error
-	// Stopped is closed once someone stops the job that the operation runs.
+	// Stopped is closed once someone stops the job that the operation runs, or cancels the
+	// import that it is a part of, so that it has to start nothing else.
 	Stopped() <-chan struct{}
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
@@ -75,6 +76,8 @@ type Made struct {
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// Waited says that the apps for which this one waits were ready.
 	Waited bool `json:"waited,omitempty"`
+	// Unmet is why an app of an import is created without being started, or empty.
+	Unmet string `json:"unmet,omitempty"`
 	// Unit is the one that the app had before a change, and Next is the one that the
 	// change gives it. They stay here only until the operation is closed. The secrets of
 	// the order are not here, so an interrupted change could not write Next again.
@@ -129,6 +132,8 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
 		return outcomeOf(ctx, applied, err)
+	case app.Download:
+		return downloadAll(ctx, order, confidential.Registries, journal)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
@@ -151,7 +156,7 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 		return a.clear(ctx, order)
 	case app.Change:
 		return clearChange(ctx, order)
-	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject:
+	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject, app.Download:
 		return nil // they change nothing before a step that is too late to cancel
 	default:
 		return errors.New("the machine does not know the action of the operation")
@@ -187,7 +192,8 @@ func interrupted(ctx context.Context) bool {
 //
 // Until the app exists, a failure leaves nothing of it. The app exists from just
 // before its container starts for the first time: if it does not become ready then, it
-// stays stopped, also when the machine starts again.
+// stays stopped, also when the machine starts again. In an import, it also exists without
+// having started, if Made.Unmet says why.
 func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -203,6 +209,18 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
 		}
+	}
+	if order.Import != "" && made.Unmet == "" && made.Tried.IsZero() && isClosed(journal.Stopped()) {
+		made.Unmet = errImportCancelled.Error()
+		if err := journal.Keep(func(m *Made) { m.Unmet = made.Unmet }); err != nil {
+			return app.Outcome{}, err
+		}
+	}
+	if made.Unmet != "" {
+		return app.Outcome{
+			Result: app.Failed, Reason: app.Printable(made.Unmet), Applied: true,
+			Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
+		}, nil
 	}
 	if order.Document.Job {
 		err = runJob(ctx, order.App.ID, journal)
@@ -239,8 +257,10 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
-		return err
+	if prepared.unmet == "" { // otherwise, whoever starts the app opens them
+		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+			return err
+		}
 	}
 	if err := reserve(ctx, order.App); err != nil {
 		return err
@@ -250,6 +270,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	}
 	return journal.Keep(func(m *Made) {
 		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
+		m.Unmet = prepared.unmet
 	})
 }
 
@@ -275,10 +296,7 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	if err := checkLimits(ctx, *order.Document); err != nil {
 		return configuration{}, err
 	}
-	if err := journal.Begin(app.Downloading); err != nil {
-		return configuration{}, err
-	}
-	got, err := download(ctx, order, confidential.Registry)
+	got, err := imageOf(ctx, order, confidential.Registry, journal)
 	if err != nil {
 		return configuration{}, err
 	}
@@ -311,7 +329,10 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 		return configuration{}, err
 	}
 	if err := waitForDependencies(ctx, order, journal); err != nil {
-		return configuration{}, err
+		if order.Import == "" || interrupted(ctx) {
+			return configuration{}, err
+		}
+		c.unmet = err.Error()
 	}
 	// The secrets come after the wait, which can take minutes and end without the app.
 	if err := c.createSecrets(ctx); err != nil {

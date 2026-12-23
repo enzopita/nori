@@ -21,20 +21,21 @@ func (e RefusedError) Error() string { return e.Reason.Error() }
 // the access token does not cover it. The caller never learns which.
 var ErrProjectNotFound = errors.New("there is no project with this name, or the access token does not cover it")
 
-// BeingRemovedError means that an operation is removing a project, so that nothing else
-// can change it.
-type BeingRemovedError struct{ Operation string } // its ID
-
-func (BeingRemovedError) Error() string {
-	return "the project is being removed, and nothing else can change it"
+// ReservedError means that an operation has a whole project, so that nothing else can
+// change it: one that removes it, or an import that is downloading its images.
+type ReservedError struct {
+	Operation string // its ID
+	why       string // for a person
 }
 
-// Is reports whether target is ErrBeingRemoved.
-func (BeingRemovedError) Is(target error) bool { return target == ErrBeingRemoved }
+func (e ReservedError) Error() string { return e.why }
+
+// Is reports whether target is ErrReserved.
+func (ReservedError) Is(target error) bool { return target == ErrReserved }
 
 var (
-	// ErrBeingRemoved is a BeingRemovedError without the operation.
-	ErrBeingRemoved = errors.New("the project is being removed")
+	// ErrReserved is a ReservedError without the operation.
+	ErrReserved = errors.New("an operation has the whole project")
 	// ErrPartlyRemoved means that a machine removed something of a project, or nobody
 	// knows whether it did, and that no operation is removing the rest.
 	ErrPartlyRemoved = errors.New("the project was removed in part, so nothing can change it. Remove it again to go on with the rest")
@@ -94,8 +95,9 @@ func (c *Control) NotFound(ctx context.Context, by Identity, action, target stri
 // comes later.
 //
 // It returns ErrProjectNotFound if there is no such project that the access token
-// covers, a DeniedError if the permission is not enough, a BeingRemovedError or
-// ErrPartlyRemoved if the project can only be removed, and ErrUnauthenticated if
+// covers, a DeniedError if the permission is not enough, a ReservedError if an
+// operation has the whole project, ErrPartlyRemoved if the project can only be removed,
+// and ErrUnauthenticated if
 // the access token was revoked since it was authenticated. It records these in the
 // audit log, and also a RefusedError that change returns, of which it returns the
 // reason. It does not record ErrProjectNotFound for an access token that covers the
@@ -108,7 +110,10 @@ func (c *Control) ChangeProject[T any](ctx context.Context, by Identity, needs P
 		}
 		result, err = once(ctx, by, open, func() (T, error) {
 			if open.Project.Remover != "" {
-				return nothing, RefusedError{BeingRemovedError{open.Project.Remover}}
+				return nothing, RefusedError{ReservedError{open.Project.Remover, "the project is being removed, and nothing else can change it"}}
+			}
+			if open.Project.Importer != "" {
+				return nothing, RefusedError{ReservedError{open.Project.Importer, "the project is being imported, and nothing else can change it before its images are downloaded"}}
 			}
 			if open.Project.PartlyRemoved {
 				return nothing, RefusedError{ErrPartlyRemoved}

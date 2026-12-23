@@ -225,7 +225,7 @@ func (s systemd) countContainer(unit string) error {
 func (c *computer) containersOf(id string) int {
 	c.t.Helper()
 	counted, err := os.ReadFile(c.systemd().state("containers-of-" + appPrefix + id))
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		c.t.Fatal(err)
 	}
 	return len(counted)

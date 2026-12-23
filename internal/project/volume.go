@@ -112,7 +112,7 @@ func volumeRefusal(err error) error {
 func mountsOf(volumes []store.PlacedVolume) []app.Mount {
 	var mounts []app.Mount
 	for _, volume := range volumes {
-		mounts = append(mounts, app.Mount{Volume: volume.ID, Folder: volume.Folder, New: volume.Created})
+		mounts = append(mounts, app.Mount{Volume: volume.ID, Folder: volume.Folder, New: volume.Created, Shared: volume.Shared})
 	}
 	return mounts
 }

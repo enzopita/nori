@@ -187,6 +187,19 @@ func (c *converter) checkChoices() {
 			}
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(c.choices.Registries)) {
+		registry := Registry{Name: name, User: c.choices.Registries[name]}
+		for _, service := range c.names {
+			if of, err := app.RegistryOf(c.apps[service].Document.Image.Value()); err == nil && of == name {
+				registry.Apps = append(registry.Apps, service)
+			}
+		}
+		if len(registry.Apps) == 0 {
+			c.stop("", "", fmt.Sprintf("--registry %s=%s: no image is of this registry", name, registry.User))
+			continue
+		}
+		c.plan.Registries = append(c.plan.Registries, registry)
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.choices.Folders)) {
 		if !c.usedFolders[name] {
 			c.stop("", "", fmt.Sprintf("--folder %s=%s: no service has this folder, or it has nothing in it", name, c.choices.Folders[name]))

@@ -288,6 +288,11 @@ var migrations = []string{
 		stopped_at   INTEGER
 	) STRICT;
 	CREATE INDEX job_runs_of_apps ON job_runs (app_id);`,
+
+	// The images that an operation downloads for an import, as an object in JSON with the
+	// exact version of each one, which is empty until the machine has it. It is NULL for
+	// every other operation.
+	`ALTER TABLE operations ADD COLUMN images TEXT;`,
 }
 
 // Store is an open database.

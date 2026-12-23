@@ -22,6 +22,9 @@ const arrivalTime = time.Minute
 // says, or returns why one of them will not. It starts none of them. An operation that
 // goes on after an interruption does not wait again once it did, because what comes next
 // can have stopped its app already.
+//
+// In an import, it first waits until the operation of each of those apps ends, because an
+// app that started can still turn out not to be ready.
 func waitForDependencies(ctx context.Context, order app.Order, journal Journal) error {
 	made, err := journal.Made()
 	if err != nil || made.Waited || order.Stopped {
@@ -33,7 +36,10 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 	}
 	missing := make([]*awaited, 0, len(order.Dependencies))
 	for _, d := range order.Dependencies {
-		a := &awaited{Awaited: d, fullName: app.FullName(order.App.Project.Name, d.Name), ready: ready, arrival: time.Now().Add(arrivalTime)}
+		a := &awaited{
+			Awaited: d, fullName: app.FullName(order.App.Project.Name, d.Name), ready: ready, arrival: time.Now().Add(arrivalTime),
+			untilEnd: order.Import != "",
+		}
 		// The time starts over after an interruption, because the machine can have started
 		// again, and the other app with it.
 		if err := a.begin(cmp.Or(d.ReadyTimeout, readyLimit)); err != nil {
@@ -42,6 +48,9 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 		missing = append(missing, a)
 	}
 	for {
+		if order.Import != "" && isClosed(journal.Stopped()) {
+			return errImportCancelled
+		}
 		if missing, err = stillMissing(ctx, missing, journal); err != nil {
 			return err
 		}
@@ -57,6 +66,18 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 	}
 }
 
+// errImportCancelled is why an app of an import was not started.
+var errImportCancelled = errors.New("someone cancelled the import before the app started")
+
+func isClosed(channel <-chan struct{}) bool {
+	select {
+	case <-channel:
+		return true
+	default:
+		return false
+	}
+}
+
 // awaited is an app for which another one waits.
 type awaited struct {
 	app.Awaited
@@ -64,8 +85,10 @@ type awaited struct {
 	ready    time.Duration // for how long it runs in a row before its failures do not count
 	arrived  bool          // whether the machine heard of the operation that the app had
 	arrival  time.Time     // until when it can still hear of it
+	untilEnd bool          // whether to wait until the operation that the app has ends
 	check    appCheck      // which also has the time that the app has to get there
 	exitCode string        // of the last time that it ended by itself
+	ran      bool          // whether it is a job that ran since the server accepted the order
 }
 
 // begin gives the app its time from now on.
@@ -136,7 +159,7 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 		}
 		return a.endedWell(journal)
 	}
-	if busy && (len(steps) == 0 || slices.ContainsFunc(steps, app.Step.Replaces)) {
+	if busy && (a.untilEnd || len(steps) == 0 || slices.ContainsFunc(steps, app.Step.Replaces)) {
 		// The operation gives the app all its time to become ready, so there is only a little
 		// more after it. The app can have another container by then, with another check.
 		now, deadline := time.Now(), a.check.deadline
@@ -173,7 +196,7 @@ func (a *awaited) endedWell(journal Journal) (bool, error) {
 		return false, err
 	}
 	if last != nil {
-		a.EndedWell = last.Result == app.Succeeded
+		a.EndedWell, a.ran = last.Result == app.Succeeded, true
 	}
 	if a.EndedWell {
 		return true, nil
@@ -217,6 +240,8 @@ func (a *awaited) whyStopped(journal Journal) error {
 		return fmt.Errorf("it depends on %s, which was not created", a.fullName)
 	case err != nil:
 		return err
+	case a.Until == app.UntilEndedWell && a.Run == 0 && !a.ran:
+		return fmt.Errorf("it depends on %s, which never ran, and nothing runs it by itself. To run it: nori app run %[1]s", a.fullName)
 	case a.Until == app.UntilEndedWell:
 		return fmt.Errorf("it depends on %s, which did not end well the last time that it ran, and nothing runs it again by itself. To run it: nori app run %[1]s", a.fullName)
 	default:

@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -29,16 +30,28 @@ var (
 	errGaveUp        = errors.New("nothing was imported, because a value is missing")
 )
 
+// importFlags are what a person chooses in nori import.
+type importFlags struct {
+	chosen           api.ImportCorrection
+	project, machine string
+	folders          []string
+	registries       []string
+	plan             string
+	yes              bool
+}
+
 func newImportCommand() *cobra.Command {
-	var chosen api.ImportCorrection
-	var project, machine string
-	var folders []string
+	var flags importFlags
+	var following followFlags
 	command := &cobra.Command{
 		Use:   "import [<Compose file>]",
-		Short: "Show the project that a Compose file would create",
-		Long: `Show the project that a Compose file would create: its apps and jobs, what Nori
-decided, what is different from Docker, and everything that stops it, at once.
-It creates nothing.
+		Short: "Create a project from a Compose file",
+		Long: `Create a project from a Compose file, with all of its apps and jobs on one machine.
+
+It first shows the plan: what it would create, what Nori decided, what is different
+from Docker, and everything that stops the import, at once. In a terminal it then
+asks. Elsewhere it creates nothing without --yes or --plan. An import creates exactly
+what its plan showed: if a file, a value or the machine changed since, it exits with 8.
 
 Without a path, it takes the Compose file of this folder. It sends the server that
 file, the .env beside it and the files that it names, only from inside its folder,
@@ -47,59 +60,179 @@ with at most 4 MiB. It uses no variable of your shell.
 The plan never shows a value that comes from the .env, or that looks like a secret.
 To change something, run the command again with the option that the plan names. If
 no option does it, the plan says what to change in the Compose file or in the .env.
+In a terminal, it asks for the values that are missing. A tool gives them in the .env.
 
-In a terminal, it asks for the values that are missing. A tool gives them in the
-.env. If something stops the import, the command exits with 1.`,
-		Example: "  nori import\n  nori import ~/umami/docker-compose.yml --project umami --without traefik\n  nori import --folder conf=files --not-secret KEYBOARD",
-		Args:    cobra.MaximumNArgs(1),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			if err := checkImportFlags(command, project, machine); err != nil {
-				return err
-			}
-			chosen.Project = api.ProjectName(project)
-			for _, folder := range folders {
-				choice, err := folderChoice(folder)
-				if err != nil {
-					return err
-				}
-				chosen.Folders = append(chosen.Folders, choice)
-			}
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
-			}
-			source, folder, err := readComposeFile(name)
-			if err != nil {
-				return err
-			}
-			source.Machine, source.Choices = api.MachineName(machine), chosen
-			plan, err := planImport(command, c, source, folder)
-			if err != nil {
-				return err
-			}
-			if err := answer(command, plan, shownPlan(plan)); err != nil {
-				return err
-			}
-			switch {
-			case len(plan.Stops) != 0:
-				return errImportStopped
-			case len(plan.Missing) != 0:
-				return missingValues(plan.Missing)
-			default:
-				return nil
-			}
-		}),
+The machine downloads every image first, and if one fails, nothing is created. For
+private images, --registry names a registry and your user there, and nori asks for
+the password, or reads it from standard input. The project keeps that credential.
+Then each app starts after the ones that it depends on. If one does not become
+ready, the others stay, and the ones that need it are created without being started.`,
+		Example: "  nori import\n  nori import ~/umami/docker-compose.yml --project umami --without traefik\n" +
+			"  nori import --folder conf=files --not-secret KEYBOARD\n  nori import --yes --registry ghcr.io=octocat < token.txt",
+		Args: cobra.MaximumNArgs(1),
 	}
-	flags := command.Flags()
-	flags.StringVar(&project, "project", "", "name for the project, instead of the one of the file or of its folder")
-	flags.StringVar(&machine, "machine", "", "name of the machine for the project (not needed if there is only one)")
-	flags.StringSliceVar(&chosen.Without, "without", nil, "name of a service to leave out")
-	flags.StringSliceVar(&chosen.Secrets, "secret", nil, "name of a variable that is a secret, although it does not look like one")
-	flags.StringSliceVar(&chosen.NotSecrets, "not-secret", nil, "name of a variable that is not a secret, although it looks like one")
-	flags.StringSliceVar(&chosen.Jobs, "job", nil, "name of a service that runs once")
-	flags.StringSliceVar(&chosen.NotJobs, "not-job", nil, "name of a service that does not run only once")
-	flags.StringArrayVar(&folders, "folder", nil, "what a folder with something in it becomes: <path>=files or <path>=volume")
-	return command
+	of := command.Flags()
+	of.StringVar(&flags.project, "project", "", "name for the project, instead of the one of the file or of its folder")
+	of.StringVar(&flags.machine, "machine", "", "name of the machine for the project (not needed if there is only one)")
+	of.StringSliceVar(&flags.chosen.Without, "without", nil, "name of a service to leave out")
+	of.StringSliceVar(&flags.chosen.Secrets, "secret", nil, "name of a variable that is a secret, although it does not look like one")
+	of.StringSliceVar(&flags.chosen.NotSecrets, "not-secret", nil, "name of a variable that is not a secret, although it looks like one")
+	of.StringSliceVar(&flags.chosen.Jobs, "job", nil, "name of a service that runs once")
+	of.StringSliceVar(&flags.chosen.NotJobs, "not-job", nil, "name of a service that does not run only once")
+	of.StringArrayVar(&flags.folders, "folder", nil, "what a folder with something in it becomes: <path>=files or <path>=volume")
+	of.StringArrayVar(&flags.registries, "registry", nil, "registry with private images, and your user there: <registry>=<user>")
+	of.BoolVar(&flags.yes, "yes", false, "create the project without asking")
+	of.StringVar(&flags.plan, "plan", "", "mark of a plan that was shown: create the project without asking, only if it is still that plan")
+	command.MarkFlagsMutuallyExclusive("yes", "plan")
+	following.addTo(command)
+	return changesWith(command, flags.read, flags.run, func(command *cobra.Command, c *client.Client, args []string, o imported) error {
+		if o.onlyPlan {
+			return nil
+		}
+		return following.follow(command, c, args, o.Operation)
+	})
+}
+
+// imported is what the command did: it started an operation, or it only showed the plan.
+type imported struct {
+	api.Operation
+	onlyPlan bool
+}
+
+// read returns what a person wants to import, with the files and the password of each
+// registry. It checks the rest before it asks for a password.
+func (f *importFlags) read(command *cobra.Command, args []string) (api.ImportSource, error) {
+	if err := checkImportFlags(command, f.project, f.machine); err != nil {
+		return api.ImportSource{}, err
+	}
+	f.chosen.Project = api.ProjectName(f.project)
+	for _, folder := range f.folders {
+		choice, err := folderChoice(folder)
+		if err != nil {
+			return api.ImportSource{}, err
+		}
+		f.chosen.Folders = append(f.chosen.Folders, choice)
+	}
+	credentials, err := f.credentials(command)
+	if err != nil {
+		return api.ImportSource{}, err
+	}
+	source, err := collectSource(args, api.ImportSource{Machine: api.MachineName(f.machine), Choices: f.chosen, Registries: credentials})
+	if err != nil {
+		return api.ImportSource{}, err
+	}
+	for i := range credentials {
+		credentials[i].Password, err = readRegistryPassword(command, string(credentials[i].User), credentials[i].Registry)
+		if err != nil {
+			return api.ImportSource{}, err
+		}
+	}
+	return source, nil
+}
+
+// credentials returns the ones that a person named, without their passwords.
+func (f *importFlags) credentials(command *cobra.Command) ([]api.NewRegistryCredential, error) {
+	credentials := make([]api.NewRegistryCredential, 0, len(f.registries))
+	for _, text := range f.registries {
+		registry, user, _ := strings.Cut(text, "=")
+		credential := api.NewRegistryCredential{Registry: api.RegistryName(registry), User: api.RegistryUser(user)}
+		if credential.Registry.Check() != nil || credential.User.Check() != nil {
+			return nil, usageError{errors.New("--registry needs a registry and your user there, as in ghcr.io=octocat")}
+		}
+		if slices.ContainsFunc(credentials, func(other api.NewRegistryCredential) bool { return other.Registry == credential.Registry }) {
+			return nil, usageError{fmt.Errorf("--registry names %s twice, and a project has only one credential for each registry", registry)}
+		}
+		credentials = append(credentials, credential)
+	}
+	if _, canAsk := terminalOf(command); len(credentials) > 1 && !canAsk {
+		return nil, usageError{errors.New("standard input has only one password, so run the command in a terminal to give the credentials of several registries")}
+	}
+	return credentials, nil
+}
+
+// terminalOf returns the terminal of the command, if a person can answer there.
+func terminalOf(command *cobra.Command) (*os.File, bool) {
+	file, ok := command.InOrStdin().(*os.File)
+	return file, ok && term.IsTerminal(int(file.Fd()))
+}
+
+// run shows the plan, and starts the import of exactly that plan if the person says so.
+func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client.Change, args []string, source api.ImportSource) (imported, error) {
+	if f.plan != "" {
+		return startImport(command, with, source, f.plan)
+	}
+	_, canAsk := terminalOf(command)
+	asks := canAsk && !f.yes && !answersInJSON(command)
+	for {
+		plan, complete, err := planImport(command, c, args, source)
+		if err != nil {
+			return imported{}, err
+		}
+		source = complete
+		if !plan.Importable || !asks && !f.yes {
+			return imported{onlyPlan: true}, showOnlyPlan(command, plan)
+		}
+		if f.yes {
+			report(command, shownPlan(plan))
+			return startImport(command, with, source, plan.Mark)
+		}
+		confirmed, err := confirm(command, shownPlan(plan)+"\nCreate this project?")
+		if err != nil {
+			return imported{}, err
+		}
+		if !confirmed {
+			return imported{}, errNotConfirmed
+		}
+		// The person can have taken long to answer, so the files count as they are now.
+		if source, err = collectSource(args, source); err != nil {
+			return imported{}, err
+		}
+		started, err := startImport(command, with, source, plan.Mark)
+		if refused, ok := errors.AsType[*api.Error](err); !ok || refused.Code != "plan-changed" {
+			return started, err
+		}
+		fmt.Fprintln(command.ErrOrStderr(), "Nothing was created: something changed since that plan. This is the new one.") //nolint:errcheck // the question that follows fails too
+	}
+}
+
+func startImport(command *cobra.Command, with *client.Change, source api.ImportSource, plan string) (imported, error) {
+	started, err := with.Import(command.Context(), api.NewImport{ImportSource: source, Plan: plan})
+	return imported{Operation: started}, err
+}
+
+// collectSource returns a source with the files as they are now.
+func collectSource(args []string, source api.ImportSource) (api.ImportSource, error) {
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
+	}
+	read, folder, err := readComposeFile(name)
+	if err != nil {
+		return api.ImportSource{}, err
+	}
+	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
+	source.Beside, err = besideOf(source, folder)
+	return source, err
+}
+
+// showOnlyPlan answers with a plan that nothing is created from, and returns why that is
+// not possible, if it is not.
+func showOnlyPlan(command *cobra.Command, plan api.ImportPlan) error {
+	text := shownPlan(plan) + "\nNothing was created.\n"
+	if plan.Importable {
+		text += "To create this project, repeat the command with --plan " + plan.Mark + "\n"
+	}
+	if err := answer(command, plan, text); err != nil {
+		return err
+	}
+	switch {
+	case len(plan.Stops) != 0:
+		return errImportStopped
+	case len(plan.Missing) != 0:
+		return missingValues(plan.Missing)
+	default:
+		return nil
+	}
 }
 
 // checkImportFlags refuses a name that is empty, or that the API would refuse.
@@ -126,31 +259,30 @@ func folderChoice(text string) (api.FolderChoice, error) {
 	return api.FolderChoice{}, usageError{errors.New("--folder needs a path and what it becomes, as in conf=files or conf=volume")}
 }
 
-// planImport asks the server for the plan. In a terminal, it asks the person for the
-// values that are missing, and then for the plan again, from the start.
-func planImport(command *cobra.Command, c *client.Client, source api.ImportSource, folder string) (api.ImportPlan, error) {
+// planImport asks the server for the plan of a source. In a terminal, it asks the person
+// for the values that are missing, and then for the plan again, of the files as they are
+// then. It also returns the source with those values.
+func planImport(command *cobra.Command, c *client.Client, args []string, source api.ImportSource) (api.ImportPlan, api.ImportSource, error) {
 	for {
-		beside, err := besideOf(source, folder)
-		if err != nil {
-			return api.ImportPlan{}, err
-		}
-		source.Beside = beside
 		plan, err := c.PlanImport(command.Context(), source)
 		if err != nil {
-			return api.ImportPlan{}, err
+			return api.ImportPlan{}, api.ImportSource{}, err
 		}
-		terminal, ok := command.InOrStdin().(*os.File)
-		canAsk := ok && term.IsTerminal(int(terminal.Fd())) && !answersInJSON(command)
+		terminal, canAsk := terminalOf(command)
 		// Whoever has to change the file first would type the values for nothing.
-		if len(plan.Missing) == 0 || len(plan.Stops) != 0 || !canAsk {
-			return plan, nil
+		if len(plan.Missing) == 0 || len(plan.Stops) != 0 || !canAsk || answersInJSON(command) {
+			return plan, source, nil
 		}
 		for _, missing := range plan.Missing {
 			value, err := askValue(command, terminal, missing)
 			if err != nil {
-				return api.ImportPlan{}, err
+				return api.ImportPlan{}, api.ImportSource{}, err
 			}
 			source.Values = withValue(source.Values, value)
+		}
+		// The values can be in the paths of the other files.
+		if source, err = collectSource(args, source); err != nil {
+			return api.ImportPlan{}, api.ImportSource{}, err
 		}
 	}
 }
@@ -275,6 +407,12 @@ func shownPlan(plan api.ImportPlan) string {
 			fmt.Fprintf(&text, "  %s, of %s, %s\n", printable(secret.Name), printable(strings.Join(secret.Apps, ", ")), originText(secret.From))
 		}
 	}
+	if len(plan.Registries) != 0 {
+		text.WriteString("\nRegistry credentials\n")
+		for _, credential := range plan.Registries {
+			fmt.Fprintf(&text, "  %s, with the user %s, of %s\n", credential.Registry, printable(string(credential.User)), printable(strings.Join(credential.Apps, ", ")))
+		}
+	}
 	showFindings(&text, "Nori decided", plan.Choices)
 	showFindings(&text, "Different from Docker", plan.Differences)
 	showFindings(&text, "Before you import", plan.Warnings)
@@ -285,7 +423,6 @@ func shownPlan(plan api.ImportPlan) string {
 			fmt.Fprintf(&text, "  %s, of %s\n", printable(missing.Name), printable(cmp.Or(strings.Join(missing.Services, ", "), "the .env")))
 		}
 	}
-	text.WriteString("\nNothing was created.\n")
 	return text.String()
 }
 
