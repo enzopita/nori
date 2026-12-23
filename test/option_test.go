@@ -1,6 +1,8 @@
 package test
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -235,5 +237,43 @@ func TestSmallStackLeavesLessRoomForVariables(t *testing.T) {
 			}
 			waitForSuccess(t, admin.in(t), answered)
 		})
+	}
+}
+
+// Each part is within its own limit, and systemd would ignore the line that has them all.
+func TestAppThatIsTooLargeForSystemdIsNotCreated(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	variables := map[string]string{}
+	for i := range 1000 {
+		variables[fmt.Sprintf("V%0254d", i)] = "a\r\nb" // which needs a secret of Podman
+	}
+	var files []configurationFile
+	var tmpfs []map[string]string
+	for i := range 100 {
+		files = append(files, configurationFile{Path: fmt.Sprintf("/f%01022d", i)})
+		tmpfs = append(tmpfs, map[string]string{"folder": fmt.Sprintf("/t%01022d", i)})
+	}
+	response := newTool(t, s).createWith("web", encode(t, map[string]any{
+		"image": "nginx:1.29", "command": []string{argumentOf(growsInJSON, largestCommand)}, "variables": variables, "files": files, "tmpfs": tmpfs,
+	}))
+	answered := readAll(t, response)
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("the server answered %s: %.300s", response.Status, answered)
+	}
+	var started appOperation
+	if err := json.Unmarshal([]byte(answered), &started); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	ended := admin.operation(started.ID)
+	if ended.Result != "failed" {
+		t.Errorf("the operation has %s, want failed", ended.Result)
+	}
+	if want := "too large together for systemd"; !strings.Contains(ended.Reason, want) {
+		t.Errorf("the operation failed because %q, want it to say %q", ended.Reason, want)
+	}
+	if traces := web.traces(); len(traces) != 0 {
+		t.Errorf("the machine has %v, want nothing", traces)
 	}
 }
