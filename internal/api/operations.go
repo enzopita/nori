@@ -83,6 +83,7 @@ type Operation struct {
 	Result          OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
 	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
+	StopRequested   bool              `json:"stop_requested,omitempty" doc:"Whether someone stopped the job that the operation runs, and the operation did not end since"`
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
 	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
@@ -91,7 +92,7 @@ type Operation struct {
 func operationOf(o project.Operation) Operation {
 	described := Operation{
 		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
-		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested,
+		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested, StopRequested: o.StopRequested,
 		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),

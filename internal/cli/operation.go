@@ -33,6 +33,9 @@ func newOperationShowCommand() *cobra.Command {
 			if o.CancelRequested {
 				result += " (someone cancelled it, and the machine did not say yet whether that was in time)"
 			}
+			if o.StopRequested {
+				result += " (someone stopped the job, and the machine did not say yet how it ended)"
+			}
 			for _, step := range o.Steps {
 				steps = append(steps, string(step.Step))
 			}
@@ -74,12 +77,13 @@ func newOperationCancelCommand() *cobra.Command {
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "cancel <id>",
-		Short: "Cancel an operation that is still downloading",
-		Long: `Cancel an operation that is still downloading, and wait until it ends.
+		Short: "Cancel an operation that did not change its app yet",
+		Long: `Cancel an operation that did not change its app yet, and wait until it ends.
 
-An operation can be cancelled until it begins to replace the container of the app.
-After that, it goes on, and the command exits with 8. It needs the permission that
-starting the operation needs.
+An operation can be cancelled while it downloads the image or waits for other apps,
+until it begins to replace the container of the app. After that, it goes on, and the
+command exits with 8. An operation that only runs a job can be cancelled until the job
+ends. It needs the permission that starting the operation needs.
 
 If the machine does not answer, the command stops with the exit code 10. The
 machine is told once it is back, and cancels what it did not begin meanwhile.`,
@@ -125,6 +129,29 @@ func (f *followFlags) follow(command *cobra.Command, c *client.Client, _ []strin
 		return answer(command, started, fmt.Sprintf("The operation %s started. To follow it: %s\n", started.ID, watchCommand(started)))
 	}
 	return watch(command, c, started)
+}
+
+// followStoppedJob answers a command that stopped the job of an operation, which someone
+// started before.
+func (f *followFlags) followStoppedJob(command *cobra.Command, c *client.Client, o api.Operation) error {
+	if f.noWait && o.EndedAt == nil {
+		return answer(command, o, fmt.Sprintf("The machine is told to stop the job %s. To follow the operation that runs it: %s\n", subject(o), watchCommand(o)))
+	}
+	o, err := waitForEnd(command, c, o)
+	if err != nil {
+		return err
+	}
+	switch o.Result {
+	case api.OperationSucceeded:
+		return answer(command, o, fmt.Sprintf("The job %s ended well before its machine could stop it\n", subject(o)))
+	case api.OperationUnknown:
+		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer. Once it is back, it is told to stop the job %s. "+
+			"To see how its operation ends: %s", o.Machine, subject(o), watchCommand(o))}
+	case api.OperationAbandoned:
+		return answerWithResult(command, o)
+	default:
+		return answer(command, o, fmt.Sprintf("Stopped the job %s on %s. The operation %s, which ran it, has the result %s\n", subject(o), o.Machine, o.ID, o.Result))
+	}
 }
 
 func watchCommand(o api.Operation) string { return "nori operation watch " + o.ID }
@@ -277,6 +304,9 @@ func doneText(o api.Operation) string {
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:
+		if len(o.Steps) == 0 { // which happens only to a job
+			return fmt.Sprintf("The job %s does not run, so nothing changed\n", subject(o))
+		}
 		return "Stopped " + where + ". It stays stopped until someone starts it\n"
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
@@ -350,6 +380,8 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not started", name)
 	case action == app.Restart:
 		return fmt.Sprintf("the app %s was not restarted", name)
+	case action == app.Run && ranApp(o) && o.Result == api.OperationCancelled:
+		return fmt.Sprintf("the job %s was stopped before it ended", name)
 	case action == app.Run && ranApp(o):
 		return fmt.Sprintf("the job %s did not end well, and nothing runs it again by itself", name)
 	case action == app.Run:

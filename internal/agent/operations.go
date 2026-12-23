@@ -41,6 +41,8 @@ type attempt struct {
 	// cancel stops what the operation does, once its record is cancelled. It is nil until
 	// the operation reads its record for the first time.
 	cancel context.CancelFunc
+	// stopped is closed once someone stops the job that the operation runs.
+	stopped chan struct{}
 }
 
 // record is what the agent keeps of an operation.
@@ -51,6 +53,7 @@ type record struct {
 	// written only before a step that replaces what runs, and no such step comes after.
 	Cancelled bool         `json:"cancelled,omitempty"`
 	Committed bool         `json:"committed,omitempty"` // as podman.Journal says
+	Stopped   bool         `json:"stopped,omitempty"`   // whether someone stopped the job that the operation runs
 	Steps     []app.Step   `json:"steps"`
 	Made      podman.Made  `json:"made"`
 	Outcome   *app.Outcome `json:"outcome,omitempty"`
@@ -375,7 +378,10 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 	if err != nil {
 		return false, err
 	}
-	o.working[id] = &attempt{news: make(chan struct{})}
+	o.working[id] = &attempt{news: make(chan struct{}), stopped: make(chan struct{})}
+	if kept.Stopped {
+		close(o.working[id].stopped)
+	}
 	return true, nil
 }
 
@@ -383,14 +389,49 @@ func (o *operations) Cancel(id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(id)
+	tooLate := kept.Committed || slices.ContainsFunc(kept.Steps, app.Step.Replaces)
 	switch {
 	case err != nil:
 		return err
-	case kept.Outcome != nil || kept.Cancelled || kept.Committed || slices.ContainsFunc(kept.Steps, app.Step.Replaces):
+	case tooLate && kept.Order.Action == app.Run: // which does nothing else
+		return o.stopJob(kept)
+	case tooLate || kept.Outcome != nil || kept.Cancelled:
 		return nil
 	case kept.Closed:
 		return app.ErrUnknownOperation
 	}
+	kept.Cancelled = true
+	return o.interrupt(kept, func(working *attempt) {
+		if working.cancel != nil {
+			working.cancel()
+		}
+	})
+}
+
+func (o *operations) StopJob(id string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kept, err := o.find(id)
+	if err != nil {
+		return err
+	}
+	return o.stopJob(kept)
+}
+
+// stopJob makes the job of an operation end, if it runs one and did not end. The caller
+// holds the lock.
+func (o *operations) stopJob(kept record) error {
+	if kept.Order.Run == 0 || kept.Closed || kept.Outcome != nil || kept.Stopped {
+		return nil
+	}
+	kept.Stopped = true
+	return o.interrupt(kept, func(working *attempt) { close(working.stopped) })
+}
+
+// interrupt writes what a person asked of an operation that did not end, and tells it to
+// whatever carries the operation out in this process. The caller holds the lock.
+func (o *operations) interrupt(asked record, tell func(*attempt)) error {
+	id := asked.Order.Operation
 	working, works := o.working[id]
 	if !works {
 		release, err := o.take(id)
@@ -399,12 +440,11 @@ func (o *operations) Cancel(id string) error {
 		}
 		defer release() //nolint:errcheck // nothing was written to the folder that it closes
 	}
-	kept.Cancelled = true
-	if err := o.write(kept); err != nil {
+	if err := o.write(asked); err != nil {
 		return err
 	}
-	if works && working.cancel != nil {
-		working.cancel()
+	if works {
+		tell(working)
 	}
 	return nil
 }
@@ -633,6 +673,12 @@ func (j journal) Commit() error {
 	return j.operations.goOn(j.operation, func(r *record) { r.Committed = true })
 }
 
+func (j journal) Stopped() <-chan struct{} {
+	j.operations.mu.Lock()
+	defer j.operations.mu.Unlock()
+	return j.operations.working[j.operation].stopped
+}
+
 func (j journal) Made() (podman.Made, error) {
 	kept, err := j.read()
 	return kept.Made, err
@@ -689,6 +735,7 @@ func (o onlyKept) Kept() (app.Kept, error)              { return o.operations.Ke
 func (o onlyKept) Accept(app.Order) error               { return errOnlyChecks }
 func (o onlyKept) Allow(string, app.Confidential) error { return errOnlyChecks }
 func (o onlyKept) Cancel(string) error                  { return errOnlyChecks }
+func (o onlyKept) StopJob(string) error                 { return errOnlyChecks }
 func (o onlyKept) Close(string) error                   { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks

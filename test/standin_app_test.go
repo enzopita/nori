@@ -271,6 +271,9 @@ func (s systemd) runForApp(command, unit string) error {
 		}
 		return s.keepAppState(unit, runningApp(0))
 	case "stop":
+		if err := s.waitWhile("stops-held"); err != nil {
+			return err
+		}
 		return s.keepAppState(unit, stoppedApp)
 	case "reset-failed":
 		state := s.appState(unit)

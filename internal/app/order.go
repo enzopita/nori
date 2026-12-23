@@ -196,11 +196,7 @@ func (p Progress) Check() error {
 		if p.Outcome.Applied {
 			return errors.New("the operation was undone, and changed the app")
 		}
-	case Cancelled:
-		if p.Outcome.Applied {
-			return errors.New("the operation was cancelled, and changed the app")
-		}
-	case Failed:
+	case Cancelled, Failed:
 	default:
 		return errors.New("the operation ended with a result that no operation ends with")
 	}

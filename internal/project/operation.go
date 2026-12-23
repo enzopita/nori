@@ -37,6 +37,7 @@ type Agent interface {
 	Accept(ctx context.Context, order app.Order) error
 	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Cancel(ctx context.Context, operation string) error
+	StopJob(ctx context.Context, operation string) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
 	States(ctx context.Context) (app.Statuses, error)
@@ -84,7 +85,8 @@ var ErrTooLate = errors.New("it is too late to cancel the operation, and nothing
 // Cancel cancels an operation, and returns it. It needs the permission that starting the
 // operation needs. An operation that its machine did not begin ends at once. Otherwise
 // the machine hears it, now or when it connects again, and the operation ends as
-// app.Cancelled unless it began to replace what runs before that.
+// app.Cancelled unless it began to replace what runs before that. One that only runs a job
+// replaces nothing, and ends like that until the job ends.
 //
 // It returns ErrOperationNotFound if there is no such operation that the access token
 // covers, an access.DeniedError if the permission is not enough, and ErrTooLate if the
@@ -98,24 +100,12 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	if err != nil {
 		return Operation{}, err
 	}
-	project, tooLate := found.App.Project.Name, "it began to change the container of the app"
-	if found.Action == app.DeleteVolume {
-		tooLate = "it began to delete the data"
-	}
+	project := found.App.Project.Name
 	// What the operation is about is an app or a volume.
 	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name))
 	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
 		func(change *store.ProjectChange) (Operation, error) {
-			cancelled, err := change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
-				switch {
-				case slices.ContainsFunc(change.Operation.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() }):
-					return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, tooLate)}
-				case !change.Operation.Allowed:
-					return end(ctx, change, app.Outcome{Result: app.Cancelled})
-				default:
-					return change.Cancel(ctx)
-				}
-			})
+			cancelled, err := cancel(ctx, change, id)
 			if errors.Is(err, store.ErrNotFound) {
 				return Operation{}, access.RefusedError{Reason: ErrTooLate} // it ended
 			}
@@ -127,11 +117,39 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	if err != nil {
 		return Operation{}, err
 	}
-	if cancelled.EndedAt.IsZero() {
-		// If the server is stopping, the machine hears it when it connects again.
-		_ = m.work.Go(func(ctx context.Context) { m.tellCancelled(ctx, cancelled) }) //nolint:errcheck // see above
-	}
+	m.tell(cancelled)
 	return cancelled, nil
+}
+
+// cancel records that someone cancelled an operation of a project, and ends it if its
+// machine did not begin. It returns ErrTooLate if it is too late for that, and
+// store.ErrNotFound if the operation ended.
+func cancel(ctx context.Context, change *store.ProjectChange, id string) (Operation, error) {
+	return change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
+		operation := change.Operation
+		replaces := slices.ContainsFunc(operation.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() })
+		switch {
+		case replaces && operation.Action != app.Run:
+			return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, whatBegan(operation))}
+		case !operation.Allowed:
+			return end(ctx, change, app.Outcome{Result: app.Cancelled})
+		default:
+			return change.Cancel(ctx)
+		}
+	})
+}
+
+// whatBegan says why it is too late to cancel an operation that began to replace what
+// runs.
+func whatBegan(operation Operation) string {
+	switch {
+	case operation.Action == app.DeleteVolume:
+		return "it began to delete the data"
+	case operation.Run != 0:
+		return "it began to run the job. To stop only the job: nori app stop " + operation.App.FullName()
+	default:
+		return "it began to change the container of the app"
+	}
 }
 
 // whyTooLate adds to ErrTooLate how the operation ended, if it did.
@@ -143,13 +161,30 @@ func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string,
 	return fmt.Errorf("%w: it ended already, and its result is %s", ErrTooLate, now.Result)
 }
 
-// tellCancelled tells the machine of an operation that someone cancelled it, if the
-// machine is connected. A connection that comes later finds what was recorded.
-func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
-	agent, err := m.agents.Of(operation.App.Machine.Fingerprint)
-	if err == nil {
-		m.insist(ctx, agent, operation, func() error { return agent.Cancel(ctx, operation.ID) })
+// tell tells the machine of an operation that someone cancelled it or stopped its job, if
+// the operation did not end and the machine is connected. A connection that comes later
+// finds what was recorded, also if the server is stopping now.
+func (m *Manager) tell(operation Operation) {
+	if !operation.EndedAt.IsZero() {
+		return
 	}
+	_ = m.work.Go(func(ctx context.Context) { //nolint:errcheck // see above
+		agent, err := m.agents.Of(operation.App.Machine.Fingerprint)
+		if err == nil {
+			m.insist(ctx, agent, operation, func() error { return tellAgent(ctx, agent, operation) })
+		}
+	})
+}
+
+// tellAgent tells an agent what people asked of an operation since it began.
+func tellAgent(ctx context.Context, agent Agent, operation Operation) error {
+	if operation.CancelRequested {
+		return agent.Cancel(ctx, operation.ID) // which stops its job too
+	}
+	if operation.StopRequested {
+		return agent.StopJob(ctx, operation.ID)
+	}
+	return nil
 }
 
 // permissions are the ones over its project that starting each action needs, and so does
@@ -348,7 +383,7 @@ const (
 // operation goes, and the next connection follows it. Two can follow the same one at
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
-	if operation.CancelRequested && !m.insist(ctx, agent, operation, func() error { return agent.Cancel(ctx, operation.ID) }) {
+	if !m.insist(ctx, agent, operation, func() error { return tellAgent(ctx, agent, operation) }) {
 		return
 	}
 	ended := false
@@ -412,6 +447,8 @@ func checkOutcome(action app.Action, outcome *app.Outcome) error {
 		return nil
 	case outcome.Result == app.Undone && action != app.Change:
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+	case outcome.Result == app.Cancelled && outcome.Applied && action != app.Run:
+		return errors.New("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
 	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
 	default:

@@ -238,7 +238,10 @@ func (r routes) registerApps() {
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
 	r.registerAppChange("stop", "Start the operation that stops an app", nil,
-		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
+		"The app stays stopped until someone starts it, also when its machine starts again. "+
+			"If an operation runs a job, the job stops, and the answer is that operation. It ends as cancelled if it did nothing else, and otherwise as if the job had not ended well. "+
+			"For a job that does not run, the operation of the answer ended, without any step.",
+		r.projects.StopApp)
 	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{dependencyGone, appIsJob},
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
 	r.registerAppChange("run", "Start the operation that runs a job once", []failure{dependencyGone, appIsNotJob},

@@ -294,6 +294,9 @@ func newAppStopCommand() *cobra.Command {
 	return newAppActionCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
 Its configuration and its revision stay as they are.
 
+A job stops also while an operation runs it. If that operation did nothing else, it is
+cancelled. Otherwise it ends as if the job had ended with an error.
+
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Change).StopApp)
 }
 
@@ -393,7 +396,12 @@ func newAppActionCommand(action, short, long string,
 			return api.Operation{}, err
 		}
 		return start(with, command.Context(), project, name)
-	}, following.follow)
+	}, func(command *cobra.Command, c *client.Client, args []string, o api.Operation) error {
+		if action == "stop" && app.Action(o.Action) != app.Stop {
+			return following.followStoppedJob(command, c, o)
+		}
+		return following.follow(command, c, args, o)
+	})
 }
 
 // stateText says what happens to an app, and how often it failed. An app that runs

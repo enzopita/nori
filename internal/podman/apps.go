@@ -46,6 +46,8 @@ type Journal interface {
 	// Commit does what Begin does for a step that replaces what runs, for an operation
 	// that changes an app without any such step: from here on, it is too late to cancel.
 	Commit() error
+	// Stopped is closed once someone stops the job that the operation runs.
+	Stopped() <-chan struct{}
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
 	// Keep changes what Made returns.
@@ -89,8 +91,10 @@ type Made struct {
 	// attempt, and nothing starts the job again from then on.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
-	// Ended says that the job ended, whether well or not.
-	Ended bool `json:"ended,omitempty"`
+	// Ended says that the job ended, whether well or not, and Stopped that this was
+	// because someone stopped it.
+	Ended   bool `json:"ended,omitempty"`
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -118,6 +122,9 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
 		applied, err := runAgain(ctx, order, journal)
+		if errors.Is(err, errJobStopped) {
+			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
+		}
 		return outcomeOf(ctx, applied, err)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)

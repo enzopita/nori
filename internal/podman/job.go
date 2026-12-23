@@ -11,10 +11,13 @@ import (
 	"github.com/enzopita/nori/internal/systemd"
 )
 
+// errJobStopped is why a job that someone stopped did not end well.
+var errJobStopped = errors.New("someone stopped it before it ended")
+
 // runJob runs the container of a job once, and waits until it ends, however long that
-// takes. It returns why the job did not end well, if it did not. An operation that goes
-// on after an interruption never starts its job again, because nobody knows how far the
-// job got.
+// takes, or until someone stops it. It returns why the job did not end well, if it did
+// not. An operation that goes on after an interruption never starts its job again, because
+// nobody knows how far the job got.
 func runJob(ctx context.Context, appID string, journal Journal) error {
 	if err := startJob(ctx, appID, journal); err != nil {
 		return err
@@ -27,23 +30,27 @@ func runJob(ctx context.Context, appID string, journal Journal) error {
 		return err
 	}
 	if !made.Ended {
-		failure, err := waitForJob(ctx, appID, made.Tried)
+		stopped, failure, err := waitForJob(ctx, appID, made.Tried, journal.Stopped())
 		if err != nil {
 			return err
 		}
+		made.Ended, made.Stopped, made.Failure = true, stopped, failure
 		// systemd forgets it once the service stops, and the machine once it starts again.
-		if err := journal.Keep(func(m *Made) { m.Ended, m.Failure = true, failure }); err != nil {
+		if err := journal.Keep(func(m *Made) { *m = made }); err != nil {
 			return err
 		}
-		made.Failure = failure
 	}
 	if err := stopForGood(ctx, appID); err != nil {
 		slog.Error("could not stop the service of a job that ended", "app", appID, "error", err)
 	}
-	if made.Failure != "" {
+	switch {
+	case made.Stopped:
+		return errJobStopped
+	case made.Failure != "":
 		return errors.New(made.Failure)
+	default:
+		return nil
 	}
-	return nil
 }
 
 // runAgain runs a job as it is. What the job writes has the mark of this operation, so that
@@ -58,6 +65,9 @@ func runAgain(ctx context.Context, order app.Order, journal Journal) (applied bo
 			return false, err
 		}
 		if err := waitForDependencies(ctx, order, journal); err != nil {
+			return false, err
+		}
+		if err := journal.Begin(app.Starting); err != nil {
 			return false, err
 		}
 		unit, err := readUnit(order.App.ID)
@@ -138,28 +148,43 @@ func startJob(ctx context.Context, appID string, journal Journal) error {
 // longestJobInterval is how often at least Nori looks whether a job ended.
 const longestJobInterval = 5 * time.Second
 
-// waitForJob waits until a job ends that began at a moment, and returns why it did not
-// end well, or nothing if it did. It fails only if something interrupts it.
-func waitForJob(ctx context.Context, appID string, began time.Time) (failure string, err error) {
+// waitForJob waits until a job ends that began at a moment. It makes the job end once
+// stop is closed. It returns whether the job ended because of that, or otherwise why it did
+// not end well, if it did not. It fails only if something interrupts it.
+func waitForJob(ctx context.Context, appID string, began time.Time, stop <-chan struct{}) (stopped bool, failure string, err error) {
 	for complained := false; ; {
+		select {
+		case <-stop:
+			stopped, stop = true, nil
+		default:
+		}
 		now, err := look(ctx, appID)
 		switch {
-		case err != nil:
-			// The job goes on without anyone who looks at it.
-			if !complained && ctx.Err() == nil {
-				slog.Error("could not see whether a job ended", "app", appID, "error", err)
-				complained = true
-			}
+		case err != nil: // the job goes on without anyone who looks at it
 		case now.phase == endedWell:
-			return "", nil
+			return false, "", nil
 		case now.phase == ended && interrupted(ctx):
-			return "", ErrInterrupted
+			return false, "", ErrInterrupted
+		case now.phase == ended && stopped:
+			return true, "", nil
 		case now.phase == ended:
-			return whyNotWell(appID, now, began), nil
+			return false, whyNotWell(appID, now, began), nil
+		case stopped:
+			err = stopUnit(ctx, appID)
+			if err == nil {
+				continue
+			}
+		}
+		if err != nil && !complained && ctx.Err() == nil {
+			slog.Error("could not see whether a job ended, or could not stop it", "app", appID, "error", err)
+			complained = true
 		}
 		// The longer a job takes, the less it matters to hear at once that it ended.
-		if err := wait(ctx, min(max(checkInterval, time.Since(began)/20), longestJobInterval)); err != nil {
-			return "", err
+		select {
+		case <-ctx.Done():
+			return false, "", ctx.Err()
+		case <-stop:
+		case <-time.After(min(max(checkInterval, time.Since(began)/20), longestJobInterval)):
 		}
 	}
 }

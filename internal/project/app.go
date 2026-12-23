@@ -307,9 +307,37 @@ func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, nam
 }
 
 // StopApp starts the operation that makes an app stay stopped until someone starts
-// it, as StartApp does.
+// it, as StartApp does. For a job that an operation runs, it stops only the job, and
+// returns that operation, which then ends as if the job had not ended well. An operation
+// that does nothing else ends as app.Cancelled.
 func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, app.Stop, access.ActionStopApp, project, name, plainly(app.Stop))
+	return m.changeApp(ctx, by, app.Stop, access.ActionStopApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			if found.Document.Job {
+				return stopJob(ctx, change, found)
+			}
+			return plainly(app.Stop)(ctx, change, found)
+		})
+}
+
+// stopJob records that someone stopped a job, and returns the operation that runs it. If
+// none does, it returns one that ended, because there is nothing to stop.
+func stopJob(ctx context.Context, change *store.ProjectChange, job store.App) (Operation, error) {
+	holder, err := change.UnfinishedOperation(ctx, job.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return Operation{}, err
+	}
+	if holder.Action == app.Run {
+		return cancel(ctx, change, holder.ID)
+	}
+	if holder.Run != 0 && slices.ContainsFunc(holder.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() }) {
+		return change.ChangeOperation(ctx, holder.ID, func(change *store.OperationChange) error { return change.StopJob(ctx) })
+	}
+	started, err := change.StartOperation(ctx, job.ID, app.Stop, nil)
+	if err != nil || job.LastRun != nil && job.LastRun.Result == app.Abandoned { // it may run without the server knowing it
+		return started, err
+	}
+	return change.EndAtOnce(ctx, started)
 }
 
 // RestartApp starts the operation that stops an app, if it runs, and starts it
@@ -424,7 +452,8 @@ func plainly(action app.Action) starting {
 }
 
 // changeApp starts an operation with an action on an app that exists. The audit log has
-// it under the name audited.
+// it under the name audited. What start returns can also be an operation that ended, or
+// one that its machine began before, and that someone now asked something of.
 func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, start starting) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
@@ -451,8 +480,10 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.
 		if !started.EndedAt.IsZero() {
 			return started, nil
 		}
-		if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
-			return Operation{}, err
+		if !started.Allowed {
+			if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
+				return Operation{}, err
+			}
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return Operation{}, access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
@@ -462,7 +493,11 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.
 	if err != nil {
 		return Operation{}, err
 	}
-	if started.EndedAt.IsZero() {
+	switch {
+	case !started.EndedAt.IsZero():
+	case started.Allowed:
+		m.tell(started)
+	default:
 		m.begin(started)
 	}
 	return started, nil

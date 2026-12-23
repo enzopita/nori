@@ -34,6 +34,9 @@ type Operation struct {
 	// CancelRequested says that someone cancelled it, and that it did not end since. It ends
 	// as app.Cancelled only if the machine hears that in time.
 	CancelRequested bool
+	// StopRequested says the same of the job that the operation runs, which is all that
+	// was stopped.
+	StopRequested bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
 	// are here only until the operation is given to the machine, right after it was
 	// accepted, because the machine has them from then on.
@@ -54,6 +57,7 @@ const (
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
 		coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0),
+		operations.ended_at IS NULL AND EXISTS (SELECT 1 FROM job_runs WHERE job_runs.operation_id = operations.id AND job_runs.stopped_at IS NOT NULL),
 		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
@@ -77,7 +81,7 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		var createdAt int64
 		var endedAt sql.NullInt64
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Run, &o.Deletes.ID, &o.Deletes.Name)
+			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -254,6 +258,13 @@ func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(
 // Cancel records that someone cancelled the operation, for the machine to hear.
 func (c *OperationChange) Cancel(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET cancelled_at = coalesce(cancelled_at, unixepoch()) WHERE id = ?`, c.Operation.ID)
+	return err
+}
+
+// StopJob records that someone stopped the job that the operation runs, for the machine to
+// hear.
+func (c *OperationChange) StopJob(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE job_runs SET stopped_at = coalesce(stopped_at, unixepoch()) WHERE operation_id = ?`, c.Operation.ID)
 	return err
 }
 
