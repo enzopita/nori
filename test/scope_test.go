@@ -405,6 +405,7 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/apps/{app}/start":   {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/run":     {forProject, ""},
 	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, "?id=aaaaaaaaaaaa&revision=1"},
 
 	"get /api/v1/projects/{project}/apps/{app}/logs":                    {forProject, ""},

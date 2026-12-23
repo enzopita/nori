@@ -157,6 +157,11 @@ func (c *Change) RestartApp(ctx context.Context, project, name string) (api.Oper
 	return c.changeApp(ctx, project, name, "restart")
 }
 
+// RunApp starts the operation that runs a job once.
+func (c *Change) RunApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "run")
+}
+
 func (c *Change) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {
 	path, err := pathOfApp(project, name)
 	if err != nil {

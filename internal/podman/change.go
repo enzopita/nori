@@ -35,6 +35,9 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 			return app.Outcome{}, err
 		}
 	}
+	if order.Document.Job {
+		return changeJob(ctx, order, made, journal)
+	}
 	if made.Failure == "" {
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {

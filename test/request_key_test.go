@@ -43,6 +43,10 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/apps/{app}/start":   changeOfApp("start"),
 	"post /api/v1/projects/{project}/apps/{app}/stop":    changeOfApp("stop"),
 	"post /api/v1/projects/{project}/apps/{app}/restart": changeOfApp("restart"),
+	"post /api/v1/projects/{project}/apps/{app}/run": func(_ *testing.T, admin, _ *computer) change {
+		admin.createdApp("blog/migrate", "--job")
+		return change{"POST", "/api/v1/projects/blog/apps/migrate/run", ""}
+	},
 	"delete /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
 		return change{"DELETE", "/api/v1/projects/blog/apps/web?revision=1&id=" + admin.createdApp("blog/web").ID, ""}
 	},

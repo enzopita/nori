@@ -46,6 +46,8 @@ type Journal interface {
 	// Commit does what Begin does for a step that replaces what runs, for an operation
 	// that changes an app without any such step: from here on, it is too late to cancel.
 	Commit() error
+	// Stopped is closed once someone stops the job that the operation runs.
+	Stopped() <-chan struct{}
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
 	// Keep changes what Made returns.
@@ -53,6 +55,9 @@ type Journal interface {
 	// Others returns the steps that the other operations of this machine began, by the ID
 	// of their app. It has the ones that did not end and that can start their app.
 	Others() (map[string][]app.Step, error)
+	// LastRun returns the outcome of the last operation of this machine that ran the job
+	// with an ID and ended, among the ones after a number. It is nil if there is none.
+	LastRun(job string, after int64) (*app.Outcome, error)
 	// Arrived reports whether another operation began on this machine, or ended without
 	// that.
 	Arrived(operation string) (bool, error)
@@ -77,16 +82,22 @@ type Made struct {
 	Next string `json:"next,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
-	// Failure is why a change goes back, or empty if it does not.
+	// Failure is why a change goes back, or why a job did not end well. It is empty if
+	// that is not so.
 	Failure string `json:"failure,omitempty"`
 	// Restored says that the change stopped its own container for good.
 	Restored bool `json:"restored,omitempty"`
 	// Tried is when the first attempt to start the container ended, and TriedAgain is
 	// the same for the one that a change goes back to. From then on, systemd starts it
 	// again if it ends. The time that the app has to become ready counts from there,
-	// however often the operation is interrupted.
+	// however often the operation is interrupted. For a job, Tried is right before that
+	// attempt, and nothing starts the job again from then on.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
+	// Ended says that the job ended, whether well or not, and Stopped that this was
+	// because someone stopped it.
+	Ended   bool `json:"ended,omitempty"`
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -112,6 +123,12 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Restart:
 		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
+	case app.Run:
+		applied, err := runAgain(ctx, order, journal)
+		if errors.Is(err, errJobStopped) {
+			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
+		}
+		return outcomeOf(ctx, applied, err)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
@@ -134,7 +151,7 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 		return a.clear(ctx, order)
 	case app.Change:
 		return clearChange(ctx, order)
-	case app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume, app.RemoveProject:
+	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume, app.RemoveProject:
 		return nil // they change nothing before a step that is too late to cancel
 	default:
 		return errors.New("the machine does not know the action of the operation")
@@ -166,7 +183,7 @@ func interrupted(ctx context.Context) bool {
 	return state == "stopping" || ctx.Err() != nil
 }
 
-// create creates an app, and waits until it is ready.
+// create creates an app, and waits until it is ready, or until it ends if it is a job.
 //
 // Until the app exists, a failure leaves nothing of it. The app exists from just
 // before its container starts for the first time: if it does not become ready then, it
@@ -187,16 +204,20 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 			return app.Outcome{}, err
 		}
 	}
-	err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
-	if err == nil {
-		_, err = startWithMachine(ctx, order.App.ID, true)
+	if order.Document.Job {
+		err = runJob(ctx, order.App.ID, journal)
+	} else {
+		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
+		if err == nil {
+			_, err = startWithMachine(ctx, order.App.ID, true)
+		}
 	}
 	outcome, interruption := outcomeOf(ctx, true, err)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
 	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = made.Image, made.DataFolders, made.ImageHasCheck
-	if err != nil {
+	if err != nil && !order.Document.Job {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
 		}
@@ -427,24 +448,23 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 
 // removeApp stops an app, if it runs, and removes all that Nori created only for it.
 func (a *Apps) removeApp(ctx context.Context, appID string) error {
-	now, err := look(ctx, appID)
-	if err != nil {
+	if err := stopForGood(ctx, appID); err != nil {
 		return err
 	}
-	if now.phase != ended {
-		if err := stopUnit(ctx, appID); err != nil {
-			return err
-		}
-		if now, err = look(ctx, appID); err != nil {
-			return err
-		}
+	if err := removeContainers(ctx, appID); err != nil {
+		return err
 	}
-	if now.failed {
-		// systemd would go on listing the service, even without its unit.
-		if err := forgetFailures(ctx, appID); err != nil {
-			return err
-		}
+	a.reserving.Lock()
+	defer a.reserving.Unlock()
+	if err := removeUnit(ctx, appID); err != nil {
+		return err
 	}
+	return errors.Join(removeSecrets(ctx, ofApp(appID)), removeFiles(appID))
+}
+
+// removeContainers removes the containers of an app that is stopped. Podman does that when
+// it stops, unless something killed Podman first, such as a loss of power.
+func removeContainers(ctx context.Context, appID string) error {
 	listed, err := listContainers(ctx)
 	if err != nil {
 		return err
@@ -453,17 +473,11 @@ func (a *Apps) removeApp(ctx context.Context, appID string) error {
 		if c.appID() != appID {
 			continue
 		}
-		// Podman removes it when it stops, unless something killed Podman first.
 		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
 			return fmt.Errorf("cannot remove the container of the app: %w", err)
 		}
 	}
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
-	if err := removeUnit(ctx, appID); err != nil {
-		return err
-	}
-	return errors.Join(removeSecrets(ctx, ofApp(appID)), removeFiles(appID))
+	return nil
 }
 
 // refuseContainerOfOthers fails if the machine has a container with the name of the
@@ -602,7 +616,7 @@ func States(ctx context.Context) (app.Statuses, error) {
 	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
-		if now.phase != ended {
+		if now.phase != ended && now.phase != endedWell {
 			statuses[id] = now.status(ready, found[id])
 		}
 	}

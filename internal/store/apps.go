@@ -31,6 +31,9 @@ type App struct {
 	Changing app.Action
 	// Removing says that a machine began to remove the whole project, or is about to.
 	Removing bool
+	// LastRun is the last time that the job ran, or may be running, or nil if there is
+	// none.
+	LastRun *Run
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -46,6 +49,14 @@ type Revision struct {
 	CreatedAt       time.Time
 }
 
+// Run is a time that a job ran.
+type Run struct {
+	Operation string // ID of the one that ran it
+	Result    app.Result
+	Began     bool      // whether the job got as far as running
+	EndedAt   time.Time // zero while the operation runs
+}
+
 // appColumns are what scanApp reads, of appTables. There is no app if they are of an
 // operation that is not about one, and no machine if it covers several.
 const (
@@ -56,25 +67,32 @@ const (
 		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.image_has_check IS FALSE, revisions.operation_id, revisions.created_at,
 		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
-		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved
+		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved + `,
+		last_run.id, last_run.result, last_run.ended_at,
+		EXISTS (SELECT 1 FROM json_each(last_run.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `')`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
-		` + currentRevision
-	currentRevision = `LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
+		` + lastOfApps
+	// lastOfApps are the current revision of each app, and the last time that it ran, if
+	// it is a job.
+	lastOfApps = `LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
+		LEFT JOIN operations AS last_run ON last_run.id =
+			(SELECT operation_id FROM job_runs WHERE app_id = apps.id ORDER BY id DESC LIMIT 1)`
 )
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
 	var document, ports, volumes string
 	var number, triedAt, createdAt sql.NullInt64
-	var image, operation sql.NullString
+	var image, operation, run, runResult sql.NullString
+	var runEndedAt sql.NullInt64
 	var ready sql.NullBool
-	var lacksCheck bool
+	var lacksCheck, runBegan bool
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
-		&a.Changing, &a.Removing,
+		&a.Changing, &a.Removing, &run, &runResult, &runEndedAt, &runBegan,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
@@ -88,6 +106,12 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 		a.Revision = &Revision{
 			Number: number.Int64, Image: image.String, Tried: triedAt.Valid, Ready: ready.Bool, ImageLacksCheck: lacksCheck,
 			Operation: operation.String, CreatedAt: time.Unix(createdAt.Int64, 0).UTC(),
+		}
+	}
+	if run.Valid {
+		a.LastRun = &Run{Operation: run.String, Result: app.Result(runResult.String), Began: runBegan}
+		if runEndedAt.Valid {
+			a.LastRun.EndedAt = time.Unix(runEndedAt.Int64, 0).UTC()
 		}
 	}
 	return a, nil
@@ -126,21 +150,38 @@ func findApp(ctx context.Context, db querier, condition string, args ...any) (Ap
 	return found[0], nil
 }
 
-// OperationOfRevision returns the ID of the operation that made a revision of the app
-// with an ID. It returns ErrNotFound if the app has no such revision, or if its
-// project is not covered.
-func (v View) OperationOfRevision(ctx context.Context, appID string, number int64) (string, error) {
-	var operation string
+// OperationsOfRevision returns the IDs of the operations with which an app ran a revision:
+// the one that made it, and the ones that ran a job with it again, the newest first. The
+// limit is of the second ones. It returns ErrNotFound if the app with the ID has no such
+// revision, or if its project is not covered.
+func (v View) OperationsOfRevision(ctx context.Context, appID string, number int64, limit int) ([]string, error) {
+	var maker string
 	err := v.db.QueryRowContext(ctx, `SELECT revisions.operation_id FROM revisions
 		JOIN apps ON apps.id = revisions.app_id JOIN projects ON projects.id = apps.project_id
-		WHERE revisions.app_id = ?2 AND revisions.number = ?3 AND `+coveredByToken, v.by, appID, number).Scan(&operation)
+		WHERE revisions.app_id = ?2 AND revisions.number = ?3 AND `+coveredByToken, v.by, appID, number).Scan(&maker)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return operation, nil
+	rows, err := v.db.QueryContext(ctx, `SELECT operation_id FROM job_runs WHERE app_id = ? AND revision = ? ORDER BY id DESC LIMIT ?`, appID, number, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := []string{maker}
+	for rows.Next() {
+		var operation string
+		if err := rows.Scan(&operation); err != nil {
+			return nil, err
+		}
+		found = append(found, operation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 func apps(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {
@@ -167,7 +208,7 @@ func apps(ctx context.Context, db querier, condition string, args ...any) ([]App
 // certificate has a fingerprint, with the ports of its document, and starts the
 // operation that creates it. The free ports are the ones that the app can have where
 // the document leaves the choice to Nori. The entry in the audit log has the ID of
-// the operation. It returns ErrNameTaken if another app of the project has the name,
+// the operation. Nobody wants a job to run once it ended. It returns ErrNameTaken if another app of the project has the name,
 // ErrNotFound if the machine was removed, a VolumeElsewhereError if a volume of the
 // document is on another machine, and a PortTakenError or ErrNoFreePort if the app
 // cannot have its ports.
@@ -181,8 +222,8 @@ func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha
 	if err != nil {
 		return Operation{}, err
 	}
-	added, err := changesRow(ctx, c.tx, `INSERT INTO apps (id, project_id, machine_id, name, should_run) VALUES (?, ?, ?, ?, TRUE)
-		ON CONFLICT (project_id, name) WHERE removed_at IS NULL DO NOTHING`, id, c.Project.ID, machineID, name)
+	added, err := changesRow(ctx, c.tx, `INSERT INTO apps (id, project_id, machine_id, name, should_run) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (project_id, name) WHERE removed_at IS NULL DO NOTHING`, id, c.Project.ID, machineID, name, !document.Job)
 	if err != nil {
 		return Operation{}, err
 	}

@@ -18,6 +18,7 @@ const (
 	Start        Action = "start"
 	Stop         Action = "stop"
 	Restart      Action = "restart"
+	Run          Action = "run" // only of a job
 	Remove       Action = "remove"
 	DeleteVolume Action = "delete-volume"
 	// RemoveProject removes all that a project has on the machine.
@@ -65,9 +66,12 @@ type Order struct {
 	// Image is the exact version that the app has. It is only for Change, and only if
 	// the document names the same image as before, so that the app keeps the version.
 	Image string `json:"image,omitempty"`
-	// Stopped says that nobody wants the app to run. It is only for Change, which then
-	// starts nothing.
+	// Stopped says that nobody wants the app to run, or that the job does not run now. It
+	// is only for Change, which then starts nothing.
 	Stopped bool `json:"stopped,omitempty"`
+	// Run is the number of the time that the job runs because of the order, or 0 if no job
+	// does. Among the ones of a job, a later one has a higher number.
+	Run int64 `json:"run,omitempty"`
 	// ReadyTimeout is how long the revision that the app has now has to become ready, as
 	// its document has it. It is only for Start and Restart, and for Change, which can go
 	// back to that revision.
@@ -96,6 +100,7 @@ const (
 	Stopping    Step = "stopping"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
+	RunningJob  Step = "running" // until it ends, however long that takes
 	GoingBack   Step = "going-back"
 	Deleting    Step = "deleting"
 )
@@ -183,7 +188,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Waiting, Stopping, Starting, Checking, GoingBack, Deleting:
+		case Downloading, Waiting, Stopping, Starting, Checking, RunningJob, GoingBack, Deleting:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -200,11 +205,7 @@ func (p Progress) Check() error {
 		if p.Outcome.Applied {
 			return errors.New("the operation was undone, and changed the app")
 		}
-	case Cancelled:
-		if p.Outcome.Applied {
-			return errors.New("the operation was cancelled, and changed the app")
-		}
-	case Failed:
+	case Cancelled, Failed:
 	default:
 		return errors.New("the operation ended with a result that no operation ends with")
 	}
@@ -254,6 +255,7 @@ const (
 	StateUnhealthy  State = "unhealthy"
 	StateRestarting State = "restarting"
 	StateStopped    State = "stopped"
+	StateFinished   State = "finished" // a job that ended well the last time that it ran
 	StateFailed     State = "failed"
 	StateUnknown    State = "unknown"
 )

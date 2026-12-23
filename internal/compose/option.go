@@ -133,13 +133,7 @@ func (c *converter) optionsOf(name string) []documentOption {
 			}
 		})
 	}
-	add("depends_on", func(document *app.Document) {
-		for _, dependency := range d.Dependencies {
-			if dependency.Until != UntilEndedWell { // no document can say it yet
-				document.Dependencies = append(document.Dependencies, dependency)
-			}
-		}
-	})
+	add("depends_on", func(document *app.Document) { document.Dependencies = d.Dependencies })
 	return all
 }
 

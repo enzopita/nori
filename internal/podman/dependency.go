@@ -130,6 +130,12 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 	if !a.arrived {
 		return false, nil
 	}
+	if a.Until == app.UntilEndedWell {
+		if busy || now.phase != ended && now.phase != endedWell {
+			return false, nil // it can take as long as it wants
+		}
+		return a.endedWell(journal)
+	}
 	if busy && (len(steps) == 0 || slices.ContainsFunc(steps, app.Step.Replaces)) {
 		// The operation gives the app all its time to become ready, so there is only a little
 		// more after it. The app can have another container by then, with another check.
@@ -156,6 +162,23 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 	default:
 		return false, nil
 	}
+}
+
+// endedWell reports whether a job that does not run ended well the last time that it ran,
+// or returns why it does not get there. The server said how that was when it accepted the
+// order, and the job can have run since.
+func (a *awaited) endedWell(journal Journal) (bool, error) {
+	last, err := journal.LastRun(a.ID, a.Run)
+	if err != nil {
+		return false, err
+	}
+	if last != nil {
+		a.EndedWell = last.Result == app.Succeeded
+	}
+	if a.EndedWell {
+		return true, nil
+	}
+	return false, a.whyStopped(journal)
 }
 
 // gotThere looks whether an app is where the other one needs it. Each condition decides
@@ -194,6 +217,8 @@ func (a *awaited) whyStopped(journal Journal) error {
 		return fmt.Errorf("it depends on %s, which was not created", a.fullName)
 	case err != nil:
 		return err
+	case a.Until == app.UntilEndedWell:
+		return fmt.Errorf("it depends on %s, which did not end well the last time that it ran, and nothing runs it again by itself. To run it: nori app run %[1]s", a.fullName)
 	default:
 		return fmt.Errorf("it depends on %s, which does not run, and nothing starts it. To start it: nori app start %[1]s", a.fullName)
 	}

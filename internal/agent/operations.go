@@ -42,6 +42,8 @@ type attempt struct {
 	// cancel stops what the operation does, once its record is cancelled. It is nil until
 	// the operation reads its record for the first time.
 	cancel context.CancelFunc
+	// stopped is closed once someone stops the job that the operation runs.
+	stopped chan struct{}
 }
 
 // record is what the agent keeps of an operation.
@@ -52,6 +54,7 @@ type record struct {
 	// written only before a step that replaces what runs, and no such step comes after.
 	Cancelled bool         `json:"cancelled,omitempty"`
 	Committed bool         `json:"committed,omitempty"` // as podman.Journal says
+	Stopped   bool         `json:"stopped,omitempty"`   // whether someone stopped the job that the operation runs
 	Steps     []app.Step   `json:"steps"`
 	Made      podman.Made  `json:"made"`
 	Outcome   *app.Outcome `json:"outcome,omitempty"`
@@ -207,6 +210,10 @@ func check(order app.Order) error {
 	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
 	}
+	runs := order.Action == app.Run || order.Document != nil && order.Document.Job && !order.Stopped
+	if runs != (order.Run > 0) || order.Run < 0 {
+		return errors.New("the server sent an order that does not say clearly whether a job runs")
+	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
 	}
@@ -226,7 +233,7 @@ func check(order app.Order) error {
 		if !app.IsID(order.Volume) {
 			return errWrongID
 		}
-		return nil
+		return checkDependencies(order)
 	}
 	if order.Action == app.RemoveProject { // which is about all of them
 		if slices.ContainsFunc(order.Apps, func(id string) bool { return !app.IsID(id) }) {
@@ -248,9 +255,9 @@ func check(order app.Order) error {
 		if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
 			return errors.New("the server sent an order with a port that it did not choose")
 		}
-		return errors.Join(order.Document.Check(), order.CheckMounts())
-	case app.Start, app.Stop, app.Restart, app.Remove:
-		return nil
+		return errors.Join(order.Document.Check(), order.CheckMounts(), checkDependencies(order))
+	case app.Start, app.Stop, app.Restart, app.Run, app.Remove:
+		return checkDependencies(order)
 	default:
 		return errors.New("the server sent an order for an action that this agent does not know")
 	}
@@ -261,7 +268,7 @@ var errWrongID = errors.New("the server sent an order with an ID that it does no
 // checkDependencies returns why the apps for which an order waits are not ones that this
 // machine can wait for.
 func checkDependencies(order app.Order) error {
-	starts := order.Action == app.Start || order.Action == app.Restart
+	starts := order.Action == app.Start || order.Action == app.Restart || order.Action == app.Run
 	if len(order.Dependencies) > 0 && order.Document == nil && !starts {
 		return errors.New("the server sent an order that waits for other apps with an action that starts none")
 	}
@@ -276,6 +283,9 @@ func checkDependencies(order app.Order) error {
 		if err := errors.Join(api.AppName(d.Name).Check(), d.Until.Check()); err != nil {
 			return err
 		}
+		if d.Run < 0 || (d.Run > 0 || d.EndedWell) && d.Until != app.UntilEndedWell {
+			return errors.New("the server sent an order that waits for an app as if it was a job, or for a job that ran a number of times that cannot be")
+		}
 		if _, err := app.ReadyTime(d.ReadyTimeout); err != nil {
 			return fmt.Errorf("the server sent an order that waits for an app with a time to become ready that no app has: %w", err)
 		}
@@ -289,8 +299,10 @@ func checkDependencies(order app.Order) error {
 
 // resume goes on with the operations that stopped the container of an app when the agent
 // ended, without waiting for the server: the app comes back only once they end, and it
-// does not depend on the server (ADR 0003). They have all that they need on the machine.
-// The other operations wait for Allow, because the server can have ended them since.
+// does not depend on the server (ADR 0003). It does the same with the ones whose job
+// began, because the machine forgets how the job ended when it starts again. They have all
+// that they need on the machine. The other operations wait for Allow, because the server
+// can have ended them since.
 func (o *operations) resume() error {
 	records, err := o.all()
 	if err != nil {
@@ -298,10 +310,12 @@ func (o *operations) resume() error {
 	}
 	for id, kept := range records {
 		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
-		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
+		stopped := replaces && slices.Contains(kept.Steps, app.Stopping)
+		jobBegan := kept.Order.Run != 0 && !kept.Made.Tried.IsZero()
+		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !stopped && !jobBegan {
 			continue
 		}
-		slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
+		slog.Info("going on with an operation that had stopped an app or started a job", "operation", id, "app", kept.Order.App.FullName())
 		if err := o.Allow(id, app.Confidential{}); err != nil {
 			slog.Error("could not go on with an operation before the server asks for it", "operation", id, "error", err)
 		}
@@ -383,7 +397,10 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 	if err != nil {
 		return false, err
 	}
-	o.working[id] = &attempt{news: make(chan struct{})}
+	o.working[id] = &attempt{news: make(chan struct{}), stopped: make(chan struct{})}
+	if kept.Stopped {
+		close(o.working[id].stopped)
+	}
 	return true, nil
 }
 
@@ -391,14 +408,49 @@ func (o *operations) Cancel(id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(id)
+	tooLate := kept.Committed || slices.ContainsFunc(kept.Steps, app.Step.Replaces)
 	switch {
 	case err != nil:
 		return err
-	case kept.Outcome != nil || kept.Cancelled || kept.Committed || slices.ContainsFunc(kept.Steps, app.Step.Replaces):
+	case tooLate && kept.Order.Action == app.Run: // which does nothing else
+		return o.stopJob(kept)
+	case tooLate || kept.Outcome != nil || kept.Cancelled:
 		return nil
 	case kept.Closed:
 		return app.ErrUnknownOperation
 	}
+	kept.Cancelled = true
+	return o.interrupt(kept, func(working *attempt) {
+		if working.cancel != nil {
+			working.cancel()
+		}
+	})
+}
+
+func (o *operations) StopJob(id string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kept, err := o.find(id)
+	if err != nil {
+		return err
+	}
+	return o.stopJob(kept)
+}
+
+// stopJob makes the job of an operation end, if it runs one and did not end. The caller
+// holds the lock.
+func (o *operations) stopJob(kept record) error {
+	if kept.Order.Run == 0 || kept.Closed || kept.Outcome != nil || kept.Stopped {
+		return nil
+	}
+	kept.Stopped = true
+	return o.interrupt(kept, func(working *attempt) { close(working.stopped) })
+}
+
+// interrupt writes what a person asked of an operation that did not end, and tells it to
+// whatever carries the operation out in this process. The caller holds the lock.
+func (o *operations) interrupt(asked record, tell func(*attempt)) error {
+	id := asked.Order.Operation
 	working, works := o.working[id]
 	if !works {
 		release, err := o.take(id)
@@ -407,12 +459,11 @@ func (o *operations) Cancel(id string) error {
 		}
 		defer release() //nolint:errcheck // nothing was written to the folder that it closes
 	}
-	kept.Cancelled = true
-	if err := o.write(kept); err != nil {
+	if err := o.write(asked); err != nil {
 		return err
 	}
-	if works && working.cancel != nil {
-		working.cancel()
+	if works {
+		tell(working)
 	}
 	return nil
 }
@@ -652,6 +703,12 @@ func (j journal) Commit() error {
 	return j.operations.goOn(j.operation, func(r *record) { r.Committed = true })
 }
 
+func (j journal) Stopped() <-chan struct{} {
+	j.operations.mu.Lock()
+	defer j.operations.mu.Unlock()
+	return j.operations.working[j.operation].stopped
+}
+
 func (j journal) Made() (podman.Made, error) {
 	kept, err := j.read()
 	return kept.Made, err
@@ -675,6 +732,21 @@ func (j journal) Others() (map[string][]app.Step, error) {
 	return others, nil
 }
 
+func (j journal) LastRun(job string, after int64) (*app.Outcome, error) {
+	records, err := j.operations.all()
+	if err != nil {
+		return nil, err
+	}
+	var last *app.Outcome
+	for _, r := range records {
+		// Until the job began, the operation applied nothing.
+		if r.Order.App.ID == job && r.Order.Run > after && r.Outcome != nil && r.Outcome.Applied {
+			last, after = r.Outcome, r.Order.Run
+		}
+	}
+	return last, nil
+}
+
 func (j journal) Arrived(operation string) (bool, error) {
 	kept, err := j.operations.find(operation)
 	if errors.Is(err, app.ErrUnknownOperation) {
@@ -693,6 +765,7 @@ func (o onlyKept) Kept() (app.Kept, error)              { return o.operations.Ke
 func (o onlyKept) Accept(app.Order) error               { return errOnlyChecks }
 func (o onlyKept) Allow(string, app.Confidential) error { return errOnlyChecks }
 func (o onlyKept) Cancel(string) error                  { return errOnlyChecks }
+func (o onlyKept) StopJob(string) error                 { return errOnlyChecks }
 func (o onlyKept) Close(string) error                   { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks

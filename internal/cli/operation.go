@@ -33,6 +33,9 @@ func newOperationShowCommand() *cobra.Command {
 			if o.CancelRequested {
 				result += " (someone cancelled it, and the machine did not say yet whether that was in time)"
 			}
+			if o.StopRequested {
+				result += " (someone stopped the job, and the machine did not say yet how it ended)"
+			}
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
@@ -75,13 +78,13 @@ func newOperationCancelCommand() *cobra.Command {
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "cancel <id>",
-		Short: "Cancel an operation that is still downloading, or waiting for other apps",
-		Long: `Cancel an operation that is still downloading, or waiting for other apps, and wait
-until it ends.
+		Short: "Cancel an operation that did not change its app yet",
+		Long: `Cancel an operation that did not change its app yet, and wait until it ends.
 
-An operation can be cancelled until it begins to replace the container of the app.
-After that, it goes on, and the command exits with 8. It needs the permission that
-starting the operation needs.
+An operation can be cancelled while it downloads the image or waits for other apps,
+until it begins to replace the container of the app. After that, it goes on, and the
+command exits with 8. An operation that only runs a job can be cancelled until the job
+ends. It needs the permission that starting the operation needs.
 
 If the machine does not answer, the command stops with the exit code 10. The
 machine is told once it is back, and cancels what it did not begin meanwhile.`,
@@ -127,6 +130,29 @@ func (f *followFlags) follow(command *cobra.Command, c *client.Client, _ []strin
 		return answer(command, started, fmt.Sprintf("The operation %s started. To follow it: %s\n", started.ID, watchCommand(started)))
 	}
 	return watch(command, c, started)
+}
+
+// followStoppedJob answers a command that stopped the job of an operation, which someone
+// started before.
+func (f *followFlags) followStoppedJob(command *cobra.Command, c *client.Client, o api.Operation) error {
+	if f.noWait && o.EndedAt == nil {
+		return answer(command, o, fmt.Sprintf("The machine is told to stop the job %s. To follow the operation that runs it: %s\n", subject(o), watchCommand(o)))
+	}
+	o, err := waitForEnd(command, c, o)
+	if err != nil {
+		return err
+	}
+	switch o.Result {
+	case api.OperationSucceeded:
+		return answer(command, o, fmt.Sprintf("The job %s ended well before its machine could stop it\n", subject(o)))
+	case api.OperationUnknown:
+		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer. Once it is back, it is told to stop the job %s. "+
+			"To see how its operation ends: %s", o.Machine, subject(o), watchCommand(o))}
+	case api.OperationAbandoned:
+		return answerWithResult(command, o)
+	default:
+		return answer(command, o, fmt.Sprintf("Stopped the job %s on %s. The operation %s, which ran it, has the result %s\n", subject(o), o.Machine, o.ID, o.Result))
+	}
 }
 
 func watchCommand(o api.Operation) string { return "nori operation watch " + o.ID }
@@ -260,6 +286,8 @@ func stepText(o api.Operation, step api.OperationStep) string {
 		return "Starting the container"
 	case api.StepChecking:
 		return "Waiting until the app is ready"
+	case api.StepRunning:
+		return "Waiting until the job ends"
 	case api.StepGoingBack:
 		return "The app did not become ready. Going back to the revision that it had"
 	case api.StepDeleting:
@@ -275,10 +303,16 @@ func doneText(o api.Operation) string {
 	where := fmt.Sprintf("the app %s on %s", subject(o), o.Machine)
 	switch app.Action(o.Action) {
 	case app.Create:
+		if began(o, api.StepRunning) {
+			return fmt.Sprintf("Created the job %s on %s, and it ended well\n", subject(o), o.Machine) + createdVolumesText(o)
+		}
 		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Change:
 		if o.Revision == 0 {
 			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", subject(o))
+		}
+		if o.Document != nil && o.Document.Job {
+			return doneChangeOfJob(o)
 		}
 		if !began(o, api.StepStarting) {
 			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision) + createdVolumesText(o)
@@ -287,9 +321,14 @@ func doneText(o api.Operation) string {
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:
+		if len(o.Steps) == 0 { // which happens only to a job
+			return fmt.Sprintf("The job %s does not run, so nothing changed\n", subject(o))
+		}
 		return "Stopped " + where + ". It stays stopped until someone starts it\n"
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
+	case app.Run:
+		return fmt.Sprintf("Ran the job %s on %s, and it ended well\n", subject(o), o.Machine)
 	case app.Remove:
 		return fmt.Sprintf("Removed the app %s from %s\n", subject(o), o.Machine)
 	case app.DeleteVolume:
@@ -302,6 +341,15 @@ func doneText(o api.Operation) string {
 	default:
 		return fmt.Sprintf("Did what was asked of %s on %s\n", subject(o), o.Machine) // only a newer server knows what
 	}
+}
+
+func doneChangeOfJob(o api.Operation) string {
+	name := subject(o)
+	changed := fmt.Sprintf("Changed the job %s on %s to the revision %d", name, o.Machine, o.Revision)
+	if !began(o, api.StepRunning) {
+		return changed + ". It did not run with it. To run it: nori app run " + name + "\n" + createdVolumesText(o)
+	}
+	return changed + ", and it ended well\n" + createdVolumesText(o)
 }
 
 // subject is the full name of what an operation is about.
@@ -320,12 +368,14 @@ func began(o api.Operation, step api.OperationStep) bool {
 // ranApp reports whether an operation got as far as running the app. The app then
 // exists, with the volumes that the operation created.
 func ranApp(o api.Operation) bool {
-	return began(o, api.StepStarting) || began(o, api.StepChecking)
+	return began(o, api.StepStarting) || began(o, api.StepChecking) || began(o, api.StepRunning)
 }
 
 func failedText(o api.Operation) string {
 	name := subject(o)
 	switch action := app.Action(o.Action); {
+	case action == app.Create && began(o, api.StepRunning):
+		return fmt.Sprintf("the job %s was created, but it did not end well, and nothing runs it again by itself", name)
 	case action == app.Create && ranApp(o):
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	case action == app.Create:
@@ -336,6 +386,8 @@ func failedText(o api.Operation) string {
 	case action == app.Change && began(o, api.StepGoingBack):
 		return fmt.Sprintf("the app %s did not become ready, and the revision that it had did not either after Nori went back to it. "+
 			"That restored its configuration and its image, but no data. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Change && began(o, api.StepRunning):
+		return fmt.Sprintf("the job %s was changed to the revision %d, but it did not end well with it, and nothing runs it again or undoes it by itself", name, o.Revision)
 	case action == app.Change && o.Revision != 0:
 		return fmt.Sprintf("the app %s did not become ready with the revision %d, and stays at it, because it has the option stay_after_failure. "+
 			"Its machine goes on starting it, which nori app stop %[1]s ends", name, o.Revision)
@@ -357,6 +409,12 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not started", name)
 	case action == app.Restart:
 		return fmt.Sprintf("the app %s was not restarted", name)
+	case action == app.Run && ranApp(o) && o.Result == api.OperationCancelled:
+		return fmt.Sprintf("the job %s was stopped before it ended", name)
+	case action == app.Run && ranApp(o):
+		return fmt.Sprintf("the job %s did not end well, and nothing runs it again by itself", name)
+	case action == app.Run:
+		return fmt.Sprintf("the job %s did not run", name)
 	default:
 		return fmt.Sprintf("the operation on %s failed", name)
 	}

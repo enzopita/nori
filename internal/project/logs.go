@@ -25,8 +25,8 @@ var ErrNoConfiguration = errors.New("this operation gave the app no configuratio
 // it.
 type LogSource struct {
 	Revision int64 // only what the app wrote with this revision, unless it is 0
-	// Operation is the ID of one that gave the app a configuration, for only what the
-	// app wrote with it. It is empty if there is a revision.
+	// Operation is the ID of one that gave the app a configuration or that ran the job,
+	// for only what the app wrote because of it. It is empty if there is a revision.
 	Operation string
 }
 
@@ -70,10 +70,10 @@ func (m *Manager) sourceOf(ctx context.Context, by access.Identity, project, nam
 	if err != nil {
 		return store.App{}, app.LogSource{}, err
 	}
-	source := app.LogSource{App: found.ID, Operation: wanted.Operation}
+	source := app.LogSource{App: found.ID}
 	switch {
 	case wanted.Revision != 0:
-		source.Operation, err = m.control.View(by).OperationOfRevision(ctx, found.ID, wanted.Revision)
+		source.Operations, err = m.control.View(by).OperationsOfRevision(ctx, found.ID, wanted.Revision, app.MaxLogOperations-1)
 		if errors.Is(err, store.ErrNotFound) {
 			err = ErrRevisionNotFound
 		}
@@ -83,9 +83,10 @@ func (m *Manager) sourceOf(ctx context.Context, by access.Identity, project, nam
 		if errors.Is(err, store.ErrNotFound) || err == nil && operation.App.ID != found.ID {
 			err = m.control.NotFound(ctx, by, access.ActionReadLogs, wanted.Operation, ErrOperationNotFound)
 		}
-		if err == nil && operation.Document == nil {
+		if err == nil && operation.Document == nil && operation.Action != app.Run {
 			err = ErrNoConfiguration
 		}
+		source.Operations = []string{wanted.Operation}
 	}
 	if err != nil {
 		return store.App{}, app.LogSource{}, err

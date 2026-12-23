@@ -162,6 +162,27 @@ func (s systemd) endedApp(unit string, times, exitCode int) appState {
 	return appState{Active: "activating", Sub: "auto-restart", Restarts: times - 1, ExitCode: exitCode}
 }
 
+// isJob reports whether a unit runs a container once.
+func (s systemd) isJob(unit string) bool {
+	content, err := s.loadedUnit(unit)
+	return err == nil && strings.Contains(string(content), "\nRestart=no\n")
+}
+
+// endedJob is a job that ended by itself, whose service says whether systemd remembers
+// that it ended well.
+func (s systemd) endedJob(unit string, exitCode int) appState {
+	content, err := s.loadedUnit(unit)
+	if exitCode != 0 || err != nil {
+		return appState{Active: "failed", Sub: "failed", ExitCode: exitCode}
+	}
+	if !strings.Contains(string(content), "\nRemainAfterExit=yes\n") {
+		return stoppedApp
+	}
+	state := runningApp(0)
+	state.Sub = "exited"
+	return state
+}
+
 func (s systemd) appState(unit string) appState {
 	state := stoppedApp
 	if content, err := os.ReadFile(s.state(unit)); err == nil {
@@ -248,8 +269,14 @@ func (s systemd) runForApp(command, unit string) error {
 		if s.failsToRun(unit) {
 			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
 		}
+		if _, err := os.Stat(s.state("jobs-held")); err != nil && s.isJob(unit) {
+			return s.keepAppState(unit, s.endedJob(unit, 0))
+		}
 		return s.keepAppState(unit, runningApp(0))
 	case "stop":
+		if err := s.waitWhile("stops-held"); err != nil {
+			return err
+		}
 		return s.keepAppState(unit, stoppedApp)
 	case "reset-failed":
 		state := s.appState(unit)
@@ -279,10 +306,15 @@ func (s systemd) showApps(properties []string, unit string) error {
 		if isPattern && state.Active == "inactive" && state.Job == "" {
 			continue
 		}
+		restart := "always"
+		if s.isJob(filepath.Base(file)) {
+			restart = "no"
+		}
 		var text strings.Builder
 		for _, property := range properties {
 			value, known := map[string]string{
-				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
+				"Restart": restart,
+				"Id":      filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
 				"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
 				"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
 			}[property]
@@ -328,6 +360,22 @@ func (c *computer) failsToRunAppsWith(text string) {
 	c.t.Helper()
 	c.makesSystemd("apps-fail")
 	if err := os.WriteFile(c.systemd().state("apps-fail"), []byte(text), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// holdsJobs makes every job that starts from now on run until the test ends it. Without
+// this, a job ends well at once.
+func (c *computer) holdsJobs() {
+	c.t.Helper()
+	c.makesSystemd("jobs-held")
+}
+
+// endsJob makes the job with an ID end by itself.
+func (c *computer) endsJob(id string, exitCode int) {
+	c.t.Helper()
+	s := c.systemd()
+	if err := s.keepAppState(appPrefix+id, s.endedJob(appPrefix+id, exitCode)); err != nil {
 		c.t.Fatal(err)
 	}
 }

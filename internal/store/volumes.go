@@ -177,9 +177,11 @@ func (e BusyVolumeError) Error() string {
 }
 
 const (
-	// volumeCreator is the ID of the operation that is creating a volume, or NULL.
+	// volumeCreator is the ID of the operation that is creating a volume, or NULL. Once an
+	// operation runs a job, the volume stays however that ends, so it is created.
 	volumeCreator = `(SELECT operations.id FROM operation_volumes JOIN operations ON operations.id = operation_volumes.operation_id
-		WHERE operation_volumes.volume_id = volumes.id AND operation_volumes.created AND operations.ended_at IS NULL)`
+		WHERE operation_volumes.volume_id = volumes.id AND operation_volumes.created AND operations.ended_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM json_each(operations.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `'))`
 	// volumeDeleter is the ID of the operation that is deleting a volume, or NULL.
 	volumeDeleter = `(SELECT id FROM operations WHERE volume_id = volumes.id AND ended_at IS NULL)`
 )
@@ -321,10 +323,12 @@ func (c *OperationChange) RemoveDeletedVolume(ctx context.Context) error {
 }
 
 // RemoveCreatedVolumes removes the volumes that the operation created. No other
-// operation uses them, because none can before this one ends.
+// operation uses them, because none can before this one ends or runs a job. If its machine
+// takes back that the job ran, the ones that others use stay.
 func (c *OperationChange) RemoveCreatedVolumes(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE volumes SET removed_at = unixepoch()
-		WHERE id IN (SELECT volume_id FROM operation_volumes WHERE operation_id = ? AND created)`, c.Operation.ID)
+		WHERE id IN (SELECT volume_id FROM operation_volumes WHERE operation_id = ?1 AND created)
+			AND id NOT IN (SELECT volume_id FROM operation_volumes WHERE operation_id <> ?1)`, c.Operation.ID)
 	return err
 }
 

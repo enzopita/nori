@@ -35,7 +35,7 @@ func (s *service) dependsOn(key string, value any) {
 		case types.ServiceConditionHealthy:
 			until = app.UntilHealthy
 		case types.ServiceConditionCompletedSuccessfully:
-			until = UntilEndedWell
+			until = app.UntilEndedWell
 		}
 		if dependency.Restart {
 			s.differ(s.name, key, fmt.Sprintf("a restart of %s does not restart this one", name))
@@ -54,7 +54,7 @@ func (c *converter) findJobs() {
 	}
 	for _, name := range c.names {
 		for _, dependency := range c.apps[name].Document.Dependencies {
-			if dependency.Until == UntilEndedWell {
+			if dependency.Until == app.UntilEndedWell {
 				because[dependency.App] = name + " waits for it to end well"
 			}
 		}
@@ -105,7 +105,7 @@ func (c *converter) checkDependencies() {
 		for _, dependency := range c.apps[name].Document.Dependencies {
 			other := c.apps[dependency.App].Document
 			switch {
-			case dependency.Until == UntilEndedWell && !other.Job:
+			case dependency.Until == app.UntilEndedWell && !other.Job:
 				c.stop(name, key, fmt.Sprintf("it waits for %s to end well, and only a job ends", dependency.App), "--job "+dependency.App)
 			case dependency.Until == app.UntilHealthy && (other.HealthCheck == nil || other.HealthCheck.Disabled) && !c.isIncomplete(dependency.App, "healthcheck"):
 				c.stop(name, key, fmt.Sprintf("it waits for %s to be healthy, and that service has no healthcheck", dependency.App))
