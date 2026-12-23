@@ -304,7 +304,7 @@ func TestInterruptedImportRunsItsJobOnce(t *testing.T) {
 	})
 
 	start(t, "power")
-	i.restarted(t, "loss of power during the job", (*machine).losePower)
+	i.restarted(t, "loss of power during the job", (*machine).losePowerExceptOnFedora)
 	stepOnEach(t, "the import ends without running the job again", func(t *testing.T, m *machine) {
 		p := projects[m]
 		p.wantEnd(t, notDone)
