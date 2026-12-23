@@ -152,7 +152,7 @@ nori operation watch <id>
 nori operation show <id>
 ```
 
-The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. After a restart the agent asks the server before continuing. If it cannot reach the server and a replacement already interrupted a running app, it can finish that replacement or go back on its own. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
+The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. After a restart the agent asks the server before continuing. If it cannot reach the server and a replacement already interrupted a running app, it can finish that replacement or go back on its own. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later. If the machine gives a result that the server cannot accept, the operation ends as `abandoned`, because nobody can know what happened, and the log of the server says what is wrong with it.
 
 While the image is still downloading, or while the app waits for [others that it needs](#apps-that-need-others), you can cancel the operation, with the permission that starting it needs:
 

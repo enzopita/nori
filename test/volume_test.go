@@ -576,11 +576,9 @@ func TestVolumesThatAMachineCannotHaveCreatedAreNotKept(t *testing.T) {
 		t.Parallel()
 		admin := hostileMachine(t, created+`["/\u001b[2J"]}}`, nil)
 		started := admin.startsApp()
-		for range 5 { // a server that believes it would show it by then
-			time.Sleep(100 * time.Millisecond)
-			if o := admin.operation(started.ID); o.Result != "running" || len(o.Volumes) != 0 {
-				t.Fatalf("the operation is %+v, want it to be running and to say nothing", o)
-			}
+		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		if o := admin.operation(started.ID); o.Result != "abandoned" || len(o.Volumes) != 0 {
+			t.Errorf("the operation has %s and the volumes %v, want abandoned and none", o.Result, o.Volumes)
 		}
 	})
 }

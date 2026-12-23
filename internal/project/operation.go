@@ -611,10 +611,8 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	for seen := len(operation.Steps); ; {
 		var progress app.Progress
 		answered := m.insist(ctx, agent, operation, func() (err error) {
-			if progress, err = agent.Progress(ctx, operation.ID, seen); err != nil {
-				return err
-			}
-			return checkOutcome(operation, progress.Outcome)
+			progress, err = progressOf(ctx, agent, operation, seen)
+			return err
 		})
 		if !answered {
 			return
@@ -646,27 +644,45 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	}
 }
 
-// checkOutcome returns why an operation cannot have ended like this, if it cannot.
-// Someone else can control the machine that says it.
+// progressOf asks an agent how far an operation is. An operation whose result cannot be true
+// ends as abandoned: the machine would only say the same again, and it can have done
+// anything.
+func progressOf(ctx context.Context, agent Agent, operation Operation, seen int) (app.Progress, error) {
+	progress, err := agent.Progress(ctx, operation.ID, seen)
+	if err == nil {
+		err = checkOutcome(operation, progress.Outcome)
+	}
+	if !errors.Is(err, app.ErrWrongOutcome) {
+		return progress, err
+	}
+	slog.Error("a machine does not say how an operation ended", "machine", operation.App.Machine.Name, "operation", operation.ID, "error", err)
+	ended := abandoned(app.ErrWrongOutcome.Error() + ", and the log of the server says why")
+	return app.Progress{Outcome: &ended}, nil
+}
+
+// checkOutcome returns why an operation cannot have ended like this, if it cannot, as an
+// app.ErrWrongOutcome. Someone else can control the machine that says it.
 func checkOutcome(operation Operation, outcome *app.Outcome) error {
 	action := operation.Action
 	switch {
 	case outcome == nil:
 		return nil
 	case action == app.Download && outcome.Applied && !maps.EqualFunc(operation.Images, outcome.Images, func(string, string) bool { return true }):
-		return errors.New("the machine does not say which version it has of each image")
+		return wrongOutcome("the machine does not say which version it has of each image")
 	case outcome.Result == app.Undone && !action.Changes():
-		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+		return wrongOutcome("the machine says that it went back, and the operation has nothing to go back to")
 	case outcome.Result == app.Cancelled && outcome.Applied && action != app.Run:
-		return errors.New("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
+		return wrongOutcome("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
 	case action.Downloads() && outcome.Applied && outcome.Image == "":
-		return errors.New("the machine does not say which version of the image the app has")
+		return wrongOutcome("the machine does not say which version of the image the app has")
 	case action.KeepsApp() && outcome.Applied && outcome.Unit == nil:
-		return errors.New("the machine does not say how it left the unit of the app")
+		return wrongOutcome("the machine does not say how it left the unit of the app")
 	default:
 		return nil
 	}
 }
+
+func wrongOutcome(why string) error { return fmt.Errorf("%w: %s", app.ErrWrongOutcome, why) }
 
 // insist asks something of an agent until it works, and reports whether it did before
 // the connection ended.
