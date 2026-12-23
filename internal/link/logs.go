@@ -156,7 +156,13 @@ func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.
 	ctx, stop := context.WithCancel(ctx)
 	late := time.AfterFunc(logsTimeout, stop) // only the beginning has a limit
 	parameters := url.Values{operationParameter: source.Operations, afterParameter: {string(after)}}
-	response, err := a.call(ctx, http.MethodGet, pathOfLogs(source)+"/new?"+parameters.Encode(), http.NoBody) //nolint:bodyclose // Close of the stream does it
+	response, err := a.call(ctx, http.MethodGet, pathOfLogs(source)+"/new?"+parameters.Encode(), http.NoBody)
+	if !late.Stop() { // stop ended the call, whose error would say that the caller left
+		if err == nil {
+			_ = response.Body.Close() //nolint:errcheck // nothing else comes
+		}
+		return nil, errors.New("the agent took too long to begin to follow a log")
+	}
 	if err != nil {
 		stop()
 		return nil, err
@@ -165,10 +171,6 @@ func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.
 	if response.StatusCode != http.StatusOK {
 		stream.Close()
 		return nil, logsFailure(failed(response))
-	}
-	if !late.Stop() {
-		stream.Close()
-		return nil, errors.New("the agent took too long to begin to follow a log")
 	}
 	return stream, nil
 }
