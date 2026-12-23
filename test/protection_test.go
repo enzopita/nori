@@ -1,6 +1,7 @@
 package test
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -107,6 +108,7 @@ func TestEveryRevisionThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *tes
 	t.Parallel()
 	for name, test := range map[string]struct {
 		created []string // arguments of the app that is there, or nil if there is none
+		changed []string // arguments of a change to it, or nil if it did not change
 		command string
 		args    []string
 		action  string
@@ -114,32 +116,49 @@ func TestEveryRevisionThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *tes
 		says    string
 	}{
 		"an app with more capabilities": {
-			nil, "create",
-			[]string{"--add-capability", "SYS_TIME", "--add-capability", "CHOWN", "--add-capability", "NET_ADMIN"},
-			"create-app",
-			`{"add_capabilities":["SYS_TIME","NET_ADMIN"]}`, "add_capabilities=SYS_TIME,NET_ADMIN",
+			command: "create", action: "create-app",
+			args:    []string{"--add-capability", "SYS_TIME", "--add-capability", "CHOWN", "--add-capability", "NET_ADMIN"},
+			relaxes: `{"add_capabilities":["SYS_TIME","NET_ADMIN"]}`, says: "add_capabilities=SYS_TIME,NET_ADMIN",
 		},
 		"an app with every capability but one": {
-			nil, "create",
-			[]string{"--add-capability", "ALL", "--drop-capability", "SYS_ADMIN"},
-			"create-app",
-			`{"add_capabilities":["ALL"]}`, "add_capabilities=ALL",
+			command: "create", action: "create-app",
+			args:    []string{"--add-capability", "ALL", "--drop-capability", "SYS_ADMIN"},
+			relaxes: `{"add_capabilities":["ALL"]}`, says: "add_capabilities=ALL",
 		},
 		"an app that gains privileges": {
-			nil, "create", []string{"--gain-new-privileges"}, "create-app", `{"gain_new_privileges":true}`, "gain_new_privileges",
+			command: "create", action: "create-app",
+			args:    []string{"--gain-new-privileges"},
+			relaxes: `{"gain_new_privileges":true}`, says: "gain_new_privileges",
 		},
 		"a change that adds a capability": {
-			[]string{}, "change", []string{"--add-capability", "NET_ADMIN"}, "change-app", relaxesNetAdmin, "add_capabilities=NET_ADMIN",
+			created: []string{},
+			command: "change", action: "change-app",
+			args:    []string{"--add-capability", "NET_ADMIN"},
+			relaxes: relaxesNetAdmin, says: "add_capabilities=NET_ADMIN",
 		},
 		"another image for an app that has one": {
-			[]string{"--add-capability", "NET_ADMIN"}, "change", []string{"--image", "nginx:1.30"}, "change-app", relaxesNetAdmin, "add_capabilities=NET_ADMIN",
+			created: []string{"--add-capability", "NET_ADMIN"},
+			command: "change", action: "change-app",
+			args:    []string{"--image", "nginx:1.30"},
+			relaxes: relaxesNetAdmin, says: "add_capabilities=NET_ADMIN",
 		},
 		"a change that puts back only one of two": {
-			[]string{"--add-capability", "NET_ADMIN", "--gain-new-privileges"},
-			"change",
-			[]string{"--remove-capability", "NET_ADMIN"},
-			"change-app",
-			`{"gain_new_privileges":true}`, "gain_new_privileges",
+			created: []string{"--add-capability", "NET_ADMIN", "--gain-new-privileges"},
+			command: "change", action: "change-app",
+			args:    []string{"--remove-capability", "NET_ADMIN"},
+			relaxes: `{"gain_new_privileges":true}`, says: "gain_new_privileges",
+		},
+		"going back to a revision that had one": {
+			created: []string{"--add-capability", "NET_ADMIN"},
+			changed: []string{"--remove-capability", "NET_ADMIN"},
+			command: "go-back", action: "go-back-app",
+			args:    []string{"1"},
+			relaxes: relaxesNetAdmin, says: "add_capabilities=NET_ADMIN",
+		},
+		"the newest image for an app that has one": {
+			created: []string{"--add-capability", "NET_ADMIN"},
+			command: "update-image", action: "update-image-app",
+			relaxes: relaxesNetAdmin, says: "add_capabilities=NET_ADMIN",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -148,7 +167,11 @@ func TestEveryRevisionThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *tes
 			var before app
 			var unit string
 			if test.created != nil {
-				before = admin.createdApp("blog/web", test.created...)
+				admin.createdApp("blog/web", test.created...)
+				if test.changed != nil {
+					admin.changed("change", "blog/web", test.changed...)
+				}
+				before = admin.appNow()
 				unit = web.unitOfApp(before.ID)
 			} else {
 				test.args = append(test.args, "--image", "nginx:1.29")
@@ -329,5 +352,40 @@ func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) {
 		if got, want := tool.document("web"), `{"image":"nginx:1.29"`+step.document+`}`; got != want {
 			t.Errorf("after %q the API shows the document %s, want %s", step.arguments, got, want)
 		}
+	}
+}
+
+func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN")
+	admin.changed("change", "blog/web", "--remove-capability", "NET_ADMIN")
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	usual, relaxed := []string{"NoNewPrivileges=true"}, []string{"NoNewPrivileges=true", "AddCapability=NET_ADMIN"}
+	web.downloadsVersion(movedDigest, runtime.GOARCH)
+	for _, step := range []struct {
+		by      *computer
+		action  string
+		args    []string
+		unit    []string
+		relaxes writtenAs
+	}{
+		{admin, "go-back", []string{"1"}, relaxed, relaxesNetAdmin},
+		{admin, "update-image", nil, relaxed, relaxesNetAdmin},
+		{client, "go-back", []string{"2"}, usual, ""}, // the protections are there again
+	} {
+		start := len(admin.auditLog())
+		step.by.changed(step.action, "blog/web", step.args...)
+		if got := web.protectionsOf(created.ID); !slices.Equal(got, step.unit) {
+			t.Errorf("after %s, the machine has the unit with %q, want %q", step.action, got, step.unit)
+		}
+		for _, e := range admin.auditLog()[start:] {
+			if e.Relaxed != step.relaxes {
+				t.Errorf("the audit log says that %s relaxed %q, want %q", e.Action, e.Relaxed, step.relaxes)
+			}
+		}
+	}
+	if now := admin.appNow(); now.Revision.Number != 5 {
+		t.Errorf("the app has the revision %d, want 5", now.Revision.Number)
 	}
 }

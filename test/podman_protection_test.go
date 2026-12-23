@@ -94,4 +94,9 @@ func TestPodmanAppGoesBackToItsRelaxedProtections(t *testing.T) {
 
 	client.changed("restart", "blog/web")
 	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
+
+	client.changed("change", "blog/web", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false")
+	m.checkProtections(created, usualCapabilities, usualCapabilities, "1")
+	admin.changed("go-back", "blog/web", "1")
+	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
 }

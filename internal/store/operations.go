@@ -143,7 +143,8 @@ func (e BusyError) Error() string {
 
 // StartOperation starts an operation on the app of the project with an ID. A
 // document is only for an operation that gives one to the app, which then needs
-// PlaceVolumes too. It returns a BusyError if the app has an operation that did not end.
+// PlaceVolumes too. What it relaxes is then in Relaxed. It returns a BusyError if the app
+// has an operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
