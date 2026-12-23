@@ -6,8 +6,73 @@ import (
 	"fmt"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 )
+
+// ErrRevisionNotFound means that an app has no revision with a number.
+var ErrRevisionNotFound = errors.New("the app has no revision with this number")
+
+// Revisions returns every revision of an app of the project with a name, by number. It
+// returns access.ErrProjectNotFound if there is no such project that the access token
+// covers, and ErrAppNotFound if the project has no such app.
+func (m *Manager) Revisions(ctx context.Context, by access.Identity, project, name string) ([]store.MadeRevision, error) {
+	found, err := m.find(ctx, by, access.ActionReadApp, project, name)
+	if err != nil {
+		return nil, err
+	}
+	return m.control.View(by).Revisions(ctx, found.ID)
+}
+
+// Revision returns the revision of an app with a number. It fails as Revisions does, and
+// with ErrRevisionNotFound if the app has none like that.
+func (m *Manager) Revision(ctx context.Context, by access.Identity, project, name string, number int64) (store.WholeRevision, error) {
+	found, err := m.find(ctx, by, access.ActionReadApp, project, name)
+	if err != nil {
+		return store.WholeRevision{}, err
+	}
+	return m.revisionOf(ctx, by, found.ID, number)
+}
+
+func (m *Manager) revisionOf(ctx context.Context, by access.Identity, appID string, number int64) (store.WholeRevision, error) {
+	found, err := m.control.View(by).Revision(ctx, appID, number)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.WholeRevision{}, ErrRevisionNotFound
+	}
+	if err != nil {
+		return store.WholeRevision{}, err
+	}
+	return found, nil
+}
+
+// CompareRevisions says what the revision to of an app has in another way than the
+// revision from, by field. A field of the document has document before its name. It fails
+// as Revision does.
+func (m *Manager) CompareRevisions(ctx context.Context, by access.Identity, project, name string, from, to int64) ([]app.Difference, error) {
+	found, err := m.find(ctx, by, access.ActionReadApp, project, name)
+	if err != nil {
+		return nil, err
+	}
+	before, err := m.revisionOf(ctx, by, found.ID, from)
+	if err != nil {
+		return nil, err
+	}
+	after, err := m.revisionOf(ctx, by, found.ID, to)
+	if err != nil {
+		return nil, err
+	}
+	differences, err := before.Document.Compare(after.Document)
+	if err != nil {
+		return nil, err
+	}
+	for i := range differences {
+		differences[i].Field = "document." + differences[i].Field
+	}
+	if before.Image != after.Image {
+		differences = append(differences, app.Difference{Field: "image", Before: before.Image, After: after.Image})
+	}
+	return differences, nil
+}
 
 // ErrCannotGoBack means that an app has a revision, and cannot be like it again. A
 // CannotGoBackError says why.

@@ -12,6 +12,7 @@ import (
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
+	"github.com/enzopita/nori/internal/store"
 )
 
 // AppName is the name of an app, which is also its host name for the other apps of
@@ -77,6 +78,10 @@ type Revision struct {
 	CreatedAt time.Time `json:"created_at" doc:"When the revision was made"`
 }
 
+func revisionOf(r store.Revision) Revision {
+	return Revision{Number: r.Number, Tried: r.Tried, Ready: r.Ready, Operation: r.Operation, CreatedAt: r.CreatedAt}
+}
+
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
@@ -84,9 +89,8 @@ func appOf(a project.App) App {
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
-		described.Revision = &Revision{
-			Number: a.Revision.Number, Tried: a.Revision.Tried, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
-		}
+		current := revisionOf(*a.Revision)
+		described.Revision = &current
 	}
 	return described
 }

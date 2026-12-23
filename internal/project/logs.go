@@ -11,9 +11,6 @@ import (
 	"github.com/enzopita/nori/internal/store"
 )
 
-// ErrRevisionNotFound means that an app has no revision with a number.
-var ErrRevisionNotFound = errors.New("the app has no revision with this number")
-
 // ErrNoConfiguration means that no line is of an operation, because the app went on with
 // the configuration that it had.
 var ErrNoConfiguration = errors.New("this operation gave the app no configuration, so it has no lines of its own. Read the log without an operation")
