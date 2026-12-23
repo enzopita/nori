@@ -258,8 +258,10 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	for seen := len(operation.Steps); ; {
 		var progress app.Progress
 		answered := m.insist(ctx, agent, operation, func() (err error) {
-			progress, err = agent.Progress(ctx, operation.ID, seen)
-			return err
+			if progress, err = agent.Progress(ctx, operation.ID, seen); err != nil {
+				return err
+			}
+			return checkOutcome(operation.Action, progress.Outcome)
 		})
 		if !answered {
 			return
@@ -283,6 +285,15 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 		}
 		seen = max(seen, len(progress.Steps))
 	}
+}
+
+// checkOutcome returns why an operation with an action cannot have ended like this, if it
+// cannot. Someone else can control the machine that says it.
+func checkOutcome(action app.Action, outcome *app.Outcome) error {
+	if action == app.Create && outcome != nil && outcome.Applied && outcome.Image == "" {
+		return errors.New("the machine does not say which version of the image the app has")
+	}
+	return nil
 }
 
 // insist asks something of an agent until it works, and reports whether it did before
@@ -364,9 +375,6 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 	case app.Create:
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
-		}
-		if outcome.Image == "" && outcome.Result != app.Abandoned {
-			return errors.New("the machine does not say which version of the image the app has")
 		}
 		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:
