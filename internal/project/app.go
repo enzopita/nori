@@ -35,6 +35,9 @@ var (
 	ErrAppNameTaken = errors.New("another app of the project already has this name")
 	// ErrMachineRequired means that the server cannot choose the machine of an app.
 	ErrMachineRequired = errors.New("the app needs a machine")
+	// ErrOtherApp means that the app that was confirmed is not the one that has the
+	// name now.
+	ErrOtherApp = errors.New("another app has this name now, and nothing was removed")
 	// ErrBusy means that an app has an operation that did not end. A BusyError says
 	// which one.
 	ErrBusy = errors.New("the app has another operation that did not end yet, and nothing changed")
@@ -157,7 +160,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return app.Status{State: app.StateStarting} // the operation that creates it did not end
 	case goesOn:
 		return status
-	case a.Changing == app.Stop:
+	case a.Changing == app.Stop, a.Changing == app.Remove:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
 	case a.Changing == app.Start, a.Changing == app.Restart:
 		return app.Status{State: app.StateStarting}
@@ -220,24 +223,33 @@ func (m *Manager) begin(started Operation) {
 // an operation that did not end, and ErrMachineOffline if the machine is not
 // connected. It records in the audit log what it accepted or denied.
 func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, app.Start, project, name)
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, app.Start, project, name, "")
 }
 
 // StopApp starts the operation that makes an app stay stopped until someone starts
 // it, as StartApp does.
 func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStopApp, app.Stop, project, name)
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStopApp, app.Stop, project, name, "")
 }
 
 // RestartApp starts the operation that stops an app, if it runs, and starts it
 // again, as StartApp does.
 func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, app.Restart, project, name)
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, app.Restart, project, name, "")
 }
 
-// changeApp starts an operation on an app that exists. The audit log has it under
-// the name audited.
-func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs access.Permission, audited string, action app.Action, project, name string) (Operation, error) {
+// RemoveApp starts the operation that removes an app, as StartApp does. It needs
+// admin permission over the project. The ID is of the app that a person confirmed. If
+// another app has the name since then, it returns ErrOtherApp.
+func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name, id string) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionRemoveApp, app.Remove, project, name, id)
+}
+
+// changeApp starts an operation on an app that exists, which needs to have the ID
+// confirmed, unless that is empty. The audit log has it under the name audited.
+func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs access.Permission, audited string, action app.Action,
+	project, name, confirmed string,
+) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return Operation{}, err
@@ -250,6 +262,9 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 		}
 		if err != nil {
 			return err
+		}
+		if confirmed != "" && confirmed != found.ID {
+			return access.RefusedError{Reason: ErrOtherApp}
 		}
 		started, err = change.StartOperation(ctx, found.ID, action, nil)
 		if busy, ok := errors.AsType[store.BusyError](err); ok {

@@ -193,6 +193,11 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil
 		}
 		return change.SetShouldRun(ctx, false)
+	case app.Remove:
+		if !outcome.Applied {
+			return nil // what is left of it can be removed again
+		}
+		return change.RemoveApp(ctx)
 	default:
 		return errors.New("nobody knows what the action of the operation leaves")
 	}

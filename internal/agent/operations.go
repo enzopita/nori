@@ -157,7 +157,7 @@ func check(order app.Order) error {
 		if err := order.Document.Check(); err != nil {
 			return err
 		}
-	case app.Start, app.Stop, app.Restart:
+	case app.Start, app.Stop, app.Restart, app.Remove:
 		if order.Document != nil {
 			return errors.New("the server sent an order with a configuration that its action does not use")
 		}

@@ -22,7 +22,7 @@ import (
 // digestOfImage is of every image that the stand-in for Podman downloads.
 const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
-// podmanForApps is the part of the stand-in for Podman that creates apps. A test
+// podmanForApps is the part of the stand-in for Podman that creates and removes apps. A test
 // changes what a download does with pull.sh.
 const podmanForApps = `"pull --quiet "*)
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
@@ -34,7 +34,9 @@ const podmanForApps = `"pull --quiet "*)
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
 "network create --opt isolate=strict --label "*)
-	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;`
+	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
+"network rm nori-project-"*) rm "$HOME/network-$3" ;;
+"rm --force --ignore --volumes nori-app-"*) ;;`
 
 // appPrefix is how the names of what Nori creates for an app begin.
 const appPrefix = "nori-app-"
@@ -47,6 +49,15 @@ func (s systemd) reloadApps() error {
 	units, err := filepath.Glob(filepath.Join(s.quadlets(), appPrefix+"*.container"))
 	if err != nil {
 		return err
+	}
+	loaded, err := filepath.Glob(filepath.Join(s.state("loaded"), appPrefix+"*.service"))
+	if err != nil {
+		return err
+	}
+	for _, service := range loaded {
+		if err := os.Remove(service); err != nil {
+			return err
+		}
 	}
 	for _, unit := range units {
 		content, err := os.ReadFile(unit)
@@ -110,11 +121,11 @@ func (s systemd) runForApp(command, unit string) error {
 	if properties, found := strings.CutPrefix(command, "show --property="); found {
 		return s.showApps(strings.Split(properties, ","), unit)
 	}
+	if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
+		return fmt.Errorf("Failed to %s %s.service: Unit %[2]s.service not loaded", command, unit)
+	}
 	switch command {
 	case "start":
-		if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
-			return fmt.Errorf("Failed to start %s.service: Unit %[1]s.service not found", unit)
-		}
 		if s.appState(unit).Active == "active" {
 			return nil
 		}

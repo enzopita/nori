@@ -22,6 +22,12 @@ type AppName string
 // refuses because a program would take them for an address.
 func (AppName) Schema(huma.Registry) *huma.Schema { return appNameRule.schema() }
 
+// AppID is the ID of an app.
+type AppID string
+
+// Schema describes the IDs that the API accepts.
+func (AppID) Schema(huma.Registry) *huma.Schema { return appIDRule.schema() }
+
 // likeAddress takes the numbers that a program takes for an IP address: 123 is
 // 0.0.0.123, and 0x10 is 0.0.0.16.
 var likeAddress = regexp.MustCompile("^([0-9]+|0x[0-9a-f]*)$")
@@ -178,6 +184,26 @@ func (r routes) registerApps() {
 		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
 	r.registerAppChange("restart", "Start the operation that stops an app and starts it again",
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
+
+	register(r.api, huma.Operation{
+		OperationID:   "remove-app",
+		Method:        http.MethodDelete,
+		Path:          ProjectsPath + "/{project}/apps/{app}",
+		Summary:       "Start the operation that removes an app",
+		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, appChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		ID      AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
+	},
+	) (*operationResponse, error) {
+		started, err := r.projects.RemoveApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), string(request.ID))
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
 }
 
 // registerAppChange registers an operation that starts one of Nori, on an app that

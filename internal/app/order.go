@@ -17,6 +17,7 @@ const (
 	Start   Action = "start"
 	Stop    Action = "stop"
 	Restart Action = "restart"
+	Remove  Action = "remove"
 )
 
 // Project is what a machine needs to know of the project of an app.

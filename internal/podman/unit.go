@@ -2,7 +2,6 @@ package podman
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -171,13 +170,14 @@ func writeUnit(ctx context.Context, appID string, content []byte) error {
 	return err
 }
 
-// removeUnit undoes writeUnit, whether it worked or not.
+// removeUnit undoes writeUnit, whether it worked or not. The container has to be
+// stopped already.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := private.Remove(path); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")

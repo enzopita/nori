@@ -16,7 +16,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(),
-		newAppStartCommand(), newAppStopCommand(), newAppRestartCommand())
+		newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -141,6 +141,65 @@ func newAppRestartCommand() *cobra.Command {
 starts. It ends as nori app start does.
 
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).RestartApp)
+}
+
+func newAppRemoveCommand() *cobra.Command {
+	var yes bool
+	var following followFlags
+	command := &cobra.Command{
+		Use:   "remove <project>/<app>",
+		Short: "Remove an app from its machine",
+		Long: `Remove an app from its machine: its container, and what Nori created for it. The
+image stays on the machine, and the containers that Nori did not create stay as they
+are. Another app can then have the name.
+
+It shows the app and asks first. If another app gets the name meanwhile, it removes
+nothing, and asks again.
+Ctrl+C stops only the watching: the operation goes on.`,
+		Example: "  nori app remove blog/web",
+		Args:    cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			project, name, err := splitFullName(args[0])
+			if err != nil {
+				return err
+			}
+			started, err := removeApp(command, c, project, name, yes)
+			if err != nil {
+				return err
+			}
+			return following.follow(command, c, started)
+		}),
+	}
+	command.Flags().BoolVar(&yes, "yes", false, "remove the app without asking")
+	following.addTo(command)
+	return command
+}
+
+// removeApp shows an app, and starts the operation that removes it if the person says
+// so.
+func removeApp(command *cobra.Command, c *client.Client, project, name string, yes bool) (api.Operation, error) {
+	for {
+		found, err := c.App(command.Context(), project, name)
+		if err != nil {
+			return api.Operation{}, err
+		}
+		if !yes {
+			removes, err := confirm(command, fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",
+				fullName(found.Project, found.Name), found.Machine, found.ID, found.Document.Image, stateText(&found)))
+			if err != nil {
+				return api.Operation{}, err
+			}
+			if !removes {
+				return api.Operation{}, errNotConfirmed
+			}
+		}
+		started, err := c.RemoveApp(command.Context(), project, name, found.ID)
+		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {
+			fmt.Fprintln(command.ErrOrStderr(), "Nothing was removed: meanwhile, another app got the name.") //nolint:errcheck // the question that follows fails too
+			continue
+		}
+		return started, err
+	}
 }
 
 // newAppChangeCommand returns a command that starts an operation on an app that

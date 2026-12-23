@@ -46,6 +46,8 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, begin func(app.Ste
 		return outcomeOf(stop(ctx, order.App.ID, begin))
 	case app.Restart:
 		return outcomeOf(restart(ctx, order.App.ID, begin))
+	case app.Remove:
+		return outcomeOf(a.remove(ctx, order.App, begin))
 	default:
 		return outcomeOf(false, errors.New("the machine does not know the action of the operation"))
 	}
@@ -173,6 +175,55 @@ func restart(ctx context.Context, appID string, begin func(app.Step) error) (app
 	return start(ctx, appID, begin)
 }
 
+// remove removes an app with all that Nori created for it, and the network of its
+// project with the last app. The image stays. Doing it again after it failed removes
+// what is left.
+func (a *Apps) remove(ctx context.Context, of app.App, begin func(app.Step) error) (applied bool, err error) {
+	if err := begin(app.Stopping); err != nil {
+		return false, err
+	}
+	now, err := look(ctx, of.ID)
+	if err != nil {
+		return false, err
+	}
+	if now.phase != ended {
+		if err := stopUnit(ctx, of.ID); err != nil {
+			return false, err
+		}
+		if now, err = look(ctx, of.ID); err != nil {
+			return false, err
+		}
+	}
+	if now.failed {
+		// systemd would go on listing the service, even without its unit.
+		if err := forgetFailures(ctx, of.ID); err != nil {
+			return false, err
+		}
+	}
+	listed, err := listContainers(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range listed {
+		if c.appID() != of.ID {
+			continue
+		}
+		// Podman removes it when it stops, unless something killed Podman first.
+		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
+			return false, fmt.Errorf("cannot remove the container of the app: %w", err)
+		}
+	}
+	a.reserving.Lock()
+	defer a.reserving.Unlock()
+	if err := removeUnit(ctx, of.ID); err != nil {
+		return false, err
+	}
+	if err := removeUnusedNetwork(ctx, of.Project); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // refuseContainerOfOthers fails if the machine has a container with the name of the
 // one of an app, and Nori did not create it. Starting the unit would remove it.
 func refuseContainerOfOthers(ctx context.Context, appID string) error {
@@ -186,6 +237,13 @@ func refuseContainerOfOthers(ctx context.Context, appID string) error {
 		}
 	}
 	return nil
+}
+
+// forgetFailures makes systemd forget that an app failed. One that runs goes on as it
+// is.
+func forgetFailures(ctx context.Context, appID string) error {
+	_, err := systemd.Control(ctx, "reset-failed", service(appID))
+	return err
 }
 
 func stopUnit(ctx context.Context, appID string) error {
@@ -323,7 +381,7 @@ func ForgetFailures(ctx context.Context) error {
 				next = min(next, stable-now.ran)
 				continue
 			}
-			if _, err := systemd.Control(ctx, "reset-failed", service(id)); err != nil && ctx.Err() == nil {
+			if err := forgetFailures(ctx, id); err != nil && ctx.Err() == nil {
 				slog.Error("could not forget the failures of an app that runs well again", "app", id, "error", err)
 			}
 		}

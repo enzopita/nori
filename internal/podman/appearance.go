@@ -22,6 +22,7 @@ type appearance struct {
 	failures int           // how many times it ended by itself
 	ran      time.Duration // for how long it is running in a row
 	exitCode string        // of the last time that it ended, unless it started again
+	failed   bool          // whether systemd remembers that it ended with an error, and does not start it again
 }
 
 // phase is where an app is between one start and the next.
@@ -110,6 +111,8 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 		}
 		seen.phase = waiting
 		seen.failures++
+	case "failed":
+		seen.failed = true
 	}
 	return seen, nil
 }

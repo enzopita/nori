@@ -223,7 +223,7 @@ func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
 	start := len(admin.auditLog())
 
 	var denied []entry
-	for _, action := range []string{"start", "stop", "restart"} {
+	for _, action := range []string{"start", "stop", "restart", "remove"} {
 		r := admin.change(action, "blog/web", "--json")
 		if r.exitCode != exitConflict {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitConflict)
@@ -313,6 +313,8 @@ func TestChangingAnAppNeedsPermission(t *testing.T) {
 	}{
 		"read over the project":    {"read", "blog", []string{"start", "stop", "restart"}, "permission-denied", exitDenied},
 		"operate over the project": {"operate", "blog", []string{"start", "stop", "restart"}, "", 0},
+		"operate, to remove":       {"operate", "blog", []string{"remove"}, "permission-denied", exitDenied},
+		"admin over the project":   {"admin", "blog", []string{"stop", "start", "restart", "remove"}, "", 0},
 		"operate over another one": {"operate", "shop", []string{"start", "stop", "restart"}, "project-not-found", exitFailure},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -358,7 +360,7 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 	start := len(admin.auditLog())
 
 	var denied []entry
-	for _, action := range []string{"start", "stop", "restart"} {
+	for _, action := range []string{"start", "stop", "restart", "remove"} {
 		r := admin.change(action, "blog/web", "--json")
 		if r.exitCode != exitOffline {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitOffline)
@@ -382,7 +384,7 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 func TestMissingAppCannotBeChanged(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, action := range []string{"start", "stop", "restart"} {
+	for _, action := range []string{"start", "stop", "restart", "remove"} {
 		if got, want := parseFailure(t, admin.change(action, "blog/nothing", "--json").stderr).Code, "app-not-found"; got != want {
 			t.Errorf("the code of app %s is %q, want %q", action, got, want)
 		}

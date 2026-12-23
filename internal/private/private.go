@@ -93,6 +93,19 @@ func (f *File) Replace(content []byte) error {
 	return syncDirectory(filepath.Dir(f.path))
 }
 
+// Remove removes a file, if it is there. Once it returns, not even a loss of power
+// brings the file back.
+func Remove(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(path))
+}
+
 // syncDirectory puts on the disk which files a directory has. A folder of Windows
 // in WSL cannot do that, and keeps what it can.
 func syncDirectory(path string) error {

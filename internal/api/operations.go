@@ -17,7 +17,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Start, app.Stop, app.Restart)
+	return enumOf(app.Create, app.Start, app.Stop, app.Restart, app.Remove)
 }
 
 // OperationResult is how an operation ended, or that it did not.
