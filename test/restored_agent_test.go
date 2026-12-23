@@ -295,6 +295,78 @@ func TestAgentThatWasAcceptedGoesOnWithoutTheServerAgain(t *testing.T) {
 	i.checkEndsAlone(started.ID, created, "succeeded")
 }
 
+// Nothing on the machine says what the operation did, so it cannot go on. It must not go on
+// for ever either.
+func TestOperationWhoseRecordIsDamagedEndsOnceTheAgentIsAccepted(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ starts, waits bool }{
+		"while the agent runs":              {},
+		"while the agent waits for systemd": {waits: true},
+		"before the agent starts":           {starts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web")
+			i.web.failsToRunAppsWith("A=2")
+			started, release := i.changesUntil("starts-held", "--variable", "A=2")
+			if test.starts {
+				kill(i.agent.cmd)
+				<-i.agent.exited
+			}
+			if err := os.WriteFile(i.web.recordFile(started.ID), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !test.waits {
+				release()
+			}
+			if test.starts {
+				i.agent = i.web.startAgentOffline()
+			}
+
+			i.agent.waitForMessage(saysMissingOperation)
+			if said := i.agent.stderr.String(); !strings.Contains(said, i.web.recordFile(started.ID)) {
+				t.Errorf("the agent printed %q, want it to name the record that is damaged", said)
+			}
+			if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+				t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if o := i.admin.ended(started.ID); o.Result != "abandoned" {
+				t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+			}
+			i.web.waitForRecord(started.ID, `"closed":true`)
+			i.admin.waitForMachine("web", true)
+			if test.waits {
+				release()
+			}
+			if !test.starts {
+				i.agent.waitForMessage("an operation cannot go on operation=" + started.ID)
+			}
+			i.admin.changed("apply", "blog/web")
+			if state := i.web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
+				t.Errorf("after it was applied again, the app is %+v, want it to run", state)
+			}
+			if record := i.web.record(started.ID); strings.Contains(record, `"steps":[`) {
+				t.Errorf("the agent went on with the operation without its record:\n%s", record)
+			}
+		})
+	}
+}
+
+func TestDamagedRecordOfAnOperationThatEndedKeepsNoAgentAway(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	started := i.admin.startsApp()
+	i.admin.ended(started.ID)
+	i.web.waitForRecord(started.ID, `"closed":true`)
+	i.agent.stop()
+	if err := os.WriteFile(i.web.recordFile(started.ID), nil, 0o600); err != nil { // as a loss of power can leave it
+		t.Fatal(err)
+	}
+	i.web.startAgent("agent")
+	i.web.waitForRecord(started.ID, `"closed":true`)
+}
+
 // The server is from a backup, and does not know the change. So it closes the operation while
 // the agent still carries it out.
 func TestClosedOperationGivesAnAppBackWhatItHad(t *testing.T) {
