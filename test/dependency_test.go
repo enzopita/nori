@@ -289,22 +289,30 @@ func TestStoppedAppDoesNotDependOnOneThatIsBeingCreated(t *testing.T) {
 	admin.changed("change", "blog/web", "--depends-on", "db")
 }
 
-// Only an operation that nobody knows the end of can leave an app like that, so the test
-// changes the data itself.
+// Only an operation that nobody knows the end of, or an import that failed, can leave an app
+// like that, so the test changes the data itself.
 func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
 	i.admin.createdApp("blog/db")
 	i.admin.createdApp("blog/web", "--depends-on", "db")
+	i.admin.createdApp("blog/migrate", "--job", "--depends-on", "db")
 	i.server.stop()
 	changeData(t, i.data, `UPDATE apps SET removed_at = 100 WHERE name = 'db'`)
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	i.admin.waitForMachine("web", true)
 
-	for _, action := range []string{"start", "restart", "update-image", "apply"} {
-		refused := parseFailure(t, i.admin.change(action, "blog/web", "--json").stderr)
+	for _, args := range [][]string{
+		{"start", "blog/web"},
+		{"restart", "blog/web"},
+		{"update-image", "blog/web"},
+		{"apply", "blog/web"},
+		{"run", "blog/migrate"},
+		{"change", "blog/migrate", "--run"},
+	} {
+		refused := parseFailure(t, i.admin.change(args[0], args[1], append(args[2:], "--json")...).stderr)
 		if want := "dependency-gone"; refused.Code != want {
-			t.Errorf("%s: the code is %q, want %q", action, refused.Code, want)
+			t.Errorf("%q: the code is %q, want %q", args, refused.Code, want)
 		}
 	}
 	i.admin.changed("change", "blog/web", "--remove-dependency", "db")
