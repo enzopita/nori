@@ -111,9 +111,13 @@ func TestProgramWithASecretInItsNameIsRefused(t *testing.T) {
 	s, admin, web := startServerWithMachine(t)
 	admin.createSecret("blog/PASSWORD", secretValue)
 	for name, test := range map[string]struct{ options, location string }{
-		"in the entrypoint":            {`"entrypoint":["${PASSWORD}"],"command":["x"]`, "body.document.entrypoint[0]"},
-		"in a part of the entrypoint":  {`"entrypoint":["/zebra/${PASSWORD}/run","x"]`, "body.document.entrypoint[0]"},
-		"in the command, which is all": {`"entrypoint":[],"command":["${PASSWORD}"]`, "body.document.command[0]"},
+		"in the entrypoint":                       {`"entrypoint":["${PASSWORD}"],"command":["x"]`, "body.document.entrypoint[0]"},
+		"in a part of the entrypoint":             {`"entrypoint":["/zebra/${PASSWORD}/run","x"]`, "body.document.entrypoint[0]"},
+		"in the entrypoint, after an escaped one": {`"entrypoint":["zebra$${PASSWORD}${PASSWORD}"]`, "body.document.entrypoint[0]"},
+		"in the command, which is all":            {`"entrypoint":[],"command":["${PASSWORD}"]`, "body.document.command[0]"},
+		"in a part of the command, which is all":  {`"entrypoint":[],"command":["/zebra/${PASSWORD}/run","x"]`, "body.document.command[0]"},
+		"in the entrypoint of a job":              {`"job":true,"entrypoint":["/zebra/${PASSWORD}"]`, "body.document.entrypoint[0]"},
+		"in the command of a job, which is all":   {`"job":true,"entrypoint":[],"command":["/zebra/${PASSWORD}"]`, "body.document.command[0]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -133,21 +137,34 @@ func TestProgramWithASecretInItsNameIsRefused(t *testing.T) {
 // the program.
 func TestCommandWithASecretInTheNameOfItsProgramChangesNothing(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"create", "change"} {
-		t.Run(action, func(t *testing.T) {
+	named := []string{"--", "/bin/" + asSecret("PASSWORD"), "x"}
+	for name, test := range map[string]struct {
+		before []string // what the app was created with, or nil if there is none
+		then   []string
+	}{
+		"creating an app":                {nil, append([]string{"app", "create", "blog/web", "--image", "nginx:1.30"}, named...)},
+		"creating a job":                 {nil, append([]string{"app", "create", "blog/web", "--image", "nginx:1.30", "--job"}, named...)},
+		"changing an app":                {[]string{}, append([]string{"app", "change", "blog/web", "--image", "nginx:1.30"}, named...)},
+		"changing a job, and running it": {[]string{"--job"}, append([]string{"app", "change", "blog/web", "--image", "nginx:1.30", "--run"}, named...)},
+		"updating the image of an app":   {named, []string{"app", "update-image", "blog/web"}},
+		"updating the image of a job":    {append([]string{"--job"}, named...), []string{"app", "update-image", "blog/web"}},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
 			admin.createSecret("blog/PASSWORD", secretValue)
 			var before app
-			if action == "change" {
-				before = admin.createdApp("blog/web")
+			if test.before != nil { // the image has an entrypoint until now, so the command only has arguments
+				before = admin.createdApp("blog/web", test.before...)
 			}
-			traces := web.traces()
+			if slices.Contains(test.before, "--") {
+				exposesSecrets(t, before.ID)
+			}
+			traces, containers := web.traces(), web.containersOf(before.ID)
 			web.downloadsWithoutEntrypoint()
 
-			started := readJSON[appOperation](admin, "app", action, "blog/web", "--image", "nginx:1.30", "--no-wait", "--", asSecret("PASSWORD"), "x")
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-			o := admin.operation(started.ID)
+			started := readJSON[appOperation](admin, slices.Insert(slices.Clone(test.then), 3, "--no-wait")...)
+			o := admin.ended(started.ID)
 			if o.Result != "failed" {
 				t.Errorf("the operation has %s, want failed", o.Result)
 			}
@@ -157,13 +174,43 @@ func TestCommandWithASecretInTheNameOfItsProgramChangesNothing(t *testing.T) {
 			if got := web.traces(); !slices.Equal(got, traces) {
 				t.Errorf("the machine has %v, want %v", got, traces)
 			}
-			if action == "change" {
+			if got := web.containersOf(started.AppID); got != containers {
+				t.Errorf("the app had %d containers, want %d", got, containers)
+			}
+			if test.before != nil {
 				if now := admin.appNow(); now.State != before.State || *now.Revision != *before.Revision {
 					t.Errorf("the app is %+v, want %+v", now, before)
 				}
 			}
 			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
 			checkNoSecretIn(t, web.home)
+		})
+	}
+}
+
+// Everything after the name of the program can have a secret, also what comes first in
+// the command.
+func TestArgumentsOfAProgramCanHaveASecret(t *testing.T) {
+	t.Parallel()
+	password := asSecret("PASSWORD")
+	for name, test := range map[string]struct {
+		written []string
+		program string // as systemd reads it
+	}{
+		"with the entrypoint of the image":   {[]string{"--", password}, "/docker-entrypoint.sh"},
+		"with an entrypoint of its own":      {[]string{"--entrypoint", "/bin/run", "--", password}, "/bin/run"},
+		"without an entrypoint":              {[]string{"--entrypoint", "", "--", "/bin/run", password}, "/bin/run"},
+		"after what looks like a secret":     {[]string{"--entrypoint", "/opt/$" + password + "/run", "--", password}, "/opt/$${PASSWORD}/run"},
+		"after what looks like it, in a job": {[]string{"--job", "--entrypoint", "", "--", "/opt/$" + password + "/run", password}, "/opt/$${PASSWORD}/run"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			admin.createSecret("blog/PASSWORD", "walrus-7")
+			created := admin.createdApp("blog/web", test.written...)
+			exposesSecrets(t, created.ID)
+			checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--entrypoint=[\"`+test.program+`\"]"`, `Exec="walrus-7"`)
+			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
 		})
 	}
 }

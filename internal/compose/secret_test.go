@@ -264,6 +264,49 @@ func TestASecretWhereNoriTakesNoneStopsTheImport(t *testing.T) {
 	}
 }
 
+func TestOnlyTheNameOfTheProgramCannotHaveASecret(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		service string
+		stops   string // the key that stops the import, or empty
+		warns   string // the key with a warning, or empty
+	}{
+		"in a part of the entrypoint":                {"entrypoint: '/opt/${KEY}/run serve'", "entrypoint", ""},
+		"in the entrypoint of a job":                 {"restart: 'no', entrypoint: ['/opt/${KEY}/run']", "entrypoint", ""},
+		"in a part of the command, which is all":     {"entrypoint: '', command: '/opt/${KEY}/run serve'", "command", ""},
+		"in an argument of the entrypoint":           {"entrypoint: ['/opt/run', '${KEY}']", "", "entrypoint"},
+		"in the command, after an entrypoint":        {"entrypoint: ['/opt/run'], command: ['${KEY}']", "", "command"},
+		"in the command, after a program":            {"entrypoint: [], command: ['/opt/run', '${KEY}']", "", "command"},
+		"in the command, which only the image knows": {"command: ['${KEY}', serve]", "", "command"},
+		"in the program of a health check":           {"healthcheck: {test: [CMD, '/opt/${KEY}/check']}", "", "healthcheck.test"},
+		"nowhere, because it is escaped":             {"entrypoint: ['/opt/$${KEY}/run']", "", ""},
+		"nowhere, because the command has it so":     {"entrypoint: [], command: ['/opt/$${KEY}/run']", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, compose.Source{File: "services: {web: {image: nginx, " + test.service + "}}", Found: env("KEY=1")}, compose.Choices{})
+			var stops, warns []string
+			for _, stop := range plan.Stops {
+				stops = append(stops, stop.Key)
+			}
+			for _, warning := range plan.Warnings {
+				if strings.Contains(warning.Text, "every user of the machine") {
+					warns = append(warns, warning.Key)
+				}
+			}
+			if got := strings.Join(stops, " "); got != test.stops {
+				t.Errorf("the import is stopped by %q, want %q: %+v", got, test.stops, plan.Stops)
+			}
+			if stop := (finding{"web", test.stops, "in the name of the program, and KEY is one", "--not-secret KEY"}); test.stops != "" && !stop.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, stop)
+			}
+			if got := strings.Join(warns, " "); test.stops == "" && got != test.warns {
+				t.Errorf("the plan warns of %q, want %q: %+v", got, test.warns, plan.Warnings)
+			}
+		})
+	}
+}
+
 func TestThePlanNeverShowsAValue(t *testing.T) {
 	t.Parallel()
 	const value = "hunter2hunter2"

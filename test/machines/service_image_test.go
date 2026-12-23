@@ -2,7 +2,6 @@ package main
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -87,17 +86,15 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 			}
 		})
 		t.Run("while Podman downloads it", func(t *testing.T) {
-			layers := func() int {
-				output := m.must(t, "sudo sh -c 'ls /home/nori/.local/share/containers/storage/overlay | wc -l'")
-				count, err := strconv.Atoi(strings.TrimSpace(output))
-				if err != nil {
-					t.Fatal(err)
-				}
-				return count
+			layers := func() []string {
+				// Podman makes the folder in the first download.
+				return strings.Fields(m.run(t, "sudo ls /home/nori/.local/share/containers/storage/overlay").stdout)
 			}
-			before := layers()
+			before := layers() // some of which Nori can still delete, with the image that no app has
 			halfway, step := start(t, m.create("halfway", otherLargeImage)+password)
-			waitUntil(t, "the machine has some of its layers", func() bool { return layers() > before+4 })
+			waitUntil(t, "the machine has some of its layers", func() bool {
+				return len(slices.DeleteFunc(layers(), func(id string) bool { return slices.Contains(before, id) })) > 4
+			})
 			if now := step(); now != "downloading" {
 				t.Fatalf("the operation is %s, want downloading", now)
 			}
