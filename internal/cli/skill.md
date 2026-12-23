@@ -68,6 +68,7 @@ nori app create blog/web --image nginx:1.29 --port 80 --depends-on db=healthy --
 
 - With more than one machine, choose one with `--machine`. It cannot change later.
 - `${DB_PASSWORD}` is replaced with the secret of that name. Write it between single quotes, or your shell replaces it first. `--generate` makes a value that nobody sees. For a value that only the person has, ask them to run `nori secret create blog/API_KEY` themselves.
+- Give the app a secret in a variable, or in a file with `--secret-file TLS_KEY:/run/secrets/tls.key`. In a command or a health check, every user of the machine sees its value, and the name of a program that runs there cannot have one.
 - Only what is in a volume stays when the app starts again.
 - `--port 80` opens the port only on `127.0.0.1` of the machine. `nori app show blog/web` has the SSH command with which the person opens it.
 
