@@ -6,7 +6,7 @@ Everything that creates or changes an app is tested with the real Podman and the
 
 | Where | Command |
 | --- | --- |
-| CI, on every push that changes code | The job `podman`, on Ubuntu 26.04 |
+| CI, on every push that changes code | The job `podman`, in parts that run at the same time, on Ubuntu 26.04 |
 | This computer, as the current user | `mise run test:podman` |
 | A new virtual machine, with Ubuntu 26.04 | `mise run test:podman:machine` |
 | One with Debian 13 or Fedora 45 | `mise run test:podman:machine debian`, or `fedora` |
@@ -15,7 +15,7 @@ Everything that creates or changes an app is tested with the real Podman and the
 
 Choose tests with `-run`, as in `mise run test:podman:machine -run TestPodmanContainerGoesOn`. The name of a system comes before it. The machine is new each time.
 
-CI changes in Ubuntu only what `nori doctor` asks for, and Ubuntu lets no ordinary user create namespaces. A test that calls `needNamespaces` runs in a step of its own, after the others, which allows it: add its name to `NEEDS_NAMESPACES` in the job `podman`.
+CI changes in Ubuntu only what `nori doctor` asks for, and Ubuntu lets no ordinary user create namespaces. A test that calls `needNamespaces` runs in a step of its own, after the ones of the first part, which allows it: add its name to `NEEDS_NAMESPACES` in the job `podman`.
 
 ## Writing a test
 

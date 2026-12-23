@@ -19,7 +19,7 @@ Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa
 
 Guarde senhas e chaves como segredos. O servidor criptografa cada um, só os apps do mesmo projeto podem usar, e nenhum comando mostra o valor de novo. Um projeto também pode ter a senha de um registry privado, para os apps dele rodarem imagens que não são públicas.
 
-Mostre ao Nori um arquivo do Docker Compose e veja o projeto que ele criaria, antes de qualquer coisa existir: os apps, o que muda em relação ao Docker e tudo o que precisa ser corrigido antes. O Nori ainda não importa o arquivo.
+Traga um projeto que você já tem em um arquivo do Docker Compose. O Nori mostra o que criaria antes de qualquer coisa existir: os apps, o que muda em relação ao Docker e tudo o que precisa ser corrigido antes. Se você concordar, ele cria exatamente aquilo em uma máquina e inicia cada app depois dos que ele precisa. Todas as imagens são baixadas primeiro, então, se uma falhar, não sobra nada pela metade. Os dados que você tem no Docker continuam lá.
 
 Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
 

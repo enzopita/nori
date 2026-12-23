@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/compose"
 )
 
@@ -107,6 +108,17 @@ func aboutKey(findings []compose.Finding, key string) []compose.Finding {
 	return found
 }
 
+// aboutService returns the findings about a service.
+func aboutService(findings []compose.Finding, service string) []compose.Finding {
+	var found []compose.Finding
+	for _, one := range findings {
+		if one.Service == service {
+			found = append(found, one)
+		}
+	}
+	return found
+}
+
 func TestDependencies(t *testing.T) {
 	t.Parallel()
 	const file = `
@@ -189,4 +201,55 @@ volumes: {xx: , zz: {labels: {a: b}, external: true}}
 			t.Fatalf("the plan was\n%s\nand is\n%s", first, again)
 		}
 	}
+}
+
+func TestWhatAJobDoesNotHaveIsADifference(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  web: {image: web, restart: always, depends_on: [migrate, off]}
+  migrate: {image: tool, restart: "no", healthcheck: {test: check}}
+  off: {image: tool, restart: "no", healthcheck: {disable: true}}
+`
+	plan := planOf(t, source(file, nil), compose.Choices{})
+
+	checkDocument(t, plan, "migrate", app.Document{Image: "tool", Job: true})
+	checkDocument(t, plan, "off", app.Document{Image: "tool", Job: true})
+	checkDocument(t, plan, "web", app.Document{Image: "web", Dependencies: []app.Dependency{
+		{App: "migrate", Until: app.UntilEndedWell}, {App: "off", Until: app.UntilEndedWell},
+	}})
+	for _, want := range []finding{
+		{"migrate", "healthcheck", "a job runs until it ends", ""},
+		{"web", "depends_on", "it waits until the job migrate ends well", ""},
+	} {
+		if !want.isIn(plan.Differences) {
+			t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+		}
+	}
+	if shown := appOf(t, plan, "migrate").Document.HealthCheck; shown != nil {
+		t.Errorf("the plan shows the check %+v of a job, want none", shown)
+	}
+	t.Run("only if something is lost", func(t *testing.T) {
+		t.Parallel()
+		if (finding{"off", "healthcheck", "", ""}).isIn(plan.Differences) {
+			t.Errorf("the differences are %+v, want none about a check that the file disables", plan.Differences)
+		}
+	})
+}
+
+func TestNothingWaitsForAJobToBeHealthy(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  web: {image: web, depends_on: {db: {condition: service_healthy}}}
+  db: {image: postgres, restart: "no", healthcheck: {test: pg_isready}}
+`
+	plan := convert(t, source(file, nil), compose.Choices{})
+	if want := (finding{"web", "depends_on", "db becomes a job", "--not-job db"}); !want.isIn(plan.Stops) {
+		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+	}
+	t.Run("and it works if it is no job", func(t *testing.T) {
+		t.Parallel()
+		planOf(t, source(file, nil), compose.Choices{NotJobs: []string{"db"}})
+	})
 }

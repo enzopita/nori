@@ -179,6 +179,14 @@ func (c *Client) ProjectContents(ctx context.Context, name string) (api.ProjectC
 	return fetch[api.ProjectContents](ctx, c, api.ProjectsPath+"/"+url.PathEscape(name)+"/contents")
 }
 
+// MachineContents returns what projects have on the machine with a name.
+func (c *Client) MachineContents(ctx context.Context, name string) (api.MachineContents, error) {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
+		return api.MachineContents{}, err
+	}
+	return fetch[api.MachineContents](ctx, c, api.MachinesPath+"/"+url.PathEscape(name)+"/contents")
+}
+
 // Projects lists the projects that the access token covers.
 func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
 	return fetch[api.Projects](ctx, c, api.ProjectsPath)
@@ -346,6 +354,15 @@ func (c *Client) Secret(ctx context.Context, project string, name api.SecretName
 		return api.Secret{}, err
 	}
 	return fetch[api.Secret](ctx, c, path)
+}
+
+// SecretUses returns the apps that get a new value of the secret with a name.
+func (c *Client) SecretUses(ctx context.Context, project string, name api.SecretName) (api.SecretUses, error) {
+	path, err := pathOfSecret(project, name)
+	if err != nil {
+		return api.SecretUses{}, err
+	}
+	return fetch[api.SecretUses](ctx, c, path+"/uses")
 }
 
 // pathOfSecret returns the path of a secret of a project.

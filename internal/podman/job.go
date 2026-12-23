@@ -56,36 +56,87 @@ func runJob(ctx context.Context, appID string, journal Journal) error {
 	}
 }
 
-// runAgain runs a job as it is. What the job writes has the mark of this operation, so that
-// each time that it ran can be read apart.
-func runAgain(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
+// runAgain runs a job as it is, or with everything that it receives as that is now if the
+// order GivesAgain. What the job writes has the mark of this operation, so that each time
+// that it ran can be read apart.
+func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
 		return false, err
 	}
 	if made.Tried.IsZero() {
-		if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
-			return false, err
+		if order.GivesAgain() {
+			err = a.prepareRunAnew(ctx, order, confidential, journal)
+		} else {
+			err = prepareRun(ctx, order, journal)
 		}
-		if err := waitForDependencies(ctx, order, journal); err != nil {
-			return false, err
-		}
-		if err := journal.Begin(app.Starting); err != nil {
-			return false, err
-		}
-		unit, err := readUnit(order.App.ID)
 		if err != nil {
-			return false, err
-		}
-		content, err := marked(unit, order.Operation)
-		if err != nil {
-			return false, err
-		}
-		if err := writeUnit(ctx, order.App.ID, content); err != nil {
 			return false, err
 		}
 	}
 	return true, runJob(ctx, order.App.ID, journal)
+}
+
+// prepareRun gives the unit of a job the mark of the operation that runs it.
+func prepareRun(ctx context.Context, order app.Order, journal Journal) error {
+	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
+		return err
+	}
+	if err := waitForDependencies(ctx, order, journal); err != nil {
+		return err
+	}
+	if err := journal.Begin(app.Starting); err != nil {
+		return err
+	}
+	unit, err := readUnit(order.App.ID)
+	if err != nil {
+		return err
+	}
+	content, err := marked(unit, order.Operation)
+	if err != nil {
+		return err
+	}
+	return writeUnit(ctx, order.App.ID, content)
+}
+
+// prepareRunAnew does what prepareRun does, and gives the job its secrets and the rest of
+// its revision again. If it fails, the job is as it was, unless something interrupted that
+// too.
+func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+	made, err := journal.Made()
+	if err != nil {
+		return err
+	}
+	if made.Image == "" {
+		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
+			if !interrupted(ctx) {
+				err = errors.Join(err, clearAgain(ctx, order))
+			}
+			return err
+		}
+		if made, err = journal.Made(); err != nil {
+			return err
+		}
+	}
+	if err := journal.Begin(app.Starting); err != nil {
+		return err
+	}
+	before, err := readUnit(order.App.ID)
+	if err != nil {
+		return err
+	}
+	content, err := marked(made.Next, order.Operation)
+	if err != nil {
+		return err
+	}
+	if err := writeUnit(ctx, order.App.ID, content); err != nil {
+		if !interrupted(ctx) {
+			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(before)), clearAgain(ctx, order))
+		}
+		return err
+	}
+	cleanBefore(ctx, order)
+	return nil
 }
 
 // changeJob gives a job that is prepared its new unit, and runs it if the order says so.

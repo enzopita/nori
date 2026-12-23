@@ -334,7 +334,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			text += shownRun(&found) + shownDrift(found.Drift, fullName(found.Project, found.Name))
+			text += shownRun(&found) + shownDrift(found.Drift, fullName(found.Project, found.Name)) + shownOutdated(found.Outdated, fullName(found.Project, found.Name))
 			return answer(command, found, text+portLines(found)+shownOptions(found.Document)+shownReadiness(found.Document)+
 				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables)+shownSecretFiles(found.Document.SecretFiles))
 		}),
@@ -541,6 +541,9 @@ func stateText(a *api.App) string {
 	}
 	if len(a.Drift) > 0 {
 		text += ", with drift"
+	}
+	if len(a.Outdated) > 0 {
+		text += ", outdated"
 	}
 	return text
 }

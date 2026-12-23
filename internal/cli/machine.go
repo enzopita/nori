@@ -17,7 +17,7 @@ import (
 
 func newMachineCommand() *cobra.Command {
 	return newGroupCommand("machine", "Manage machines",
-		newMachineAddCommand(), newMachineListCommand(), newMachineAcceptCommand(), newMachineRemoveCommand())
+		newMachineAddCommand(), newMachineListCommand(), newMachineAcceptCommand(), newMachineRemoveCommand(), newMachineForgetCommand())
 }
 
 func newMachineAddCommand() *cobra.Command {
@@ -221,14 +221,22 @@ func refusedMachine(ctx context.Context, c *client.Client, name string) (api.Mac
 func newMachineRemoveCommand() *cobra.Command {
 	return changes(&cobra.Command{
 		Use:   "remove <name>",
-		Short: "Remove a machine, which loses access at once",
+		Short: "Remove a machine that no project uses, which loses access at once",
 		Long: `Remove a machine, which loses access at once.
 
-Its agent is disconnected and cannot connect again. Its containers stay as they
-are. To join the machine again, use nori machine add.`,
+Its agent is disconnected and cannot connect again. To join the machine again, use
+nori machine add.
+
+A machine that has apps or volumes, or an operation that did not end, is not
+removed. Remove them first, or use nori machine forget if the machine does not come
+back.`,
 		Args: cobra.ExactArgs(1),
 	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (struct{}, error) {
-		return struct{}{}, with.RemoveMachine(command.Context(), args[0])
+		err := with.RemoveMachine(command.Context(), args[0])
+		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "in-use" {
+			refused.Detail += ". Remove them first. If the machine does not come back, use nori machine forget " + args[0]
+		}
+		return struct{}{}, err
 	}, func(command *cobra.Command, _ *client.Client, args []string, _ struct{}) error {
 		return answer(command, struct {
 			Name string `json:"name"`

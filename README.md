@@ -19,7 +19,7 @@ Change an app without fear. Nori downloads the new image before it stops anythin
 
 Keep passwords and keys as secrets. The server encrypts them, only the apps of their project can use them, and no command shows them again. A project can have the password of a private registry too, so its apps can run images that are not public.
 
-Show Nori a Docker Compose file, and see the project that it would create before anything exists: the apps, what is different from Docker, and everything that has to change first. Nori cannot import the file yet.
+Bring a project that you already have in a Docker Compose file. Nori shows what it would create before anything exists: the apps, what is different from Docker, and everything that has to change first. If you agree, it creates exactly that on one machine, and starts each app after the ones that it needs. It downloads every image first, so an image that fails leaves nothing behind. The data that you have in Docker stays there.
 
 See every machine, whether it is online, and when an offline machine was last seen. Nori shows the containers that run under its own user on all of them, including stopped ones. The ones that root or other users run do not show up. You can give each person or tool its own access with only the permissions it needs, then revoke that access at any time. The audit log shows who did what and when, including actions Nori refused. It cannot be edited or deleted through Nori.
 

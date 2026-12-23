@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -60,6 +61,7 @@ type importPlan struct {
 	Project    string `json:"project"`
 	Machine    string `json:"machine"`
 	Importable bool   `json:"importable"`
+	Mark       string `json:"mark"`
 	Apps       []struct {
 		Name  string `json:"name"`
 		Job   bool   `json:"job"`
@@ -183,6 +185,7 @@ func TestImportShowsAPlanToAPerson(t *testing.T) {
 	if r.exitCode != 0 {
 		t.Errorf("import exited with %d: %s", r.exitCode, r.stderr)
 	}
+	shown, afterwards, _ := strings.Cut(r.stdout, "\nNothing was created.\n")
 	want := fmt.Sprintf(`Project: umami
 Machine: web
 
@@ -223,11 +226,37 @@ Different from Docker
 Before you import
   volumes: every volume starts without the data that you have in Docker. It can start with files of the image, as there
   volumes: an image can declare more folders with data. Nori finds out when it downloads the image, and creates a volume for each of them
-
-Nothing was created.
 `, port)
-	if r.stdout != want {
-		t.Errorf("import printed:\n%s\nwant:\n%s", r.stdout, want)
+	if shown != want {
+		t.Errorf("import printed:\n%s\nwant:\n%s", shown, want)
+	}
+	if want := "To create this project, repeat the command with --plan "; !strings.HasPrefix(afterwards, want) {
+		t.Errorf("import ended with %q, want it to say that nothing was created, and then %q", afterwards, want)
+	}
+}
+
+func TestPlanSaysWhichServicesAreJobs(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  migrate: {image: migrate/migrate, restart: "no"}
+  web: {image: nginx, restart: always}
+`, nil)
+
+	isJob := map[string]bool{}
+	plan := admin.planOf(path)
+	for i := range plan.Apps {
+		isJob[plan.Apps[i].Name] = plan.Apps[i].Job
+	}
+	if want := map[string]bool{"migrate": true, "web": false}; !maps.Equal(isJob, want) {
+		t.Errorf("the plan says which are jobs with %v, want %v", isJob, want)
+	}
+	shown := admin.nori("", "import", path).stdout
+	for _, want := range []string{"\nJob migrate\n", "\nApp web\n"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
+		}
 	}
 }
 
@@ -528,11 +557,10 @@ services:
 	if got["third"] < 80 {
 		t.Errorf("third has the port %d, which nori cannot open", got["third"])
 	}
-	const change = ". To choose another one, change it in ports of the Compose file"
 	for service, want := range map[string]string{
 		"first":  "",
-		"second": fmt.Sprintf("it is %d and not %d, because first has it already%s", got["second"], port, change),
-		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80%s", got["third"], change),
+		"second": fmt.Sprintf("it is %d and not %d, because first has it already", got["second"], port),
+		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80", got["third"]),
 	} {
 		if text := textAbout(plan.Choices, service, "ports"); text != want {
 			t.Errorf("the plan says about the port of %s: %q, want %q", service, text, want)
@@ -687,8 +715,10 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 		t.Parallel()
 		term := askedForSite(t, "correct-horse")
 		term.typeKeys("My site\r")
-		if code := term.exitCode(); code != 0 {
-			t.Errorf("import exited with %d", code)
+		term.waitFor("[y/N] ")
+		term.typeKeys("no\r")
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
 		}
 		screen := term.screen.String()
 		if strings.Contains(screen, "correct-horse") {
@@ -702,8 +732,10 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 		t.Parallel()
 		term := askedForSite(t, "")
 		term.typeKeys("My site\r")
-		if code := term.exitCode(); code != 0 {
-			t.Errorf("import exited with %d", code)
+		term.waitFor("[y/N] ")
+		term.typeKeys("no\r")
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
 		}
 		if screen, want := term.screen.String(), "ADMIN_PASSWORD, of web, a new password"; !strings.Contains(screen, want) {
 			t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)

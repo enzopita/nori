@@ -108,9 +108,24 @@ func (c *Change) RemoveMachine(ctx context.Context, name string) error {
 	return c.send(ctx, http.MethodDelete, api.MachinesPath+"/"+url.PathEscape(name), nil, nil)
 }
 
+// ForgetMachine forgets a machine with what projects have on it. It fails with the code
+// revision-changed if that is not what was seen.
+func (c *Change) ForgetMachine(ctx context.Context, name string, seen api.SeenContents) (api.ForgottenMachine, error) {
+	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
+		return api.ForgottenMachine{}, err
+	}
+	return send[api.ForgottenMachine](ctx, c, http.MethodPost, api.MachinesPath+"/"+url.PathEscape(name)+"/forget", api.Forgetting{Seen: seen})
+}
+
 // CreateProject creates a project.
 func (c *Change) CreateProject(ctx context.Context, name string) (api.Project, error) {
 	return send[api.Project](ctx, c, http.MethodPost, api.ProjectsPath, api.NewProject{Name: api.ProjectName(name)})
+}
+
+// Import starts the operation that creates a project from a Compose file. It fails with
+// the code plan-changed if that would not create what the plan with the mark showed.
+func (c *Change) Import(ctx context.Context, wanted api.NewImport) (api.Operation, error) {
+	return send[api.Operation](ctx, c, http.MethodPost, api.ImportsPath, wanted)
 }
 
 // RemoveProject starts the operation that removes a project with all that it has. It
@@ -258,6 +273,17 @@ func (c *Change) CreateSecret(ctx context.Context, project string, secret api.Ne
 		return api.CreatedSecret{}, err
 	}
 	return send[api.CreatedSecret](ctx, c, http.MethodPost, path, secret)
+}
+
+// ReplaceSecret starts the operation that gives a secret another value in every app that
+// uses it. It fails with the code revision-changed if other apps than the ones that were
+// seen use the secret, or if someone replaced it since.
+func (c *Change) ReplaceSecret(ctx context.Context, project string, name api.SecretName, replacement api.SecretReplacement) (api.StartedReplacement, error) {
+	path, err := pathOfSecret(project, name)
+	if err != nil {
+		return api.StartedReplacement{}, err
+	}
+	return send[api.StartedReplacement](ctx, c, http.MethodPost, path+"/replace", replacement)
 }
 
 // DeleteSecret deletes a secret of a project. It fails with the code revision-changed if

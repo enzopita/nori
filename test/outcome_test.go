@@ -89,7 +89,7 @@ func TestToolReadsTheResultThatTheCommandFailsWith(t *testing.T) {
 		}, exitNotKnown},
 		"abandoned": {`{"image":"nginx:1.30"}`, func(i *interruption, id string) {
 			i.admin.waitForStep(id, "downloading")
-			i.admin.removeMachine("web")
+			i.admin.forgetMachine()
 		}, exitNotDone},
 	} {
 		t.Run(result, func(t *testing.T) {

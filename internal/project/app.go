@@ -288,7 +288,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove, a.Removing:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
-	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing.Changes() || a.Changing == app.Apply) && a.ShouldRun:
+	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing.Changes() || a.Changing.GivesAgain()) && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return app.Status{State: app.StateFailed}
@@ -458,11 +458,21 @@ func (m *Manager) RunApp(ctx context.Context, by access.Identity, project, name 
 		})
 }
 
-// startRun starts an operation that runs a job as it is.
+// startRun starts an operation that runs a job as it is. If someone replaced a secret while
+// the job ran, the job gets the new value first.
 func startRun(ctx context.Context, change *store.ProjectChange, job store.App) (Operation, error) {
 	started, err := change.StartOperation(ctx, job.ID, app.Run, nil)
 	if err != nil {
 		return Operation{}, err
+	}
+	needs, err := change.NeedsSecrets(ctx, job.ID)
+	if err != nil {
+		return Operation{}, err
+	}
+	if needs {
+		if err := change.UseSecretsAgain(ctx, started); err != nil {
+			return Operation{}, secretRefusal(err)
+		}
 	}
 	return change.RunJob(ctx, started)
 }
@@ -477,7 +487,7 @@ func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, nam
 			if err != nil {
 				return Operation{}, err
 			}
-			return started, change.UseSecretsAgain(ctx, started)
+			return started, secretRefusal(change.UseSecretsAgain(ctx, started))
 		})
 }
 

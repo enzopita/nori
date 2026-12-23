@@ -18,6 +18,11 @@ type Secret struct {
 	// Apps are the names of the apps that use it: in their current revision, or in an
 	// operation that did not end.
 	Apps []string
+	// Outdated are the names of the ones that have an older value.
+	Outdated []string
+	Version  int64 // of the value, which is higher each time that someone replaces it
+	// Replacer is the ID of the operation that is replacing the value, or empty.
+	Replacer string
 }
 
 // appsUsingIt is a list in JSON of the names of the apps that use the secret of the
@@ -65,7 +70,7 @@ func findSecret(ctx context.Context, db querier, condition string, args ...any) 
 }
 
 func secrets(ctx context.Context, db querier, condition string, args ...any) ([]Secret, error) {
-	rows, err := db.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.changed_at, `+appsUsingIt+`
+	rows, err := db.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.changed_at, `+appsUsingIt+`, `+outdatedApps+`, secrets.version, `+replacer+`
 		FROM secrets JOIN projects ON projects.id = secrets.project_id
 		WHERE secrets.removed_at IS NULL AND `+condition+` ORDER BY secrets.name`, args...)
 	if err != nil {
@@ -76,11 +81,11 @@ func secrets(ctx context.Context, db querier, condition string, args ...any) ([]
 	for rows.Next() {
 		var secret Secret
 		var changedAt int64
-		var apps string
-		if err := rows.Scan(&secret.ID, &secret.Name, &changedAt, &apps); err != nil {
+		var apps, outdated string
+		if err := rows.Scan(&secret.ID, &secret.Name, &changedAt, &apps, &outdated, &secret.Version, &secret.Replacer); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(apps), &secret.Apps); err != nil {
+		if err := errors.Join(json.Unmarshal([]byte(apps), &secret.Apps), json.Unmarshal([]byte(outdated), &secret.Outdated)); err != nil {
 			return nil, err
 		}
 		secret.ChangedAt = time.Unix(changedAt, 0).UTC()
@@ -96,7 +101,7 @@ func secrets(ctx context.Context, db querier, condition string, args ...any) ([]
 // of the project has the name.
 func (c *ProjectChange) CreateSecret(ctx context.Context, name string, value app.Hidden) (Secret, error) {
 	const version = 1
-	secret := Secret{ID: newID(), Name: name, ChangedAt: time.Unix(time.Now().Unix(), 0).UTC()}
+	secret := Secret{ID: newID(), Name: name, ChangedAt: time.Unix(time.Now().Unix(), 0).UTC(), Version: version}
 	sealed := c.sealer.seal(secretLabel(c.Project.ID, secret.ID, name, version), []byte(value))
 	added, err := changesRow(ctx, c.tx, `INSERT INTO secrets (id, project_id, name, version, sealed_value, changed_at) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (project_id, name) WHERE removed_at IS NULL DO NOTHING`,
@@ -119,7 +124,8 @@ func (c *ProjectChange) DeleteSecret(ctx context.Context, id string) error {
 
 // UseSecrets records that an operation uses the secrets of the project with these
 // names. It returns how many bytes the value of each one has, by its name, without the
-// ones that the project does not have.
+// ones that the project does not have. It returns a BusySecretError if one is being
+// replaced.
 func (c *ProjectChange) UseSecrets(ctx context.Context, operation string, names []string) (map[string]int, error) {
 	wanted, err := json.Marshal(names)
 	if err != nil {
@@ -131,6 +137,15 @@ func (c *ProjectChange) UseSecrets(ctx context.Context, operation string, names 
 	if err != nil {
 		return nil, err
 	}
+	if err := c.refuseReplacing(ctx, operation); err != nil {
+		return nil, err
+	}
+	return c.SizesOfSecrets(ctx, operation)
+}
+
+// SizesOfSecrets returns how many bytes the value of each secret has that an operation
+// uses, by its name.
+func (c *ProjectChange) SizesOfSecrets(ctx context.Context, operation string) (map[string]int, error) {
 	rows, err := c.tx.QueryContext(ctx, `SELECT secrets.name, length(secrets.sealed_value)
 		FROM operation_secrets JOIN secrets ON secrets.id = operation_secrets.secret_id WHERE operation_secrets.operation_id = ?`, operation)
 	if err != nil {
@@ -153,7 +168,8 @@ func (c *ProjectChange) UseSecrets(ctx context.Context, operation string, names 
 }
 
 // UseSecretsAgain records that an operation uses the secrets of the revision that its app
-// has. They are the same ones, and not others that got their names.
+// has. They are the same ones, and not others that got their names. It returns a
+// BusySecretError if one is being replaced, unless the operation is a part of that.
 func (c *ProjectChange) UseSecretsAgain(ctx context.Context, operation Operation) error {
 	_, err := c.tx.ExecContext(ctx, `INSERT INTO operation_secrets (operation_id, secret_id, version)
 		SELECT ?, secrets.id, secrets.version FROM apps
@@ -161,7 +177,10 @@ func (c *ProjectChange) UseSecretsAgain(ctx context.Context, operation Operation
 		JOIN operation_secrets AS used ON used.operation_id = revisions.operation_id
 		JOIN secrets ON secrets.id = used.secret_id
 		WHERE apps.id = ?`, operation.ID, operation.App.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	return c.refuseReplacing(ctx, operation.ID)
 }
 
 // UnreadableSecretError is ErrUnreadable for the secret with a name.
@@ -178,7 +197,7 @@ func (e UnreadableSecretError) Unwrap() error { return e.err }
 // an UnreadableSecretError if the key of the server does not open one. Only an operation
 // reads them, to give them to its machine.
 func (c *OperationChange) Secrets(ctx context.Context) (map[string]app.Hidden, error) {
-	rows, err := c.tx.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.version, secrets.sealed_value
+	rows, err := c.tx.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.version, operation_secrets.version, secrets.sealed_value
 		FROM operation_secrets JOIN secrets ON secrets.id = operation_secrets.secret_id WHERE operation_secrets.operation_id = ?
 		ORDER BY secrets.name`, c.Operation.ID)
 	if err != nil {
@@ -188,13 +207,16 @@ func (c *OperationChange) Secrets(ctx context.Context) (map[string]app.Hidden, e
 	values := map[string]app.Hidden{}
 	for rows.Next() {
 		var id, name string
-		var version int64
+		var version, accepted int64
 		var sealed []byte
-		if err := rows.Scan(&id, &name, &version, &sealed); err != nil {
+		if err := rows.Scan(&id, &name, &version, &accepted, &sealed); err != nil {
 			return nil, err
 		}
 		if sealed == nil {
 			return nil, errors.New("a secret of the operation was deleted")
+		}
+		if version != accepted { // nothing replaces a secret while an operation needs its value
+			return nil, errors.New("a secret of the operation was replaced")
 		}
 		value, err := c.sealer.open(secretLabel(c.Operation.App.Project.ID, id, name, version), sealed)
 		if errors.Is(err, ErrUnreadable) {

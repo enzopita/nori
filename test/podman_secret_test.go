@@ -325,6 +325,22 @@ func TestPodmanJournalSaysWhyAnAppWithASecretInItsHealthCheckDoesNotStart(t *tes
 	waitUntilForgotten(t, m.data)
 }
 
+// checkLogsHaveNot fails the test if a secret is where what a program did stays: in the
+// journal, in the log of the app blog/web, or in the audit log and the reason of the last
+// operation. The test looks by itself for its secrets in all that nori prints.
+func (m *podmanMachine) checkLogsHaveNot(mark string, admin *computer, of app) {
+	m.t.Helper()
+	if strings.Contains(m.journalWith(of), mark) {
+		m.t.Error("the journal has the secret")
+	}
+	entries := admin.auditLog()
+	last := admin.operation(entries[len(entries)-1].Operation)
+	if last.Reason == "" {
+		m.t.Errorf("the last operation is %+v, want one that did not end well", last)
+	}
+	admin.logsOf("blog/web", "--operation", last.ID)
+}
+
 // If a program cannot run, Podman and what it uses write its name to the journal, and to
 // the log of the app, which everyone with read sees.
 func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
@@ -340,6 +356,9 @@ func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
 	if want := "command[0]: the name of the program cannot have a secret"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
 		t.Errorf("app create exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
 	}
+	if r := admin.createApp("blog/migrate", "--job", "--image", image, "--", "/"+asSecret("PASSWORD"), "x"); r.exitCode != exitNotDone {
+		t.Errorf("app create --job exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
 	if found := m.traces(m.projects[0]); found != "" {
 		t.Errorf("the machine has this, want nothing:\n%s", found)
 	}
@@ -351,9 +370,7 @@ func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
 	if now := m.container(created); now != container {
 		t.Errorf("the app has the container %q, want the one that it had: %q", now, container)
 	}
-	if strings.Contains(m.journalWith(created), mark) {
-		t.Error("the journal has the secret")
-	}
+	m.checkLogsHaveNot(mark, admin, created)
 	waitUntilForgotten(t, m.data)
 }
 
@@ -379,10 +396,34 @@ func TestPodmanLogsHaveNoSecretThatAProgramWouldReceiveIfItRan(t *testing.T) {
 				t.Errorf("app change printed the secret: %s", r.stderr)
 			}
 			waitUntil(t, "the journal names the program", func() bool { return strings.Contains(m.journalWith(created), program) })
-			if strings.Contains(m.journalWith(created), mark) {
-				t.Error("the journal has the secret")
-			}
+			m.checkLogsHaveNot(mark, admin, created)
 			waitUntilForgotten(t, m.data)
 		})
 	}
+}
+
+// Podman runs a health check again and again, and says only that it fails.
+func TestPodmanLogsHaveNoNameOfTheProgramOfAHealthCheck(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	mark := rand.Text()
+	admin.createSecret("blog/PASSWORD", mark)
+
+	document := `{"image":"` + image + `","ready_timeout":"10s",` +
+		`"health_check":{"test":["CMD","/missing/${PASSWORD}","x"],"interval":"1s"}}`
+	answered := readAll(t, newTool(t, s).send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+admin.createToken("tool", "admin"),
+		strings.NewReader(`{"name":"web","document":`+document+`}`)))
+	var started appOperation
+	if err := json.Unmarshal([]byte(answered), &started); err != nil || started.AppID == "" {
+		t.Fatalf("the server answered %s (%v), want an operation", answered, err)
+	}
+	exposesSecrets(t, started.AppID)
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o, want := admin.operation(started.ID), "its health check did not pass within 10s"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
+		t.Errorf("the operation has %s because %q, want failed and %q", o.Result, o.Reason, want)
+	}
+	m.checkLogsHaveNot(mark, admin, admin.appNow())
+	waitUntilForgotten(t, m.data)
 }

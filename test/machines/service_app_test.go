@@ -41,10 +41,12 @@ type listedOperation struct {
 }
 
 // How nori exits when an operation did not work, when something is in the way or it is
-// too late to cancel, and when nobody knows how an operation goes.
+// too late to cancel, when a machine is offline, and when nobody knows how an operation
+// goes.
 const (
 	notDone  = 7
 	conflict = 8
+	offline  = 9
 	notKnown = 10
 )
 

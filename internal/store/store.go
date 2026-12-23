@@ -287,6 +287,7 @@ var migrations = []string{
 	// Both are NULL while nobody knows.
 	`ALTER TABLE apps ADD COLUMN unit TEXT;
 	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
+
 	// Each time that a job ran, or may do so because of an operation that did not end. The
 	// ID grows with each one, and never comes back. The operation says how it ended. The
 	// revision is the one that the job had already, or NULL if the operation makes it.
@@ -299,6 +300,46 @@ var migrations = []string{
 		stopped_at   INTEGER
 	) STRICT;
 	CREATE INDEX job_runs_of_apps ON job_runs (app_id);`,
+
+	// The images that an operation downloads for an import, as an object in JSON with the
+	// exact version of each one, which is empty until the machine has it. It is NULL for
+	// every other operation.
+	`ALTER TABLE operations ADD COLUMN images TEXT;`,
+
+	// The secret that an operation of a project replaces. Only the whole operation has it,
+	// and not its parts. A secret has at most one that did not end.
+	`ALTER TABLE operations ADD COLUMN secret_id TEXT REFERENCES secrets (id);
+	CREATE UNIQUE INDEX unfinished_replacements ON operations (secret_id) WHERE ended_at IS NULL;
+
+	-- The apps that a replacement names although it has no part for them, because no machine
+	-- had to do anything for them then.
+	CREATE TABLE replacements_without_part (
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		app_id       TEXT NOT NULL REFERENCES apps (id),
+		runs         INTEGER NOT NULL, -- whether it is a job that ran then, which gets the value later
+		PRIMARY KEY (operation_id, app_id)
+	) STRICT, WITHOUT ROWID;
+
+	-- Which version of each secret an app uses the next time that it starts, and which one its
+	-- machine has. An app is outdated while the first one is older than the secret. Both are
+	-- the same, unless someone replaced the secret of a job that ran: the machine then gets
+	-- the version for the next time together with the order to run the job.
+	CREATE TABLE app_secrets (
+		app_id     TEXT NOT NULL REFERENCES apps (id),
+		secret_id  TEXT NOT NULL REFERENCES secrets (id),
+		version    INTEGER NOT NULL,
+		on_machine INTEGER NOT NULL,
+		PRIMARY KEY (app_id, secret_id)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX apps_of_secrets ON app_secrets (secret_id);
+	INSERT INTO app_secrets SELECT apps.id, used.secret_id, used.version, used.version FROM apps
+		JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
+		JOIN operation_secrets AS used ON used.operation_id = revisions.operation_id
+		WHERE apps.removed_at IS NULL;
+
+	-- The version for the next time, if someone replaced the secret while the operation ran a
+	-- job with the one that it received.
+	ALTER TABLE operation_secrets ADD COLUMN next_version INTEGER;`,
 }
 
 // Store is an open database.
@@ -344,13 +385,13 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	memory.AlsoGiveBack(giveBackMemory)
 	// SQLite keeps the newest data in the second file, and creates the third with it.
 	files := []string{path, path + "-wal", path + "-shm", filepath.Join(dir, keyName)}
 	s := &Store{db: db, sealer: sealer, files: files}
 	if err := s.migrate(ctx, dir); err != nil {
 		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
 	}
+	memory.AlsoGiveBack(s.giveBackMemory)
 	return s, nil
 }
 
