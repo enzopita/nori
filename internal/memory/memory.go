@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"runtime"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 )
 
@@ -15,7 +16,17 @@ const pause = 2 * time.Second
 var giveBack = stopped(time.AfterFunc(pause, func() {
 	runtime.GC() // what a sync.Pool keeps, such as the buffer of a request, only goes with the second one
 	debug.FreeOSMemory()
+	if give := outsideGo.Load(); give != nil {
+		(*give)()
+	}
 }))
+
+// outsideGo gives back what Go does not know about.
+var outsideGo atomic.Pointer[func()]
+
+// AlsoGiveBack sets what gives back the memory of a library that does not get it from Go,
+// each time that this package gives memory back.
+func AlsoGiveBack(give func()) { outsideGo.Store(&give) }
 
 func stopped(timer *time.Timer) *time.Timer {
 	timer.Stop()

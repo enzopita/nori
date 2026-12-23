@@ -73,6 +73,10 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 		"joinToken":   {Type: "http", Scheme: "bearer"},
 	}
 	config.Security = []map[string][]string{{"accessToken": {}}}
+	var operations []*huma.Operation
+	config.OnAddOperation = append(config.OnAddOperation, func(_ *huma.OpenAPI, added *huma.Operation) {
+		operations = append(operations, added)
+	})
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
@@ -94,6 +98,11 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
+	}
+	// Only the document needs the description of each answer, and together they would take
+	// almost 1 MB for as long as the server runs.
+	for _, operation := range operations {
+		operation.Responses = nil
 	}
 	mux.HandleFunc("GET "+openAPIPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/openapi+json")

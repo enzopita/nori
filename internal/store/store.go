@@ -15,6 +15,7 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/private"
 )
 
@@ -250,6 +251,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	memory.AlsoGiveBack(giveBackMemory)
 	// SQLite keeps the newest data in the second file, and creates the third with it.
 	files := []string{path, path + "-wal", path + "-shm", filepath.Join(dir, keyName)}
 	s := &Store{db: db, sealer: sealer, files: files}
