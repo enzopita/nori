@@ -11,7 +11,8 @@ type AccessToken struct {
 	ID         int64  // set by the store, and never the one of another access token
 	Name       string // which another access token can have once this one is revoked
 	User       string // name of the user it acts for
-	Permission string
+	Permission string // over what the scope covers
+	Scope      Scope
 	Revoked    bool
 }
 
@@ -30,6 +31,7 @@ func (s *Store) CreateFirstUser(ctx context.Context, token AccessToken, hash []b
 		if _, err := createAccessToken(ctx, tx, token, hash); err != nil {
 			return err
 		}
+		entry.GrantedScope = token.Scope.Written()
 		if err := addAuditEntry(ctx, tx, entry); err != nil {
 			return err
 		}
@@ -60,23 +62,15 @@ func requireActive(ctx context.Context, tx *sql.Tx, id int64) error {
 	return nil
 }
 
-// CreateAccessToken creates an access token for a user, on behalf of the access
-// token with the id by, and adds entry to the audit log. It returns the ID of the
-// new one. It returns ErrRevoked if by was revoked, ErrNotFound if there is no
-// such user, and ErrNameTaken if another access token has the same name.
-func (s *Store) CreateAccessToken(ctx context.Context, by int64, token AccessToken, hash []byte, entry AuditEntry) (id int64, err error) {
-	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
-		if err := requireActive(ctx, tx, by); err != nil {
-			return err
-		}
-		if id, err = createAccessToken(ctx, tx, token, hash); err != nil {
-			return err
-		}
-		return addAuditEntry(ctx, tx, entry)
-	})
-	if err != nil {
+// CreateAccessToken creates an access token for a user, which covers what its scope
+// says, and writes that in the entry of the change. It returns the ID of the new
+// one. It returns ErrNotFound if there is no such user, and ErrNameTaken if another
+// access token has the same name.
+func (c *InstallationChange) CreateAccessToken(ctx context.Context, token AccessToken, hash []byte) (id int64, err error) {
+	if id, err = createAccessToken(ctx, c.tx, token, hash); err != nil {
 		return 0, err
 	}
+	c.entry.GrantedScope = token.Scope.Written()
 	return id, nil
 }
 
@@ -89,20 +83,29 @@ func createAccessToken(ctx context.Context, tx *sql.Tx, token AccessToken, hash 
 	if err != nil {
 		return 0, err
 	}
-	err = tx.QueryRowContext(ctx, `INSERT INTO access_tokens (user_id, name, permission, hash) VALUES (?, ?, ?, ?)
-		ON CONFLICT (name) WHERE revoked_at IS NULL DO NOTHING RETURNING id`, user, token.Name, token.Permission, hash).Scan(&id)
+	scope := scopeProjects
+	if token.Scope.Installation {
+		scope = scopeInstallation
+	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO access_tokens (user_id, name, permission, scope, hash) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (name) WHERE revoked_at IS NULL DO NOTHING RETURNING id`, user, token.Name, token.Permission, scope, hash).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNameTaken
 	}
 	if err != nil {
 		return 0, err
 	}
+	for _, project := range token.Scope.Projects {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO access_token_projects (access_token_id, project_id) VALUES (?, ?)`, id, project.ID); err != nil {
+			return 0, err
+		}
+	}
 	return id, nil
 }
 
 // AccessTokens returns every access token that is not revoked, by name.
 func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission
+	rows, err := s.db.QueryContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission, `+scopeColumns+`
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
 		WHERE access_tokens.revoked_at IS NULL
 		ORDER BY access_tokens.name`)
@@ -113,7 +116,11 @@ func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
 	var tokens []AccessToken
 	for rows.Next() {
 		var token AccessToken
-		if err := rows.Scan(&token.ID, &token.Name, &token.User, &token.Permission); err != nil {
+		var scope scannedScope
+		if err := rows.Scan(&token.ID, &token.Name, &token.User, &token.Permission, &scope.kind, &scope.projects); err != nil {
+			return nil, err
+		}
+		if token.Scope, err = scope.scope(); err != nil {
 			return nil, err
 		}
 		tokens = append(tokens, token)
@@ -124,53 +131,48 @@ func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
 	return tokens, nil
 }
 
-// ErrLastAdmin means that an access token is the last one with admin
-// permission. Without it, nobody could manage access anymore.
-var ErrLastAdmin = errors.New("last access token with admin permission")
+// ErrLastAdmin means that an access token is the last one with admin permission
+// over the whole installation. Without it, nobody could manage access anymore.
+var ErrLastAdmin = errors.New("last access token with admin permission over the whole installation")
 
-// RevokeAccessToken revokes the access token with a name, on behalf of the
-// access token with the id by, and adds entry to the audit log. It returns
-// ErrRevoked if by was revoked, ErrNotFound if no access token has the name,
-// and ErrLastAdmin instead of revoking the last access token with admin
-// permission.
-func (s *Store) RevokeAccessToken(ctx context.Context, by int64, name string, entry AuditEntry) error {
-	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		if err := requireActive(ctx, tx, by); err != nil {
-			return err
-		}
-		var admins int
-		var permission string
-		err := tx.QueryRowContext(ctx, `SELECT permission,
-				(SELECT count(*) FROM access_tokens WHERE permission = 'admin' AND revoked_at IS NULL)
-			FROM access_tokens WHERE name = ? AND revoked_at IS NULL`, name).Scan(&permission, &admins)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrNotFound
-		case err != nil:
-			return err
-		case permission == "admin" && admins == 1:
-			return ErrLastAdmin
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE access_tokens SET revoked_at = unixepoch()
-			WHERE name = ? AND revoked_at IS NULL`, name); err != nil {
-			return err
-		}
-		return addAuditEntry(ctx, tx, entry)
-	})
+// RevokeAccessToken revokes the access token with a name. It returns ErrNotFound if
+// no access token has the name, and ErrLastAdmin instead of revoking the last access
+// token with admin permission over the whole installation.
+func (c *InstallationChange) RevokeAccessToken(ctx context.Context, name string) error {
+	const admin = `permission = 'admin' AND scope = 'installation'`
+	var isLast bool
+	err := c.tx.QueryRowContext(ctx, `SELECT `+admin+` AND
+			(SELECT count(*) FROM access_tokens WHERE `+admin+` AND revoked_at IS NULL) = 1
+		FROM access_tokens WHERE name = ? AND revoked_at IS NULL`, name).Scan(&isLast)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case err != nil:
+		return err
+	case isLast:
+		return ErrLastAdmin
+	}
+	_, err = c.tx.ExecContext(ctx, `UPDATE access_tokens SET revoked_at = unixepoch() WHERE name = ? AND revoked_at IS NULL`, name)
+	return err
 }
 
 // FindAccessToken returns the access token with a hash, even if it is revoked,
 // or ErrNotFound.
 func (s *Store) FindAccessToken(ctx context.Context, hash []byte) (AccessToken, error) {
 	var token AccessToken
-	err := s.db.QueryRowContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission,
+	var scope scannedScope
+	err := s.db.QueryRowContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission, `+scopeColumns+`,
 			access_tokens.revoked_at IS NOT NULL
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
-		WHERE access_tokens.hash = ?`, hash).Scan(&token.ID, &token.Name, &token.User, &token.Permission, &token.Revoked)
+		WHERE access_tokens.hash = ?`, hash).Scan(&token.ID, &token.Name, &token.User, &token.Permission,
+		&scope.kind, &scope.projects, &token.Revoked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return AccessToken{}, ErrNotFound
 	case err != nil:
+		return AccessToken{}, err
+	}
+	if token.Scope, err = scope.scope(); err != nil {
 		return AccessToken{}, err
 	}
 	return token, nil

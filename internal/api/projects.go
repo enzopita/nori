@@ -45,9 +45,9 @@ func (r routes) registerProjects() {
 		OperationID: "list-projects",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath,
-		Summary:     "List the projects, with their apps and machines",
+		Summary:     "List the projects that the access token covers, with their apps and machines",
 	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		projects, err := r.projects.Projects(ctx)
+		projects, err := r.projects.Projects(ctx, identityFrom(ctx))
 		if err != nil {
 			return nil, err
 		}

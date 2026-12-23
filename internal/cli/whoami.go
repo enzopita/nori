@@ -12,7 +12,7 @@ import (
 func newWhoAmICommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
-		Short: "Show who you are signed in as, and with which permission",
+		Short: "Show who you are signed in as, with which permission, and over what",
 		Args:  cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			identity, err := c.WhoAmI(command.Context())
@@ -23,7 +23,7 @@ func newWhoAmICommand() *cobra.Command {
 				api.Identity
 				Warning string `json:"warning,omitempty"`
 			}{identity, sessionWarning()},
-				fmt.Sprintf("User:       %s\nPermission: %s\n", identity.User, identity.Permission))
+				fmt.Sprintf("User:       %s\nPermission: %s\nCovers:     %s\n", identity.User, identity.Permission, scopeText(identity.Scope)))
 		}),
 	}
 }

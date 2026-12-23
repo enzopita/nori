@@ -61,7 +61,7 @@ func (r routes) registerContainers() {
 		Method:      http.MethodGet,
 		Path:        ContainersPath,
 		Summary:     "List the containers of every machine, including the stopped ones",
-		Description: "Only the containers of the nori user of each machine are visible. Those of root and of other users are not, because Nori runs without root.",
+		Description: "Only the containers of the nori user of each machine are visible. Those of root and of other users are not, because Nori runs without root. An access token for some projects sees only their containers, and an unmanaged one belongs to no project.",
 	}, []failure{machineNotFound}, func(ctx context.Context, request *struct {
 		Machine MachineName `query:"machine" doc:"Name of the only machine whose containers to list"`
 	},
@@ -76,13 +76,14 @@ func (r routes) registerContainers() {
 				return nil, access.ErrMachineNotFound
 			}
 		}
-		return &listResponse{Body: r.listContainers(ctx, machines)}, nil
+		return &listResponse{Body: r.listContainers(ctx, identityFrom(ctx).Scope, machines)}, nil
 	})
 }
 
 // listContainers asks all machines at the same time, so that the list takes as
-// long as the slowest one, and not as long as all of them.
-func (r routes) listContainers(ctx context.Context, machines []access.Machine) Containers {
+// long as the slowest one, and not as long as all of them. It leaves out the
+// containers that the scope does not cover.
+func (r routes) listContainers(ctx context.Context, scope access.Scope, machines []access.Machine) Containers {
 	type answer struct {
 		containers []ContainerDescription
 		answered   bool
@@ -105,6 +106,10 @@ func (r routes) listContainers(ctx context.Context, machines []access.Machine) C
 		containers := answers[i].containers
 		slices.SortFunc(containers, func(a, b ContainerDescription) int { return strings.Compare(a.Name, b.Name) })
 		for _, container := range containers {
+			// Nori created none of them, so they belong to no project.
+			if !scope.Installation {
+				continue
+			}
 			list.Containers = append(list.Containers, Container{Machine: name, ContainerDescription: container, Kind: unmanaged})
 		}
 	}

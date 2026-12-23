@@ -96,7 +96,7 @@ func TestSignInFromAnotherComputer(t *testing.T) {
 	if r.exitCode != 0 {
 		t.Errorf("whoami exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if want := "User:       admin\nPermission: admin\n"; r.stdout != want {
+	if want := "User:       admin\nPermission: admin\nCovers:     the whole installation\n"; r.stdout != want {
 		t.Errorf("whoami printed %q, want %q", r.stdout, want)
 	}
 }

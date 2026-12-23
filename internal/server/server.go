@@ -86,7 +86,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	// The last count comes after the server stopped answering, and before the data
 	// is closed.
 	defer func() { stopCounting(); counter.Wait() }()
-	handler, err := api.NewHandler(control, project.New(s, control), agents, authority, address.String())
+	handler, err := api.NewHandler(control, project.New(control), agents, authority, address.String())
 	if err != nil {
 		return err
 	}

@@ -27,7 +27,8 @@ Only the containers of the nori user of each machine are visible. Those of root
 and of other users are not, because Nori runs without root.
 
 An unmanaged container is one that Nori did not create. Nori shows it, and never
-changes it.`,
+changes it. It belongs to no project, so an access token for some projects does
+not see it.`,
 		Example: "  nori container list\n  nori container list --machine web",
 		Args:    cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {

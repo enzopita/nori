@@ -12,17 +12,12 @@ import (
 // Project is what the server knows of a project.
 type Project = store.Project
 
-// Manager decides about the projects of one server.
-type Manager struct {
-	store   *store.Store
-	control *access.Control
-}
+// Manager decides about the projects of one server. It reaches the data only
+// through the access control, which checks what each access token covers.
+type Manager struct{ control *access.Control }
 
-// New returns the manager of the projects in a store, with the access control of
-// their server.
-func New(s *store.Store, control *access.Control) *Manager {
-	return &Manager{store: s, control: control}
-}
+// New returns the manager of the projects of the server with this access control.
+func New(control *access.Control) *Manager { return &Manager{control: control} }
 
 var (
 	// ErrNameTaken means that another project has the same name.
@@ -31,18 +26,19 @@ var (
 	ErrTooMany = errors.New("an installation has at most 256 projects, because each one has its own range of user IDs on every machine")
 )
 
-// Projects describes every project, for anyone with an access token.
-func (m *Manager) Projects(ctx context.Context) ([]Project, error) {
-	return m.store.Projects(ctx)
+// Projects describes every project that the access token covers.
+func (m *Manager) Projects(ctx context.Context, by access.Identity) ([]Project, error) {
+	return m.control.View(by).Projects(ctx)
 }
 
 // Create creates a project, and gives it a range of user IDs. It needs admin
-// permission. It returns ErrNameTaken if another project has the name, and ErrTooMany
-// if there is no range for it. It records in the audit log what it did or denied.
+// permission over the whole installation. It returns ErrNameTaken if another
+// project has the name, and ErrTooMany if there is no range for it. It records in
+// the audit log what it did or denied.
 func (m *Manager) Create(ctx context.Context, by access.Identity, name string) (Project, error) {
 	var created Project
-	err := m.control.ChangeAsAdmin(ctx, by, access.ActionCreateProject, name, func(by int64, entry store.AuditEntry) (err error) {
-		created, err = m.store.CreateProject(ctx, by, name, entry)
+	err := m.control.ChangeInstallation(ctx, by, access.ActionCreateProject, name, func(change *store.InstallationChange) (err error) {
+		created, err = change.CreateProject(ctx, name)
 		switch {
 		case errors.Is(err, store.ErrNameTaken):
 			return access.RefusedError{Reason: ErrNameTaken}

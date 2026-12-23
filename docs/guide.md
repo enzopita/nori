@@ -77,7 +77,7 @@ The list of machines shows which ones are online, and when the others were last 
 
 The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. Nori did not create any of them, so it marks them all as unmanaged, and never changes them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
 
-A project is for apps that belong together, such as a site and its database. Nori does not create apps yet, so a project is empty for now. An administrator creates one, and everyone with an access token can list them:
+A project is for apps that belong together, such as a site and its database. Nori does not create apps yet, so a project is empty for now. An administrator of the installation creates one, and everyone sees the ones that their access token covers:
 
 ```sh
 nori project create blog
@@ -93,6 +93,16 @@ nori token create assistant --permission read
 nori token list
 nori token revoke assistant
 ```
+
+An access token covers the whole installation, unless you name the projects that it is for. This is how you give a client or a tool access to its projects, without showing that others exist:
+
+```sh
+nori token create client --permission admin --project blog --project shop
+```
+
+It sees the names and the state of all machines, but no container that belongs to none of its projects, and that includes the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
+
+`nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
 The audit log shows who did what, with which access token and when, including what was denied. Nori offers no way to edit or delete its entries:
 

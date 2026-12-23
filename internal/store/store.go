@@ -92,6 +92,59 @@ var migrations = []string{
 	) STRICT;
 	CREATE UNIQUE INDEX project_names ON projects (name) WHERE removed_at IS NULL;
 	CREATE UNIQUE INDEX project_id_ranges ON projects (id_range) WHERE removed_at IS NULL;`,
+	// An access token covers the whole installation, or only its projects, and none
+	// if it has none. Every one that was there covers the installation. A table that
+	// another one refers to can be made again only while nothing refers to it. In the
+	// audit log, a scope is empty if there is no access token, or if none was created.
+	`CREATE TABLE new_access_tokens (
+		id         INTEGER PRIMARY KEY,
+		user_id    INTEGER NOT NULL REFERENCES users (id),
+		name       TEXT NOT NULL,
+		permission TEXT NOT NULL CHECK (permission IN ('read', 'operate', 'admin')),
+		scope      TEXT NOT NULL CHECK (scope IN ('installation', 'projects')),
+		hash       BLOB NOT NULL UNIQUE,
+		revoked_at INTEGER
+	) STRICT;
+	INSERT INTO new_access_tokens (id, user_id, name, permission, scope, hash, revoked_at)
+		SELECT id, user_id, name, permission, 'installation', hash, revoked_at FROM access_tokens;
+	CREATE TABLE new_join_tokens (
+		id              INTEGER PRIMARY KEY,
+		access_token_id INTEGER NOT NULL REFERENCES new_access_tokens (id),
+		hash            BLOB NOT NULL UNIQUE,
+		expires_at      INTEGER NOT NULL,
+		used_at         INTEGER
+	) STRICT;
+	INSERT INTO new_join_tokens (id, access_token_id, hash, expires_at, used_at)
+		SELECT id, access_token_id, hash, expires_at, used_at FROM join_tokens;
+	DROP TABLE join_tokens;
+	DROP TABLE access_tokens;
+	ALTER TABLE new_access_tokens RENAME TO access_tokens; -- also where new_join_tokens refers to it
+	ALTER TABLE new_join_tokens RENAME TO join_tokens;
+	CREATE UNIQUE INDEX access_token_names ON access_tokens (name) WHERE revoked_at IS NULL;
+	CREATE TABLE access_token_projects (
+		access_token_id INTEGER NOT NULL REFERENCES access_tokens (id),
+		project_id      INTEGER NOT NULL REFERENCES projects (id),
+		PRIMARY KEY (access_token_id, project_id)
+	) STRICT, WITHOUT ROWID;
+	CREATE TABLE new_audit_log (
+		id                 INTEGER PRIMARY KEY,
+		time               INTEGER NOT NULL,
+		user_name          TEXT NOT NULL,
+		access_token_name  TEXT NOT NULL,
+		access_token_id    INTEGER NOT NULL, -- 0 without an access token
+		access_token_scope TEXT NOT NULL,
+		action             TEXT NOT NULL,
+		target             TEXT NOT NULL,
+		granted_scope      TEXT NOT NULL,
+		result             TEXT NOT NULL,
+		repeats            INTEGER NOT NULL
+	) STRICT;
+	INSERT INTO new_audit_log
+		SELECT id, time, user_name, access_token_name, access_token_id, iif(access_token_id = 0, '', '{"installation":true}'),
+			action, target, iif(action = 'create-access-token' AND result = 'success', '{"installation":true}', ''), result, repeats
+		FROM audit_log;
+	DROP TABLE audit_log;
+	ALTER TABLE new_audit_log RENAME TO audit_log;`,
 }
 
 // Store is an open database.
