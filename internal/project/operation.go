@@ -11,6 +11,7 @@ import (
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -442,6 +443,7 @@ const (
 // operation goes, and the next connection follows it. Two can follow the same one at
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
+	defer memory.GiveBackSoon() // the document of an app can have megabytes
 	ended := false
 	allowed := m.insist(ctx, agent, operation, func() error {
 		confidential, cancelled, err := m.confidentialFor(ctx, operation)

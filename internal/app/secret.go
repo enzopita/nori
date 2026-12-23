@@ -53,6 +53,9 @@ func (d Document) Secrets() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := d.parseProgram(); err != nil {
+		return nil, err
+	}
 	if err := d.checkSecretFiles(); err != nil {
 		return nil, err
 	}
@@ -68,19 +71,20 @@ func (d Document) Secrets() ([]string, error) {
 }
 
 // ExposedSecrets returns the names of the secrets that every user of the machine can
-// see, in order, because the health check of the document has them: Podman receives it
-// as an argument. A document that Check refuses can have others.
+// see, in order, because the entrypoint, the command or the health check of the document
+// has them: Podman receives all three as arguments. A document that Check refuses can
+// have others.
 func (d Document) ExposedSecrets() []string {
-	if d.HealthCheck == nil {
-		return nil
-	}
-	texts, err := d.HealthCheck.parseTest()
-	if err != nil {
-		return nil
-	}
 	var names []string
-	for _, text := range texts {
-		names = append(names, text.secrets()...)
+	if program, err := d.parseProgram(); err == nil {
+		names = program.secrets()
+	}
+	if d.HealthCheck != nil {
+		if texts, err := d.HealthCheck.parseTest(); err == nil {
+			for _, text := range texts {
+				names = append(names, text.secrets()...)
+			}
+		}
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -90,12 +94,8 @@ func (d Document) ExposedSecrets() []string {
 // these, or if the values are too large for where they go. It takes how many bytes the
 // value of each one has, by its name, because only an agent needs the values.
 func (d Document) CheckSecrets(sizes map[string]int) error {
-	variables, err := d.parseVariables()
-	if err != nil {
-		return err
-	}
 	sizeOf := func(name string) (int, bool) { size, found := sizes[name]; return size, found }
-	if err := checkVariables(variables, sizeOf); err != nil {
+	if _, _, err := d.parseTexts(sizeOf); err != nil {
 		return err
 	}
 	if d.HealthCheck != nil {

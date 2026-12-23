@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -484,10 +485,18 @@ func holdsData(t *testing.T, dir string) (release func()) {
 // operation.
 func (c *computer) waitForRecord(id, what string) {
 	c.t.Helper()
-	waitUntil(c.t, "the agent writes "+what, func() bool {
-		content, err := os.ReadFile(filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json"))
-		return err == nil && strings.Contains(string(content), what)
-	})
+	waitUntil(c.t, "the agent writes "+what, func() bool { return strings.Contains(c.record(id), what) })
+}
+
+// record returns what the agent of a machine wrote down about an operation, or nothing
+// if it does not know the operation yet.
+func (c *computer) record(id string) string {
+	c.t.Helper()
+	content, err := os.ReadFile(filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.t.Fatal(err)
+	}
+	return string(content)
 }
 
 // interruption is an operation that stopped between two moments that the server and
@@ -726,7 +735,7 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 	// The agent stops after it wrote the unit, and before it knows that the app exists.
 	release := i.web.makesSystemd("reloads-held")
 	started := i.admin.startsApp()
-	waitUntil(t, "the machine has the app", func() bool { return len(i.web.traces()) == 2 })
+	waitUntil(t, "the machine has the app", func() bool { return len(i.web.traces()) == 3 }) // its network, its unit and what Nori keeps of it
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	release()

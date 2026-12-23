@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -212,8 +213,15 @@ func (m *podmanMachine) leftovers() string {
 	return found
 }
 
-// traces lists what Nori created on the machine for the project with an ID: units,
-// containers, networks, volumes and secrets.
+// filesOf returns the folder of the machine with the config files of an app, which its
+// unit names.
+func (m *podmanMachine) filesOf(unit string) string {
+	return filepath.Join(m.home, ".local", "share", "nori-apps", strings.TrimPrefix(unit, appPrefix))
+}
+
+// traces lists what Nori created on the machine for the project with an ID: units, with
+// the config files of their apps, containers, networks,
+// volumes and secrets.
 func (m *podmanMachine) traces(project string) string {
 	m.t.Helper()
 	found := m.run("podman", "ps", "--all", "--filter", "label=nori.project="+project, "--format", "container {{.Names}}") +
@@ -223,6 +231,9 @@ func (m *podmanMachine) traces(project string) string {
 	}
 	for _, unit := range m.unitsOf(project) {
 		found += "unit " + unit + "\n"
+		if _, err := os.Stat(m.filesOf(unit)); err == nil {
+			found += "files " + m.filesOf(unit) + "\n"
+		}
 	}
 	for _, secret := range m.secretsOf(project) {
 		found += "secret " + secret + "\n"
@@ -290,6 +301,9 @@ func (m *podmanMachine) clean() {
 		services = append(services, m.unitsOf(project)...)
 	}
 	files := []string{m.registrySettings(), m.podmanSettings()}
+	for _, unit := range services[1:] {
+		files = append(files, m.filesOf(unit))
+	}
 	for _, service := range services {
 		try("systemctl", "--user", "stop", service)
 		files = append(files, filepath.Join(m.units(), service+".container"))
@@ -420,7 +434,8 @@ func TestPodmanFailure(t *testing.T) {
 	takenRanges.Store(255) // the test that runs this one counts from the other end
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	if r := admin.createApp("blog/web", "--image", image, "--volume", "data:/data", "-e", "SECRET=\uffff"); r.exitCode != 0 {
+	file := admin.personFile("x", "x", 0o600) + ":/x"
+	if r := admin.createApp("blog/web", "--image", image, "--volume", "data:/data", "-e", "SECRET=\uffff", "--file", file); r.exitCode != 0 {
 		t.Fatal(r.stderr)
 	}
 	t.Fatalf("failed as asked, with the project %s, after\n%s", m.projects[0], m.leftovers())
@@ -450,5 +465,13 @@ func TestPodmanMachineIsCleanAfterATestFails(t *testing.T) {
 	}
 	if left := failed.leftovers(); left != "" {
 		t.Errorf("the test that failed left this behind:\n%s", left)
+	}
+	// Without the unit of its app, nothing says whose a folder with config files is.
+	folder := regexp.MustCompile(`(?m)^\s*files (.+)$`).FindSubmatch(output)
+	if folder == nil {
+		t.Fatalf("the test did not create config files:\n%s", output)
+	}
+	if _, err := os.Stat(string(folder[1])); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the test that failed left %s behind: %v", folder[1], err)
 	}
 }

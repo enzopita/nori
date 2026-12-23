@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -20,8 +21,8 @@ const (
 	// limit everywhere.
 	maxText = 128 << 10
 	// maxTexts is what Nori takes for all of them together, each one with the pointer
-	// that Linux also counts. Linux takes a quarter of the limit of the stack, which is
-	// 2 MiB by default. The other half is for what the image has.
+	// that Linux also counts, unless the app has a smaller stack. Linux takes 2 MiB with
+	// the stack that systems give, and the other half is for what the image has.
 	maxTexts = 1 << 20
 	// pointer is how many bytes one has on every architecture that Nori runs on.
 	pointer = 8
@@ -35,7 +36,7 @@ var (
 	errVariableName = errors.New("the name of a variable has up to 255 letters, digits, _, . and -, and starts with a letter or _")
 	errTooMany      = errors.New("an app can have at most 1000 variables")
 	errTooLarge     = errors.New("it has more than 128 KiB with its name, and Linux starts no program with that. A larger value has to be a file")
-	errTooLargeAll  = errors.New("the variables have more than 1 MiB together, and Linux may start no program with that. Larger values have to be files")
+	errTooLargeAll  = errors.New("the variables have more than 1 MiB together, with the entrypoint and the command, and Linux may start no program with that. Larger values have to be files")
 )
 
 // ErrNotUnicode means that a text has bytes that JSON cannot say. Whoever puts a text
@@ -46,12 +47,8 @@ var ErrNotUnicode = errors.New("it has bytes that are not text in UTF-8, which i
 // the secrets. It returns an InvalidError that names the first one that no app can
 // receive, if there is one.
 func (d Document) Environment(secrets map[string]Hidden) (map[string]Value, error) {
-	variables, err := d.parseVariables()
+	variables, _, err := d.parseTexts(sizesOf(secrets))
 	if err != nil {
-		return nil, err
-	}
-	// The sizes come first, because a short text can ask for the same secret many times.
-	if err := checkVariables(variables, sizesOf(secrets)); err != nil {
 		return nil, err
 	}
 	received := make(map[string]Value, len(variables))
@@ -86,11 +83,64 @@ func (d Document) parseVariables() (map[string]template, error) {
 	return variables, nil
 }
 
-// checkVariables returns an InvalidError if a variable uses a secret that sizeOf does
-// not know, or if Linux could refuse to start a program with these variables, as the
-// program receives them.
-func checkVariables(variables map[string]template, sizeOf func(secret string) (int, bool)) error {
-	all := 0
+// parseTexts reads the variables, the entrypoint and the command of the document. It
+// returns an InvalidError if one of them is wrong, if it uses a secret that sizeOf does
+// not know, or if they are too large with the values. So whoever puts the values in does
+// it only after this: a short text can ask for the same secret many times.
+func (d Document) parseTexts(sizeOf func(secret string) (int, bool)) (map[string]template, writtenProgram, error) {
+	variables, err := d.parseVariables()
+	if err != nil {
+		return nil, writtenProgram{}, err
+	}
+	program, err := d.parseProgram()
+	if err != nil {
+		return nil, writtenProgram{}, err
+	}
+	if err := d.checkSizes(variables, program, sizeOf); err != nil {
+		return nil, writtenProgram{}, err
+	}
+	return variables, program, nil
+}
+
+// roomForTexts returns how many bytes the variables and the arguments can have together.
+// Linux gives them a quarter of the limit of the stack, or 128 KiB if that is more, and
+// half of it is for what the image has.
+func (d Document) roomForTexts() int64 {
+	const least = 128 << 10
+	for _, limit := range d.Ulimits {
+		if limit.Name == "stack" && limit.Soft != Unlimited {
+			return min(maxTexts, max(limit.Soft/4, least)/2)
+		}
+	}
+	return maxTexts
+}
+
+// checkSizes returns an InvalidError if one of these variables and arguments uses a
+// secret that sizeOf does not know, or if Linux could refuse to start a program with
+// them, as the program receives them.
+func (d Document) checkSizes(variables map[string]template, program writtenProgram, sizeOf func(secret string) (int, bool)) error {
+	arguments, all := 0, 0
+	blamed := program.entrypoint.name
+	for _, option := range []writtenOption{program.entrypoint, program.command} {
+		for i, argument := range option.arguments {
+			value, err := argument.size(sizeOf)
+			if err != nil {
+				return InvalidError{fmt.Sprintf("%s[%d]", option.name, i), err}
+			}
+			size := value + 1
+			if size > maxText {
+				return InvalidError{fmt.Sprintf("%s[%d]", option.name, i), errLargeArgument}
+			}
+			arguments += size
+			all += size + pointer
+			blamed = option.name
+		}
+	}
+	// The unit has them in one line, where a character can take four times as much, and
+	// systemd reads no line of 1 MiB.
+	if arguments > maxText {
+		return InvalidError{blamed, errLargeArguments}
+	}
 	for _, name := range slices.Sorted(maps.Keys(variables)) {
 		value, err := variables[name].size(sizeOf)
 		if err != nil {
@@ -102,10 +152,15 @@ func checkVariables(variables map[string]template, sizeOf func(secret string) (i
 		}
 		all += size + pointer
 	}
-	if all > maxTexts {
+	switch room := d.roomForTexts(); {
+	case int64(all) <= room:
+		return nil
+	case room < maxTexts:
+		return InvalidError{"variables", fmt.Errorf("the variables have more than %d KiB together, with the entrypoint and the command, "+
+			"which is what the limit of the stack in ulimits leaves for them. Larger values have to be files", room>>10)}
+	default:
 		return InvalidError{"variables", errTooLargeAll}
 	}
-	return nil
 }
 
 // shortened is a name that a caller chose, no longer than a valid one.

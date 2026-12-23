@@ -113,6 +113,25 @@ The app receives each value exactly as you wrote it, also with quotes, `%`, `$` 
 
 Do not write a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Use a secret.
 
+How the app runs is up to you too. The names are the ones of Docker, and `nori app create --help` has them all:
+
+```sh
+nori app create blog/web --image nginx:1.29 --memory 512m --cpus 1.5 --read-only --tmpfs /cache:size=64m
+nori app create blog/job --image alpine:3.22 --user 1000:1000 --stop-timeout 1m30s -- sleep infinity
+```
+
+What follows `--` is the command, with one argument in each word: no shell reads it, unless the command is one. `--entrypoint` takes the place of the program of the image, and then the app does not run the command of the image either. Each argument reaches the app exactly as you wrote it, except that `${` is for [secrets](#secrets) and `$${` is `${`, as in a variable. The entrypoint and the command can have 128 KiB together.
+
+Give the app config files of your computer with `--file`, once for each one, with the place in the app after the colon:
+
+```sh
+nori app create blog/web --image nginx:1.29 --file ./nginx.conf:/etc/nginx/nginx.conf
+```
+
+The app can read the file and not change it, and reads exactly what you wrote: nothing is replaced inside it, not even `${`. A file that you can run is one that the app can run too. It has to be text in UTF-8, with at most 256 KiB, and an app can have 1 MiB of them. The file becomes part of the app, so changing the one on your computer later does nothing. Do not put a password in it: like the variables, everyone who can read the project can read it with `nori app show --json`.
+
+An option that Nori does not know, or a value that makes no sense, is refused before anything changes. So is a limit that the machine cannot apply, which Podman would ignore without a word: `--memory`, `--cpus` and `--processes` need what `nori doctor` checks, and `--ulimit` cannot give more than the user `nori` has. With `--read-only`, the app can still write in memory: in the folders of `--tmpfs`, and in `/tmp`, `/var/tmp`, `/run` and `/dev/shm`. When the whole machine stops, an app has only as long as systemd gives to all of them, even if its `--stop-timeout` is longer.
+
 The command shows what happens, and ends when the app is ready, which is when its [health check](#health-checks) passes. An app without one is ready once it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready, or as long as you say with `--ready-timeout 5m`. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
 
 Creating an app is an operation, which goes on even if you close the terminal or the connection fails. Ctrl+C stops only the watching, and `--no-wait` does not watch at all. Both print how to follow the operation, which anyone who can read the project can do:
@@ -143,6 +162,14 @@ nori app change blog/web --image nginx:1.30 -e LEVEL=debug --remove-variable TZ
 ```
 
 The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. That restores the configuration and the image, but never data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
+
+The options of how the app runs change in the same way, and what follows `--` is its new command. An empty value takes an option out, `--init=false` turns one off, and an option that you can repeat changes only what has the same name in the app:
+
+```sh
+nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /cache
+```
+
+The app has its config files as they were when you gave them, so give a file again after you change it. Going back brings back the ones from before too.
 
 The app keeps the exact version of its image until you name another one, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
 
@@ -234,7 +261,7 @@ Nori creates the volume when an app first names it, empty or with the files that
 
 A volume belongs to the project, and is on one machine. Other apps of the project on that machine can use it at the same time, with the same option. An app on another machine is refused, and an app of another project cannot read it, even if its volume has the same name.
 
-Many images, such as those of databases, declare the folders where they keep data. If you mention no volume for one of them, Nori creates it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
+Many images, such as those of databases, declare the folders where they keep data. If you put neither a volume nor `--tmpfs` in one of them, Nori creates a volume for it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
 
 A change gives an app more volumes, or another one in the same folder, and takes one out by its folder:
 
@@ -323,7 +350,7 @@ nori app create blog/db --image ghcr.io/octocat/db:1 -e PASSWORD_FILE=/run/secre
 
 The user and the group are the numbers that they have in the image. An app can have 100 of these files, with 1 MiB together. A secret that is too large for a variable fits in a file. `nori app change` replaces the file that has the same path, and removes one with `--remove-secret-file /run/secrets/password`.
 
-A [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before each creation and each change that does this. Give the app the secret in a variable or in a file instead, and let the program of the check read it from there.
+The command, the entrypoint and a [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before each creation and each change that does this. Give the app the secret in a variable or in a file instead, if its program can read it from there. A command cannot have a secret with a character that systemd does not take, such as U+0080, and then nothing changes.
 
 `nori secret list` shows which apps use each secret and when it changed, and needs only `read`. A secret that an app or an operation uses cannot be deleted, and storing one whose name exists is refused:
 
@@ -338,9 +365,9 @@ The server keeps secrets encrypted, and no command and no answer of the API show
 
 This has limits:
 
-- On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, unless its health check has them, but whoever can act as the user `nori` there can read them, because the apps need them.
+- On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, unless its entrypoint, its command or its health check has them, but whoever can act as the user `nori` there can read them, because the apps need them.
 - An app can write a secret to its own log.
-- The journal of the machine keeps the arguments of the programs that write to it. Podman starts an app with a secret in its health check without writing there, but the error of a start that fails can still bring the secret with it.
+- The journal of the machine keeps the arguments of the programs that write to it. Podman starts an app with a secret in its entrypoint, its command or its health check without writing there, but the error of a start that fails can still bring the secret with it.
 - Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
 
 ### An app that is not as Nori recorded it
@@ -469,7 +496,7 @@ If the connection breaks before the answer to a change, the code is `answer-lost
 nori app create blog/web --image nginx:1.29 --request-key <key>
 ```
 
-It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token, a join token or a secret that the server generated is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
+It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, or another content in the config file of a `--file`, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token, a join token or a secret that the server generated is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
 
 An error names the field that is wrong, and never repeats what you wrote there, because it can be a password in the wrong place.
 

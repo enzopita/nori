@@ -102,7 +102,7 @@ func TestSecretIsInUseWhileItsAppIsAppliedAgain(t *testing.T) {
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result == "succeeded" })
 	checkInUse("after the app was applied again")
 
-	admin.changed("change", "blog/web", "-e", "A=no", "--remove-secret-file", "/run/a", "--health-cmd", "check")
+	admin.changed("change", "blog/web", "-e", "A=no", "--remove-secret-file", "/run/a", "--health-cmd", "check", "--remove-command")
 	if got := web.secretsOfPodman(); len(got) != 0 {
 		t.Errorf("once the app %s uses none, Podman has the secrets %q", created.ID, got)
 	}
@@ -117,7 +117,7 @@ func TestAgentAppliesAnAppWithSecretsAgainWithoutTheServer(t *testing.T) {
 	i := startsInterruption(t)
 	i.web.checksAppsWith("true")
 	i.admin.createsSecrets()
-	created := i.admin.createdApp("blog/web", withSecrets...)
+	created := i.admin.createdApp("blog/web", append([]string{"--file", i.admin.personFile("x.conf", "whole", 0o600) + ":/x"}, withSecrets...)...)
 	exposesSecrets(t, created.ID)
 	i.web.losesSecrets()
 	i.web.editsUnit(created.ID, "check "+secretToken, "check nothing")
@@ -132,6 +132,9 @@ func TestAgentAppliesAnAppWithSecretsAgainWithoutTheServer(t *testing.T) {
 	i.web.startAgentOffline()
 	i.web.waitForRecord(started.ID, `"outcome"`)
 	i.web.checkReceivesSecrets(created.ID)
+	if got, want := i.web.filesOfApps(), []string{"whole"}; !slices.Equal(got, want) {
+		t.Errorf("without the server, the machine has files with %q, want %q", got, want)
+	}
 	if state := i.web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
 		t.Errorf("without the server, the app is %+v, want it to run", state)
 	}

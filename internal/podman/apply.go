@@ -78,7 +78,7 @@ func prepareAgain(ctx context.Context, order app.Order, confidential app.Confide
 // clearAgain removes what prepareAgain left of an order that will not happen, except for
 // the image and the volumes.
 func clearAgain(ctx context.Context, order app.Order) error {
-	return removeSecrets(ctx, ofOperation(order))
+	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)))
 }
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has.

@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -11,12 +12,18 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
+// imageOfNobody is the digest of the only image that the machine of hasNoApps has.
+const imageOfNobody = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
 // hasNoApps gives the test a machine where Podman and systemd have nothing.
 func hasNoApps(t *testing.T) {
 	t.Helper()
 	programs := t.TempDir()
 	for name, script := range map[string]string{
-		"podman": `echo "[]"`,
+		"podman": `case "$*" in
+"image inspect "*) echo '[{"Digest":"` + imageOfNobody + `","Os":"linux","Architecture":"` + runtime.GOARCH + `"}]' ;;
+*) echo "[]" ;;
+esac`,
 		"systemctl": `case "$*" in
 *SystemState*) echo running ;;
 *"*.service") ;;
@@ -39,7 +46,7 @@ func TestAppWaitsForAnOperationThatTheMachineDidNotHearOf(t *testing.T) { //noli
 	order := validOrder
 	waitingFor(func(a *app.Awaited) { a.Operation = "cdefghijklmn" })(&order)
 	// This action needs neither a registry nor a unit from before.
-	order.Action, order.Revision, order.Image = app.Apply, order.Operation, "docker.io/library/nginx@sha256:"+strings.Repeat("0", 64)
+	order.Action, order.Revision, order.Image = app.Apply, order.Operation, "docker.io/library/nginx@"+imageOfNobody
 	if err := o.Accept(order); err != nil {
 		t.Fatal(err)
 	}
