@@ -51,9 +51,17 @@ func (m machine) checkUserIDs() *api.Problem {
 	if ownGIDs < neededIDs {
 		fix += " --add-subgids " + added
 	}
-	return problem(fmt.Sprintf("%s has %d user IDs and %d group IDs, and Nori needs %d of each to keep projects apart. "+
-		"The command stops the containers that %[1]s is running", m.user.Username, ownUIDs, ownGIDs, neededIDs),
+	return problem(fmt.Sprintf("%s has %s and %s, and Nori needs %d of each to keep projects apart. "+
+		"The command stops the containers that %[1]s is running", m.user.Username, amountOf(ownUIDs, "user ID"), amountOf(ownGIDs, "group ID"), neededIDs),
 		fmt.Sprintf("%s %s && sudo -iu %[2]s podman system migrate", fix, m.user.Username))
+}
+
+// amountOf says how many IDs there are of a kind, as in 1 user ID or 2 user IDs.
+func amountOf(n uint64, kind string) string {
+	if n == 1 {
+		return "1 " + kind
+	}
+	return fmt.Sprintf("%d %ss", n, kind)
 }
 
 // readRanges reads the lines of a file that have a range.

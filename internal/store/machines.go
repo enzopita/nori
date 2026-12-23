@@ -114,7 +114,7 @@ func (f *scannedFingerprint) Scan(value any) error {
 		return fmt.Errorf("a fingerprint is of the type %T", value)
 	}
 	if len(content) != len(f) {
-		return fmt.Errorf("a fingerprint has %d bytes", len(content))
+		return fmt.Errorf("the size of a fingerprint is %d instead of %d bytes", len(content), len(f))
 	}
 	copy(f[:], content)
 	return nil

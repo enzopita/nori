@@ -77,14 +77,11 @@ func revisions(ctx context.Context, db querier, condition string, args ...any) (
 // wholeRevision returns the revision with a number of the app with an ID, if a
 // condition about the value ?1 allows it. Otherwise, it returns ErrNotFound.
 func wholeRevision(ctx context.Context, db querier, condition string, value any, appID string, number int64) (WholeRevision, error) {
-	found, err := revisions(ctx, db, `revisions.app_id = ?2 AND revisions.number = ?3 AND `+condition, value, appID, number)
+	made, err := first(revisions(ctx, db, `revisions.app_id = ?2 AND revisions.number = ?3 AND `+condition, value, appID, number))
 	if err != nil {
 		return WholeRevision{}, err
 	}
-	if len(found) == 0 {
-		return WholeRevision{}, ErrNotFound
-	}
-	whole := WholeRevision{MadeRevision: found[0]}
+	whole := WholeRevision{MadeRevision: made}
 	if err := db.QueryRowContext(ctx, `SELECT document_id FROM revisions WHERE app_id = ? AND number = ?`, appID, number).Scan(&whole.document); err != nil {
 		return WholeRevision{}, err
 	}

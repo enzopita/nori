@@ -79,7 +79,7 @@ func (m *Manager) beginReady(ctx context.Context, id string) error {
 // the same, because the machine can have heard it already.
 func readyParts(whole Operation) []Operation {
 	parts := withImages(inImportOrder(whole.Parts))
-	download := parts[0]
+	download := downloadOf(parts)
 	if download.EndedAt.IsZero() {
 		if download.Allowed {
 			return nil // the connection of its machine follows it
@@ -97,7 +97,7 @@ func readyParts(whole Operation) []Operation {
 		}
 	}
 	var ready []Operation
-	for i := 1; i < len(parts); i++ {
+	for i := range parts {
 		part := parts[i]
 		if part.Allowed || !part.EndedAt.IsZero() {
 			continue
@@ -140,15 +140,20 @@ func inImportOrder(parts []Operation) []Operation {
 	})
 }
 
+// downloadOf returns the part of an import that downloads the images. Every import has one.
+func downloadOf(parts []Operation) Operation {
+	return parts[slices.IndexFunc(parts, func(part Operation) bool { return part.Action == app.Download })]
+}
+
 // withImages gives each part of an import that creates an app the exact version of its
-// image, once the first part downloaded it.
+// image, once the machine downloaded it.
 func withImages(parts []Operation) []Operation {
 	for i := range parts {
 		if parts[i].Document == nil {
 			continue
 		}
 		if full, err := app.FullImage(parts[i].Document.Image); err == nil { // which the plan checked
-			parts[i].Image = parts[0].Images[full]
+			parts[i].Image = downloadOf(parts).Images[full]
 		}
 	}
 	return parts
@@ -158,7 +163,7 @@ func withImages(parts []Operation) []Operation {
 // Then nothing of the project stays.
 func endImport(ctx context.Context, whole *store.OperationChange) error {
 	parts := whole.Operation.Parts
-	download := parts[slices.IndexFunc(parts, func(part Operation) bool { return part.Action == app.Download })]
+	download := downloadOf(parts)
 	created := !slices.ContainsFunc(parts, func(part Operation) bool { return part.Action == app.Create && part.EndedAt.IsZero() })
 	switch {
 	case download.Result != app.Succeeded:

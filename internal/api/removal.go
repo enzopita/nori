@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"regexp"
 	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,9 +15,7 @@ import (
 // SeenContents says what a project or a machine had when someone looked at it.
 type SeenContents string
 
-var seenContentsRule = textRule{
-	"what someone saw of a project or a machine", regexp.MustCompile("^[0-9a-f]{64}$"), "the one that its contents have", 64,
-}
+var seenContentsRule = seenRule("what someone saw of a project or a machine", "the one that its contents have")
 
 // Schema describes the values that the API accepts.
 func (SeenContents) Schema(huma.Registry) *huma.Schema { return seenContentsRule.schema() }

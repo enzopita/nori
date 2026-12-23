@@ -46,8 +46,7 @@ func seenUses(secret Secret, users []SecretUser) string {
 func usersOf(using []store.App, machines []access.Machine) []SecretUser {
 	users := make([]SecretUser, 0, len(using))
 	for i := range using {
-		online := slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == using[i].Machine.Fingerprint })
-		users = append(users, SecretUser{using[i], online})
+		users = append(users, SecretUser{using[i], isOnline(machines, using[i].Machine.Fingerprint)})
 	}
 	return users
 }

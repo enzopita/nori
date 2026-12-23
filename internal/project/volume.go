@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/enzopita/nori/internal/access"
@@ -91,7 +90,7 @@ func (m *Manager) DeleteVolume(ctx context.Context, by access.Identity, project,
 			if err != nil {
 				return Operation{}, volumeRefusal(err)
 			}
-			if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == volume.Machine.Fingerprint }) {
+			if !isOnline(machines, volume.Machine.Fingerprint) {
 				return Operation{}, access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
 			}
 			return started, nil

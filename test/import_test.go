@@ -796,6 +796,130 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 	})
 }
 
+// needsPaths is a Compose file with a password that has no value, and two paths of files
+// without one. Only the last path cannot be empty.
+const needsPaths = `
+services:
+  db:
+    image: postgres
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      POSTGRES_PASSWORD_FILE: ${POSTGRES_PASSWORD_FILE}
+      SIGNING_KEY_FILE: ${WHERE:?say where}
+    secrets: [pw]
+secrets: {pw: {file: ./pw.txt}}
+`
+
+func TestImportAsksForAPathWithoutOfferingAPassword(t *testing.T) {
+	t.Parallel()
+	const offer = "ADMIN_PASSWORD (db), hidden, or Enter for a new password: "
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(needsPaths, map[string]string{"pw.txt": "correct-horse"})
+
+	for name, typed := range map[string]string{"and hides one that is no file": "/nowhere/to-be-seen", "which can be empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			term := admin.in(t).openTerminal("import", path)
+			term.waitFor(offer)
+			term.typeKeys("\r")
+			term.waitFor("POSTGRES_PASSWORD_FILE (db), hidden: ")
+			if term.showsWhatIsTyped() {
+				t.Error("the terminal shows what is typed while it asks for a path that can be a secret")
+			}
+			term.typeKeys(typed + "\r")
+			term.waitFor("WHERE (db), hidden: ")
+			term.typeKeys("\r")
+			term.waitFor("WHERE (db), hidden: \r\nWHERE (db), hidden: ") // it cannot be empty
+			if term.showsWhatIsTyped() {
+				t.Error("the terminal shows what is typed while it asks again")
+			}
+			term.typeKeys("/run/secrets/pw\r")
+			term.waitFor("[y/N] ")
+			term.typeKeys("no\r")
+			if code := term.exitCode(); code != exitFailure {
+				t.Errorf("import exited with %d, want %d", code, exitFailure)
+			}
+
+			screen := term.screen.String()
+			for _, want := range []string{"ADMIN_PASSWORD, of db, a new password", "SIGNING_KEY_FILE=${WHERE}"} {
+				if !strings.Contains(screen, want) {
+					t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)
+				}
+			}
+			if isSecret := strings.Contains(screen, "POSTGRES_PASSWORD_FILE, of db, which you typed"); isSecret != (typed != "") {
+				t.Errorf("what the person typed is a secret: %t, want %t. The terminal shows:\n%s", isSecret, typed != "", screen)
+			}
+			for _, unwanted := range []string{"to-be-seen", "WHERE, of db", "POSTGRES_PASSWORD_FILE, of db, a new password"} {
+				if strings.Contains(screen, unwanted) {
+					t.Errorf("the terminal shows:\n%s\nwant it not to say %q", screen, unwanted)
+				}
+			}
+		})
+	}
+	t.Run("also with --secret", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path, "--secret", "POSTGRES_PASSWORD_FILE")
+		term.waitFor(offer)
+		term.typeKeys("\r")
+		term.waitFor("POSTGRES_PASSWORD_FILE (db), hidden: ")
+	})
+	t.Run("and shows one that is no secret", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path, "--not-secret", "POSTGRES_PASSWORD_FILE")
+		term.waitFor(offer)
+		term.typeKeys("\r")
+		term.waitFor("POSTGRES_PASSWORD_FILE (db): ")
+		if !term.showsWhatIsTyped() {
+			t.Error("the terminal hides what is typed while it asks for what is not a secret")
+		}
+	})
+}
+
+func TestImportNamesAMissingPathWithoutATerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const names = "these variables have no value: ADMIN_PASSWORD, POSTGRES_PASSWORD_FILE, WHERE. " +
+		"Give them one in the .env beside the Compose file, or run the command in a terminal"
+	beside := map[string]string{"pw.txt": "correct-horse"}
+	path := admin.writeCompose(needsPaths, beside)
+
+	inJSON := admin.nori("", "import", path, "--json")
+	if inJSON.exitCode != exitFailure {
+		t.Errorf("import exited with %d, want %d", inJSON.exitCode, exitFailure)
+	}
+	for _, want := range []string{
+		`"importable":false`,
+		`{"name":"ADMIN_PASSWORD","secret":true,"services":["db"]}`,
+		`{"name":"POSTGRES_PASSWORD_FILE","secret":true,"services":["db"],"may_be_path":true}`,
+		`{"name":"WHERE","secret":true,"services":["db"],"may_be_path":true}`,
+	} {
+		if !strings.Contains(inJSON.stdout, want) {
+			t.Errorf("import printed %s, want it to have %s", inJSON.stdout, want)
+		}
+	}
+	if refused := parseFailure(t, inJSON.stderr); refused.Code != "missing-values" || refused.Error != names {
+		t.Errorf("import failed with %+v, want missing-values and %q", refused, names)
+	}
+	confirmed := admin.nori("", "import", path, "--yes")
+	if confirmed.exitCode != exitFailure {
+		t.Errorf("import --yes exited with %d, want %d", confirmed.exitCode, exitFailure)
+	}
+	if !strings.Contains(confirmed.stderr, names) {
+		t.Errorf("import --yes printed %q, want it to say %q", confirmed.stderr, names)
+	}
+
+	stopped := admin.nori("", "import", admin.writeCompose(strings.Replace(needsPaths, "image: postgres", "image: postgres\n    privileged: true", 1), beside), "--json")
+	if stopped.exitCode != exitFailure {
+		t.Errorf("with something else that stops it, import exited with %d, want %d", stopped.exitCode, exitFailure)
+	}
+	if code := parseFailure(t, stopped.stderr).Code; code != "import-stopped" {
+		t.Errorf("with something else that stops it, the code is %q, want import-stopped", code)
+	}
+	if projects := admin.projects(); len(projects) != 1 {
+		t.Errorf("the server has the projects %+v, want only the one from before", projects)
+	}
+}
+
 // sentFile is a file that nori sends with a Compose file.
 type sentFile struct {
 	Path       string `json:"path"`

@@ -11,6 +11,7 @@ import (
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/store"
+	"github.com/enzopita/nori/internal/trust"
 )
 
 var (
@@ -80,7 +81,7 @@ func (m *Manager) ContentsOf(ctx context.Context, by access.Identity, name strin
 func contentsOf(project store.Project, stored store.Contents, machines []access.Machine) Contents {
 	contents := Contents{Project: project, Contents: stored}
 	for _, machine := range stored.Machines {
-		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == machine.Fingerprint }) {
+		if !isOnline(machines, machine.Fingerprint) {
 			contents.Offline = append(contents.Offline, machine.Name)
 		}
 	}
@@ -179,3 +180,8 @@ func isOrAre(names []string) string {
 
 // Is reports whether target is ErrMachineOffline.
 func (OfflineError) Is(target error) bool { return target == ErrMachineOffline }
+
+// isOnline reports whether the machine with a fingerprint is connected.
+func isOnline(machines []access.Machine, fingerprint trust.Fingerprint) bool {
+	return slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == fingerprint })
+}

@@ -185,7 +185,7 @@ func (i Identity) deniedOverInstallation() DeniedError {
 func (c *Control) deny(ctx context.Context, by Identity, action, target string, why error) error {
 	entry := by.entry(action, target, resultDenied)
 	if denied, ok := errors.AsType[DeniedError](why); ok {
-		entry.Relaxed = store.WrittenRelaxed(denied.Relaxes)
+		entry.Relaxed = store.WrittenRelaxed(app.RelaxedByAction{Relaxed: denied.Relaxes})
 	}
 	// The caller can hang up as soon as it is denied, which must not erase the
 	// attempt.

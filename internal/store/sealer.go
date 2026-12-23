@@ -76,7 +76,7 @@ func openKey(path, database string) ([]byte, error) {
 }
 
 func damagedKeyError(path string, key []byte) error {
-	return fmt.Errorf("%s is damaged: it has %d bytes instead of %d", path, len(key), keySize)
+	return fmt.Errorf("%s is damaged: its size is %d instead of %d bytes", path, len(key), keySize)
 }
 
 // createKey returns a new key, which it writes in the file at path, or the one
@@ -138,6 +138,9 @@ func (s sealer) open(label string, sealed []byte) ([]byte, error) {
 	}
 	return secret, nil
 }
+
+// plainSize returns the size of what has a size once it is sealed.
+func (s sealer) plainSize(sealed int) int { return sealed - s.aead.Overhead() }
 
 // digestOf returns what tells whether two texts are the same. Without the key, it
 // does not let anyone find out a text by trying the likely ones.
