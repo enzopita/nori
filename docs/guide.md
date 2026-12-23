@@ -189,6 +189,15 @@ A volume belongs to the project, and is on one machine. Other apps of the projec
 
 Many images, such as those of databases, declare the folders where they keep data. If you mention no volume for one of them, Nori creates it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
 
+A change gives an app more volumes, or another one in the same folder, and takes one out by its folder:
+
+```sh
+nori app change blog/db --volume data2:/data --volume files:/files
+nori app change blog/db --remove-volume /files
+```
+
+What you do not name stays as it is. The volume that Nori created because of the image stays too, also with a new version or with another image, unless you put yours in its folder. If the app does not become ready and goes back, it has the volumes from before again, with whatever the new version wrote in them. The new volumes stay as well, without an app, because the new version may have written there, and the command names them. A volume that an app does not use anymore keeps its data, and `--volume` gives it to an app again.
+
 The list shows where each volume is, which apps use it, and which one used it last if none does now:
 
 ```sh
