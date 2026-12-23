@@ -307,6 +307,38 @@ func TestAppWithARelaxedProtectionIsControlledAsAnyOther(t *testing.T) {
 	client.changed("remove", "blog/web")
 }
 
+// Applying again puts back what an admin of the installation allowed, and makes no revision.
+func TestAppWithARelaxedProtectionIsAppliedAgainAsAnyOther(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN", "--gain-new-privileges")
+	operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
+	unit := web.unitOfApp(created.ID)
+	web.editsUnit(created.ID, "AddCapability=NET_ADMIN\n", "NoNewPrivileges=true\n")
+	start := len(admin.auditLog())
+
+	operator.changed("apply", "blog/web")
+	if got := web.unitOfApp(created.ID); got != unit {
+		t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
+	}
+	if now := admin.appNow(); *now.Revision != *created.Revision {
+		t.Errorf("the app is at the revision %+v, want still %+v", *now.Revision, *created.Revision)
+	}
+	operation := admin.auditLog()[start].Operation
+	checkEntries(t, admin.auditLog()[start:], []entry{ // it relaxed nothing
+		{User: "admin", AccessTokenName: "operator", Action: "apply-app", Target: "blog/web", Operation: operation, Result: "accepted"},
+		{User: "admin", AccessTokenName: "operator", Action: "apply-app", Target: "blog/web", Operation: operation, Result: "succeeded"},
+	})
+
+	web.losesImages()
+	web.holdsDownloads()
+	started := readJSON[appOperation](operator, "app", "apply", "blog/web", "--no-wait")
+	admin.waitForStep(started.ID, "downloading")
+	if r := operator.cancel(started.ID); r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
 func TestAppGoesBackByItselfToARevisionThatRelaxesAProtection(t *testing.T) {
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
