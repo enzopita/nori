@@ -27,27 +27,8 @@ func (s Scope) Covers(project string) bool {
 	return s.Installation || slices.ContainsFunc(s.Projects, func(p ScopeProject) bool { return p.ID == project })
 }
 
-// WrittenScope is a scope as an entry of the audit log keeps it, which is as it
-// was at that moment. It is empty if the entry has none.
-type WrittenScope string
-
 // Written returns the scope as an entry of the audit log keeps it.
-func (s Scope) Written() WrittenScope {
-	text, _ := json.Marshal(s) //nolint:errcheck // it cannot fail with only numbers, texts and booleans
-	return WrittenScope(text)
-}
-
-// Read returns the scope that was written, or nil if there is none.
-func (w WrittenScope) Read() (*Scope, error) {
-	if w == "" {
-		return nil, nil //nolint:nilnil // most entries of the audit log have none
-	}
-	scope := new(Scope)
-	if err := json.Unmarshal([]byte(w), scope); err != nil {
-		return nil, fmt.Errorf("a scope in the audit log is damaged: %w", err)
-	}
-	return scope, nil
-}
+func (s Scope) Written() Written[Scope] { return write(s) }
 
 // How the database names the scopes.
 const (
@@ -79,7 +60,11 @@ func (s scannedScope) scope() (Scope, error) {
 	}
 }
 
+// coversInstallation is the condition for the access token with the ID ?1 to cover the
+// whole installation.
+const coversInstallation = `EXISTS (SELECT 1 FROM access_tokens WHERE id = ?1 AND scope = 'installation')`
+
 // coveredByToken is the condition for the access token with the ID ?1 to cover a
 // project.
-const coveredByToken = `(EXISTS (SELECT 1 FROM access_tokens WHERE id = ?1 AND scope = 'installation')` +
+const coveredByToken = `(` + coversInstallation +
 	` OR projects.id IN (SELECT project_id FROM access_token_projects WHERE access_token_id = ?1))`

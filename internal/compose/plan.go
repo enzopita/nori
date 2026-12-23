@@ -239,10 +239,6 @@ type HealthCheck struct {
 	Retries                        Number[uint64]
 }
 
-// UntilEndedWell waits until a job ended well. It moves to the app package with jobs, and
-// no app can wait for it until then.
-const UntilEndedWell app.Condition = "ended-well"
-
 // Tmpfs is a folder of an app in memory.
 type Tmpfs struct {
 	Folder Text

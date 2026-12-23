@@ -1,0 +1,226 @@
+package test
+
+import (
+	"strings"
+	"testing"
+)
+
+// startsJobWith starts an operation that runs the job blog/migrate, and returns it once
+// the job runs, with how many containers the job had before.
+func (c *computer) startsJobWith(web *computer, action string) (started appOperation, before int) {
+	c.t.Helper()
+	if action != "create" {
+		before = web.containersOf(c.createdApp("blog/migrate", "--job").ID)
+	}
+	web.holdsJobs()
+	started = readJSON[appOperation](c, append([]string{"app", action, "blog/migrate", "--no-wait"}, jobActions[action]...)...)
+	c.waitForStep(started.ID, "running")
+	return started, before
+}
+
+func TestRunningJobIsStopped(t *testing.T) {
+	t.Parallel()
+	const reason = "someone stopped it before it ended"
+	for action, want := range map[string]struct {
+		result, reason string
+		revision       int
+	}{
+		"create": {"failed", reason, 1},
+		"run":    {"cancelled", "", 1},
+		"change": {"failed", reason, 2},
+	} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			started, before := admin.startsJobWith(web, action)
+			operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
+			start := len(admin.auditLog())
+
+			r := operator.change("stop", "blog/migrate")
+			if r.exitCode != 0 {
+				t.Errorf("app stop exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Stopped the job blog/migrate on web. The operation " + started.ID + ", which ran it, has the result " + want.result + "\n"; r.stdout != want {
+				t.Errorf("app stop printed %q, want %q", r.stdout, want)
+			}
+			if o := admin.operation(started.ID); o.Result != want.result || o.Reason != want.reason {
+				t.Errorf("the operation has %s (%s), want %s (%s)", o.Result, o.Reason, want.result, want.reason)
+			}
+			job := admin.jobNow()
+			if job.State != "failed" || job.LastRun == nil || job.LastRun.Operation != started.ID || job.LastRun.Result != want.result {
+				t.Errorf("the job is %s with the last run %+v, want failed with %s of %s", job.State, job.LastRun, want.result, started.ID)
+			}
+			if job.Revision.Number != want.revision {
+				t.Errorf("the job has the revision %d, want %d", job.Revision.Number, want.revision)
+			}
+			if state := web.systemd().appState(appPrefix + job.ID).Active; state != "inactive" {
+				t.Errorf("the service of the job is %s, want inactive", state)
+			}
+			if got := web.containersOf(job.ID) - before; got != 1 {
+				t.Errorf("the operation started %d containers, want 1", got)
+			}
+			checkEntries(t, admin.auditLog()[start:], []entry{
+				{User: "admin", AccessTokenName: "operator", Action: "stop-app", Target: "blog/migrate", Operation: started.ID, Result: "accepted"},
+				{User: "admin", AccessTokenName: "first", Action: action + "-app", Target: "blog/migrate", Operation: started.ID, Result: want.result},
+			})
+		})
+	}
+}
+
+func TestOperationThatOnlyRunsAJobIsCancelledAtAnyTime(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	started, _ := admin.startsJobWith(web, "run")
+	operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
+
+	r := operator.cancel(started.ID)
+	if r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "Cancelled the operation " + started.ID + ", and the job blog/migrate was stopped before it ended\n"; r.stdout != want {
+		t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
+	}
+	if o := admin.operation(started.ID); o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if state := admin.jobNow().State; state != "failed" {
+		t.Errorf("the job is %s, want failed", state)
+	}
+}
+
+func TestOperationThatGivesAJobSomethingIsNotCancelledWhileTheJobRuns(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"create", "change"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			started, _ := admin.startsJobWith(web, action)
+			r := admin.cancel(started.ID, "--json")
+			if r.exitCode != exitConflict {
+				t.Errorf("operation cancel exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			checkFailureSays(t, r, "too-late-to-cancel", "it began to run the job. To stop only the job: nori app stop blog/migrate")
+			web.endsJob(started.AppID, 0)
+			if o := admin.ended(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+		})
+	}
+}
+
+func TestStoppingAJobNeedsOperate(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	started, _ := admin.startsJobWith(web, "run")
+	reader := signedInWith(t, admin.createProjectToken("reader", "read", "blog"), s)
+	for name, r := range map[string]result{"app stop": reader.change("stop", "blog/migrate"), "operation cancel": reader.cancel(started.ID)} {
+		if r.exitCode != exitDenied {
+			t.Errorf("with read, %s exited with %d, want %d: %s", name, r.exitCode, exitDenied, r.stderr)
+		}
+	}
+	if o := admin.operation(started.ID); o.Result != "running" || o.CancelRequested {
+		t.Errorf("the operation is %+v, want it to go on", o)
+	}
+}
+
+func TestJobThatDoesNotRunHasNothingToStop(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job")
+	r := admin.change("stop", "blog/migrate")
+	if r.exitCode != 0 {
+		t.Errorf("app stop exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "The job blog/migrate does not run, so nothing changed\n"; r.stdout != want {
+		t.Errorf("app stop printed %q, want %q", r.stdout, want)
+	}
+	if now := admin.jobNow(); now.State != "finished" || *now.LastRun != *job.LastRun {
+		t.Errorf("the job is %s with the last run %+v, want finished with still %+v", now.State, now.LastRun, job.LastRun)
+	}
+}
+
+// Until its container starts, only the operation has something to stop.
+func TestJobThatDoesNotRunYetIsStoppedWithItsOperation(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.holdsDownloads()
+	started := admin.startsJob()
+	admin.waitForStep(started.ID, "downloading")
+	checkFailureSays(t, admin.change("stop", "blog/migrate", "--json"), "operation-running", started.ID)
+	if r := admin.cancel(started.ID); r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	checkNothingWasCreated(t, admin, web)
+}
+
+func TestStoppedJobStaysStoppedIfItsAgentIsKilled(t *testing.T) {
+	t.Parallel()
+	for action, want := range map[string]string{"create": "failed", "run": "cancelled", "change": "failed"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			started, before := i.admin.startsJobWith(i.web, action)
+			release := i.web.makesSystemd("stops-held")
+			stopping := readJSON[appOperation](i.admin, "app", "stop", "blog/migrate", "--no-wait")
+			if stopping.ID != started.ID {
+				t.Errorf("app stop answered with the operation %s, want %s", stopping.ID, started.ID)
+			}
+			waitUntil(t, "systemd is asked to stop the job", func() bool { return i.web.systemd().makesWait("stops-held") })
+
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.web.losesApp(started.AppID)
+			i.web.startAgent("agent")
+			if o := i.admin.ended(started.ID); o.Result != want || strings.Contains(o.Reason, "interrupted") {
+				t.Errorf("the operation has %s (%s), want %s because someone stopped the job", o.Result, o.Reason, want)
+			}
+			if got := i.web.containersOf(started.AppID) - before; got != 1 {
+				t.Errorf("the operation started %d containers, want 1", got)
+			}
+		})
+	}
+}
+
+func TestAppDoesNotStartAfterAJobThatSomeoneStopped(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.startsJobWith(web, "run")
+	waiting := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx:1.29", "--depends-on", "migrate=ended-well", "--no-wait")
+	admin.waitForStep(waiting.ID, "waiting")
+	admin.changed("stop", "blog/migrate")
+	if o := admin.ended(waiting.ID); o.Result != "failed" || !strings.Contains(o.Reason, "it depends on blog/migrate, which did not end well") {
+		t.Errorf("the operation has %s (%s), want failed because of the job", o.Result, o.Reason)
+	}
+}
+
+func TestStoppingAJobNeedsItsMachine(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	started, _ := i.admin.startsJobWith(i.web, "run")
+	i.agent.stop()
+	i.admin.waitForMachine("web", false)
+	checkFailureSays(t, i.admin.change("stop", "blog/migrate", "--json"), "machine-offline", "nothing changed")
+
+	// Whoever cancels the operation does not need the machine now.
+	r := i.admin.cancel(started.ID, "--json")
+	if r.exitCode != exitNotKnown {
+		t.Errorf("operation cancel exited with %d, want %d: %s", r.exitCode, exitNotKnown, r.stderr)
+	}
+	i.web.startAgent("agent")
+	if o := i.admin.ended(started.ID); o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+}
+
+// Without a time of its own, systemd ends any container that takes 90 seconds to stop.
+func TestJobHasTheTimeToStopThatItAsksFor(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job", "--stop-timeout", "2m")
+	for _, want := range []string{"StopTimeout=120", "TimeoutStopSec=180"} {
+		if unit := web.unitOfApp(job.ID); !strings.Contains(unit, "\n"+want+"\n") {
+			t.Errorf("the unit of the job does not have %s:\n%s", want, unit)
+		}
+	}
+}

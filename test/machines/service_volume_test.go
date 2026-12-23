@@ -71,6 +71,14 @@ func TestVolumesKeepTheirData(t *testing.T) {
 		}
 		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
 	})
+	step(t, "after someone goes back to an older revision", func(t *testing.T, m *machine) {
+		m.must(t, m.change("db", "-e CHANGED=1"))
+		m.must(t, "nori app go-back blog/"+m.system+"-db 2") // the first one with the newer image
+		if r := m.run(t, "sudo -iu nori podman exec nori-app-"+databases[m].ID+" printenv CHANGED"); r.exitCode == 0 {
+			t.Errorf("the database still has the variable of the newer revision: %s", r.stdout)
+		}
+		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
+	})
 	step(t, "shared by the apps of one project", func(t *testing.T, m *machine) {
 		volume := " --volume " + m.system + "-shared:/shared"
 		m.must(t, m.create("writer", webImage)+volume)

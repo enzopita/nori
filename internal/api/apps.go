@@ -38,7 +38,7 @@ type AppState string
 // Schema lists the states.
 func (AppState) Schema(huma.Registry) *huma.Schema {
 	return enumOf(app.StateStarting, app.StateRunning, app.StateHealthy, app.StateUnhealthy, app.StateRestarting,
-		app.StateStopped, app.StateFailed, app.StateUnknown)
+		app.StateStopped, app.StateFinished, app.StateFailed, app.StateUnknown)
 }
 
 // enumOf is a text that is one of these values.
@@ -52,7 +52,7 @@ type App struct {
 	Project  ProjectName  `json:"project" doc:"Name of the project of the app"`
 	Name     AppName      `json:"name" doc:"Name of the app, which no other app of the project has. The other apps of the project on the same machine reach it by this name"`
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
-	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
+	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer. A job that does not run is finished if it ended well the last time that it ran, failed if it did not, and unknown if nobody will ever know"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
 	Drift    []Drift      `json:"drift,omitempty" doc:"What is not as Nori recorded it, because someone changed it outside Nori, or because of an operation that was abandoned. It is missing if nothing is, or if the machine does not answer. Until someone applies the app again, Nori only does that or removes it"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
@@ -60,6 +60,14 @@ type App struct {
 	Volumes  []AppVolume  `json:"volumes" doc:"Which volume is in each folder of the app, also the ones that nobody chose. The document has only the ones that a person chose"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
+	LastRun  *JobRun      `json:"last_run,omitempty" doc:"Last time that the job ran, or the one that is running, whichever revision it had. It is missing if the app is not a job, or if it never ran"`
+}
+
+// JobRun describes a time that a job ran.
+type JobRun struct {
+	Operation string          `json:"operation" doc:"ID of the operation that ran the job. It says why the job did not end well, and the log has only its lines if it is asked for"`
+	Result    OperationResult `json:"result" doc:"How the operation ended, which is succeeded if the job ended well, or running while it did not end"`
+	EndedAt   *time.Time      `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
 }
 
 // Drift is one way in which an app is not as Nori recorded it.
@@ -99,6 +107,12 @@ func appOf(a project.App) App {
 		described.Image = a.Revision.Image
 		current := revisionOf(*a.Revision)
 		described.Revision = &current
+	}
+	if run := a.LastRun; run != nil {
+		described.LastRun = &JobRun{Operation: run.Operation, Result: OperationResult(run.Result)}
+		if !run.EndedAt.IsZero() {
+			described.LastRun.EndedAt = &run.EndedAt
+		}
 	}
 	return described
 }
@@ -143,6 +157,7 @@ func (a *App) Seen() SeenApp {
 type ChangedApp struct {
 	SeenApp               // from which the document was made
 	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
+	Run      bool         `json:"run,omitempty" doc:"Whether a job also runs once with the document, even if it has that one already. Without this, a change never runs a job. An app that is not a job cannot have it"`
 }
 
 // BackToRevision is what a caller sends to make an app go back.
@@ -245,7 +260,8 @@ func (r routes) registerApps() {
 			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had. " +
 			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed. The answer then says what is not as Nori recorded it, if anything. " +
 			"Any other change of an app like that is refused, until someone applies it again. " +
-			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
+			"In a folder where the document has no volume, the app keeps the one that it got there because of an image. " +
+			"A job runs only if the request says so. The operation then lasts until the job ends, and nothing goes back if the job fails.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
@@ -259,7 +275,10 @@ func (r routes) registerApps() {
 			return project.StartedChange{}, err
 		}
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
-		started, err := r.projects.ChangeApp(ctx, by, string(request.Project), string(request.App), from, request.Body.Document)
+		started, err := r.projects.ChangeApp(ctx, by, string(request.Project), string(request.App), from, request.Body.Document, request.Body.Run)
+		if errors.Is(err, project.ErrRunsOnlyJob) {
+			return project.StartedChange{}, InvalidField("body.run", project.ErrRunsOnlyJob)
+		}
 		return started, whyNotStarted(err)
 	})
 
@@ -270,7 +289,7 @@ func (r routes) registerApps() {
 		Summary:     "Start the operation that gives an app again what an older revision had",
 		Description: "The app gets the document and the exact version of the image of that revision, as a new revision. Its data stays as it is. " +
 			"It cannot if a volume or a secret of that revision was deleted, if something else has one of its ports, or if the app cannot wait for the apps that it depended on. " +
-			"Everything else is as when an app changes, with the ID and the revision that the caller knows.",
+			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, drift, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
@@ -289,7 +308,7 @@ func (r routes) registerApps() {
 		Summary:     "Start the operation that gives an app the newest version of its image",
 		Description: "The machine asks the registry which version the name of the image has now. If the app has another one, it gets that one, as a new revision. " +
 			"Otherwise, the operation succeeds without a revision, and nothing changed. " +
-			"Everything else is as when an app changes, with the ID and the revision that the caller knows.",
+			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, drift, dependencyGone, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
@@ -301,17 +320,23 @@ func (r routes) registerApps() {
 		return r.projects.UpdateImage(ctx, by, string(request.Project), string(request.App), from)
 	})
 
-	r.registerAppChange("start", "Start the operation that starts an app", []failure{drift, dependencyGone},
+	r.registerAppChange("start", "Start the operation that starts an app", []failure{drift, dependencyGone, appIsJob},
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
 	r.registerAppChange("stop", "Start the operation that stops an app", []failure{drift},
-		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
-	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{drift, dependencyGone},
+		"The app stays stopped until someone starts it, also when its machine starts again. "+
+			"If an operation runs a job, the job stops, and the answer is that operation. It ends as cancelled if it did nothing else, and otherwise as if the job had not ended well. "+
+			"For a job that does not run, the operation of the answer ended, without any step.",
+		r.projects.StopApp)
+	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{drift, dependencyGone, appIsJob},
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
+	r.registerAppChange("run", "Start the operation that runs a job once", []failure{drift, dependencyGone, appIsNotJob},
+		"The operation lasts until the job ends, however long that takes. It succeeds if the job ends well, and fails if it does not. Nothing runs the job again by itself.",
+		r.projects.RunApp)
 	r.registerAppChange("apply", "Start the operation that makes an app as Nori recorded it again", []failure{dependencyGone},
 		"The app gets its current revision again with a new container, and loses what is not as Nori recorded it. "+
 			"It keeps its volumes, and nothing changes if the machine does not have one of them. "+
-			"An app that should be stopped stays stopped. Otherwise, the operation ends as the one that starts an app does.", r.projects.ApplyApp)
+			"An app that should be stopped stays stopped, and a job does not run. Otherwise, the operation ends as the one that starts an app does.", r.projects.ApplyApp)
 
 	registerChange(r, huma.Operation{
 		OperationID:   "remove-app",

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // change is a change that is open: what it does happens together with its entry in
@@ -14,6 +16,11 @@ type change struct {
 	by      int64  // ID of the access token
 	project string // ID of the project that it is about, or empty if it is about none
 	entry   *AuditEntry
+	relaxed app.Relaxed // which protections it takes away from an app
+}
+
+func (c *change) relax(relaxed app.Relaxed) {
+	c.relaxed, c.entry.Relaxed = relaxed, WrittenRelaxed(relaxed)
 }
 
 // InstallationChange is an open change to what belongs to no project. What can
@@ -27,6 +34,10 @@ type ProjectChange struct {
 	change
 	Project Project
 }
+
+// Relaxed is which protections the change takes away from an app. Whoever may not do
+// that has to undo the change.
+func (c *ProjectChange) Relaxed() app.Relaxed { return c.relaxed }
 
 // ChangeInstallation makes a change on behalf of the access token with the id by,
 // and adds entry to the audit log. It returns ErrRevoked if by was revoked.
@@ -50,7 +61,7 @@ func (s *Store) ChangeProject(ctx context.Context, by int64, name string, entry 
 			return err
 		}
 		open.project = project.ID
-		return do(&ProjectChange{open, project})
+		return do(&ProjectChange{change: open, Project: project})
 	})
 }
 

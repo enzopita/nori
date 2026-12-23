@@ -174,7 +174,19 @@ func (c *computer) pullsWith(script string) {
 // and an architecture.
 func (c *computer) downloadsVersion(digest, architecture string) {
 	c.t.Helper()
-	image := fmt.Sprintf(`[{"Digest":%q,"Os":"linux","Architecture":%q,"Config":%s}]`, digest, architecture, configOfImage)
+	c.downloadsConfig(digest, architecture, configOfImage)
+}
+
+// downloadsWithoutEntrypoint makes every tag have an image with a command and no
+// entrypoint from now on.
+func (c *computer) downloadsWithoutEntrypoint() {
+	c.t.Helper()
+	c.downloadsConfig(version2, runtime.GOARCH, `{"Entrypoint":null,"Cmd":["nginx"],"Volumes":null}`)
+}
+
+func (c *computer) downloadsConfig(digest, architecture, config string) {
+	c.t.Helper()
+	image := fmt.Sprintf(`[{"Digest":%q,"Os":"linux","Architecture":%q,"Config":%s}]`, digest, architecture, config)
 	if err := os.WriteFile(filepath.Join(c.home, "image.json"), []byte(image), 0o600); err != nil {
 		c.t.Fatal(err)
 	}

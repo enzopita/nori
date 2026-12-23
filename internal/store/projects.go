@@ -12,8 +12,9 @@ type Project struct {
 	ID   string // set by the store, and never the one of another project
 	Name string
 	// IDRange is the number of its range of user IDs, set by the store. No other
-	// project has it at the same time.
-	IDRange int
+	// project has it at the same time. It is nil if the access token that asks covers
+	// only some projects, because the number tells how many others there were.
+	IDRange *int
 	// Apps and Machines are the names of its apps, and of the machines where it has
 	// some, in order.
 	Apps, Machines []string
@@ -24,7 +25,8 @@ type Project struct {
 	PartlyRemoved bool
 }
 
-const projectColumns = `projects.id, projects.name, projects.id_range,
+// projectColumns are what scanProject reads for the access token with the ID ?1.
+const projectColumns = `projects.id, projects.name, iif(` + coversInstallation + `, projects.id_range, NULL),
 	(SELECT json_group_array(apps.name ORDER BY apps.name) FROM apps
 		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL),
 	(SELECT json_group_array(DISTINCT machines.name ORDER BY machines.name) FROM apps JOIN machines ON machines.id = apps.machine_id

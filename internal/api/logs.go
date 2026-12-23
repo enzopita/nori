@@ -39,7 +39,7 @@ type LogLine struct {
 	Text      string    `json:"text" doc:"What the app wrote, with every character that controls a terminal. What is not text in UTF-8 is replaced here, and then the line also has base64"`
 	Base64    []byte    `json:"base64,omitempty" doc:"Exactly what the app wrote. It is missing if text has that already"`
 	Continues bool      `json:"continues,omitempty" doc:"Whether the line goes on. A machine divides a line of more than some thousand characters, and the next part comes in the next line with the same stream and the same container. If there is none, the app ended before the line did"`
-	Operation string    `json:"operation" doc:"ID of the operation that gave the app the configuration that it had"`
+	Operation string    `json:"operation" doc:"ID of the operation that gave the app the configuration that it had. For a job, it is the one that ran it"`
 	Container string    `json:"container" doc:"ID of the container of the app, which is a new one each time that the app starts"`
 }
 
@@ -64,8 +64,8 @@ type Logs struct {
 type LogSource struct {
 	Project   ProjectName `path:"project" doc:"Name of the project"`
 	App       AppName     `path:"app" doc:"Name of the app"`
-	Revision  int64       `query:"revision" minimum:"1" doc:"Show only what the app wrote with this revision"`
-	Operation OperationID `query:"operation" doc:"Show only what the app wrote with the configuration that this operation gave to it, also if the operation failed"`
+	Revision  int64       `query:"revision" minimum:"1" doc:"Show only what the app wrote with this revision. For a job, that is each time that it ran with it, up to the last 1000"`
+	Operation OperationID `query:"operation" doc:"Show only what the app wrote with the configuration that this operation gave to it, also if the operation failed. For a job, show only what it wrote when this operation ran it"`
 }
 
 func (s LogSource) check() error {

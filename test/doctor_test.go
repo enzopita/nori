@@ -209,12 +209,12 @@ func TestDoctorCountsEveryRangeOfTheUser(t *testing.T) {
 func TestDoctorGivesTheCommandsOfTheSystem(t *testing.T) {
 	t.Parallel()
 	const (
-		debianPodman = "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session"
-		debianClock  = "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd"
+		debianPodman = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes podman uidmap passt dbus-user-session"
+		debianClock  = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd-timesyncd"
 		fedoraPodman = "sudo dnf install --assumeyes podman shadow-utils passt"
 		fedoraClock  = "sudo dnf install --assumeyes chrony && sudo systemctl enable --now chronyd"
-		susePodman   = "sudo zypper --non-interactive install podman shadow passt"
-		suseClock    = "sudo zypper --non-interactive install chrony && sudo systemctl enable --now chronyd"
+		susePodman   = "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install podman shadow passt"
+		suseClock    = "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install chrony && sudo systemctl enable --now chronyd"
 		archPodman   = "sudo pacman -Syu --needed podman shadow passt"
 		archClock    = "sudo systemctl enable --now systemd-timesyncd"
 		otherPodman  = "Install Podman 5.4 or later, newuidmap, newgidmap and passt with the package manager of this system"
@@ -280,7 +280,7 @@ func TestDoctorSaysHowToGetANewerSystemd(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ release, fix string }{
 		"on Fedora":     {"ID=fedora\n", "sudo dnf upgrade --assumeyes systemd"},
-		"on openSUSE":   {"ID=opensuse-leap\nID_LIKE=suse\n", "sudo zypper --non-interactive install systemd"},
+		"on openSUSE":   {"ID=opensuse-leap\nID_LIKE=suse\n", "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install systemd"},
 		"on Arch Linux": {"ID=arch\n", "sudo pacman -Syu --needed systemd"},
 		"on a system that Nori does not know": {
 			"ID=nixos\n", "Update systemd to 254 or later with the package manager of this system",
@@ -321,7 +321,7 @@ func TestDoctorStartsTheMessageBusThatOtherSystemsAlreadyHave(t *testing.T) {
 func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 	t.Parallel()
 	const (
-		installPodman = "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session"
+		installPodman = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes podman uidmap passt dbus-user-session"
 		migrate       = " && sudo -iu nori podman system migrate"
 	)
 	for name, test := range map[string]struct {
@@ -348,16 +348,16 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 			check:  "systemd",
 			reason: "systemd 252 is too old: Nori needs 254 or later, to start an app that fails again less and less often. " +
 				"If updating it does not bring one, this system needs a newer release",
-			fix: "sudo apt-get update && sudo apt-get install --yes systemd",
+			fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd",
 		},
 		"systemd is not installed": {
 			change: func(s *system) { delete(s.programs, "systemctl") },
 			check:  "systemd", reason: "systemd, which runs the apps, is not installed",
-			fix: "sudo apt-get update && sudo apt-get install --yes systemd",
+			fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd",
 		},
 		"systemd does not say its version": {
 			change: func(s *system) { s.programs["systemctl"] = "something else" },
-			check:  "systemd", reason: "is not a version", fix: "sudo apt-get update && sudo apt-get install --yes systemd",
+			check:  "systemd", reason: "is not a version", fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd",
 		},
 		"the user has the range of IDs that systems give by default": {
 			change: func(s *system) {
@@ -415,13 +415,13 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		"Podman cannot ask systemd for limits": {
 			change: func(s *system) { delete(s.files, "/run/user/4242/bus") },
 			check:  "resource-limits", reason: "ignores",
-			fix: "sudo apt-get install --yes dbus-user-session" +
+			fix: "sudo apt-get --option DPkg::Lock::Timeout=300 install --yes dbus-user-session" +
 				" && sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user daemon-reload" +
 				" && sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user start dbus.socket",
 		},
 		"no program keeps the clock right": {
 			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=no\nNTP=no\nNTPSynchronized=no" },
-			check:  "clock", reason: "no program", fix: "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd",
+			check:  "clock", reason: "no program", fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd-timesyncd",
 		},
 		"nothing sets the clock": {
 			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=yes\nNTP=no\nNTPSynchronized=no" },

@@ -56,11 +56,11 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 	checkMemory(t, what, startIdle)
 }
 
-// startIdle starts a server that did its work, and the agent that did it with it.
-func startIdle(t *testing.T) (*server, *process) {
+// startWithApps starts a server and an agent with 5 apps.
+func startWithApps(t *testing.T) (s *server, admin *computer, agent *process) {
 	t.Helper()
-	s, admin := startServerAndSignIn(t)
-	agent := newMachine(t, "5.4.2").join(admin, "web")
+	s, admin = startServerAndSignIn(t)
+	agent = newMachine(t, "5.4.2").join(admin, "web")
 	admin.createProject("blog")
 	var started []appOperation
 	for i := range 5 {
@@ -72,11 +72,43 @@ func startIdle(t *testing.T) (*server, *process) {
 			t.Fatalf("the app was not created: %+v", o)
 		}
 	}
+	return s, admin, agent
+}
+
+// startIdle starts a server that did its work, and the agent that did it with it.
+func startIdle(t *testing.T) (*server, *process) {
+	t.Helper()
+	s, admin, agent := startWithApps(t)
 	// Nothing takes as much memory as this.
 	if plan := admin.planOf(admin.writeCompose(largestCompose())); !plan.Importable {
 		t.Fatalf("the stops of the plan are %+v, want none", plan.Stops)
 	}
 	time.Sleep(settleTime) // nothing tells that a server is idle: this is what idle means here
+	return s, agent
+}
+
+func TestIdleNoriWithLargeSecretsStaysWithinTheMemoryBudget(t *testing.T) {
+	t.Parallel()
+	if !testsRelease() {
+		t.Skip("mise run test:memory measures the binary that is released")
+	}
+	what := fmt.Sprintf("an idle server and one agent with 6 apps, %v after one of them got 4 secrets of the largest size", settleTime)
+	checkMemory(t, what, startWithLargeSecrets)
+}
+
+// startWithLargeSecrets starts a server and an agent that gave an app as many bytes of
+// secrets in files as an app can have.
+func startWithLargeSecrets(t *testing.T) (*server, *process) {
+	t.Helper()
+	s, admin, agent := startWithApps(t)
+	arguments := []string{"blog/large", "--image", "nginx:1.29"}
+	for i := range 4 {
+		name := fmt.Sprintf("LARGE_%d", i)
+		admin.createSecret("blog/"+name, strings.Repeat("walrus-7", 32<<10))
+		arguments = append(arguments, "--secret-file", name+":/run/secrets/"+name)
+	}
+	admin.createdApp(arguments[0], arguments[1:]...)
+	time.Sleep(settleTime) // as in startIdle
 	return s, agent
 }
 

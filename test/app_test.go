@@ -43,6 +43,11 @@ type app struct {
 		Ready     bool   `json:"ready"`
 		Operation string `json:"operation"`
 	} `json:"revision"`
+	LastRun *struct {
+		Operation string `json:"operation"`
+		Result    string `json:"result"`
+		EndedAt   string `json:"ended_at"`
+	} `json:"last_run"`
 }
 
 // appOperation is what nori says about one operation.

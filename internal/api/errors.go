@@ -115,6 +115,8 @@ var (
 	drift                      = failure{status: http.StatusConflict, code: "drift", cause: project.ErrDrift}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
 	appInUse                   = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrAppInUse}
+	appIsJob                   = failure{status: http.StatusConflict, code: "app-is-job", cause: project.ErrJob}
+	appIsNotJob                = failure{status: http.StatusConflict, code: "app-is-not-job", cause: project.ErrNotJob}
 	dependencyGone             = failure{status: http.StatusConflict, code: "dependency-gone", cause: project.ErrDependencyGone}
 	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
