@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // startsJob starts the operation that creates the job blog/migrate, and does not wait for
@@ -25,6 +26,19 @@ func (c *computer) ended(id string) appOperation {
 	c.t.Helper()
 	waitUntil(c.t, "the operation ends", func() bool { return c.operation(id).EndedAt != "" })
 	return c.operation(id)
+}
+
+// checkRefused fails the test if a command was not refused with a code, and with a text
+// that says something.
+func checkRefused(t *testing.T, r result, code, says string) {
+	t.Helper()
+	refused := parseFailure(t, r.stderr)
+	if refused.Code != code {
+		t.Errorf("the code is %q, want %q", refused.Code, code)
+	}
+	if !strings.Contains(refused.Error, says) {
+		t.Errorf("printed %q, want it to say %q", refused.Error, says)
+	}
 }
 
 func TestJobRunsOnceAndSaysHowItEnded(t *testing.T) {
@@ -131,5 +145,175 @@ func TestJobRefusesWhatOnlyAnAppThatGoesOnCanHave(t *testing.T) {
 	}
 	if apps := admin.apps(); len(apps) != 0 {
 		t.Errorf("the server has the apps %+v, want none", apps)
+	}
+}
+
+func TestJobRunsAgainOnlyWhenSomeoneAsks(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job")
+	start := len(admin.auditLog())
+	operator := signedInWith(t, admin.createProjectToken("client", "operate", "blog"), s)
+
+	r := operator.change("run", "blog/migrate")
+	if want := "Ran the job blog/migrate on web, and it ended well\n"; r.exitCode != 0 || r.stdout != want {
+		t.Errorf("app run exited with %d and printed %q, want 0 and %q", r.exitCode, r.stdout, want)
+	}
+	if want := "Starting the container\nWaiting until the job ends\n"; r.stderr != want {
+		t.Errorf("app run showed the progress %q, want %q", r.stderr, want)
+	}
+	ran := admin.auditLog()[start+1:] // after the one of the access token
+	client := entry{User: "admin", AccessTokenName: "client", Action: "run-app", Target: "blog/migrate", Operation: ran[0].Operation}
+	accepted, succeeded := client, client
+	accepted.Result, succeeded.Result = "accepted", "succeeded"
+	checkEntries(t, ran, []entry{accepted, succeeded})
+	if got := web.containersOf(job.ID); got != 2 {
+		t.Errorf("the job had %d containers, want 2", got)
+	}
+	if now := admin.jobNow(); *now.Revision != *job.Revision || now.State != "finished" {
+		t.Errorf("the job is %s with the revision %+v, want finished with %+v", now.State, now.Revision, job.Revision)
+	}
+}
+
+func TestRunningAJobNeedsOperate(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job")
+	reader := signedInWith(t, admin.createProjectToken("client", "read", "blog"), s)
+
+	checkRefused(t, reader.change("run", "blog/migrate", "--json"), "permission-denied", "operate")
+	if got := web.containersOf(job.ID); got != 1 {
+		t.Errorf("the job had %d containers, want only the one of its creation", got)
+	}
+}
+
+func TestActionOfAnotherKindOfAppIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job, goesOn := admin.createdApp("blog/migrate", "--job"), admin.createdApp("blog/web")
+	for _, test := range []struct{ action, name, code, says string }{
+		{"start", "blog/migrate", "app-is-job", "nori app run"},
+		{"restart", "blog/migrate", "app-is-job", "nori app run"},
+		{"run", "blog/web", "app-is-not-job", "nori app start"},
+	} {
+		checkRefused(t, admin.change(test.action, test.name, "--json"), test.code, test.says)
+	}
+	for _, id := range []string{job.ID, goesOn.ID} {
+		if got := web.containersOf(id); got != 1 {
+			t.Errorf("the app %s had %d containers, want only the one of its creation", id, got)
+		}
+	}
+}
+
+func TestChangeOfAJobRunsItOnlyIfAsked(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job")
+
+	r := admin.change("change", "blog/migrate", "--variable", "TO=2")
+	if want := "Changed the job blog/migrate on web to the revision 2. It did not run with it. To run it: nori app run blog/migrate\n"; r.exitCode != 0 || r.stdout != want {
+		t.Errorf("app change exited with %d and printed %q, want 0 and %q", r.exitCode, r.stdout, want)
+	}
+	if now := admin.jobNow(); now.Revision.Number != 2 || now.Revision.Tried || now.State != "finished" {
+		t.Errorf("the job is %s with the revision %+v, want finished, with the revision 2 that was not tried", now.State, now.Revision)
+	}
+	if got := web.containersOf(job.ID); got != 1 {
+		t.Errorf("after a change, the job had %d containers, want only the one of its creation", got)
+	}
+
+	r = admin.change("change", "blog/migrate", "--variable", "TO=3", "--run")
+	if want := "Changed the job blog/migrate on web to the revision 3, and it ended well\n"; r.exitCode != 0 || r.stdout != want {
+		t.Errorf("app change --run exited with %d and printed %q, want 0 and %q", r.exitCode, r.stdout, want)
+	}
+	if now := admin.jobNow(); now.Revision.Number != 3 || !now.Revision.Ready || now.State != "finished" {
+		t.Errorf("the job is %s with the revision %+v, want finished, with the revision 3 that was ready", now.State, now.Revision)
+	}
+	if got := web.containersOf(job.ID); got != 2 {
+		t.Errorf("after a change that runs it, the job had %d containers, want 2", got)
+	}
+	checkUnitHas(t, web.unitOfApp(job.ID), `Environment="TO=3"`)
+}
+
+func TestSameDocumentRunsAJobOnlyIfAsked(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job", "--variable", "TO=1")
+	admin.changed("change", "blog/migrate", "--variable", "TO=1")
+	if got := web.containersOf(job.ID); got != 1 {
+		t.Errorf("after the same document again, the job had %d containers, want 1", got)
+	}
+	admin.changed("change", "blog/migrate", "--variable", "TO=1", "--run")
+	if got := web.containersOf(job.ID); got != 2 {
+		t.Errorf("after the same document with --run, the job had %d containers, want 2", got)
+	}
+	if now := admin.jobNow(); *now.Revision != *job.Revision {
+		t.Errorf("the job has the revision %+v, want still %+v", now.Revision, job.Revision)
+	}
+}
+
+func TestOnlyAJobRunsWithAChange(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	refused := parseFailure(t, admin.change("change", "blog/web", "--variable", "A=1", "--run", "--json").stderr)
+	if refused.Code != "invalid-request" || !slices.Equal(locationsOf(refused), []string{"body.run"}) {
+		t.Errorf("the code is %q and blames %q, want invalid-request and body.run", refused.Code, locationsOf(refused))
+	}
+	if now := admin.appNow(); now.Revision.Number != 1 {
+		t.Errorf("the app has the revision %d, want still 1", now.Revision.Number)
+	}
+}
+
+func TestFailedJobIsNeitherRepeatedNorUndone(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job")
+	web.failsToRunApps()
+
+	r := admin.change("change", "blog/migrate", "--variable", "TO=2", "--run")
+	if r.exitCode != exitNotDone {
+		t.Errorf("app change --run exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	const want = "the job blog/migrate was changed to the revision 2, but it did not end well with it, and nothing runs it again or undoes it by itself: it ended with the exit code 3."
+	if !strings.Contains(r.stderr, want) {
+		t.Errorf("app change --run printed %q, want it to say %q", r.stderr, want)
+	}
+	if now := admin.jobNow(); now.Revision.Number != 2 || !now.Revision.Tried || now.Revision.Ready || now.State != "failed" {
+		t.Errorf("the job is %s with the revision %+v, want failed, with the revision 2 that was tried and not ready", now.State, now.Revision)
+	}
+	checkUnitHas(t, web.unitOfApp(job.ID), `Environment="TO=2"`)
+
+	r = admin.change("run", "blog/migrate")
+	if want := "the job blog/migrate did not end well, and nothing runs it again by itself: it ended with the exit code 3."; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
+		t.Errorf("app run exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	}
+	if got := web.containersOf(job.ID); got != 3 {
+		t.Errorf("the job had %d containers, want 3: one for each time that someone asked", got)
+	}
+	web.runsAppsAgain()
+	admin.changed("run", "blog/migrate")
+	if now := admin.jobNow(); !now.Revision.Ready || now.State != "finished" {
+		t.Errorf("the job is %s with the revision %+v, want finished and ready", now.State, now.Revision)
+	}
+}
+
+func TestJobHasNoTimeLimit(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.holdsJobs()
+	started := admin.startsJob()
+	admin.waitForStep(started.ID, "running")
+	limit, err := time.ParseDuration(shortTimes["readyLimit"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Any other app would have failed by then.
+	time.Sleep(limit + time.Second)
+	if o := admin.operation(started.ID); o.Result != "running" {
+		t.Errorf("after the time of an app that has to become ready, the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	web.endsJob(started.AppID, 0)
+	if o := admin.ended(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 }

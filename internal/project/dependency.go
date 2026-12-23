@@ -43,11 +43,11 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 	switch operation.Action {
 	case app.Create:
 	case app.Change:
-		starts = operation.App.ShouldRun
+		starts = operation.App.ShouldRun || operation.Run != 0
 		if err := keepsHealthCheck(ctx, change, operation); err != nil {
 			return nil, err
 		}
-	case app.Start, app.Restart:
+	case app.Start, app.Restart, app.Run:
 		document = &operation.App.Document
 	case app.Stop, app.Remove:
 		return nil, nil

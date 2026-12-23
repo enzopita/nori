@@ -18,6 +18,7 @@ const (
 	Start   Action = "start"
 	Stop    Action = "stop"
 	Restart Action = "restart"
+	Run     Action = "run" // only of a job
 	Remove  Action = "remove"
 )
 

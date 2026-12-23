@@ -191,7 +191,7 @@ func check(order app.Order) error {
 		if err := order.Document.Check(); err != nil {
 			return err
 		}
-	case app.Start, app.Stop, app.Restart, app.Remove:
+	case app.Start, app.Stop, app.Restart, app.Run, app.Remove:
 		if order.Document != nil {
 			return errors.New("the server sent an order with a configuration that its action does not use")
 		}
@@ -201,7 +201,8 @@ func check(order app.Order) error {
 	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
 	}
-	if runs := order.Action == app.Create && order.Document.Job; runs != (order.Run > 0) || order.Run < 0 {
+	runs := order.Action == app.Run || order.Document != nil && order.Document.Job && !order.Stopped
+	if runs != (order.Run > 0) || order.Run < 0 {
 		return errors.New("the server sent an order that does not say clearly whether a job runs")
 	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
@@ -227,7 +228,7 @@ func check(order app.Order) error {
 // checkDependencies returns why the apps for which an order waits are not ones that this
 // machine can wait for.
 func checkDependencies(order app.Order) error {
-	starts := order.Action == app.Start || order.Action == app.Restart
+	starts := order.Action == app.Start || order.Action == app.Restart || order.Action == app.Run
 	if len(order.Dependencies) > 0 && order.Document == nil && !starts {
 		return errors.New("the server sent an order that waits for other apps with an action that starts none")
 	}

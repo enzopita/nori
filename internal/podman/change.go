@@ -34,6 +34,9 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 			return app.Outcome{}, err
 		}
 	}
+	if order.Document.Job {
+		return changeJob(ctx, order, made, journal)
+	}
 	if made.Failure == "" {
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {
@@ -86,11 +89,7 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
 // replaces the container, and returns why the app did not become ready, if it did not.
 func applyChange(ctx context.Context, order app.Order, made Made, journal Journal) error {
-	variables, err := deliver(order)
-	if err != nil {
-		return err
-	}
-	content, err := configurationOf(order, made.Image, variables).unit()
+	content, err := changedUnit(order, made)
 	if err != nil {
 		return err
 	}
@@ -114,6 +113,15 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 		}
 	}
 	return startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
+}
+
+// changedUnit returns the unit that a change gives to an app that is prepared.
+func changedUnit(order app.Order, made Made) ([]byte, error) {
+	variables, err := deliver(order)
+	if err != nil {
+		return nil, err
+	}
+	return configurationOf(order, made.Image, variables).unit()
 }
 
 // goBack gives an app its unit from before a change again, and waits until it is

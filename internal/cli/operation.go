@@ -196,6 +196,9 @@ func doneText(o api.Operation) string {
 		if o.Revision == 0 {
 			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", fullName(o.Project, o.App))
 		}
+		if o.Document != nil && o.Document.Job {
+			return doneChangeOfJob(o)
+		}
 		if !began(o, api.StepStarting) {
 			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision)
 		}
@@ -206,11 +209,22 @@ func doneText(o api.Operation) string {
 		return "Stopped " + where + ". It stays stopped until someone starts it\n"
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
+	case app.Run:
+		return fmt.Sprintf("Ran the job %s on %s, and it ended well\n", fullName(o.Project, o.App), o.Machine)
 	case app.Remove:
 		return fmt.Sprintf("Removed the app %s from %s\n", fullName(o.Project, o.App), o.Machine)
 	default:
 		return "Did what was asked of " + where + "\n" // only a newer server knows what
 	}
+}
+
+func doneChangeOfJob(o api.Operation) string {
+	name := fullName(o.Project, o.App)
+	changed := fmt.Sprintf("Changed the job %s on %s to the revision %d", name, o.Machine, o.Revision)
+	if !began(o, api.StepRunning) {
+		return changed + ". It did not run with it. To run it: nori app run " + name + "\n"
+	}
+	return changed + ", and it ended well\n"
 }
 
 // began reports whether an operation began a step.
@@ -238,6 +252,8 @@ func failedText(o api.Operation) string {
 	case action == app.Change && began(o, api.StepGoingBack):
 		return fmt.Sprintf("the app %s did not become ready, and the revision that it had did not either after Nori went back to it. "+
 			"That restored its configuration and its image, but no data. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Change && began(o, api.StepRunning):
+		return fmt.Sprintf("the job %s was changed to the revision %d, but it did not end well with it, and nothing runs it again or undoes it by itself", name, o.Revision)
 	case action == app.Change && o.Revision != 0:
 		return fmt.Sprintf("the app %s did not become ready with the revision %d, and stays at it, because it has the option stay_after_failure. "+
 			"Its machine goes on starting it, which nori app stop %[1]s ends", name, o.Revision)
@@ -253,6 +269,10 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not started", name)
 	case action == app.Restart:
 		return fmt.Sprintf("the app %s was not restarted", name)
+	case action == app.Run && ranApp(o):
+		return fmt.Sprintf("the job %s did not end well, and nothing runs it again by itself", name)
+	case action == app.Run:
+		return fmt.Sprintf("the job %s did not run", name)
 	default:
 		return fmt.Sprintf("the operation on the app %s failed", name)
 	}

@@ -107,6 +107,9 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Restart:
 		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
+	case app.Run:
+		applied, err := runAgain(ctx, order, journal)
+		return outcomeOf(ctx, applied, err)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)

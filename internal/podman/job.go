@@ -46,6 +46,61 @@ func runJob(ctx context.Context, appID string, journal Journal) error {
 	return nil
 }
 
+// runAgain runs a job as it is.
+func runAgain(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
+	made, err := journal.Made()
+	if err != nil {
+		return false, err
+	}
+	if made.Tried.IsZero() {
+		if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
+			return false, err
+		}
+		if err := waitForDependencies(ctx, order, journal); err != nil {
+			return false, err
+		}
+	}
+	return true, runJob(ctx, order.App.ID, journal)
+}
+
+// changeJob gives a job that is prepared its new unit, and runs it if the order says so.
+// Whatever the job then does, the change stays.
+func changeJob(ctx context.Context, order app.Order, made Made, journal Journal) (app.Outcome, error) {
+	if made.Tried.IsZero() {
+		if err := configureJob(ctx, order, made); err != nil {
+			return outcomeOf(ctx, false, err)
+		}
+	}
+	var err error
+	if !order.Stopped {
+		err = runJob(ctx, order.App.ID, journal)
+	}
+	outcome, interruption := outcomeOf(ctx, true, err)
+	if interruption != nil {
+		return app.Outcome{}, interruption
+	}
+	outcome.Image, outcome.ImageHasCheck = made.Image, made.ImageHasCheck
+	return outcome, nil
+}
+
+// configureJob gives a job that does not run its new unit. If it fails, the job has the
+// one from before, unless something interrupted that too.
+func configureJob(ctx context.Context, order app.Order, made Made) error {
+	content, err := changedUnit(order, made)
+	if err != nil {
+		return err
+	}
+	if err := writeUnit(ctx, order.App.ID, content); err != nil {
+		if !interrupted(ctx) {
+			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(made.Unit)))
+			cleanAfter(ctx, order, ofOperation(order))
+		}
+		return err
+	}
+	cleanBefore(ctx, order)
+	return nil
+}
+
 // startJob starts the container of a job, unless the operation did that before.
 func startJob(ctx context.Context, appID string, journal Journal) error {
 	made, err := journal.Made()

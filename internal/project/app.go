@@ -44,6 +44,12 @@ var (
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
+	// ErrJob means that an app is a job, which does not go on.
+	ErrJob = errors.New("the app is a job, which runs once and ends, and nothing changed. To run it: nori app run")
+	// ErrNotJob means that an app is not a job, and goes on instead.
+	ErrNotJob = errors.New("the app is not a job, and nothing changed. To start it: nori app start")
+	// ErrRunsOnlyJob means that a change should run an app that is not a job.
+	ErrRunsOnlyJob = errors.New("the app is not a job. A change starts it again by itself, unless it is stopped")
 
 	errOtherKind = errors.New("whether an app is a job cannot change. Create another app instead")
 )
@@ -291,11 +297,11 @@ func (m *Manager) begin(started Operation) {
 // StartApp starts the operation that makes an app run from now on, and returns it.
 // It needs operate permission over the project. It returns
 // access.ErrProjectNotFound if there is no such project that the access token
-// covers, ErrAppNotFound if the project has no such app, a BusyError if the app has
-// an operation that did not end, and ErrMachineOffline if the machine is not
-// connected. It records in the audit log what it accepted or denied.
+// covers, ErrAppNotFound if the project has no such app, ErrJob if the app is a job, a
+// BusyError if the app has an operation that did not end, and ErrMachineOffline if the
+// machine is not connected. It records in the audit log what it accepted or denied.
 func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, project, name, plainly(app.Start))
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, project, name, unlessJob(plainly(app.Start)))
 }
 
 // StopApp starts the operation that makes an app stay stopped until someone starts
@@ -307,7 +313,39 @@ func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name
 // RestartApp starts the operation that stops an app, if it runs, and starts it
 // again, as StartApp does.
 func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, project, name, plainly(app.Restart))
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, project, name, unlessJob(plainly(app.Restart)))
+}
+
+// unlessJob returns ErrJob for a job, which only RunApp starts, and otherwise does what
+// start does.
+func unlessJob(start starting) starting {
+	return func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+		if found.Document.Job {
+			return Operation{}, access.RefusedError{Reason: ErrJob}
+		}
+		return start(ctx, change, found)
+	}
+}
+
+// RunApp starts the operation that runs a job once, as StartApp does. It returns
+// ErrNotJob if the app is not a job.
+func (m *Manager) RunApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRunApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			if !found.Document.Job {
+				return Operation{}, access.RefusedError{Reason: ErrNotJob}
+			}
+			return startRun(ctx, change, found, app.Run, nil)
+		})
+}
+
+// startRun starts an operation that runs a job, and gives it a document or not.
+func startRun(ctx context.Context, change *store.ProjectChange, job store.App, action app.Action, document *app.Document) (Operation, error) {
+	started, err := change.StartOperation(ctx, job.ID, action, document)
+	if err != nil {
+		return Operation{}, err
+	}
+	return change.RunJob(ctx, started)
 }
 
 // RemoveApp starts the operation that removes an app, as StartApp does. It needs
@@ -332,7 +370,10 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // made the document. If the app is not at that one, it returns an OtherRevisionError.
 // If the app has that document already, the operation ended when it returns, and did
 // nothing.
-func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (Operation, error) {
+//
+// A job runs with its new document only if runs says so, and then also if it has that
+// document already. For an app that is not a job, runs is refused with ErrRunsOnlyJob.
+func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document, runs bool) (Operation, error) {
 	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
@@ -340,6 +381,15 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 			}
 			if document.Job != found.Document.Job {
 				return Operation{}, app.InvalidError{Option: "job", Reason: errOtherKind}
+			}
+			if runs && !document.Job {
+				return Operation{}, ErrRunsOnlyJob
+			}
+			if runs && document.Is(found.Document) {
+				return startRun(ctx, change, found, app.Run, nil)
+			}
+			if runs {
+				return startRun(ctx, change, found, app.Change, &document)
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
 			if err == nil && document.Is(found.Document) {

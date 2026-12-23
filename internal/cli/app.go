@@ -21,7 +21,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRunCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -135,6 +135,7 @@ func (f *documentFlags) change(document *app.Document) error {
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
 	var removed, unneeded []string
+	var run bool
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -148,6 +149,9 @@ app does not become ready, Nori goes back to the revision that it had, and the c
 exits with 7. Going back restores the configuration and the image, never data. With
 --stay-after-failure, the app stays at the new revision, and the machine goes on
 starting it.
+
+A job does not run because of a change, unless there is --run. The command then waits
+until the job ends, and nothing goes back if the job fails.
 
 If someone else changes the app at the same time, nothing changes, and the command
 exits with 8.
@@ -163,7 +167,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if err != nil {
 				return err
 			}
-			change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document}
+			change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
 			for _, variable := range removed {
 				if _, exists := change.Document.Variables[variable]; !exists {
 					return usageError{fmt.Errorf("the app has no variable %q", variable)}
@@ -185,6 +189,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
+	command.Flags().BoolVar(&run, "run", false, "also run the job once with the change")
 	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	following.addTo(command)
 	return command
@@ -281,6 +286,15 @@ starts. It goes on running while it waits for the apps that it depends on. It en
 nori app start does.
 
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).RestartApp)
+}
+
+func newAppRunCommand() *cobra.Command {
+	return newAppActionCommand("run", "Run a job once more, and wait until it ends", `Run a job once more, as it is, and wait until it ends, however long that takes. A job is
+an app that was created with --job.
+
+If the job depends on other apps, it first waits for them, and never starts them. If
+the job ends with an error, the command exits with 7. Nori never runs a job by itself.
+Ctrl+C stops only the watching: the job goes on.`, (*client.Client).RunApp)
 }
 
 func newAppRemoveCommand() *cobra.Command {

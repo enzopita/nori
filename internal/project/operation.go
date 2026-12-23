@@ -200,10 +200,10 @@ func orderOf(operation Operation) app.Order {
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
-	case app.Create, app.Stop, app.Remove: // no revision from before has to become ready
+	case app.Create, app.Run, app.Stop, app.Remove: // no revision from before has to become ready
 	}
 	if operation.Action == app.Change {
-		order.Stopped = !operation.App.ShouldRun
+		order.Stopped = !operation.App.ShouldRun && operation.Run == 0
 		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
 			order.Image = operation.App.Revision.Image
 		}
@@ -415,13 +415,18 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // of an abandoned one, only the revision from before is known
 		}
-		return addRevision(ctx, change, outcome, change.Operation.App.ShouldRun)
+		return addRevision(ctx, change, outcome, change.Operation.App.ShouldRun || change.Operation.Run != 0)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
 		}
 		if err := change.SetShouldRun(ctx, true); err != nil {
 			return err
+		}
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
+	case app.Run:
+		if !outcome.Applied {
+			return nil
 		}
 		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Stop:

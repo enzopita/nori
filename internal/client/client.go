@@ -322,6 +322,11 @@ func (c *Client) RestartApp(ctx context.Context, project, name string) (api.Oper
 	return c.changeApp(ctx, project, name, "restart")
 }
 
+// RunApp starts the operation that runs a job once.
+func (c *Client) RunApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "run")
+}
+
 // RemoveApp starts the operation that removes an app. It fails with the code
 // revision-changed if the app with the name is not at the revision that was confirmed.
 func (c *Client) RemoveApp(ctx context.Context, project, name string, confirmed api.SeenApp) (api.Operation, error) {

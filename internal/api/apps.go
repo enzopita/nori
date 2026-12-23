@@ -112,6 +112,7 @@ func (a *App) Seen() SeenApp {
 type ChangedApp struct {
 	SeenApp               // from which the document was made
 	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
+	Run      bool         `json:"run,omitempty" doc:"Whether a job also runs once with the document, even if it has that one already. Without this, a change never runs a job. An app that is not a job cannot have it"`
 }
 
 func (r routes) registerApps() {
@@ -199,7 +200,8 @@ func (r routes) registerApps() {
 		Description: "The document replaces the whole one of the app. The ID and the revision are the ones that the app had when the caller read it. " +
 			"If they are not the current ones anymore, nothing changes, and the answer says which ones are. " +
 			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had. " +
-			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed.",
+			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed. " +
+			"A job runs only if the request says so. The operation then lasts until the job ends, and nothing goes back if the job fails.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
@@ -212,20 +214,26 @@ func (r routes) registerApps() {
 			return nil, err
 		}
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
-		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
+		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document, request.Body.Run)
+		if errors.Is(err, project.ErrRunsOnlyJob) {
+			return nil, InvalidField("body.run", project.ErrRunsOnlyJob)
+		}
 		if err != nil {
 			return nil, invalidDocument(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
 
-	r.registerAppChange("start", "Start the operation that starts an app", []failure{dependencyGone},
+	r.registerAppChange("start", "Start the operation that starts an app", []failure{dependencyGone, appIsJob},
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
 	r.registerAppChange("stop", "Start the operation that stops an app", nil,
 		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
-	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{dependencyGone},
+	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{dependencyGone, appIsJob},
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
+	r.registerAppChange("run", "Start the operation that runs a job once", []failure{dependencyGone, appIsNotJob},
+		"The operation lasts until the job ends, however long that takes. It succeeds if the job ends well, and fails if it does not. Nothing runs the job again by itself.",
+		r.projects.RunApp)
 
 	register(r.api, huma.Operation{
 		OperationID:   "remove-app",
