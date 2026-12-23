@@ -72,18 +72,10 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 			t.Run(action+" "+moment, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)
-				args, before := append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...), 0
+				args, before := i.prepares(action)
 				result, containers := test.result, test.containers
 				if action == "change" && result == "failed" { // it goes back, with one more container
 					result, containers = "undone", containers+1
-				}
-				if action == "create" {
-					args = append(args, "--image", "nginx:1.29")
-				} else {
-					before = i.web.containersOf(i.admin.createdApp("blog/web").ID)
-				}
-				if action == "start" {
-					i.admin.changed("stop", "blog/web")
 				}
 				starts := i.web.holdsStarts()
 				started := readJSON[appOperation](i.admin, args...)
@@ -113,6 +105,50 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// prepares returns the command that does an action to the app blog/web, which it creates
+// before if the action needs it, and how many containers the app had until then.
+func (i *interruption) prepares(action string) (args []string, containers int) {
+	i.t.Helper()
+	args = append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)
+	if action == "create" {
+		return append(args, "--image", "nginx:1.29"), 0
+	}
+	containers = i.web.containersOf(i.admin.createdApp("blog/web").ID)
+	if action == "start" {
+		i.admin.changed("stop", "blog/web")
+	}
+	return args, containers
+}
+
+// systemd goes on with a start although who asked for it is gone.
+func TestAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"create", "start", "restart", "change", "apply"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			args, before := i.prepares(action)
+			release := i.web.holdsStarts()
+			started := readJSON[appOperation](i.admin, args...)
+			asked := before + 1 // each container so far was asked for once
+			i.web.waitForStarts(started.AppID, asked)
+
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			i.web.startAgent("agent")
+			i.web.waitForStarts(started.AppID, asked+1)
+			release()
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			if o := i.admin.operation(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := i.web.containersOf(started.AppID) - before; got != 1 {
+				t.Errorf("the operation started %d containers, want 1", got)
+			}
+		})
 	}
 }
 
