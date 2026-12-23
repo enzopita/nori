@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +27,12 @@ func (i *interrupted) startRemoval(t *testing.T) *removal {
 	for _, m := range pair {
 		i.home.must(t, m.create("db", databaseImage)+writtenVariables)
 		r.apps = append(r.apps, m.app(t, "db"))
+		has := r.left(t, m)
+		for _, want := range []string{".container", "container ", "network ", "volume "} { // or checkIsGone would see nothing
+			if !strings.Contains(has, want) {
+				t.Fatalf("%s has this of the project, want a unit, a container, a network and a volume:\n%s", m.system, has)
+			}
+		}
 	}
 	deaf := "nori-app-" + i.on.app(t, "db").ID
 	process := strings.TrimSpace(i.on.must(t, "sudo -iu nori podman container inspect --format {{.State.Pid}} "+deaf))
@@ -77,6 +82,18 @@ func (r *removal) checkIsPartlyRemoved(t *testing.T) {
 	}
 }
 
+// left returns what a machine has of the project, besides its secrets, one thing per line.
+func (r *removal) left(t *testing.T, of *machine) string {
+	t.Helper()
+	ofProject := " --filter label=nori.project=" + r.project
+	return of.must(t, "sudo -iu nori sh -c '"+strings.Join([]string{ // in one line, because sudo joins them
+		"cd .config/containers/systemd && grep --files-with-matches " + r.project + " *",
+		"podman ps --all" + ofProject + ` --format "container {{.Names}}"`,
+		"podman network ls" + ofProject + ` --format "network {{.Name}}"`,
+		"podman volume ls" + ofProject + ` --format "volume {{.Name}}"`,
+	}, "; ")+"'")
+}
+
 // checkIsGone checks that neither the server nor the machines have anything of the project.
 func (r *removal) checkIsGone(t *testing.T) {
 	t.Helper()
@@ -84,12 +101,8 @@ func (r *removal) checkIsGone(t *testing.T) {
 		t.Errorf("the server still has the project:\n%s", shown.stdout)
 	}
 	for _, m := range pair {
-		found := m.must(t, fmt.Sprintf(`sudo -iu nori sh -c 'cd .config/containers/systemd && grep --files-with-matches %[1]s *
-podman ps --all --filter label=nori.project=%[1]s --format "container {{.Names}}"
-podman network ls --filter label=nori.project=%[1]s --format "network {{.Name}}"
-podman volume ls --filter label=nori.project=%[1]s --format "volume {{.Name}}"'`, r.project))
-		if found != "" {
-			t.Errorf("%s still has this of the project:\n%s", m.system, found)
+		if left := r.left(t, m); left != "" {
+			t.Errorf("%s still has this of the project:\n%s", m.system, left)
 		}
 		secrets := m.must(t, "sudo -iu nori podman secret ls --format {{.Name}}")
 		for _, app := range r.apps {
