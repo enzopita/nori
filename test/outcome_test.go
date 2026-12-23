@@ -64,6 +64,18 @@ func TestToolIsRefusedAsTheCommand(t *testing.T) {
 	}
 }
 
+func TestToolIsRefusedAPlanThatChanged(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	planned := changes["post /api/v1/imports"](t, admin, web)
+	admin.createProject("umami") // which has the name of the planned one
+
+	response := newTool(t, s).send(planned.method, planned.path, "Bearer "+s.token(), strings.NewReader(planned.body))
+	if got, want := parseFailure(t, readAll(t, response)).Code, "plan-changed"; got != want {
+		t.Errorf("the code of the API is %q, want %q", got, want)
+	}
+}
+
 // The API answers before an operation ends, so a tool reads its result.
 func TestToolReadsTheResultThatTheCommandFailsWith(t *testing.T) {
 	t.Parallel()
