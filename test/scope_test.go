@@ -408,29 +408,33 @@ const (
 // one that the operation takes, if it takes any. After a question mark, it is what the
 // operation takes in the query.
 var operationUsers = map[string]struct{ who, body string }{
-	"get /api/v1/whoami":                                 {forAnyone, ""},
-	"get /api/v1/certificate-authority":                  {forAnyone, ""},
-	"get /api/v1/machines":                               {forAnyone, ""},
-	"get /api/v1/containers":                             {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects":                               {forAnyone, ""}, // only its projects
-	"get /api/v1/projects/{project}":                     {forProject, ""},
-	"get /api/v1/apps":                                   {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects/{project}/apps":                {forProject, ""},
-	"post /api/v1/projects/{project}/apps":               {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
-	"get /api/v1/projects/{project}/apps/{app}":          {forProject, ""},
-	"get /api/v1/operations/{operation}":                 {forOperation, ""},
-	"get /api/v1/volumes":                                {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects/{project}/volumes/{volume}":    {forProject, ""},
-	"delete /api/v1/projects/{project}/volumes/{volume}": {forProject, "?id=aaaaaaaaaaaa"},
-	"post /api/v1/projects":                              {forInstallation, `{"name":"mine"}`},
-	"post /api/v1/machines/{name}/accept":                {forInstallation, `{"refusal":"x"}`},
-	"delete /api/v1/machines/{name}":                     {forInstallation, ""},
-	"post /api/v1/join-tokens":                           {forInstallation, ""},
-	"post /api/v1/join":                                  {forJoinToken, `{}`},
-	"get /api/v1/access-tokens":                          {forInstallation, ""},
-	"post /api/v1/access-tokens":                         {forInstallation, `{"name":"mine","permission":"admin","scope":{"kind":"installation"}}`},
-	"delete /api/v1/access-tokens/{name}":                {forInstallation, ""},
-	"get /api/v1/audit-log":                              {forInstallation, ""},
+	"get /api/v1/whoami":                                                {forAnyone, ""},
+	"get /api/v1/certificate-authority":                                 {forAnyone, ""},
+	"get /api/v1/machines":                                              {forAnyone, ""},
+	"get /api/v1/containers":                                            {forAnyone, ""}, // only the ones of its projects
+	"get /api/v1/projects":                                              {forAnyone, ""}, // only its projects
+	"get /api/v1/projects/{project}":                                    {forProject, ""},
+	"get /api/v1/apps":                                                  {forAnyone, ""}, // only the ones of its projects
+	"get /api/v1/projects/{project}/apps":                               {forProject, ""},
+	"post /api/v1/projects/{project}/apps":                              {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
+	"get /api/v1/projects/{project}/apps/{app}":                         {forProject, ""},
+	"get /api/v1/operations/{operation}":                                {forOperation, ""},
+	"get /api/v1/projects/{project}/registry-credentials":               {forProject, ""},
+	"post /api/v1/projects/{project}/registry-credentials":              {forProject, `{"registry":"ghcr.io","user":"octocat","password":"x"}`},
+	"put /api/v1/projects/{project}/registry-credentials/{registry}":    {forProject, `{"password":"x"}`},
+	"delete /api/v1/projects/{project}/registry-credentials/{registry}": {forProject, ""},
+	"get /api/v1/volumes":                                               {forAnyone, ""}, // only the ones of its projects
+	"get /api/v1/projects/{project}/volumes/{volume}":                   {forProject, ""},
+	"delete /api/v1/projects/{project}/volumes/{volume}":                {forProject, "?id=aaaaaaaaaaaa"},
+	"post /api/v1/projects":                                             {forInstallation, `{"name":"mine"}`},
+	"post /api/v1/machines/{name}/accept":                               {forInstallation, `{"refusal":"x"}`},
+	"delete /api/v1/machines/{name}":                                    {forInstallation, ""},
+	"post /api/v1/join-tokens":                                          {forInstallation, ""},
+	"post /api/v1/join":                                                 {forJoinToken, `{}`},
+	"get /api/v1/access-tokens":                                         {forInstallation, ""},
+	"post /api/v1/access-tokens":                                        {forInstallation, `{"name":"mine","permission":"admin","scope":{"kind":"installation"}}`},
+	"delete /api/v1/access-tokens/{name}":                               {forInstallation, ""},
+	"get /api/v1/audit-log":                                             {forInstallation, ""},
 }
 
 func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
@@ -464,7 +468,8 @@ func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
 					forProject:      {404, "project-not-found"},
 					forOperation:    {404, "operation-not-found"},
 				}[operation.who]
-				url := regexp.MustCompile(`{\w+}`).ReplaceAllString(strings.ReplaceAll(path, "{project}", "shop"), "nothing")
+				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io").Replace(path)
+				url = regexp.MustCompile(`{\w+}`).ReplaceAllString(url, "nothing")
 				body := operation.body
 				if strings.HasPrefix(body, "?") {
 					url, body = url+body, ""

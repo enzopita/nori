@@ -99,7 +99,7 @@ An app is one image that runs as one container on one machine. Creating one need
 nori app create blog/web --image nginx:1.29
 ```
 
-If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused. Private images do not work yet either.
+If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused.
 
 The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
 
@@ -147,6 +147,31 @@ nori volume delete blog/data
 ```
 
 It is refused while an app uses the volume, even if the app is stopped or still being created. A new volume with the same name is another one, and starts without the old data.
+
+### Private images
+
+To use images from a private registry, give the project a credential for it, which needs `admin` over the project. `nori` asks for the password without showing it:
+
+```sh
+nori registry add blog ghcr.io --user octocat
+nori app create blog/site --image ghcr.io/octocat/site:1
+```
+
+In a script, send the password through the standard input, so that it is in no list of processes and no history: `nori registry add blog ghcr.io --user octocat <password.txt`. If the registry has access tokens that can only read, use one of them instead of your password.
+
+The registry is the first part of the name of the image, with its port if it has one, and `docker.io` for an image without that part. A project has one credential for each registry, and only its apps use it. When the password changes, replace it:
+
+```sh
+nori registry list blog
+nori registry replace blog ghcr.io
+nori registry remove blog ghcr.io
+```
+
+The server keeps the password encrypted, and no command shows it. A machine receives it only to download an image, in memory, and keeps nothing of it. A download always asks the registry, so another project cannot use a private image just because the machine has it, and what you did with `podman login` on a machine does not count. The apps that exist go on without the credential and without the registry, also when they restart with their machine.
+
+If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer.
+
+### Access tokens and the audit log
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 

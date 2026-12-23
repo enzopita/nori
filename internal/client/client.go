@@ -237,6 +237,62 @@ func (c *Client) CreateApp(ctx context.Context, project string, app api.NewApp) 
 	return fetch[api.Operation](ctx, c, http.MethodPost, path, app)
 }
 
+// RegistryCredentials lists the registry credentials of a project.
+func (c *Client) RegistryCredentials(ctx context.Context, project string) (api.RegistryCredentials, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return api.RegistryCredentials{}, err
+	}
+	return fetch[api.RegistryCredentials](ctx, c, http.MethodGet, path, nil)
+}
+
+// AddRegistryCredential gives a project the credential of a registry.
+func (c *Client) AddRegistryCredential(ctx context.Context, project string, credential api.NewRegistryCredential) (api.RegistryCredential, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return api.RegistryCredential{}, err
+	}
+	return fetch[api.RegistryCredential](ctx, c, http.MethodPost, path, credential)
+}
+
+// ReplaceRegistryCredential replaces the credential of a project for a registry.
+func (c *Client) ReplaceRegistryCredential(ctx context.Context, project, registry string, replacement api.RegistryCredentialReplacement) (api.RegistryCredential, error) {
+	path, err := registryCredentialOf(project, registry)
+	if err != nil {
+		return api.RegistryCredential{}, err
+	}
+	return fetch[api.RegistryCredential](ctx, c, http.MethodPut, path, replacement)
+}
+
+// RemoveRegistryCredential deletes the credential of a project for a registry.
+func (c *Client) RemoveRegistryCredential(ctx context.Context, project, registry string) error {
+	path, err := registryCredentialOf(project, registry)
+	if err != nil {
+		return err
+	}
+	return c.call(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// registryCredentialOf returns the path of the credential of a project for a registry.
+func registryCredentialOf(project, registry string) (string, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.registry", api.RegistryName(registry).Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(registry), nil
+}
+
+// registryCredentialsOf returns the path of the registry credentials of a project.
+func registryCredentialsOf(project string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(project) + "/registry-credentials", nil
+}
+
 // appsOf returns the path of the apps of a project.
 func appsOf(project string) (string, error) {
 	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {

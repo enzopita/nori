@@ -179,7 +179,9 @@ func check(order app.Order) error {
 
 var errWrongID = errors.New("the server sent an order with an ID that it does not create")
 
-func (o *operations) Allow(id string) error {
+// Allow begins an operation. What is confidential stays in memory, and only while the
+// operation needs it: the record never has it.
+func (o *operations) Allow(id string, confidential app.Confidential) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.find(id)
@@ -194,13 +196,13 @@ func (o *operations) Allow(id string) error {
 	if err := o.change(allowed); err != nil {
 		return err
 	}
-	return o.work.Go(func(ctx context.Context) { o.carryOut(ctx, allowed.Order) })
+	return o.work.Go(func(ctx context.Context) { o.carryOut(ctx, allowed.Order, confidential) })
 }
 
 // carryOut does what an order says, and keeps how it ends.
-func (o *operations) carryOut(ctx context.Context, order app.Order) {
+func (o *operations) carryOut(ctx context.Context, order app.Order, confidential app.Confidential) {
 	id := order.Operation
-	outcome := o.apps.CarryOut(ctx, order, func(step app.Step) error {
+	outcome := o.apps.CarryOut(ctx, order, confidential, func(step app.Step) error {
 		return o.update(id, func(r *record) { r.Steps = append(r.Steps, step) })
 	})
 	if ctx.Err() != nil {

@@ -29,11 +29,12 @@ var readyTime = "10s"
 const checkInterval = 500 * time.Millisecond
 
 // CarryOut does what an order says, which was checked. It calls begin before each
-// step, and gives up if begin fails.
-func (a *Apps) CarryOut(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
+// step, and gives up if begin fails. It uses what is confidential only for the download,
+// and leaves nothing of it.
+func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, begin func(app.Step) error) app.Outcome {
 	switch order.Action {
 	case app.Create:
-		return a.create(ctx, order, begin)
+		return a.create(ctx, order, confidential, begin)
 	case app.DeleteVolume:
 		return outcomeOf(deleteVolume(ctx, order.App.Project, order.Volume, begin))
 	default:
@@ -54,8 +55,8 @@ func outcomeOf(applied bool, err error) app.Outcome {
 // Until the container starts for the first time, a failure leaves nothing. From then
 // on the app exists: if it does not become ready, it stays stopped, also when the
 // machine starts again.
-func (a *Apps) create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
-	runs, err := a.prepare(ctx, order, begin)
+func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Confidential, begin func(app.Step) error) app.Outcome {
+	runs, err := a.prepare(ctx, order, confidential, begin)
 	if err != nil {
 		return outcomeOf(false, err)
 	}
@@ -96,11 +97,11 @@ func configure(order app.Order, image downloaded) configuration {
 // prepare does all that comes before the container, and returns what the container
 // will run. If it fails, the machine is as it was, except for the image and the
 // settings that all apps share.
-func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (configuration, error) {
+func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, begin func(app.Step) error) (configuration, error) {
 	if err := begin(app.Downloading); err != nil {
 		return configuration{}, err
 	}
-	image, err := download(ctx, order.Document.Image)
+	image, err := download(ctx, order, confidential.Registry)
 	if err != nil {
 		return configuration{}, err
 	}

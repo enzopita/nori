@@ -169,13 +169,14 @@ func (a *connectedAgents) Accept(ctx context.Context, machine trust.Fingerprint,
 	return briefly(agent.Accept(ctx, order))
 }
 
-// Allow lets the agent of a machine carry out an order that it accepted.
-func (a *connectedAgents) Allow(ctx context.Context, machine trust.Fingerprint, operation string) error {
+// Allow lets the agent of a machine carry out an order that it accepted, with what is
+// confidential for it.
+func (a *connectedAgents) Allow(ctx context.Context, machine trust.Fingerprint, operation string, confidential app.Confidential) error {
 	agent, err := a.of(machine)
 	if err != nil {
 		return err
 	}
-	return briefly(agent.Allow(ctx, operation))
+	return briefly(agent.Allow(ctx, operation, confidential))
 }
 
 // Progress asks the agent of a machine how far it is with an operation.

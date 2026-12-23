@@ -25,8 +25,9 @@ var ErrOperationNotFound = errors.New("there is no operation with this ID, or th
 type Agents interface {
 	// Accept gives an order to the agent, which writes it down and does nothing yet.
 	Accept(ctx context.Context, machine trust.Fingerprint, order app.Order) error
-	// Allow lets the agent carry out an order that it accepted.
-	Allow(ctx context.Context, machine trust.Fingerprint, operation string) error
+	// Allow lets the agent carry out an order that it accepted, and gives it what is
+	// confidential for it, which the agent never writes down.
+	Allow(ctx context.Context, machine trust.Fingerprint, operation string, confidential app.Confidential) error
 	// Progress returns how far the agent is with an operation. It waits a while for
 	// news if there is none after the first steps that were seen already.
 	Progress(ctx context.Context, machine trust.Fingerprint, operation string, seen int) (app.Progress, error)
@@ -86,15 +87,46 @@ func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 		m.end(ctx, operation, app.Outcome{Result: app.Failed, Reason: "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"})
 		return
 	}
-	if err := m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) error { return change.Allow(ctx) }); err != nil {
-		logUnrecorded(ctx, operation, err)
+	var confidential app.Confidential
+	err := m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) (err error) {
+		if confidential, err = confidentialFor(ctx, change); err != nil {
+			return err
+		}
+		return change.Allow(ctx)
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return // as above
+		}
+		slog.Error("could not let a machine begin an operation", "machine", machine.Name, "operation", operation.ID, "error", err)
+		m.end(ctx, operation, app.Outcome{Result: app.Failed, Reason: "the server could not let the machine begin, and nothing changed. The log of the server says why"})
 		return
 	}
-	if err := m.agents.Allow(ctx, machine.Fingerprint, operation.ID); err != nil && ctx.Err() == nil {
+	if err := m.agents.Allow(ctx, machine.Fingerprint, operation.ID, confidential); err != nil && ctx.Err() == nil {
 		// The machine may know that it can go on, so only it can say what happened.
 		slog.Error("a machine may not know that it can go on with an operation", "machine", machine.Name, "operation", operation.ID, "error", err)
 	}
 	m.follow(ctx, operation)
+}
+
+// confidentialFor returns what the machine of an operation needs for it, and nobody may
+// see. It is what the project has at this moment.
+func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
+	if !change.Operation.Action.Downloads() {
+		return app.Confidential{}, nil
+	}
+	registry, err := app.RegistryOf(change.Operation.Document.Image)
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	credential, err := change.RegistryCredential(ctx, registry)
+	if errors.Is(err, store.ErrNotFound) {
+		return app.Confidential{}, nil // the image can be public
+	}
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	return app.Confidential{Registry: &credential}, nil
 }
 
 const (

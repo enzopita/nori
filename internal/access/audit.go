@@ -28,6 +28,11 @@ const (
 	ActionReadVolume    = "read-volume"
 	ActionDeleteVolume  = "delete-volume"
 
+	ActionAddRegistryCredential     = "add-registry-credential" //nolint:gosec // G101: an action, not a credential
+	ActionListRegistryCredentials   = "list-registry-credentials"
+	ActionReplaceRegistryCredential = "replace-registry-credential"
+	ActionRemoveRegistryCredential  = "remove-registry-credential"
+
 	actionListenOnPublicAddress = "listen-on-public-address"
 )
 
