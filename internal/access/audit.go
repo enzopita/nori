@@ -20,11 +20,12 @@ const (
 	actionRemoveMachine  = "remove-machine"
 
 	// These are for the module that decides about projects and what they have.
-	ActionCreateProject = "create-project"
-	ActionReadProject   = "read-project"
-	ActionCreateApp     = "create-app"
-	ActionReadApp       = "read-app"
-	ActionReadOperation = "read-operation"
+	ActionCreateProject   = "create-project"
+	ActionReadProject     = "read-project"
+	ActionCreateApp       = "create-app"
+	ActionReadApp         = "read-app"
+	ActionReadOperation   = "read-operation"
+	ActionCancelOperation = "cancel-operation"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

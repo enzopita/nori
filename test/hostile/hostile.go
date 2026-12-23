@@ -46,8 +46,11 @@ type Machine struct {
 	// Progress is what the machine says of every operation. It accepts them all, unless
 	// this is empty.
 	Progress string
-	HangsUp  HangsUp
-	Delay    func() // runs before the machine keeps a number, unless it is nil
+	// Asked runs before the machine answers what the server asks of an operation, unless
+	// it is nil. The path ends with the ID of the operation, or has what follows it.
+	Asked   func(method, path string)
+	HangsUp HangsUp
+	Delay   func() // runs before the machine keeps a number, unless it is nil
 	// LastConnection is what the machine keeps of its last connection, as the file
 	// of an agent has it, or empty before the first one.
 	LastConnection string
@@ -83,6 +86,9 @@ func (m *Machine) Connect(server net.Conn) (stop func()) {
 }
 
 func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Server) {
+	if m.Asked != nil && strings.HasPrefix(r.URL.Path, operations) {
+		m.Asked(r.Method, strings.TrimPrefix(r.URL.Path, operations))
+	}
 	switch {
 	case r.URL.Path == number && r.Method == http.MethodGet:
 		io.WriteString(w, cmp.Or(m.LastConnection, "{}")) //nolint:errcheck // it fails when the server hangs up on the agent

@@ -60,14 +60,22 @@ const (
 	Checking    Step = "checking"
 )
 
+// Replaces reports whether an operation that begins the step changes what runs, so that
+// it cannot be cancelled anymore. A step that is not known counts as one that does.
+func (s Step) Replaces() bool { return s != Downloading }
+
 // Result is how an operation ended, or that it did not.
 type Result string
 
-// The results. An agent says only Succeeded or Failed. The server finds the others.
+// The results. An agent says only Succeeded, Failed or Cancelled. The server finds the
+// others.
 const (
 	Running   Result = "running"
 	Succeeded Result = "succeeded"
 	Failed    Result = "failed"
+	// Cancelled means that someone cancelled the operation before it changed what runs,
+	// so everything is as it was before.
+	Cancelled Result = "cancelled"
 	// Unknown is while the server let the machine begin, and cannot ask it how the
 	// operation goes. It is not an end, and the server never keeps it.
 	Unknown Result = "unknown"
@@ -77,7 +85,7 @@ const (
 
 // Outcome is how the part of an agent in an operation ended.
 type Outcome struct {
-	Result Result `json:"result"`           // Succeeded or Failed
+	Result Result `json:"result"`           // Succeeded, Failed or Cancelled
 	Reason string `json:"reason,omitempty"` // for a person, if it failed
 	// Applied says that the app has the configuration of the order from now on, also
 	// if it does not work with it. Otherwise, the machine is as it was before.
@@ -128,7 +136,13 @@ func (p Progress) Check() error {
 	if p.Outcome == nil {
 		return nil
 	}
-	if p.Outcome.Result != Succeeded && p.Outcome.Result != Failed {
+	switch p.Outcome.Result {
+	case Succeeded, Failed:
+	case Cancelled:
+		if p.Outcome.Applied {
+			return errors.New("the operation was cancelled, and changed the app")
+		}
+	default:
 		return errors.New("the operation ended with a result that no operation ends with")
 	}
 	if p.Outcome.Result == Succeeded && !p.Outcome.Applied {

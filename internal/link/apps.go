@@ -31,8 +31,9 @@ import (
 // Each connection begins with Kept. If the agent did not write down that it can begin
 // an operation that the server let it begin, nobody knows what happened: the agent
 // is a copy, or it never heard. The server then refuses it. Otherwise it calls Allow
-// again for each operation that still counts, and Close for the others. An operation
-// that the agent stopped in the middle of goes on only after that.
+// again for each operation that still counts, and Close for the others. Before it calls
+// Allow for one that someone cancelled meanwhile, it calls Cancel. An operation that the
+// agent stopped in the middle of goes on only after that.
 type Apps interface {
 	// Kept returns the operations that the server did not close.
 	Kept() (app.Kept, error)
@@ -44,6 +45,11 @@ type Apps interface {
 	// the agent has the permission already, it goes on with the operation if it had
 	// stopped in the middle, and otherwise does nothing.
 	Allow(operation string) error
+	// Cancel writes down that an operation was cancelled, and stops what it is doing. It
+	// does nothing if the operation began to replace what runs, or ended. An operation
+	// that was cancelled is never carried out: Allow only makes the machine be as it was
+	// before, and then the operation ends as app.Cancelled.
+	Cancel(operation string) error
 	// Progress returns how far an operation is. If it has nothing after the first
 	// steps that were seen already, it waits a while for something new.
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
@@ -58,6 +64,7 @@ type Apps interface {
 const (
 	operationPath = operationsPath + "/{operation}"
 	allowPath     = operationPath + "/permission"
+	cancelPath    = operationPath + "/cancellation"
 	seenParameter = "seen"
 )
 
@@ -88,6 +95,9 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 	})
 	mux.HandleFunc("PUT "+allowPath, func(w http.ResponseWriter, r *http.Request) {
 		change(w, func() error { return apps.Allow(r.PathValue("operation")) })
+	})
+	mux.HandleFunc("PUT "+cancelPath, func(w http.ResponseWriter, r *http.Request) {
+		change(w, func() error { return apps.Cancel(r.PathValue("operation")) })
 	})
 	mux.HandleFunc("DELETE "+operationPath, func(w http.ResponseWriter, r *http.Request) {
 		change(w, func() error { return apps.Close(r.PathValue("operation")) })
@@ -142,6 +152,14 @@ func (a *Agent) Allow(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/permission", struct{}{})
+}
+
+// Cancel tells the agent that someone cancelled an operation. The result says whether it
+// was in time.
+func (a *Agent) Cancel(ctx context.Context, operation string) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/cancellation", struct{}{})
 }
 
 // Progress asks the agent how far an operation is, as Apps says. The answer is safe

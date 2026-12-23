@@ -109,3 +109,11 @@ func (c *Change) CreateApp(ctx context.Context, project string, app api.NewApp) 
 	}
 	return send[api.Operation](ctx, c, http.MethodPost, path, app)
 }
+
+// CancelOperation cancels the operation with an ID.
+func (c *Change) CancelOperation(ctx context.Context, id string) (api.Operation, error) {
+	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {
+		return api.Operation{}, err
+	}
+	return send[api.Operation](ctx, c, http.MethodPost, api.OperationsPath+"/"+url.PathEscape(id)+"/cancel", nil)
+}

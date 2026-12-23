@@ -31,16 +31,24 @@ type operations struct {
 	work      *background.Group
 
 	mu sync.Mutex
-	// working has the operations that this process carries out, by ID. Each channel is
-	// closed when there is something new to tell.
-	working map[string]chan struct{}
+	// working has the operations that this process carries out, by ID.
+	working map[string]*attempt
+}
+
+// attempt is an operation that this process carries out.
+type attempt struct {
+	news   chan struct{}      // closed when there is something new to tell
+	cancel context.CancelFunc // stops what the operation does, once its record is cancelled
 }
 
 // record is what the agent keeps of an operation.
 type record struct {
-	Order   app.Order  `json:"order"`
-	Allowed bool       `json:"allowed"` // whether the server let it begin
-	Steps   []app.Step `json:"steps"`
+	Order   app.Order `json:"order"`
+	Allowed bool      `json:"allowed"` // whether the server let it begin
+	// Cancelled says that the operation is never carried out, and only undone. It is
+	// written only before a step that replaces what runs, and no such step comes after.
+	Cancelled bool       `json:"cancelled,omitempty"`
+	Steps     []app.Step `json:"steps"`
 	// Image is the exact version of the image, once the app exists on the machine.
 	Image   string       `json:"image,omitempty"`
 	Outcome *app.Outcome `json:"outcome,omitempty"`
@@ -55,7 +63,7 @@ const (
 // openOperations returns the operations that the agent with the data in a directory
 // kept. None of them goes on before Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
-	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]chan struct{}{}}
+	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]*attempt{}}
 	if _, err := o.Kept(); err != nil {
 		return nil, err
 	}
@@ -133,9 +141,9 @@ func (o *operations) write(changed record) error {
 	if err := file.Replace(content); err != nil {
 		return err
 	}
-	if news, works := o.working[id]; works {
-		close(news)
-		o.working[id] = make(chan struct{})
+	if working, works := o.working[id]; works {
+		close(working.news)
+		working.news = make(chan struct{})
 	}
 	return nil
 }
@@ -239,29 +247,62 @@ func (o *operations) begin(id string, release func() error) (begins bool, err er
 			return false, err
 		}
 	}
+	cancelled, cancel := context.WithCancel(context.Background())
 	err = o.work.Go(func(ctx context.Context) {
-		o.finish(ctx, kept.Order)
+		defer cancel()
+		o.finish(ctx, cancelled, kept.Order)
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		close(o.working[id])
+		close(o.working[id].news)
 		delete(o.working, id)
 		if err := release(); err != nil {
 			slog.Error("could not release an operation", "operation", id, "error", err)
 		}
 	})
 	if err != nil {
+		cancel()
 		return false, err
 	}
-	o.working[id] = make(chan struct{})
+	o.working[id] = &attempt{make(chan struct{}), cancel}
 	return true, nil
 }
 
-// finish carries an order out, and keeps how it ends. If the agent stops first, the
-// operation goes on when the server allows it again.
-func (o *operations) finish(ctx context.Context, order app.Order) {
+func (o *operations) Cancel(id string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kept, err := o.find(id)
+	switch {
+	case err != nil:
+		return err
+	case kept.Outcome != nil || kept.Cancelled || slices.ContainsFunc(kept.Steps, app.Step.Replaces):
+		return nil
+	case kept.Closed:
+		return app.ErrUnknownOperation
+	}
+	working, works := o.working[id]
+	if !works {
+		release, err := o.take(id)
+		if err != nil {
+			return err
+		}
+		defer release() //nolint:errcheck // nothing was written to the folder that it closes
+	}
+	kept.Cancelled = true
+	if err := o.write(kept); err != nil {
+		return err
+	}
+	if works {
+		working.cancel()
+	}
+	return nil
+}
+
+// finish carries an order out until it ends or is cancelled, and keeps how it ends. If
+// the agent stops first, the operation goes on when the server allows it again.
+func (o *operations) finish(ctx, cancelled context.Context, order app.Order) {
 	var outcome app.Outcome
 	ended := insist(ctx, order.Operation, func() (err error) {
-		outcome, err = o.carryOut(ctx, order)
+		outcome, err = o.carryOutOrUndo(ctx, cancelled, order)
 		return err
 	})
 	if ended {
@@ -291,6 +332,37 @@ func insist(ctx context.Context, id string, do func() error) bool {
 	}
 }
 
+// carryOutOrUndo carries an order out, unless its record says that it was cancelled, or
+// says so before the end. Then it makes the machine be as it was before the operation,
+// which did not begin to replace what runs.
+func (o *operations) carryOutOrUndo(ctx, cancelled context.Context, order app.Order) (app.Outcome, error) {
+	kept, err := journal{o, order.Operation}.read()
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	if !kept.Cancelled {
+		untilCancelled, stop := context.WithCancel(ctx)
+		defer context.AfterFunc(cancelled, stop)()
+		defer stop()
+		outcome, err := o.carryOut(untilCancelled, order)
+		if kept, readErr := (journal{o, order.Operation}).read(); readErr != nil || !kept.Cancelled {
+			return outcome, errors.Join(err, readErr)
+		}
+	}
+	return app.Outcome{Result: app.Cancelled}, o.undo(ctx, order)
+}
+
+// undo removes what an operation that was cancelled left on the machine. It can run
+// again after an interruption.
+func (o *operations) undo(ctx context.Context, order app.Order) error {
+	switch order.Action {
+	case app.Create:
+		return o.apps.Clear(ctx, order.App)
+	default:
+		return fmt.Errorf("this version of Nori does not know the action %q", order.Action)
+	}
+}
+
 // carryOut does what an order says, from where it stopped if it began before. An
 // error means that something interrupted it, and that it can go on later.
 func (o *operations) carryOut(ctx context.Context, order app.Order) (app.Outcome, error) {
@@ -300,6 +372,26 @@ func (o *operations) carryOut(ctx context.Context, order app.Order) (app.Outcome
 	default:
 		return app.Outcome{}, fmt.Errorf("this version of Nori does not know the action %q", order.Action)
 	}
+}
+
+// errCancelled means that an operation cannot go on, because it was cancelled.
+var errCancelled = errors.New("the operation was cancelled")
+
+// beginStep writes down that an operation that this process carries out begins a step.
+// Of a cancellation and a step that replaces what runs, whichever is written first
+// keeps the other one from happening.
+func (o *operations) beginStep(id string, step app.Step) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kept, err := o.find(id)
+	if err != nil {
+		return err
+	}
+	if kept.Cancelled {
+		return errCancelled
+	}
+	kept.Steps = append(kept.Steps, step)
+	return o.write(kept)
 }
 
 // update changes the record of an operation that this process carries out.
@@ -324,7 +416,10 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 	for {
 		o.mu.Lock()
 		kept, err := o.find(id)
-		news := o.working[id] // nil, which never says anything, if this process does not carry it out
+		var news chan struct{} // it never says anything if this process does not carry it out
+		if working, works := o.working[id]; works {
+			news = working.news
+		}
 		o.mu.Unlock()
 		if err != nil {
 			return app.Progress{}, err
@@ -423,7 +518,7 @@ func (j journal) Begin(step app.Step) error {
 	if slices.Contains(kept.Steps, step) {
 		return nil
 	}
-	return j.operations.update(j.operation, func(r *record) { r.Steps = append(r.Steps, step) })
+	return j.operations.beginStep(j.operation, step)
 }
 
 func (j journal) Image() (string, error) {
@@ -444,6 +539,7 @@ var errOnlyChecks = errors.New("this agent connected only to find out whether th
 func (o onlyKept) Kept() (app.Kept, error) { return o.operations.Kept() }
 func (o onlyKept) Accept(app.Order) error  { return errOnlyChecks }
 func (o onlyKept) Allow(string) error      { return errOnlyChecks }
+func (o onlyKept) Cancel(string) error     { return errOnlyChecks }
 func (o onlyKept) Close(string) error      { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks

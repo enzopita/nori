@@ -176,6 +176,7 @@ var migrations = []string{
 		PRIMARY KEY (access_token_id, key)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
+	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
 }
 
 // Store is an open database.

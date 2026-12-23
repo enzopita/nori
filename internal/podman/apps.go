@@ -59,7 +59,7 @@ func (a *Apps) Create(ctx context.Context, order app.Order, journal Journal) (ap
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			err = errors.Join(err, a.clear(ctx, order.App))
+			err = errors.Join(err, a.Clear(ctx, order.App))
 			return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}, nil
 		}
 	}
@@ -113,8 +113,9 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 	return image, journal.KeepImage(image)
 }
 
-// clear removes what prepare left of an app that will not exist, except for the image.
-func (a *Apps) clear(ctx context.Context, of app.App) error {
+// Clear removes what Create left of an app whose container never started, and that will
+// not exist, except for the image.
+func (a *Apps) Clear(ctx context.Context, of app.App) error {
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
 	written, err := units()

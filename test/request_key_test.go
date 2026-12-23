@@ -35,6 +35,13 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/apps": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx"}}`}
 	},
+	"post /api/v1/operations/{operation}/cancel": func(t *testing.T, admin, web *computer) change {
+		t.Helper()
+		web.holdsDownloads()
+		started := admin.startsApp()
+		admin.waitForStep(started.ID, "downloading")
+		return change{"POST", "/api/v1/operations/" + started.ID + "/cancel", ""}
+	},
 	"post /api/v1/access-tokens": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/access-tokens", `{"name":"mine","permission":"read","scope":{"kind":"installation"}}`}
 	},

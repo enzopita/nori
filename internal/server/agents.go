@@ -166,6 +166,10 @@ func (a *connectedAgent) Accept(ctx context.Context, order app.Order) error {
 	return briefly(a.Agent.Accept(ctx, order))
 }
 
+func (a *connectedAgent) Cancel(ctx context.Context, operation string) error {
+	return briefly(a.Agent.Cancel(ctx, operation))
+}
+
 func (a *connectedAgent) Allow(ctx context.Context, operation string) error {
 	return briefly(a.Agent.Allow(ctx, operation))
 }

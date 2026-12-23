@@ -44,7 +44,8 @@ type appOperation struct {
 	Steps   []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
-	EndedAt string `json:"ended_at"`
+	EndedAt         string `json:"ended_at"`
+	CancelRequested bool   `json:"cancel_requested"`
 }
 
 func (o appOperation) steps() []string {
