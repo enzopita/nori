@@ -111,7 +111,7 @@ func Existing(ctx context.Context) ([]string, error) {
 
 // volumeIDOf returns the ID of a volume that Nori created, or nothing for any other one. A
 // label alone proves nothing, because anyone can copy it.
-func volumeIDOf(volume thing) string {
+func volumeIDOf(volume belonging) string {
 	id, named := strings.CutPrefix(volume.name, volumeName(""))
 	if !named || !app.IsID(id) || volume.labels[projectLabel] == "" {
 		return ""
@@ -121,7 +121,7 @@ func volumeIDOf(volume thing) string {
 
 // appIDOf returns the ID of the app of a unit that Nori created, or nothing for any other
 // one.
-func appIDOf(unit thing) string {
+func appIDOf(unit belonging) string {
 	id := unit.labels[appLabel]
 	if !app.IsID(id) || unit.name != containerName(id)+".container" {
 		return ""
@@ -188,7 +188,7 @@ func (a *Apps) refuseOthersInNetwork(ctx context.Context, project app.Project) e
 	var others []string
 	for _, c := range listed {
 		if id := c.appID(); (id == "" || slices.Contains(a.Unmanaged, id)) && slices.Contains(c.Networks, networkName(project.ID)) {
-			others = append(others, thing{kind: "container", name: c.name()}.String())
+			others = append(others, belonging{kind: kindContainer, name: c.name()}.String())
 		}
 	}
 	for _, unit := range written {

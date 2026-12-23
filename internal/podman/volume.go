@@ -44,7 +44,7 @@ func createVolumes(ctx context.Context, order app.Order, mounts []app.Mount) err
 		if mount.Shared {
 			creator = order.Import
 		}
-		i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
+		i := slices.IndexFunc(kept, func(b belonging) bool { return b.name == name })
 		found := i >= 0
 		switch {
 		case found && !mount.New && hasLostLabels(kept[i]):
@@ -95,7 +95,7 @@ func (e lostVolumesError) Error() string {
 // hasLostLabels reports whether a volume with a name that Nori gives has no label. So is one
 // that the unit of an app brings back when it starts with another database of Podman than the
 // one that knew the volume.
-func hasLostLabels(volume thing) bool { return len(volume.labels) == 0 }
+func hasLostLabels(volume belonging) bool { return len(volume.labels) == 0 }
 
 // volumeFolder returns the folder where Podman keeps the volumes, each one in a folder with
 // its name.
@@ -150,7 +150,7 @@ const settlingTime = 2 * time.Second
 //
 // So an empty list of Podman proves nothing. It gives one too once someone put its damaged
 // database away.
-func volumesAndLost(ctx context.Context) (listed []thing, lost []string, err error) {
+func volumesAndLost(ctx context.Context) (listed []belonging, lost []string, err error) {
 	folder, err := volumeFolder(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -167,7 +167,7 @@ func volumesAndLost(ctx context.Context) (listed []thing, lost []string, err err
 }
 
 // compareVolumes does what volumesAndLost does, at one moment.
-func compareVolumes(ctx context.Context, folder string) (listed []thing, lost []string, err error) {
+func compareVolumes(ctx context.Context, folder string) (listed []belonging, lost []string, err error) {
 	creatingVolumes.Lock()
 	defer creatingVolumes.Unlock()
 	onDisk, err := volumesIn(folder)
@@ -178,7 +178,7 @@ func compareVolumes(ctx context.Context, folder string) (listed []thing, lost []
 		return nil, nil, err
 	}
 	for _, name := range onDisk {
-		i := slices.IndexFunc(listed, func(t thing) bool { return t.name == name })
+		i := slices.IndexFunc(listed, func(b belonging) bool { return b.name == name })
 		_, isGoing := deletingVolumes.Load(name)
 		if !isGoing && (i < 0 || listed[i].labels[projectLabel] == "") {
 			lost = append(lost, name)
@@ -250,7 +250,7 @@ func (o *operation) deleteVolume(ctx context.Context) (applied bool, err error) 
 	if err != nil {
 		return false, err
 	}
-	i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
+	i := slices.IndexFunc(kept, func(b belonging) bool { return b.name == name })
 	if i < 0 {
 		return o.deleteUnlisted(ctx, name)
 	}
