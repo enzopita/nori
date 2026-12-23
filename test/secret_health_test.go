@@ -131,7 +131,7 @@ func TestOnlyAnAppThatExposesASecretStartsWithoutTheJournal(t *testing.T) {
 	waitUntilForgotten(t, filepath.Dir(web.agentFile()))
 }
 
-func TestNoriWarnsBeforeItExposesASecret(t *testing.T) {
+func TestNoriWarnsBeforeItExposesASecret(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.checksAppsWith("")
@@ -145,7 +145,7 @@ func TestNoriWarnsBeforeItExposesASecret(t *testing.T) {
 	change := func(args ...string) []string {
 		return append([]string{"app", "change", "blog/web", "--no-wait"}, args...)
 	}
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		name    string
 		args    []string
 		exposes []string
@@ -158,23 +158,33 @@ func TestNoriWarnsBeforeItExposesASecret(t *testing.T) {
 		{"changing its entrypoint", change("--entrypoint", "run", "--entrypoint", asSecret("USER"), "--", "x"), []string{"USER"}},
 		{"creating an app that hides them", create("blog/db", append(hidden, "--", "run", "$"+asSecret("USER"))...), nil},
 	} {
-		want, exposes := "", len(step.exposes) != 0
-		if exposes {
-			want = exposedWarning(strings.Join(step.exposes, ", "))
-		}
-		r := admin.nori("", step.args...)
-		if r.exitCode != 0 || !strings.HasPrefix(r.stderr, want) || strings.Contains(r.stderr, "Warning") != exposes {
-			t.Errorf("%s exited with %d and printed %q, want it to start with %q", step.name, r.exitCode, r.stderr, want)
-		}
-		started := admin.operation(strings.Fields(r.stdout)[2]) // The operation <ID> started
-		if exposes {
-			exposesSecrets(t, started.AppID)
-		}
-		if !slices.Equal(started.Exposed, step.exposes) {
-			t.Errorf("%s: the operation says that it exposes %q, want %q", step.name, started.Exposed, step.exposes)
-		}
-		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-		waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+		t.Run(step.name, func(t *testing.T) {
+			admin := admin.in(t)
+			web := web.in(t)
+			want, exposes := "", len(step.exposes) != 0
+			if exposes {
+				want = exposedWarning(strings.Join(step.exposes, ", "))
+			}
+			r := admin.nori("", step.args...)
+			if r.exitCode != 0 {
+				t.Errorf("it exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if !strings.HasPrefix(r.stderr, want) {
+				t.Errorf("it printed %q, want it to begin with %q", r.stderr, want)
+			}
+			if strings.Contains(r.stderr, "Warning") != exposes {
+				t.Errorf("that it warns is %t, want %t", strings.Contains(r.stderr, "Warning"), exposes)
+			}
+			started := admin.operation(strings.Fields(r.stdout)[2]) // The operation <ID> started
+			if exposes {
+				exposesSecrets(t, started.AppID)
+			}
+			if !slices.Equal(started.Exposed, step.exposes) {
+				t.Errorf("the operation says that it exposes %q, want %q", started.Exposed, step.exposes)
+			}
+			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+		})
 	}
 }
 
@@ -218,8 +228,11 @@ func TestSizeOfAHealthCheckHasALimit(t *testing.T) {
 	exposesSecrets(t, created.ID)
 	checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--health-cmd=[\"/bin/sh\",\"-c\",\"check `+largest+`\"]"`)
 	refused := parseFailure(t, admin.change("change", "blog/web", "--health-cmd", "check "+asSecret("LARGER"), "--json").stderr)
-	if got, want := locationsOf(refused), []string{"body.document.health_check.test"}; refused.Code != "invalid-request" || !slices.Equal(got, want) {
-		t.Errorf("one byte more has the code %q and blames %q, want invalid-request and %q", refused.Code, got, want)
+	if refused.Code != "invalid-request" {
+		t.Errorf("one byte more printed the code %q, want invalid-request", refused.Code)
+	}
+	if got, want := locationsOf(refused), []string{"body.document.health_check.test"}; !slices.Equal(got, want) {
+		t.Errorf("one byte more blames %q, want %q", got, want)
 	}
 	if now := admin.appNow(); *now.Revision != *created.Revision {
 		t.Errorf("the revision is %+v, want %+v", now.Revision, created.Revision)

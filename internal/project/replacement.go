@@ -199,8 +199,7 @@ func refuseReplacement(ctx context.Context, change *store.ProjectChange, secret 
 		return access.RefusedError{Reason: ErrSecretUsesChanged}
 	}
 	if offline := offlineOf(users); len(offline) > 0 && !wanted.SkipOffline {
-		return access.RefusedError{Reason: offlineError(fmt.Sprintf("apps on %s use the secret, and %[1]s %s not online, so nothing changed",
-			strings.Join(offline, " and "), isOrAre(offline)))}
+		return access.RefusedError{Reason: UsersOfflineError{offline}}
 	}
 	if seen == nil {
 		return nil
@@ -231,6 +230,18 @@ func offlineOf(users []SecretUser) []string {
 	slices.Sort(machines)
 	return slices.Compact(machines)
 }
+
+// UsersOfflineError is an ErrMachineOffline that says which machines of the apps that use a
+// secret are not connected.
+type UsersOfflineError struct{ Machines []string }
+
+func (e UsersOfflineError) Error() string {
+	machines := strings.Join(e.Machines, " and ")
+	return fmt.Sprintf("apps on %s use the secret, and %s %s not online, so nothing changed", machines, machines, isOrAre(e.Machines))
+}
+
+// Is reports whether target is ErrMachineOffline.
+func (UsersOfflineError) Is(target error) bool { return target == ErrMachineOffline }
 
 // ValueForAppError means that an app cannot receive the value of a secret where its
 // document puts it.

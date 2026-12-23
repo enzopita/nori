@@ -1,7 +1,9 @@
 package compose_test
 
 import (
+	"cmp"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +70,93 @@ func TestJobs(t *testing.T) {
 			t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
 		}
 	})
+}
+
+// As in Compose, restart says nothing about a service whose deploy has a restart policy.
+func TestTheRestartPolicyOfDeployGoesOverRestart(t *testing.T) {
+	t.Parallel()
+	const (
+		always    = "Nori decides when an app starts again: always, unless someone stops it"
+		ofDeploy  = "it becomes a job, which runs once, because deploy.restart_policy says that it does not start again"
+		ofRestart = "it becomes a job, which runs once, because restart says that it does not start again"
+		unclear   = "the file does not say whether these end by themselves, so each becomes an app, which runs all the time: db. If one ends, make it a job"
+	)
+	inDeploy := []compose.Finding{{Service: "db", Key: "deploy.restart_policy", Text: always}}
+	leftOut := compose.Finding{Service: "db", Key: "healthcheck", Text: "it is left out, because a job runs until it ends, and nothing checks it before that"}
+	job := func(text string, options ...string) []compose.Finding {
+		return []compose.Finding{{Service: "db", Text: text, Options: options}}
+	}
+	for name, test := range map[string]struct {
+		policies    string
+		waits       string // condition of the service that needs it, or service_started
+		choices     compose.Choices
+		isJob       bool
+		differences []compose.Finding // about it, besides its health check
+		choice      []compose.Finding // about it, or about what restart does not say
+	}{
+		"no, and any": {policies: `restart: "no", deploy: {restart_policy: {condition: any}}`, differences: inDeploy},
+		"any, and no": {policies: `deploy: {restart_policy: {condition: any}}, restart: "no"`, differences: inDeploy},
+		"always, and none": {
+			policies: "restart: always, deploy: {restart_policy: {condition: none}}", isJob: true, choice: job(ofDeploy, "--not-job db"),
+		},
+		"none, and always": {
+			policies: "deploy: {restart_policy: {condition: none}}, restart: always", isJob: true, choice: job(ofDeploy, "--not-job db"),
+		},
+		"always, and any": {policies: "restart: always, deploy: {restart_policy: {condition: any}}", differences: inDeploy},
+		"no, and none": {
+			policies: `restart: "no", deploy: {restart_policy: {condition: none}}`, isJob: true, choice: job(ofDeploy, "--not-job db"),
+		},
+		"no, and one without a condition": {policies: `restart: "no", deploy: {restart_policy: {delay: 5s}}`, differences: inDeploy},
+		"no, and one with nothing":        {policies: `restart: "no", deploy: {restart_policy: {}}`, differences: inDeploy},
+		"always, and on-failure": {
+			policies: "restart: always, deploy: {restart_policy: {condition: on-failure}}", differences: inDeploy,
+			choice: []compose.Finding{{Key: "restart", Text: unclear, Options: []string{"--job db"}}},
+		},
+		"no, and a deploy without one": {
+			policies: `restart: "no", deploy: {replicas: 1}`, isJob: true, choice: job(ofRestart, "--not-job db"),
+		},
+		"always, and a deploy without one": {
+			policies: "restart: always, deploy: {replicas: 1}", differences: []compose.Finding{{Service: "db", Key: "restart", Text: always}},
+		},
+		"one that another service waits to end": {
+			policies: `restart: "no", deploy: {restart_policy: {condition: any}}`, waits: "service_completed_successfully", isJob: true,
+			differences: inDeploy, choice: job("it becomes a job, which runs once, because web waits for it to end well", "--not-job db"),
+		},
+		"one that --job makes a job": {
+			policies: `restart: "no", deploy: {restart_policy: {condition: any}}`, choices: compose.Choices{Jobs: []string{"db"}}, isJob: true,
+			differences: inDeploy, choice: job("it becomes a job, which runs once, because --job says so"),
+		},
+		"one that --not-job keeps an app": {
+			policies: "restart: always, deploy: {restart_policy: {condition: none}}", choices: compose.Choices{NotJobs: []string{"db"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := "services: {db: {image: postgres, healthcheck: {test: pg_isready}, " + test.policies + "}, " +
+				"web: {image: web, restart: always, depends_on: {db: {condition: " + cmp.Or(test.waits, "service_started") + "}}}}"
+			plan := planOf(t, source(file, nil), test.choices)
+			db := appOf(t, plan, "db").Document
+			if db.Job != test.isJob {
+				t.Errorf("it is a job: %t, want %t", db.Job, test.isJob)
+			}
+			if hasCheck := db.HealthCheck != nil; hasCheck == test.isJob {
+				t.Errorf("it keeps its health check: %t, want %t", hasCheck, !test.isJob)
+			}
+			until, differences := app.UntilStarted, test.differences
+			if test.isJob {
+				until, differences = app.UntilEndedWell, append(slices.Clone(differences), leftOut)
+			}
+			if got, want := appOf(t, plan, "web").Document.Dependencies, []app.Dependency{{App: "db", Until: until}}; !slices.Equal(got, want) {
+				t.Errorf("web waits for %v, want %v", got, want)
+			}
+			if got := aboutService(plan.Differences, "db"); !reflect.DeepEqual(got, differences) {
+				t.Errorf("the differences are %+v, want %+v", got, differences)
+			}
+			if got := append(aboutService(plan.Choices, "db"), aboutKey(plan.Choices, "restart")...); !reflect.DeepEqual(got, test.choice) {
+				t.Errorf("the choices are %+v, want %+v", got, test.choice)
+			}
+		})
+	}
 }
 
 func TestThePlanNamesTheOptionThatMakesAJob(t *testing.T) {
@@ -235,6 +324,34 @@ services:
 			t.Errorf("the differences are %+v, want none about a check that the file disables", plan.Differences)
 		}
 	})
+}
+
+// The plan says once what is wrong with a healthcheck, and one that only says that it is not
+// disabled is none.
+func TestWaitingForAServiceWithoutAUsableCheck(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		check string
+		want  string // the only thing that stops the import
+	}{
+		"none":                   {"null", "db to be healthy, and that service has no healthcheck"},
+		"one that says nothing":  {"{disable: false}", "db to be healthy, and that service has no healthcheck"},
+		"one that is disabled":   {"{disable: true}", "db to be healthy, and that service has no healthcheck"},
+		"one that is not valid":  {"{test: [curl, a]}", "test"},
+		"one with something new": {"{test: a, mystery: 5}", "Nori does not know this option"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := "services: {web: {image: web, depends_on: {db: {condition: service_healthy}}}, db: {image: postgres, healthcheck: " + test.check + "}}"
+			plan := convert(t, source(file, nil), compose.Choices{})
+			if len(plan.Stops) != 1 {
+				t.Fatalf("the import is stopped by %+v, want one reason", plan.Stops)
+			}
+			if got := plan.Stops[0].Key + " " + plan.Stops[0].Text; !strings.Contains(got, test.want) {
+				t.Errorf("the import is stopped by %q, want %q", got, test.want)
+			}
+		})
+	}
 }
 
 func TestNothingWaitsForAJobToBeHealthy(t *testing.T) {

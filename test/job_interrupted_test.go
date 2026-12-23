@@ -71,8 +71,12 @@ func TestJobNeverRunsTwiceForOneOperation(t *testing.T) {
 				i.admin.waitForMachine("web", true)
 				test.after(i.web, started.AppID)
 
-				if o := i.admin.ended(started.ID); o.Result != test.result || !strings.Contains(o.Reason, test.reason) {
-					t.Errorf("the operation has %s (%s), want %s (%s)", o.Result, o.Reason, test.result, test.reason)
+				o := i.admin.ended(started.ID)
+				if o.Result != test.result {
+					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+				}
+				if !strings.Contains(o.Reason, test.reason) {
+					t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
 				}
 				state := "finished"
 				if test.result == "failed" {
@@ -134,8 +138,12 @@ func TestJobStaysAsItEndedAfterEverythingStartsAgain(t *testing.T) {
 			i.admin.waitForMachine("web", true)
 			// Another app that the machine creates shows that it had the time.
 			i.admin.createApp("blog/later", "--image", "nginx:1.29")
-			if now := i.admin.jobNow(); now.State != state || *now.LastRun != *job.LastRun {
-				t.Errorf("the job is %s with the last run %+v, want %s with %+v", now.State, now.LastRun, state, job.LastRun)
+			now := i.admin.jobNow()
+			if now.State != state {
+				t.Errorf("the job is %s, want %s", now.State, state)
+			}
+			if *now.LastRun != *job.LastRun {
+				t.Errorf("the job has the last run %+v, want %+v", *now.LastRun, *job.LastRun)
 			}
 			if got := i.web.containersOf(job.ID); got != 1 {
 				t.Errorf("the job had %d containers, want 1", got)

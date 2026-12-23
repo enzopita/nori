@@ -62,12 +62,15 @@ func TestRequestIsStillChecked(t *testing.T) {
 	t.Parallel()
 	_, handler := afterItsDocument(t)
 	for name, want := range map[string]int{"abc": http.StatusOK, "abcd": http.StatusUnprocessableEntity} {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"parts":{"a":{"pieces":[{"name":"`+name+`"}]}}}`))
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != want {
-			t.Errorf("a piece with the name %s gives %d, want %d: %s", name, response.Code, want, response.Body)
-		}
+		t.Run("a piece with the name "+name, func(t *testing.T) {
+			t.Parallel()
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"parts":{"a":{"pieces":[{"name":"`+name+`"}]}}}`))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != want {
+				t.Errorf("the server answers %d, want %d: %s", response.Code, want, response.Body)
+			}
+		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -41,6 +42,10 @@ func (s systemd) entries() string { return s.state("entries") }
 
 // journalLost is a file that exists while the user cannot read the journal.
 func (s systemd) journalLost() string { return s.state("journal-lost") }
+
+// journalHeld is a file that exists while something keeps the errors of journalctl open for a
+// while after it ended.
+func (s systemd) journalHeld() string { return s.state("journal-held") }
 
 func (s systemd) addToJournal(entries ...journalEntry) error {
 	if err := os.MkdirAll(filepath.Dir(s.entries()), 0o700); err != nil {
@@ -113,8 +118,13 @@ func standInForSystemdCat() int {
 // standInForJournalctl answers the options that nori uses, as journalctl does, and
 // returns its exit code.
 func standInForJournalctl(args []string) int {
-	asked := journalQuery{systemd: systemd{home: os.Getenv("HOME")}, lines: -1, matches: map[string][]string{}}
+	asked := journalQuery{systemd: systemd{home: os.Getenv("HOME")}, matches: map[string][]string{}}
 	err := asked.parse(args)
+	if _, notHeld := os.Stat(asked.systemd.journalHeld()); err == nil && notHeld == nil {
+		holder := exec.Command("/bin/sleep", "3")
+		holder.Stderr = os.Stderr
+		err = holder.Start()
+	}
 	if err == nil {
 		err = asked.answer()
 	}
@@ -129,7 +139,6 @@ func standInForJournalctl(args []string) int {
 type journalQuery struct {
 	systemd         systemd
 	reverse, follow bool
-	lines           int // or -1 for all
 	after           int // number of the entry that the cursor has, or 0
 	matches         map[string][]string
 }
@@ -146,8 +155,6 @@ func (q *journalQuery) parse(args []string) error {
 			q.reverse = true
 		case name == "--follow":
 			q.follow = true
-		case name == "--lines":
-			q.lines, err = strconv.Atoi(value)
 		case name == "--after-cursor":
 			q.after, err = numberOf(value)
 		default:
@@ -193,9 +200,6 @@ func (q *journalQuery) answer() error {
 	}
 	if q.reverse {
 		slices.Reverse(numbers)
-		numbers = numbers[:min(len(numbers), max(q.lines, 0))]
-	} else if q.lines >= 0 {
-		numbers = numbers[max(0, len(numbers)-q.lines):]
 	}
 	out := bufio.NewWriter(os.Stdout)
 	for _, number := range numbers {
@@ -309,8 +313,11 @@ func (c *computer) appWrites(id string, all ...written) {
 		}
 		toJournal = toJournal || strings.TrimSpace(line) == "LogDriver=journald"
 	}
-	if !toJournal || tag == "" {
-		c.t.Fatalf("the log of the app does not go to the journal with a mark:\n%s", unit)
+	if !toJournal {
+		c.t.Fatalf("the log of the app does not go to the journal:\n%s", unit)
+	}
+	if tag == "" {
+		c.t.Fatalf("the log of the app has no mark:\n%s", unit)
 	}
 	var entries []journalEntry
 	for _, w := range all {

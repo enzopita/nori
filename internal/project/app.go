@@ -40,6 +40,9 @@ var (
 	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
 	// ErrDrift means that an app is not as Nori recorded it. A DriftError says how.
 	ErrDrift = app.ErrDrift
+	// ErrAppOutdated means that Nori does not change an app that should run while it has an
+	// older value of a secret. An AppOutdatedError says which app it is.
+	ErrAppOutdated = errors.New("the app still has an older secret value")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
@@ -78,6 +81,17 @@ type DriftError struct {
 func (e DriftError) Error() string {
 	return fmt.Sprintf("%s. To make the app as Nori recorded it again, which loses those changes: nori app apply %s", e.DriftError, e.App)
 }
+
+// AppOutdatedError is ErrAppOutdated with the full name of the app.
+type AppOutdatedError struct{ App string }
+
+func (e AppOutdatedError) Error() string {
+	return fmt.Sprintf("the app %s still has an older secret value. "+
+		"Check that the services it uses accept the current values, then run nori app apply %[1]s before changing it", e.App)
+}
+
+// Unwrap returns ErrAppOutdated.
+func (AppOutdatedError) Unwrap() error { return ErrAppOutdated }
 
 // Seen is the revision of an app that whoever asks for something knows.
 type Seen struct {
@@ -742,6 +756,12 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action ap
 		}
 		if !isOnline(machines, found.Machine.Fingerprint) {
 			return StartedChange{}, access.RefusedError{Reason: ErrMachineOffline}
+		}
+		// A change that does not work gives the app its unit from before again, with the older
+		// value, which someone may have replaced because it leaked. A stopped app does not start
+		// with that value, and a job never goes back.
+		if action.Changes() && !found.Document.Job && found.ShouldRun && len(found.Outdated) > 0 {
+			return StartedChange{}, access.RefusedError{Reason: AppOutdatedError{app.FullName(project, name)}}
 		}
 		return StartedChange{Operation: started}, nil
 	})

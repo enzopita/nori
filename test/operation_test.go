@@ -8,7 +8,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/enzopita/nori/test/hostile"
 )
@@ -27,8 +26,12 @@ func TestCommandDoesNotWaitWhenAsked(t *testing.T) {
 		t.Fatalf("app create printed %q, want it to say how to follow the operation", r.stdout)
 	}
 	admin.waitForStep(said[1], "downloading")
-	if o := admin.operation(said[1]); o.Result != "running" || o.EndedAt != "" {
-		t.Errorf("the operation is %+v, want it to be running", o)
+	o := admin.operation(said[1])
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.EndedAt != "" {
+		t.Errorf("the operation ended at %s, want it to go on", o.EndedAt)
 	}
 	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "starting" {
 		t.Errorf("the app is %s while it is being created, want starting", state)
@@ -47,8 +50,20 @@ func TestOperationInJSONIsTheOnlyAnswer(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	started := admin.startsApp()
-	if started.Result != "running" || started.Action != "create" || started.Project != "blog" || started.App != "web" || started.Machine != "web" {
-		t.Errorf("with --no-wait, the operation is %+v, want it to be running and to say what it is about", started)
+	if started.Result != "running" {
+		t.Errorf("with --no-wait, the operation has %s (%s), want running", started.Result, started.Reason)
+	}
+	if started.Action != "create" {
+		t.Errorf("with --no-wait, the operation has the action %q, want create", started.Action)
+	}
+	if started.Project != "blog" {
+		t.Errorf("with --no-wait, the operation has the project %q, want blog", started.Project)
+	}
+	if started.App != "web" {
+		t.Errorf("with --no-wait, the operation has the app %q, want web", started.App)
+	}
+	if started.Machine != "web" {
+		t.Errorf("with --no-wait, the operation has the machine %q, want web", started.Machine)
 	}
 
 	r := admin.nori("", "operation", "watch", started.ID, "--json")
@@ -56,8 +71,12 @@ func TestOperationInJSONIsTheOnlyAnswer(t *testing.T) {
 		t.Errorf("printed %q besides the answer", r.stderr)
 	}
 	ended := admin.operation(started.ID)
-	if got := parseJSON(t, r.stdout); got["id"] != started.ID || got["result"] != "succeeded" {
-		t.Errorf("answered %v, want the operation, which succeeded", got)
+	got := parseJSON(t, r.stdout)
+	if got["id"] != started.ID {
+		t.Errorf("the id is %q, want %q", got["id"], started.ID)
+	}
+	if got["result"] != "succeeded" {
+		t.Errorf("the result is %q, want succeeded", got["result"])
 	}
 	if want := []string{"downloading", "starting", "checking"}; !slices.Equal(ended.steps(), want) {
 		t.Errorf("the operation has the steps %v, want %v", ended.steps(), want)
@@ -113,8 +132,11 @@ func TestInterruptStopsOnlyTheWatching(t *testing.T) {
 			}
 			if inJSON {
 				stopped := parseFailure(t, creating.stderr.String())
-				if stopped.Code != "running" || stopped.Operation != id {
-					t.Errorf("the error has the code %q and the operation %q, want running and %s", stopped.Code, stopped.Operation, id)
+				if stopped.Code != "running" {
+					t.Errorf("the code is %q, want running", stopped.Code)
+				}
+				if stopped.Operation != id {
+					t.Errorf("the operation is %q, want %q", stopped.Operation, id)
 				}
 			}
 			release()
@@ -220,26 +242,41 @@ func TestStateThatAMachineCannotSayIsUnknown(t *testing.T) {
 	}
 }
 
-func TestResultThatAMachineCannotSayIsNotShown(t *testing.T) {
+// refusedResult is why an operation ended if its machine gave a result that no operation
+// can have.
+const refusedResult = "the machine gave a result that the server cannot accept, and the log of the server says why"
+
+// A machine gives the same result each time, so asking it again would never end the
+// operation. It can have done what the operation says anyway.
+func TestResultThatAMachineCannotSayEndsTheOperationWithoutBeingShown(t *testing.T) {
 	t.Parallel()
-	for name, outcome := range map[string]string{
-		"because its reason controls the terminal": `{"result":"failed","applied":false,"reason":"\u001b[2Jhidden"}`,
-		"because no operation ends with it":        `{"result":"hidden","applied":false}`,
-		"because it did nothing":                   `{"result":"succeeded","applied":false,"reason":"hidden"}`,
-		"because its image is not a version":       `{"result":"succeeded","applied":true,"image":"hidden\nimage"}`,
-		"because only a change is undone":          `{"result":"undone","applied":false,"reason":"hidden"}`,
+	for name, progress := range map[string]string{
+		"because its reason controls the terminal":  `{"steps":["downloading"],"outcome":{"result":"failed","applied":false,"reason":"\u001b[2Jhidden"}}`,
+		"because no operation ends with it":         `{"steps":["downloading"],"outcome":{"result":"hidden","applied":false}}`,
+		"because it did nothing":                    `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":false,"reason":"hidden"}}`,
+		"because its image is not a version":        `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"hidden\nimage"}}`,
+		"because only a change is undone":           `{"steps":["downloading"],"outcome":{"result":"undone","applied":false,"reason":"hidden"}}`,
+		"because it has a step that nobody knows":   `{"steps":["hidden"],"outcome":{"result":"failed","applied":false,"reason":"hidden"}}`,
+		"because it is longer than any result":      `{"steps":["downloading"],"outcome":{"result":"failed","applied":false,"reason":"` + strings.Repeat("hidden", 200_000) + `"}}`,
+		"because it leaves a volume where none can": `{"steps":["downloading"],"outcome":{"result":"failed","applied":false,"reason":"hidden","data_folders":["/\u001b[2J"]}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			admin := hostileMachine(t, `{"steps":["downloading"],"outcome":`+outcome+`}`, nil)
+			admin := hostileMachine(t, progress, nil)
 			started := admin.startsApp()
-			// The server refuses each answer of the machine as a whole, so it never gets to
-			// the step either. Asking a few times lets a server that believes it show it.
-			for range 5 {
-				time.Sleep(100 * time.Millisecond)
-				if o := admin.operation(started.ID); o.Result != "running" || len(o.Steps) != 0 || o.Reason != "" {
-					t.Fatalf("the operation is %+v, want it to be running and to say nothing", o)
-				}
+			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			o := admin.operation(started.ID)
+			if o.Result != "abandoned" {
+				t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+			}
+			if o.Reason != refusedResult {
+				t.Errorf("the reason is %q, want %q", o.Reason, refusedResult)
+			}
+			if len(o.Steps) != 0 {
+				t.Errorf("the steps are %+v, want none", o.Steps)
+			}
+			if len(o.Volumes) != 0 {
+				t.Errorf("the volumes are %+v, want none", o.Volumes)
 			}
 		})
 	}
@@ -257,16 +294,9 @@ func TestCreationWithoutAnImageIsRefused(t *testing.T) {
 		Progress:    `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true}}`,
 	}))
 	admin.waitForMachine("web", true)
-	started := admin.startsApp()
-
-	waitUntil(t, "the log says what is wrong with the result", func() bool {
-		return strings.Contains(s.stderr.String(), "the machine does not say which version of the image the app has")
-	})
-	if tries := "could not record how an operation goes"; strings.Contains(s.stderr.String(), tries) {
-		t.Errorf("the server tried to record the result:\n%s", s.stderr.String())
-	}
-	if o := admin.operation(started.ID); o.Result != "running" || len(o.Steps) != 0 {
-		t.Errorf("the operation is %+v, want it to be running and to say nothing", o)
+	admin.checkImageIsMissing(s, admin.startsApp().ID)
+	if apps := admin.apps(); len(apps) != 1 {
+		t.Errorf("the server has the apps %+v, want the one that the machine can have", apps)
 	}
 }
 
@@ -290,14 +320,38 @@ func TestChangeWithoutAnImageIsRefused(t *testing.T) {
 	admin.waitForMachine("web", true)
 
 	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--variable", "A=1", "--no-wait")
-	waitUntil(t, "the log says what is wrong with the result", func() bool {
-		return strings.Contains(s.stderr.String(), "the machine does not say which version of the image the app has")
-	})
-	if tries := "could not record how an operation goes"; strings.Contains(s.stderr.String(), tries) {
-		t.Errorf("the server tried to record the result:\n%s", s.stderr.String())
+	admin.checkImageIsMissing(s, started.ID)
+	if number := admin.appNow().Revision.Number; number != 1 {
+		t.Errorf("the app has the revision %d, want the 1 that it had", number)
 	}
-	if o := admin.operation(started.ID); o.Result != "running" {
-		t.Errorf("the operation is %+v, want it to be running", o)
+}
+
+// Its first part downloads the images, and the others begin only after that.
+func TestImportEndsIfTheMachineDoesNotSayWhichImagesItGot(t *testing.T) {
+	t.Parallel()
+	admin := hostileMachine(t, saysCreated, nil)
+	o := admin.endedImport(admin.startsImport("services: {web: {image: nginx}}", nil).ID)
+	if o.Result != "abandoned" || o.Reason != refusedResult {
+		t.Errorf("the import has %s (%s), want abandoned (%s)", o.Result, o.Reason, refusedResult)
+	}
+	if projects := admin.projects(); len(projects) != 1 {
+		t.Errorf("the projects are %+v, want only blog", projects)
+	}
+}
+
+// checkImageIsMissing fails the test unless the operation with an ID ended because its
+// machine did not say which image the app has, and the server never tried to record that.
+func (c *computer) checkImageIsMissing(s *server, id string) {
+	c.t.Helper()
+	waitUntil(c.t, "the operation ends", func() bool { return c.operation(id).EndedAt != "" })
+	if o := c.operation(id); o.Result != "abandoned" || o.Reason != refusedResult {
+		c.t.Errorf("the operation has %s (%s), want abandoned (%s)", o.Result, o.Reason, refusedResult)
+	}
+	if want := "the machine does not say which version of the image the app has"; !strings.Contains(s.stderr.String(), want) {
+		c.t.Errorf("the log is\n%s\nwant it to say %q", s.stderr.String(), want)
+	}
+	if tries := "could not record how an operation goes"; strings.Contains(s.stderr.String(), tries) {
+		c.t.Errorf("the server tried to record the result:\n%s", s.stderr.String())
 	}
 }
 
@@ -320,7 +374,7 @@ func TestOrderThatTheMachineDoesNotAcceptFails(t *testing.T) {
 func TestMachineThatSaysItHasAnImpossibleOperationIsNotAccepted(t *testing.T) {
 	t.Parallel()
 	for name, kept := range map[string]string{
-		"because its ID is a path": `{"../../etc":true}`,
+		"because its ID is a path": `{"../../etc":{"allowed":true,"steps":[]}}`,
 		"because it is not JSON":   `<html>`,
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -2,7 +2,9 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -10,8 +12,10 @@ import (
 // Action is what an operation does to an app, to a volume or to a project.
 type Action string
 
-// The actions. A new one is a constant here, a case in each switch over the
-// actions, and a method of the project package that starts it.
+// The actions. A new one is a constant here, an answer of each method of Action, a case in
+// each switch over the actions, and in the project package its permission and a method that
+// starts it. The linter finds only a switch without a default that forgot it. KeepsApp says
+// yes for each action that it does not name.
 const (
 	Create      Action = "create"
 	Change      Action = "change"
@@ -187,7 +191,8 @@ const (
 	// Unknown is while the server let the machine begin, and cannot ask it how the
 	// operation goes. It is not an end, and the server never keeps it.
 	Unknown Result = "unknown"
-	// Abandoned means that nobody will ever know what the machine did.
+	// Abandoned means that nobody will ever know what the machine did, also because what it
+	// says of that cannot be true.
 	Abandoned Result = "abandoned"
 )
 
@@ -207,6 +212,9 @@ type Outcome struct {
 	// although it was not applied, because the app had them for a while. They can have
 	// data. If it was applied, they are always there.
 	KeepsVolumes bool `json:"keeps_volumes,omitempty"`
+	// Unrestored says that a change failed, and that the app can still have the unit or the
+	// container of it, because the machine could not give it back what it had.
+	Unrestored bool `json:"unrestored,omitempty"`
 	// DataFolders are the ones where the image keeps data, and where the order had no
 	// volume. The agent created the DataVolume of each one, if the volumes are there.
 	DataFolders []string `json:"data_folders,omitempty"`
@@ -228,9 +236,26 @@ type Progress struct {
 // operation was closed without a result. It never proves that nothing happened.
 var ErrUnknownOperation = errors.New("the agent has no record of this operation")
 
+// ErrWrongOutcome means that an agent said that an operation ended, in a way that the
+// server can never keep. The agent gives the same answer each time.
+var ErrWrongOutcome = errors.New("the machine gave a result that the server cannot accept")
+
 // Kept are the operations that an agent has, by their ID, without the ones that the
-// server closed. Each one says whether the agent wrote down that it can begin.
-type Kept map[string]bool
+// server closed.
+type Kept map[string]KeptOperation
+
+// KeptOperation is what an agent wrote down about an operation.
+type KeptOperation struct {
+	Allowed bool   `json:"allowed"` // whether it can begin
+	Steps   []Step `json:"steps"`   // which it began
+}
+
+// Knows reports whether the agent wrote down that the operation can begin, and that it
+// began each one of these steps that replace what runs. Otherwise the agent is a copy from
+// before that. What the other steps do can happen again.
+func (k KeptOperation) Knows(steps []Step) bool {
+	return k.Allowed && !slices.ContainsFunc(steps, func(s Step) bool { return s.Replaces() && !slices.Contains(k.Steps, s) })
+}
 
 // Check returns why the operations are not safe to use, if they are not.
 func (k Kept) Check() error {
@@ -274,6 +299,9 @@ func (p Progress) Check() error {
 	default:
 		return errors.New("the operation ended with a result that no operation ends with")
 	}
+	if p.Outcome.Unrestored && (p.Outcome.Result != Failed || p.Outcome.Applied) {
+		return errors.New("the operation did not fail, and left the app without what it had")
+	}
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
 	}
@@ -287,13 +315,13 @@ func (p Progress) Check() error {
 			return errors.New("the machine downloaded an image that is not an exact version")
 		}
 	}
-	if p.Outcome.Image == "" {
-		return nil
-	}
-	if !IsExact(p.Outcome.Image) {
+	if p.Outcome.Image != "" && !IsExact(p.Outcome.Image) {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
-	return checkDataFolders(p.Outcome.DataFolders)
+	if err := CheckDataFolders(p.Outcome.DataFolders); err != nil { // which one that was undone can have too
+		return fmt.Errorf("the image %w", err)
+	}
+	return nil
 }
 
 // isPrintable reports whether a text can go to a terminal as it is, in one line.

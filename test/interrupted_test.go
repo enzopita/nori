@@ -165,8 +165,12 @@ func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	kill(agent.cmd)
 	admin.waitForMachine("web", false)
 
-	if o := admin.operation(started.ID); o.Result != "unknown" || o.EndedAt != "" {
-		t.Errorf("while the machine is offline, the operation is %+v, want it to be unknown and not to have ended", o)
+	o := admin.operation(started.ID)
+	if o.Result != "unknown" {
+		t.Errorf("while the machine is offline, the operation has %s (%s), want unknown", o.Result, o.Reason)
+	}
+	if o.EndedAt != "" {
+		t.Errorf("while the machine is offline, the operation ended at %s, want it to go on", o.EndedAt)
 	}
 	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "unknown" {
 		t.Errorf("while the machine is offline, the app is %s, want unknown", state)
@@ -193,7 +197,7 @@ func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	}
 }
 
-func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
+func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	i := startsInterruption(t)
 	i.admin.createdApp("blog/web")
@@ -203,20 +207,26 @@ func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
 	kill(i.agent.cmd)
 	i.admin.waitForMachine("web", false)
 
-	for name, arguments := range map[string][]string{
+	for name, arguments := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"another change":                   {"change", "blog/web", "--variable", "A=1"},
 		"the document that it has already": {"change", "blog/web"}, // which needs no machine
 		"a start":                          {"start", "blog/web"},
 		"a stop":                           {"stop", "blog/web"},
 		"a removal":                        {"remove", "blog/web"},
 	} {
-		r := i.admin.change(arguments[0], arguments[1], append(arguments[2:], "--json")...)
-		if r.exitCode != exitConflict {
-			t.Errorf("%s exited with %d, want %d", name, r.exitCode, exitConflict)
-		}
-		if refused := parseFailure(t, r.stderr); refused.Code != "operation-running" || refused.Operation != unknown.ID {
-			t.Errorf("%s was answered with the code %q and the operation %q, want operation-running and %q", name, refused.Code, refused.Operation, unknown.ID)
-		}
+		t.Run(name, func(t *testing.T) {
+			r := i.admin.in(t).change(arguments[0], arguments[1], append(arguments[2:], "--json")...)
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != "operation-running" {
+				t.Errorf("the code is %q, want operation-running", refused.Code)
+			}
+			if refused.Operation != unknown.ID {
+				t.Errorf("the operation is %q, want %s", refused.Operation, unknown.ID)
+			}
+		})
 	}
 
 	release()
@@ -286,8 +296,11 @@ func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
 			i.web.startAgent("agent")
 			waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
 			waits := i.admin.operation(i.operation)
-			if waits.Result != "running" || waits.EndedAt != "" {
-				t.Errorf("the operation is %+v, want it to be running", waits)
+			if waits.Result != "running" {
+				t.Errorf("the operation has %s (%s), want running", waits.Result, waits.Reason)
+			}
+			if waits.EndedAt != "" {
+				t.Errorf("the operation ended at %s, want it to go on", waits.EndedAt)
 			}
 			for _, want := range []string{
 				"the server cannot read the credential of the project blog for ghcr.io",
@@ -310,10 +323,130 @@ func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
 			if code := watching.exitCode(); code != 0 {
 				t.Errorf("operation watch exited with %d: %s", code, watching.stderr.String())
 			}
-			if o := i.admin.operation(i.operation); o.Result != "succeeded" || o.Reason != "" {
-				t.Errorf("the operation has %s (%s), want succeeded without a reason", o.Result, o.Reason)
+			o := i.admin.operation(i.operation)
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if o.Reason != "" {
+				t.Errorf("the reason is %q, want none", o.Reason)
 			}
 		})
+	}
+}
+
+func TestOperationThatDownloadsNothingNeedsNoCredential(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.createsPrivateApp()
+	i.damages(damagedCredentials)
+	i.admin.waitForMachine("web", true)
+
+	if r := i.admin.change("apply", "blog/web"); r.exitCode != 0 {
+		t.Errorf("app apply exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if got := i.web.downloads(); got != 1 {
+		t.Errorf("the machine downloaded the image %d times, want only the one from before", got)
+	}
+}
+
+// createsPrivateApp creates the app blog/web from a private image, with the credential of
+// its registry.
+func (i *interruption) createsPrivateApp() app {
+	i.t.Helper()
+	i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	i.web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+	return i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+}
+
+func TestAppWhoseImageIsGoneWaitsForItsCredential(t *testing.T) {
+	t.Parallel()
+	replaces := func(i *interruption) { i.admin.changeCredential("replace", "blog", "ghcr.io", registryPassword) }
+	for name, test := range map[string]struct {
+		meanwhile func(*interruption)
+		result    string
+		downloads int // in all
+	}{
+		"until someone replaces it": {replaces, "succeeded", 2},
+		"until someone removes it, and the image is public": {func(i *interruption) {
+			i.web.pullsWith("")
+			i.admin.changeCredential("remove", "blog", "ghcr.io", "")
+		}, "succeeded", 2},
+		"until someone cancels the operation": {func(i *interruption) {
+			if r := i.admin.cancel(i.operation); r.exitCode != 0 {
+				i.t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+		}, "cancelled", 1},
+		"also after its agent was killed": {func(i *interruption) {
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			i.admin.waitForMachine("web", false)
+			i.web.startAgent("agent")
+			i.admin.waitForMachine("web", true)
+			replaces(i)
+		}, "succeeded", 2},
+		"also after the server was killed": {func(i *interruption) {
+			kill(i.server.cmd)
+			<-i.server.exited
+			i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			i.admin.waitForMachine("web", true)
+			replaces(i)
+		}, "succeeded", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.createsPrivateApp()
+			i.web.losesImages()
+			i.damages(damagedCredentials)
+			i.admin.waitForMachine("web", true)
+
+			i.operation = readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+			waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
+			waits := i.admin.operation(i.operation)
+			if want := "the server cannot read the credential of the project blog for ghcr.io, so the machine waits"; !strings.Contains(waits.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", waits.Reason, want)
+			}
+			if waits.Result != "running" || !slices.Equal(waits.steps(), []string{"downloading"}) {
+				t.Errorf("the operation is %s with the steps %v, want it to be running, and only downloading", waits.Result, waits.steps())
+			}
+			if got := i.web.downloads(); got != 1 {
+				t.Errorf("without the credential, the machine downloaded the image %d times, want only the one from before", got)
+			}
+
+			test.meanwhile(i)
+			if o := i.admin.ended(i.operation); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if got := i.web.downloads(); got != test.downloads {
+				t.Errorf("the machine downloaded the image %d times, want %d", got, test.downloads)
+			}
+			if now := i.admin.appNow(); now.State != "running" || now.Image != created.Image {
+				t.Errorf("the app is %s with the image %s, want it to be running with %s", now.State, now.Image, created.Image)
+			}
+		})
+	}
+}
+
+// The next connection begins as if nothing was downloaded yet, and the agent, which did not
+// stop, already waits for the credential.
+func TestCredentialComesAfterTheServerFailedBeforeItHeardOfTheDownload(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.createsPrivateApp()
+	i.web.losesImages()
+	i.web.breaksPodmanFor(`image\ inspect\ *`, waitsToGoOn)
+	i.operation = readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+	i.web.waitForRecord(i.operation, `"allowed":true`)
+	i.releaseData = holdsData(t, i.data)
+	i.web.goesOn()
+	i.web.waitForRecord(i.operation, `"steps":["downloading"]`)
+
+	i.killServer()
+	if o := i.admin.ended(i.operation); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if got := i.web.downloads(); got != 2 {
+		t.Errorf("the machine downloaded the image %d times, want 2", got)
 	}
 }
 
@@ -368,8 +501,12 @@ func TestOperationSaysThatTheServerCannotReadItsSecret(t *testing.T) {
 	want := "the server cannot read the secret PASSWORD of the project blog, so the machine waits, and cannot go on. " +
 		"Cancel the operation: nori operation cancel " + i.operation +
 		". Then replace the secret: nori secret replace blog/PASSWORD"
-	if o := i.admin.operation(i.operation); o.Result != "running" || o.Reason != want {
-		t.Errorf("the operation is %s with the reason %q, want running with %q", o.Result, o.Reason, want)
+	o := i.admin.operation(i.operation)
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.Reason != want {
+		t.Errorf("the reason is %q, want %q", o.Reason, want)
 	}
 
 	if r := i.admin.cancel(i.operation); r.exitCode != 0 {
@@ -414,8 +551,12 @@ func TestOperationThatCannotGoOnIsCancelled(t *testing.T) {
 						i.web.startAgent("agent")
 					}
 					waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
-					if o := i.admin.operation(i.operation); o.Result != "cancelled" || o.Reason != "" {
-						t.Errorf("the operation has %s (%s), want cancelled without a reason", o.Result, o.Reason)
+					o := i.admin.operation(i.operation)
+					if o.Result != "cancelled" {
+						t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+					}
+					if o.Reason != "" {
+						t.Errorf("the reason is %q, want none", o.Reason)
 					}
 					if got := i.web.traces(); !slices.Equal(got, traces) {
 						t.Errorf("the machine has %v, want %v", got, traces)
@@ -427,8 +568,9 @@ func TestOperationThatCannotGoOnIsCancelled(t *testing.T) {
 }
 
 // saysMissingOperation is what the agent writes when the server refuses it because it
-// has no permission for an operation that the server let it begin.
-const saysMissingOperation = "no record of an operation that the server let it begin"
+// has no permission for an operation that the server let it begin, or a record that is too
+// old.
+const saysMissingOperation = "no record, or an old one, of an operation that the server let it begin"
 
 func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 	t.Parallel()
@@ -474,8 +616,12 @@ func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 	if !strings.Contains(accepted.stderr, started.ID) {
 		t.Errorf("machine accept warned %q, want it to name the operation %s", accepted.stderr, started.ID)
 	}
-	if o := admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	o := admin.operation(started.ID)
+	if o.Result != "abandoned" {
+		t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 	watched := admin.nori("", "operation", "watch", started.ID)
 	if watched.exitCode != exitNotDone {
@@ -743,8 +889,12 @@ func TestAcceptingAnAgentWithAnOldNumberAbandonsWhatItDoesNotKnow(t *testing.T) 
 	i.web.restoreAgent(backup)
 	i.web.startAgentOffline().waitForMessage(saysOldNumber)
 
-	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 || !strings.Contains(r.stderr, started.ID) {
-		t.Fatalf("machine accept exited with %d and warned %q, want it to name the operation %s", r.exitCode, r.stderr, started.ID)
+	r := i.admin.nori("", "machine", "accept", "web", "--yes")
+	if r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if !strings.Contains(r.stderr, started.ID) {
+		t.Fatalf("machine accept printed %q, want it to say %q", r.stderr, started.ID)
 	}
 	if o := i.admin.operation(started.ID); o.Result != "abandoned" {
 		t.Errorf("the operation is %s, want abandoned", o.Result)
@@ -810,8 +960,11 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
 	o := i.admin.operation(started.ID)
-	if o.Result != "failed" || !strings.Contains(o.Reason, "does not exist") {
-		t.Errorf("the operation has %s (%s), want failed because the image does not exist", o.Result, o.Reason)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "does not exist"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 	if written := "the registry is gone"; strings.Contains(o.Reason, written) {
 		t.Errorf("the reason is %q, which has %q, as the registry wrote it", o.Reason, written)
@@ -832,8 +985,12 @@ func TestForgettingAMachineEndsItsOperation(t *testing.T) {
 
 	i.admin.forgetMachine()
 	checkRefusedMachine(t, i.agent.exitCode(), i.agent.stderr.String())
-	if o := i.admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	o := i.admin.operation(started.ID)
+	if o.Result != "abandoned" {
+		t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 }
 
@@ -847,8 +1004,12 @@ func TestForgettingAMachineEndsItsJob(t *testing.T) {
 	i.admin.waitForStep(running.ID, "running")
 
 	i.admin.forgetMachine()
-	if o := i.admin.operation(running.ID); o.Result != "abandoned" || o.EndedAt == "" {
-		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	o := i.admin.operation(running.ID)
+	if o.Result != "abandoned" {
+		t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.EndedAt == "" {
+		t.Error("the operation did not end")
 	}
 	if state := i.web.systemd().appState(appPrefix + job.ID).Active; state != "activating" && state != "active" {
 		t.Errorf("the job is %s on the machine, want it to go on", state)

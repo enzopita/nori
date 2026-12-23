@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/enzopita/nori/test/hostile"
 )
 
 // registryPassword is the password of the credentials that the tests store. Nothing
@@ -215,20 +217,23 @@ func TestRegistryPasswordIsAskedForWithoutShowingIt(t *testing.T) {
 	}
 }
 
-func TestRegistryPasswordThatIsNotGivenChangesNothing(t *testing.T) {
+func TestRegistryPasswordThatIsNotGivenChangesNothing(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
-	for name, key := range map[string]string{"Ctrl+C": "\x03", "Ctrl+D": "\x04", "an empty line": "\r"} {
-		term := admin.openTerminal("registry", "add", "blog", "ghcr.io", "--user", "octocat")
-		term.waitFor("Password or token")
-		term.typeKeys(key)
-		if code := term.exitCode(); code != exitFailure {
-			t.Errorf("after %s, registry add exited with %d, want %d", name, code, exitFailure)
-		}
-		if want := "nothing was given"; !strings.Contains(term.screen.String(), want) {
-			t.Errorf("after %s, the terminal does not say %q:\n%s", name, want, term.screen.String())
-		}
+	for name, key := range map[string]string{"Ctrl+C": "\x03", "Ctrl+D": "\x04", "an empty line": "\r"} { //nolint:paralleltest // the cases share a server
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			term := admin.openTerminal("registry", "add", "blog", "ghcr.io", "--user", "octocat")
+			term.waitFor("Password or token")
+			term.typeKeys(key)
+			if code := term.exitCode(); code != exitFailure {
+				t.Errorf("registry add exited with %d, want %d", code, exitFailure)
+			}
+			if want := "nothing was given"; !strings.Contains(term.screen.String(), want) {
+				t.Errorf("the terminal does not say %q:\n%s", want, term.screen.String())
+			}
+		})
 	}
 	if got := admin.registryCredentials("blog"); len(got) != 0 {
 		t.Errorf("the project has %+v, want none", got)
@@ -407,17 +412,20 @@ func TestRegistryPasswordIsStoredEncryptedAndNeverShown(t *testing.T) {
 	checkHides(t, "the log of the server", s.stdout.String()+s.stderr.String(), registryPassword)
 }
 
-func TestAppIsCreatedFromAPrivateImageWithTheCredentialOfItsRegistry(t *testing.T) {
+func TestAppIsCreatedFromAPrivateImageWithTheCredentialOfItsRegistry(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
 	admin.addRegistryCredential("blog", "registry.example.com", "hubot", "another")
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 
-	for name, image := range map[string]string{"private": "ghcr.io/owner/site:2", "public": "nginx:1.29"} {
-		if r := admin.createApp("blog/"+name, "--image", image); r.exitCode != 0 {
-			t.Errorf("with the %s image, app create exited with %d: %s", name, r.exitCode, r.stderr)
-		}
+	for name, image := range map[string]string{"private": "ghcr.io/owner/site:2", "public": "nginx:1.29"} { //nolint:paralleltest // the cases share a server
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			if r := admin.createApp("blog/"+name, "--image", image); r.exitCode != 0 {
+				t.Errorf("app create exited with %d: %s", r.exitCode, r.stderr)
+			}
+		})
 	}
 }
 
@@ -639,8 +647,15 @@ func TestChangeThatTheRegistryRefusesLeavesTheAppAsItWas(t *testing.T) {
 			// The machine has the image, which the change keeps.
 			r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
 			checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", test.reason)
-			if now := admin.appNow(); now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if now.Image != before.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+			}
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 			if got := web.containersOf(before.ID); got != 1 {
 				t.Errorf("the app had %d containers, want the one from before", got)
@@ -730,6 +745,78 @@ func TestMachineKeepsNothingOfTheCredential(t *testing.T) {
 			checkFilesHide(t, web.home, registryPassword)
 			checkHides(t, "the log of the agent", agent.stdout.String()+agent.stderr.String(), registryPassword)
 		})
+	}
+}
+
+// The machine can have the image already, and only the machine knows it.
+func TestCredentialIsNotSentToGiveAnAppAnImageThatItHad(t *testing.T) {
+	t.Parallel()
+	const password = "zebra-seven" // which is the same in JSON
+	for name, gives := range map[string]func(admin *computer){
+		"to apply it again": func(admin *computer) { admin.changed("apply", "blog/web") },
+		"to go back":        func(admin *computer) { admin.changed("go-back", "blog/web", "1") },
+		"to replace a secret": func(admin *computer) {
+			if r := admin.replaceSecret("PASSWORD", "another-value"); r.exitCode != 0 {
+				admin.t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			admin.createProject("blog")
+			admin.createSecret("blog/PASSWORD", secretValue)
+			admin.addRegistryCredential("blog", "docker.io", "octocat", password)
+			allowed := make(chan string, 1)
+			t.Cleanup(connectHostile(t, s, &hostile.Machine{
+				Certificate: admin.joinByHand(s, "web"),
+				Answers:     map[string]string{hostile.Description: hostile.HonestMachine},
+				Progress:    saysCreated,
+				Allowed:     func(confidential string) { allowed <- confidential },
+			}))
+			admin.waitForMachine("web", true)
+			admin.createdApp("blog/web")
+			if got := <-allowed; !strings.Contains(got, password) {
+				t.Errorf("the creation, which always downloads, came with %s, want the credential", got)
+			}
+			admin.changed("change", "blog/web", "-e", "A="+asSecret("PASSWORD"))
+			if got := <-allowed; !strings.Contains(got, password) {
+				t.Errorf("the change, which always downloads, came with %s, want the credential", got)
+			}
+
+			gives(admin)
+			if got := <-allowed; strings.Contains(got, password) {
+				t.Errorf("the operation came with %s, want no credential", got)
+			}
+		})
+	}
+}
+
+func TestCredentialIsNotSentAgainAfterTheDownloadsOfAnImport(t *testing.T) {
+	t.Parallel()
+	const password = "zebra-seven" // which is the same in JSON
+	s, admin := startServerAndSignIn(t)
+	allowed := make(chan string, 2)
+	const nginx = "docker.io/library/nginx"
+	t.Cleanup(connectHostile(t, s, &hostile.Machine{
+		Certificate: admin.joinByHand(s, "web"),
+		Answers:     map[string]string{hostile.Description: hostile.HonestMachine},
+		// This is how both the downloads and the creation of the app can end.
+		Progress: `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"images":{"` + nginx + `:1.29":"` + nginx + `@` + digestOfImage +
+			`"},"image":"` + nginx + `@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`,
+		Allowed: func(confidential string) { allowed <- confidential },
+	}))
+	admin.waitForMachine("web", true)
+
+	file := admin.writeCompose("services: {web: {image: nginx:1.29}}", nil)
+	if r := admin.operateWith(password, "import", file, "--yes", "--registry", "docker.io=octocat"); r.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if got := <-allowed; !strings.Contains(got, password) {
+		t.Errorf("the downloads came with %s, want the credential", got)
+	}
+	if got := <-allowed; strings.Contains(got, password) {
+		t.Errorf("the creation of the app came with %s, want no credential", got)
 	}
 }
 

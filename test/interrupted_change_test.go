@@ -223,13 +223,19 @@ func TestSameDocumentAfterAnAbandonedChangeRepairsNothing(t *testing.T) {
 				}
 			}
 			answered := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.29")
-			if got, want := kindsOf(answered.Drift), []string{"unit-changed"}; answered.Result != "succeeded" || !slices.Equal(got, want) {
-				t.Errorf("in JSON, the answer has %s and the drift %v, want succeeded and %v", answered.Result, got, want)
+			if answered.Result != "succeeded" {
+				t.Errorf("in JSON, the answer has %s (%s), want succeeded", answered.Result, answered.Reason)
+			}
+			if got, want := kindsOf(answered.Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+				t.Errorf("in JSON, the answer has the drift %q, want %q", got, want)
 			}
 			refused := i.admin.change("restart", "blog/web")
 			for what, text := range map[string]string{"app change": r.stdout, "app show": i.admin.nori("", "app", "show", "blog/web").stdout, "app restart": refused.stderr} {
-				if !strings.Contains(text, "is not as Nori recorded it") || strings.Contains(text, "outside Nori") {
-					t.Errorf("%s printed %q, want that the app is not as recorded, and not that someone else did it", what, text)
+				if want := "is not as Nori recorded it"; !strings.Contains(text, want) {
+					t.Errorf("%s printed %q, want it to say %q", what, text, want)
+				}
+				if want := "outside Nori"; strings.Contains(text, want) {
+					t.Errorf("%s printed %q, want it not to say %q", what, text, want)
 				}
 			}
 			if now := i.web.unitOfApp(created.ID); now != unit {

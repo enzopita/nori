@@ -9,6 +9,13 @@ import (
 // serving is an image whose app answers with a text.
 func serving(text string) appImage { return appImage{command: []string{"serve", text}} }
 
+// servingWithCheck is the same with a health check, which fails after "break" until "mend".
+func servingWithCheck(text string) appImage {
+	image := serving(text)
+	image.healthCheck, image.ofDocker = []string{"CMD", "/" + appProgram, "check"}, true
+	return image
+}
+
 // waitForImages waits until the machine has this many images of the test. Nori deletes
 // what nothing needs right after an operation.
 func (m *podmanMachine) waitForImages(want int) {
@@ -106,8 +113,14 @@ func TestPodmanGoingBackToAnImageThatIsGoneIsRefused(t *testing.T) {
 	r := admin.change("go-back", "blog/web", "1", "--json")
 	checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", "the image "+created.Image+" does not exist")
 	now := admin.appNow()
-	if now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if now.Image != before.Image {
+		t.Errorf("the app has the image %s, want %s", now.Image, before.Image)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 	if got := m.answer(now); got != "third" {
 		t.Errorf("the app answers %q, want third", got)
@@ -125,7 +138,7 @@ func (m *podmanMachine) losesNameOfImage(of app) {
 	m.run("podman", "untag", id)
 }
 
-func TestPodmanAppWhoseImageIsGoneIsNotDisturbed(t *testing.T) {
+func TestPodmanAppWhoseImageIsGoneIsNotDisturbed(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -145,31 +158,45 @@ func TestPodmanAppWhoseImageIsGoneIsNotDisturbed(t *testing.T) {
 		state   string
 	}{"blog/web": {"restart", web, "running"}, "blog/stopped": {"start", stopped, "stopped"}, "blog/migrate": {"run", job, "finished"}}
 	for name, test := range apps {
-		starts[name] = m.starts(test.of)
-		checkFailure(t, admin.change(test.command, name, "--json"), "failed", "Podman could not read the image of "+name+". ")
-		if now := readJSON[app](admin, "app", "show", name); now.State != test.state {
-			t.Errorf("the app %s is %s, want %s", name, now.State, test.state)
-		}
-		if got := m.starts(test.of); got != starts[name] {
-			t.Errorf("systemd started the app %s %d times, want %d", name, got, starts[name])
-		}
+		t.Run(test.command+" "+name, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			starts[name] = m.starts(test.of)
+			checkFailure(t, admin.change(test.command, name, "--json"), "failed", "Podman could not read the image of "+name+". ")
+			if now := readJSON[app](admin, "app", "show", name); now.State != test.state {
+				t.Errorf("it is %s, want %s", now.State, test.state)
+			}
+			if got := m.starts(test.of); got != starts[name] {
+				t.Errorf("systemd started it %d times, want %d", got, starts[name])
+			}
+		})
 	}
 	if now := m.container(web); now != container {
 		t.Errorf("the app has the container %q, want %q, which never stopped", now, container)
 	}
 
 	for name, test := range apps {
-		admin.changed("apply", name)
-		now := readJSON[app](admin, "app", "show", name)
-		if now.State != test.state || now.Image != test.of.Image || *now.Revision != *test.of.Revision {
-			t.Errorf("the repaired app %s is %+v, want it %s as %+v", name, now, test.state, test.of)
-		}
-		if got := m.starts(test.of); test.state != "running" && got != starts[name] {
-			t.Errorf("applying the app %s started it", name)
-		}
-		admin.changed(test.command, name)
+		t.Run("apply "+name, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			admin.changed("apply", name)
+			now := readJSON[app](admin, "app", "show", name)
+			if now.State != test.state {
+				t.Errorf("the repaired app is %s, want %s", now.State, test.state)
+			}
+			if now.Image != test.of.Image {
+				t.Errorf("the repaired app has the image %s, want %s", now.Image, test.of.Image)
+			}
+			if *now.Revision != *test.of.Revision {
+				t.Errorf("the repaired app has the revision %+v, want %+v", now.Revision, test.of.Revision)
+			}
+			if got := m.starts(test.of); test.state != "running" && got != starts[name] {
+				t.Errorf("applying the app started it, %d times in all, want %d", got, starts[name])
+			}
+			admin.changed(test.command, name)
+		})
 	}
-	for _, host := range []string{"web", "stopped"} {
+	for _, host := range []string{"web", "stopped"} { //nolint:paralleltest // the cases above share a server
 		if got, err := m.fetch(web, "http://"+host+":8080"); err != nil || got != "first" {
 			t.Errorf("the app %s answers %q (%v), want first", host, got, err)
 		}

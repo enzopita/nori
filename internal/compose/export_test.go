@@ -3,7 +3,7 @@ package compose
 // Expand replaces the variables of a text, and returns the names of the ones without
 // a value.
 func Expand(text string, values map[string]string) (expanded string, missing []string, err error) {
-	v := variables{given: values, secret: func(string) bool { return false }}
+	v := variables{given: values, secret: func(string, string) bool { return false }}
 	found, err := v.expand(text)
 	if err != nil {
 		return "", nil, err

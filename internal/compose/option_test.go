@@ -45,8 +45,11 @@ func TestOptionThatNoAppCanHaveStopsTheImport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			plan := convert(t, source("{services: {web: {image: nginx, "+test.service+"}}, configs: {a: {content: a}}, volumes: {data: }}", nil), compose.Choices{})
-			if len(plan.Stops) != 1 || !test.want.isIn(plan.Stops) {
-				t.Errorf("the import is stopped by %.300s, want only %+v", fmt.Sprintf("%+v", plan.Stops), test.want)
+			if len(plan.Stops) != 1 {
+				t.Errorf("the import has %d stops, want one", len(plan.Stops))
+			}
+			if !test.want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %.300s, want %+v", fmt.Sprintf("%+v", plan.Stops), test.want)
 			}
 		})
 	}
@@ -74,9 +77,12 @@ services:
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN SYS_TIME]"},
 		"less capabilities": {document.DropCapabilities, "[ALL]"},
 	} {
-		if got, want := fmt.Sprint(values[0]), fmt.Sprint(values[1]); got != want {
-			t.Errorf("the %s is %s, want %s", option, got, want)
-		}
+		t.Run(option, func(t *testing.T) {
+			t.Parallel()
+			if got, want := fmt.Sprint(values[0]), fmt.Sprint(values[1]); got != want {
+				t.Errorf("it is %s, want %s", got, want)
+			}
+		})
 	}
 }
 

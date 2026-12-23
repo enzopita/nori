@@ -97,20 +97,26 @@ func TestAccessTokenForSomeProjectsListsOnlyThose(t *testing.T) {
 
 // The server gives the ranges in order, so the one of a project tells how many others there
 // were before it.
-func TestOnlyWhoCoversTheInstallationSeesTheRangeOfAProject(t *testing.T) {
+func TestOnlyWhoCoversTheInstallationSeesTheRangeOfAProject(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("internal")
 	admin.createProject("blog")
 	reader := signedInWith(t, admin.createToken("reader", "read"), s)
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
-	for _, args := range [][]string{{"project", "list", "--json"}, {"project", "show", "blog", "--json"}} {
-		if shown := reader.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog","id_range":1,`) {
-			t.Errorf("%v printed %q to who covers the installation, want the range 1", args, shown)
-		}
-		if shown := client.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog"`) || strings.Contains(shown, "id_range") {
-			t.Errorf("%v printed %q to who covers only the project, want it without the range", args, shown)
-		}
+	for _, args := range [][]string{{"project", "list", "--json"}, {"project", "show", "blog", "--json"}} { //nolint:paralleltest // the cases share a server
+		t.Run(strings.Join(args[:2], " "), func(t *testing.T) {
+			if shown := reader.in(t).nori("", args...).stdout; !strings.Contains(shown, `"name":"blog","id_range":1,`) {
+				t.Errorf("printed %q to who covers the installation, want the range 1", shown)
+			}
+			shown := client.in(t).nori("", args...).stdout
+			if !strings.Contains(shown, `"name":"blog"`) {
+				t.Errorf("printed %q to who covers only the project, want it to have the project", shown)
+			}
+			if strings.Contains(shown, "id_range") {
+				t.Errorf("printed %q to who covers only the project, want it without the range", shown)
+			}
+		})
 	}
 }
 
@@ -345,12 +351,23 @@ func TestAccessTokenForSomeProjectsSeesEveryMachineAndOnlyItsContainers(t *testi
 	admin.createProject("blog")
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 
-	if machines := client.machines(); len(machines) != 1 || machines[0].Name != "web" || !machines[0].Online {
-		t.Errorf("the machines are %+v, want web, which is online", machines)
+	machines := client.machines()
+	if len(machines) != 1 {
+		t.Fatalf("the machines are %+v, want one", machines)
+	}
+	if machines[0].Name != "web" {
+		t.Errorf("the machine has the name %q, want web", machines[0].Name)
+	}
+	if !machines[0].Online {
+		t.Errorf("the machine is %+v, want it online", machines[0])
 	}
 	// Nori did not create the container, so it belongs to no project.
-	if list := client.containers(); len(list.Containers) != 0 || len(list.MissingMachines) != 0 {
-		t.Errorf("the access token sees %+v, want no container and no machine that is missing", list)
+	list := client.containers()
+	if len(list.Containers) != 0 {
+		t.Errorf("the access token sees the containers %+v, want none", list.Containers)
+	}
+	if len(list.MissingMachines) != 0 {
+		t.Errorf("the access token misses the machines %q, want none", list.MissingMachines)
 	}
 }
 

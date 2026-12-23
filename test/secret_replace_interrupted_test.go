@@ -50,8 +50,15 @@ func (r *interruptedReplacement) onlyWaitsForDB() {
 func (r *interruptedReplacement) checkResults(result, api, site string) {
 	r.t.Helper()
 	o := r.admin.operation(r.operation)
-	if got := o.results(); o.Result != result || got["api"] != api || got["site"] != site {
-		r.t.Errorf("the operation is %s (%s) with %v, want %s with api %s and site %s", o.Result, o.Reason, got, result, api, site)
+	got := o.results()
+	if o.Result != result {
+		r.t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, result)
+	}
+	if got["api"] != api {
+		r.t.Errorf("the part of api has %q, want %q", got["api"], api)
+	}
+	if got["site"] != site {
+		r.t.Errorf("the part of site has %q, want %q", got["site"], site)
 	}
 }
 
@@ -68,9 +75,15 @@ func (r *interruptedReplacement) checkReserved(apps ...string) {
 		refused["restarting "+name] = []string{"app", "restart", "blog/" + name}
 	}
 	for name, args := range refused {
-		if f := parseFailure(r.t, r.admin.nori("", append(args, "--json")...).stderr); f.Code != "operation-running" || f.Operation != r.operation {
-			r.t.Errorf("%s gave the code %q and the operation %q, want operation-running and %s: %s", name, f.Code, f.Operation, r.operation, f.Error)
-		}
+		r.t.Run(name, func(t *testing.T) {
+			refused := parseFailure(t, r.admin.in(t).nori("", append(args, "--json")...).stderr)
+			if refused.Code != "operation-running" {
+				t.Errorf("the code is %q, want operation-running: %s", refused.Code, refused.Error)
+			}
+			if refused.Operation != r.operation {
+				t.Errorf("the operation is %q, want %s", refused.Operation, r.operation)
+			}
+		})
 	}
 }
 
@@ -100,8 +113,11 @@ func TestReplacementIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	r.checkResults("unknown", "unknown", "updated")
 	r.checkReserved("api")
 	watched := r.admin.nori("", "operation", "watch", r.operation)
-	if want := "the machine db does not answer"; watched.exitCode != exitNotKnown || !strings.Contains(watched.stderr, want) {
-		t.Errorf("operation watch exited with %d and printed %q, want %d and %q", watched.exitCode, watched.stderr, exitNotKnown, want)
+	if watched.exitCode != exitNotKnown {
+		t.Errorf("operation watch exited with %d, want %d: %s", watched.exitCode, exitNotKnown, watched.stderr)
+	}
+	if want := "the machine db does not answer"; !strings.Contains(watched.stderr, want) {
+		t.Errorf("operation watch printed %q, want it to say %q", watched.stderr, want)
 	}
 	r.admin.changed("restart", "blog/site") // whose part ended
 
@@ -175,8 +191,12 @@ func TestForgettingAMachineEndsItsPartOfAReplacement(t *testing.T) {
 	r.waitForResult("web", "succeeded")
 	r.checkResults("abandoned", "unknown", "updated")
 
-	if now := readJSON[outdatedApp](r.admin, "app", "show", "blog/site"); now.State != "running" || len(now.Outdated) != 0 {
-		t.Errorf("site is %s, and outdated for %q, want it to run without that", now.State, now.Outdated)
+	now := readJSON[outdatedApp](r.admin, "app", "show", "blog/site")
+	if now.State != "running" {
+		t.Errorf("site is %s, want running", now.State)
+	}
+	if len(now.Outdated) != 0 {
+		t.Errorf("site has the outdated secrets %q, want none", now.Outdated)
 	}
 	// Only the app of the other machine uses the secret now.
 	if secret := r.admin.secrets("blog")[0]; !slices.Equal(secret.Apps, []string{"site"}) {
@@ -210,8 +230,11 @@ func TestReplacementGoesOnWhileARestoredMachineIsAccepted(t *testing.T) {
 	r.waitForResult("web", "succeeded")
 	r.checkResults("abandoned", "unknown", "updated")
 	watched := r.admin.nori("", "operation", "watch", r.operation)
-	if want := "nori app apply blog/api"; watched.exitCode != exitNotDone || !strings.Contains(watched.stderr, want) {
-		t.Errorf("operation watch exited with %d and printed %q, want %d and %q", watched.exitCode, watched.stderr, exitNotDone, want)
+	if watched.exitCode != exitNotDone {
+		t.Errorf("operation watch exited with %d, want %d: %s", watched.exitCode, exitNotDone, watched.stderr)
+	}
+	if want := "nori app apply blog/api"; !strings.Contains(watched.stderr, want) {
+		t.Errorf("operation watch printed %q, want it to say %q", watched.stderr, want)
 	}
 	r.goesOn()
 	r.admin.waitLongerForMachine(lettingIn, "db", true)
@@ -247,8 +270,15 @@ func TestReplacementGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			if got := r.db.valuesInPodman(); !slices.Equal(got, []string{newSecretValue}) {
 				t.Errorf("db has the values %q, want only the new one", got)
 			}
-			if got := readJSON[outdatedApp](r.admin, "app", "show", "blog/api"); got.State != "running" || len(got.Drift) != 0 || len(got.Outdated) != 0 {
-				t.Errorf("api is %+v, want it to run without anything different", got)
+			found := readJSON[outdatedApp](r.admin, "app", "show", "blog/api")
+			if found.State != "running" {
+				t.Errorf("api is %s, want running", found.State)
+			}
+			if len(found.Drift) != 0 {
+				t.Errorf("api has the drift %+v, want none", found.Drift)
+			}
+			if len(found.Outdated) != 0 {
+				t.Errorf("api has the outdated secrets %q, want none", found.Outdated)
 			}
 		})
 	}

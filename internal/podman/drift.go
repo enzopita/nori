@@ -3,6 +3,7 @@ package podman
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,16 +13,9 @@ import (
 )
 
 // findDrift returns what is not as the server recorded it in each app that has something
-// like that. How systemd sees each of the apps is in seen. It looks at their containers
-// only if withContainers. It changes nothing.
-func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance, withContainers bool) (map[string][]app.Drift, error) {
-	var containers map[string]app.Drift
-	if withContainers {
-		var err error
-		if containers, err = compareContainers(ctx, recorded, seen); err != nil {
-			return nil, err
-		}
-	}
+// like that. How systemd sees each of the apps is in seen, and what compareContainers found
+// is in containers. It changes nothing.
+func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance, containers map[string]app.Drift) (map[string][]app.Drift, error) {
 	drift := map[string][]app.Drift{}
 	stops := false
 	for _, id := range slices.Sorted(maps.Keys(recorded)) {
@@ -53,15 +47,15 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, 
 		return nil, err
 	}
 	content, err := os.ReadFile(path)
-	exists := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
+	exists := !errors.Is(err, os.ErrNotExist)
 	unit := unitOf(string(content))
 	var found []app.Drift
 	switch {
 	case !exists:
 		found = append(found, app.Drift{Kind: app.UnitMissing, File: path})
+	case err != nil: // Nori gave the app one that it can read
+		slog.Warn("cannot read the unit of an app, so someone changed it", "app", appID, "error", err)
+		found = append(found, app.Drift{Kind: app.UnitChanged, File: path})
 	case unit.Digest != recorded.Digest:
 		kept, err := readWritten(appID)
 		if err != nil {

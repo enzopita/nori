@@ -204,8 +204,12 @@ func TestEveryRevisionThatRelaxesAProtectionNeedsAdminOverTheInstallation(t *tes
 				}
 				return
 			}
-			if now := admin.appNow(); *now.Revision != *before.Revision || now.Document.Image != before.Document.Image {
-				t.Errorf("the app is %+v, want %+v", now, before)
+			now := admin.appNow()
+			if *now.Revision != *before.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
+			}
+			if now.Document.Image != before.Document.Image {
+				t.Errorf("the app has the image %s, want %s", now.Document.Image, before.Document.Image)
 			}
 			if got := web.unitOfApp(before.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
@@ -296,8 +300,11 @@ func TestAppWithARelaxedProtectionIsControlledAsAnyOther(t *testing.T) {
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 	start := len(admin.auditLog())
 	r := client.change("change", "blog/web", "--image", "nginx:1.29")
-	if want := "The app blog/web is like that already, so nothing changed\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("app change exited with %d and printed %q, want %q: %s", r.exitCode, r.stdout, want, r.stderr)
+	if r.exitCode != 0 {
+		t.Errorf("app change exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "The app blog/web is like that already, so nothing changed\n"; r.stdout != want {
+		t.Errorf("app change printed %q, want %q", r.stdout, want)
 	}
 	for _, e := range admin.auditLog()[start:] {
 		if e.Relaxed != "" {
@@ -349,20 +356,24 @@ func TestAppGoesBackByItselfToARevisionThatRelaxesAProtection(t *testing.T) {
 
 	r := client.change("change", "blog/web", "--variable", "BAD=1", "--remove-capability", "NET_ADMIN", "--gain-new-privileges=false", "--json")
 	checkFailure(t, r, "undone", "Nori went back to the revision that it had, and it runs")
-	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision {
-		t.Errorf("the app is %+v, want %+v", now, before)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if *now.Revision != *before.Revision {
+		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 	}
 	if got := web.unitOfApp(before.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
 	}
 }
 
-func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) {
+func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/web", "--drop-capability", "CHOWN", "--drop-capability", "KILL", "--add-capability", "NET_ADMIN")
 	tool := newTool(t, s)
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		arguments []string
 		document  string
 	}{
@@ -380,14 +391,17 @@ func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) {
 		},
 		{[]string{"--remove-capability", "CHOWN", "--remove-capability", "SYS_TIME"}, ""},
 	} {
-		admin.changed("change", "blog/web", step.arguments...)
-		if got, want := tool.document("web"), `{"image":"nginx:1.29"`+step.document+`}`; got != want {
-			t.Errorf("after %q the API shows the document %s, want %s", step.arguments, got, want)
-		}
+		t.Run(strings.Join(step.arguments, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			admin.changed("change", "blog/web", step.arguments...)
+			if got, want := tool.document("web"), `{"image":"nginx:1.29"`+step.document+`}`; got != want {
+				t.Errorf("the API shows the document %s, want %s", got, want)
+			}
+		})
 	}
 }
 
-func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
+func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN")
@@ -395,7 +409,7 @@ func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 	usual, relaxed := []string{"NoNewPrivileges=true"}, []string{"NoNewPrivileges=true", "AddCapability=NET_ADMIN"}
 	web.downloadsVersion(movedDigest, runtime.GOARCH)
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		by      *computer
 		action  string
 		args    []string
@@ -406,16 +420,20 @@ func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
 		{admin, "update-image", nil, relaxed, relaxesNetAdmin},
 		{client, "go-back", []string{"2"}, usual, ""}, // the protections are there again
 	} {
-		start := len(admin.auditLog())
-		step.by.changed(step.action, "blog/web", step.args...)
-		if got := web.protectionsOf(created.ID); !slices.Equal(got, step.unit) {
-			t.Errorf("after %s, the machine has the unit with %q, want %q", step.action, got, step.unit)
-		}
-		for _, e := range admin.auditLog()[start:] {
-			if e.Relaxed != step.relaxes {
-				t.Errorf("the audit log says that %s relaxed %q, want %q", e.Action, e.Relaxed, step.relaxes)
+		t.Run(step.action+" "+strings.Join(step.args, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			web := web.in(t)
+			start := len(admin.auditLog())
+			step.by.in(t).changed(step.action, "blog/web", step.args...)
+			if got := web.protectionsOf(created.ID); !slices.Equal(got, step.unit) {
+				t.Errorf("the machine has the unit with %q, want %q", got, step.unit)
 			}
-		}
+			for _, e := range admin.auditLog()[start:] {
+				if e.Relaxed != step.relaxes {
+					t.Errorf("the audit log says that %s relaxed %q, want %q", e.Action, e.Relaxed, step.relaxes)
+				}
+			}
+		})
 	}
 	if now := admin.appNow(); now.Revision.Number != 5 {
 		t.Errorf("the app has the revision %d, want 5", now.Revision.Number)
@@ -448,8 +466,12 @@ func TestCancelOfAnOperationThatRelaxesAProtectionNeedsAdminOverTheInstallation(
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "client", Action: "cancel-operation", Target: "blog/web", Operation: started.ID, Result: "denied"},
 	})
-	if o := admin.operation(started.ID); o.Result != "running" || o.CancelRequested {
-		t.Errorf("the operation is %+v, want it to go on", o)
+	o := admin.operation(started.ID)
+	if o.Result != "running" {
+		t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+	if o.CancelRequested {
+		t.Error("the operation says that someone cancelled it")
 	}
 
 	if r := admin.cancel(started.ID); r.exitCode != 0 {

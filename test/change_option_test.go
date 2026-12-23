@@ -17,7 +17,7 @@ func (c *computer) filesOfApps() []string {
 	var contents []string
 	folder := filepath.Join(c.home, ".local", "share", "nori-apps")
 	err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Name() == "written.json" { // which is about the unit
+		if err != nil || entry.IsDir() || entry.Name() == "written.json" || entry.Name() == "last-operation.json" { // which are not of a person
 			return err
 		}
 		content, err := os.ReadFile(path)
@@ -163,12 +163,12 @@ func TestOptionThatAnAppDoesNotHaveCannotBeTakenOut(t *testing.T) {
 		"memory":          {[]string{"--memory", ""}, "invalid-request", "has none to take out"},
 		"an entrypoint":   {[]string{"--remove-entrypoint"}, "invalid-command", "no entrypoint of its own"},
 		"a command":       {[]string{"--remove-command"}, "invalid-command", "no command of its own"},
-		"a tmpfs":         {[]string{"--remove-tmpfs", "/other"}, "invalid-command", `no tmpfs "/other"`},
-		"a tmpfs twice":   {[]string{"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/tmp"}, "invalid-command", `no tmpfs "/tmp"`},
-		"a config file":   {[]string{"--remove-file", "/x"}, "invalid-command", `no config file "/x"`},
-		"a limit":         {[]string{"--remove-ulimit", "core"}, "invalid-command", `no ulimit "core"`},
-		"a capability":    {[]string{"--remove-capability", "NET_ADMIN"}, "invalid-command", `no capability "NET_ADMIN"`},
-		"a host":          {[]string{"--remove-extra-host", "db"}, "invalid-command", `no extra host "db"`},
+		"a tmpfs":         {[]string{"--remove-tmpfs", "/other"}, "invalid-command", "--remove-tmpfs names a tmpfs"},
+		"a tmpfs twice":   {[]string{"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/tmp"}, "invalid-command", "--remove-tmpfs names a tmpfs"},
+		"a config file":   {[]string{"--remove-file", "/x"}, "invalid-command", "--remove-file names a config file"},
+		"a limit":         {[]string{"--remove-ulimit", "core"}, "invalid-command", "--remove-ulimit names a ulimit"},
+		"a capability":    {[]string{"--remove-capability", "NET_ADMIN"}, "invalid-command", "--remove-capability names a capability"},
+		"a host":          {[]string{"--remove-extra-host", "db"}, "invalid-command", "--remove-extra-host names an extra host"},
 		"with more names": {[]string{"nginx"}, "invalid-command", "goes after --"},
 	} {
 		t.Run(name, func(t *testing.T) {

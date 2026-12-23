@@ -38,6 +38,15 @@ type Volume struct {
 	LastUse *VolumeUse  `json:"last_use,omitempty" doc:"The app that used the volume last, also if it only had it during a change that did not work. It is missing while an app uses the volume"`
 }
 
+// CheckUnused returns why the API would refuse to delete the volume, if apps use it. A
+// client checks it before it asks a person to confirm what cannot happen.
+func (v Volume) CheckUnused() error {
+	if len(v.Apps) == 0 {
+		return nil
+	}
+	return volumeInUse.answer(project.VolumeInUseError{Apps: each(v.Apps, func(name AppName) string { return string(name) })})
+}
+
 // VolumeUse says which app used a volume, and when it stopped.
 type VolumeUse struct {
 	App   AppName   `json:"app" doc:"Name of the app, which can be removed by now"`

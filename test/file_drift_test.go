@@ -64,11 +64,21 @@ func TestConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
 			if len(drift) != 1 {
 				t.Fatalf("the app has the drift %+v, want only %s", drift, test.want)
 			}
-			if got, want := drift[0].Options, []string{"/etc/x.conf"}; drift[0].Kind != test.want || drift[0].File != file || !slices.Equal(got, want) {
-				t.Errorf("the drift is %+v, want %s of %s with %q", drift[0], test.want, file, want)
+			if drift[0].Kind != test.want {
+				t.Errorf("the drift has the kind %q, want %q", drift[0].Kind, test.want)
 			}
-			if r := admin.change("restart", "blog/web"); r.exitCode != exitConflict || !strings.Contains(r.stderr, file) {
-				t.Errorf("app restart exited with %d and printed %q, want %d and the path of the file", r.exitCode, r.stderr, exitConflict)
+			if drift[0].File != file {
+				t.Errorf("the drift has the file %q, want %q", drift[0].File, file)
+			}
+			if got, want := drift[0].Options, []string{"/etc/x.conf"}; !slices.Equal(got, want) {
+				t.Errorf("the drift has the options %q, want %q", got, want)
+			}
+			r := admin.change("restart", "blog/web")
+			if r.exitCode != exitConflict {
+				t.Errorf("app restart exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+			}
+			if !strings.Contains(r.stderr, file) {
+				t.Errorf("app restart printed %q, want it to say %q", r.stderr, file)
 			}
 
 			admin.changed("apply", "blog/web")
@@ -82,5 +92,26 @@ func TestConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
 				t.Errorf("the app has the file %s from before, which its old container could still use", now)
 			}
 		})
+	}
+}
+
+// Nori never writes such a comment. The server refuses what a machine says of all its apps
+// if one of them has a difference without a name.
+func TestCommentWithoutThePlaceOfAConfigFileHidesNoApp(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web", "--file", admin.personFile("x.conf", "level=1", 0o600)+":/etc/x.conf")
+	file := web.fileOfApp(created.ID)
+	web.editsUnit(created.ID, `"place":"/etc/x.conf"`, `"place":""`)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if got, want := kindsOf(now.Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+		t.Errorf("the app has the drift %v, want %v", got, want)
 	}
 }

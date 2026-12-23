@@ -3,6 +3,7 @@ package podman
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 )
@@ -33,7 +34,8 @@ func withCleanup(cause, cleanup error) error {
 // can make many of its commands fail, also the ones of the cleanup, and is there once.
 //
 // What a command of Podman said can name anything that the machine has. So if one failed,
-// this asks whether Podman can list the containers, and says only that if it cannot.
+// this asks whether Podman can list the containers, and says only that if it cannot. The log
+// then has what Podman said.
 func reasonOf(ctx context.Context, err error) string {
 	causes, isUnclean := causesOf(err)
 	unlisted := whyUnlisted(ctx, causes)
@@ -47,10 +49,13 @@ func reasonOf(ctx context.Context, err error) string {
 			reason = failed.Cause.reason()
 		case causeIn(cause) == Damaged:
 			reason = damagedReason
-		case said != "" && unlisted != nil:
+		case (said != "" || errors.Is(cause, errNoAnswer)) && unlisted != nil:
 			reason = unlisted.Cause.reason()
 		case said != "" && told[said]:
 			continue
+		}
+		if reason != cause.Error() {
+			slog.Error("Podman failed, and whoever asked reads only a fixed text", "error", cause)
 		}
 		told[said] = true
 		if !slices.Contains(reasons, reason) {

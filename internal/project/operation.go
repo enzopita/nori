@@ -537,13 +537,24 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		return app.Confidential{}, err
 	}
 	credential, found, err := credentialFor(ctx, change, registry)
-	if err != nil {
+	_, unreadable := errors.AsType[unreadableError](err)
+	switch {
+	case (found || unreadable) && mayDownloadNothing(operation):
+		return app.Confidential{Secrets: secrets, RegistryLater: true}, nil
+	case err != nil:
 		return app.Confidential{}, err
-	}
-	if found {
+	case found:
 		confidential.Registry = &credential
 	}
 	return confidential, nil
+}
+
+// mayDownloadNothing reports whether the machine of an operation can have the image already
+// that the operation gives to its app. Only the machine knows, and it says that it does not
+// when it begins to download.
+func mayDownloadNothing(operation Operation) bool {
+	hadIt := operation.GivesAgain() || operation.Action == app.GoBack || isOfImport(operation)
+	return hadIt && !slices.ContainsFunc(operation.Steps, func(begun store.BegunStep) bool { return begun.Step == app.Downloading })
 }
 
 // credentialFor returns the credential that the project of an operation has for a
@@ -598,36 +609,15 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	if operation.StopRequested && !m.insist(ctx, agent, operation, func() error { return agent.StopJob(ctx, operation.ID) }) {
 		return
 	}
-	ended := false
-	allowed := m.insist(ctx, agent, operation, func() error {
-		confidential, cancelled, err := m.confidentialFor(ctx, operation)
-		if errors.Is(err, store.ErrNotFound) {
-			ended = true // for the server, while the agent did not hear it
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("could not read what the operation needs: %w", err)
-		}
-		if cancelled { // the machine has to hear it first, or it would begin without what it needs
-			if err := agent.Cancel(ctx, operation.ID); err != nil {
-				return err
-			}
-		}
-		return agent.Allow(ctx, operation.ID, confidential)
-	})
-	if ended {
-		m.close(ctx, agent, operation)
-	}
-	if ended || !allowed {
+	goesOn, credentialLater := m.letGoOn(ctx, agent, operation)
+	if !goesOn {
 		return
 	}
 	for seen := len(operation.Steps); ; {
 		var progress app.Progress
 		answered := m.insist(ctx, agent, operation, func() (err error) {
-			if progress, err = agent.Progress(ctx, operation.ID, seen); err != nil {
-				return err
-			}
-			return checkOutcome(operation, progress.Outcome)
+			progress, err = progressOf(ctx, agent, operation, seen)
+			return err
 		})
 		if !answered {
 			return
@@ -656,30 +646,82 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 			return
 		}
 		seen = max(seen, len(progress.Steps))
+		if credentialLater && slices.Contains(progress.Steps, app.Downloading) {
+			if goesOn, credentialLater = m.letGoOn(ctx, agent, operation); !goesOn {
+				return
+			}
+		}
 	}
 }
 
-// checkOutcome returns why an operation cannot have ended like this, if it cannot.
-// Someone else can control the machine that says it.
+// letGoOn tells an agent that an operation still counts, with what it needs at this
+// moment. It reports whether the operation goes on, which it does not if it ended, or if
+// the connection did. The agent can need the credential of the registry later, once it
+// downloads the image, and this tells it again then.
+func (m *Manager) letGoOn(ctx context.Context, agent Agent, operation Operation) (goesOn, credentialLater bool) {
+	ended := false
+	told := m.insist(ctx, agent, operation, func() error {
+		confidential, cancelled, err := m.confidentialFor(ctx, operation)
+		if errors.Is(err, store.ErrNotFound) {
+			ended = true // for the server, while the agent did not hear it
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("could not read what the operation needs: %w", err)
+		}
+		if cancelled { // the machine has to hear it first, or it would begin without what it needs
+			if err := agent.Cancel(ctx, operation.ID); err != nil {
+				return err
+			}
+		}
+		credentialLater = confidential.RegistryLater
+		return agent.Allow(ctx, operation.ID, confidential)
+	})
+	if ended {
+		m.close(ctx, agent, operation)
+	}
+	return told && !ended, credentialLater
+}
+
+// progressOf asks an agent how far an operation is. An operation whose result cannot be true
+// ends as abandoned: the machine would only say the same again, and it can have done
+// anything.
+func progressOf(ctx context.Context, agent Agent, operation Operation, seen int) (app.Progress, error) {
+	progress, err := agent.Progress(ctx, operation.ID, seen)
+	if err == nil {
+		err = checkOutcome(operation, progress.Outcome)
+	}
+	if !errors.Is(err, app.ErrWrongOutcome) {
+		return progress, err
+	}
+	slog.Error("a machine does not say how an operation ended", "machine", operation.App.Machine.Name, "operation", operation.ID, "error", err)
+	ended := abandoned(app.ErrWrongOutcome.Error() + ", and the log of the server says why")
+	return app.Progress{Outcome: &ended}, nil
+}
+
+// checkOutcome returns why an operation cannot have ended like this, if it cannot, as an
+// app.ErrWrongOutcome. Someone else can control the machine that says it.
 func checkOutcome(operation Operation, outcome *app.Outcome) error {
 	action := operation.Action
 	switch {
 	case outcome == nil:
 		return nil
 	case action == app.Download && outcome.Applied && !maps.EqualFunc(operation.Images, outcome.Images, func(string, string) bool { return true }):
-		return errors.New("the machine does not say which version it has of each image")
+		return wrongOutcome("the machine does not say which version it has of each image")
 	case outcome.Result == app.Undone && !action.Changes():
-		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+		return wrongOutcome("the machine says that it went back, and the operation has nothing to go back to")
 	case outcome.Result == app.Cancelled && outcome.Applied && action != app.Run:
-		return errors.New("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
+		return wrongOutcome("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
 	case action.Downloads() && outcome.Applied && outcome.Image == "":
-		return errors.New("the machine does not say which version of the image the app has")
+		return wrongOutcome("the machine does not say which version of the image the app has")
 	case action.KeepsApp() && outcome.Applied && outcome.Unit == nil:
-		return errors.New("the machine does not say how it left the unit of the app")
+		return wrongOutcome("the machine does not say how it left the unit of the app")
 	default:
 		return nil
 	}
 }
+
+func wrongOutcome(why string) error { return fmt.Errorf("%w: %s", app.ErrWrongOutcome, why) }
 
 // insist asks something of an agent until it works, and reports whether it did before
 // the connection ended.
@@ -775,6 +817,11 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 	}
 	if err := settleApp(ctx, change, outcome); err != nil {
 		return err
+	}
+	if outcome.Unrestored {
+		if err := change.MarkUnrestored(ctx); err != nil {
+			return err
+		}
 	}
 	if outcome.Unit == nil {
 		return nil // the one from before counts, unless nobody knows, and then the machine shows it

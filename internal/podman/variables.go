@@ -113,7 +113,7 @@ func (c configuration) createSecrets(ctx context.Context) error {
 // every user of the machine can read those.
 func createSecret(ctx context.Context, of app.App, name, value string) error {
 	// An agent that stopped in the middle of this operation can have left one.
-	_, err := runWith(ctx, strings.NewReader(value), nil, "secret", "create", "--replace",
+	err := act(ctx, strings.NewReader(value), "secret", "create", "--replace",
 		"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
 		"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), name, "-")
 	return err
@@ -135,7 +135,11 @@ func ofOperation(order app.Order) func(name string) bool {
 
 // removeSecrets removes the secrets whose names are doomed.
 func removeSecrets(ctx context.Context, doomed func(name string) bool) error {
-	listed, err := run(ctx, "secret", "ls", "--format", "{{.Name}}")
+	var listed []byte
+	err := answeredSoon(ctx, func(ctx context.Context) (err error) {
+		listed, err = run(ctx, "secret", "ls", "--format", "{{.Name}}")
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -149,6 +153,6 @@ func removeSecrets(ctx context.Context, doomed func(name string) bool) error {
 	if len(command) == nothing {
 		return nil
 	}
-	_, err = run(ctx, command...)
+	err = act(ctx, nil, command...)
 	return err
 }

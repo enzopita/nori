@@ -760,12 +760,6 @@ func (i *installation) auditLog(t *testing.T) []auditEntry {
 	}](t, i.home, "audit list").Entries
 }
 
-// Exit codes of nori.
-const (
-	exitUnauthenticated = 3
-	exitDenied          = 5
-)
-
 // forgedCertificate returns a certificate that says that a server issued it, as
 // the one of an agent does, and its key.
 func forgedCertificate(t *testing.T) (key, certificate []byte) {

@@ -72,9 +72,12 @@ services:
 `
 	plan := convertChoosing(source(file, nil), []compose.PortChoice{{Service: "web", Machine: 8000, Container: 80}, {Service: "cache", Machine: 8001, Container: 6379}})
 	for name, want := range map[string]string{"web": "8000:80", "cache": "8001:6379", "api": "8002:80", "worker": "8080:80"} {
-		if got := portsOf(t, plan, name); got != want {
-			t.Errorf("the ports of %s are %s, want %s", name, got, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := portsOf(t, plan, name); got != want {
+				t.Errorf("its ports are %s, want %s", got, want)
+			}
+		})
 	}
 	want := finding{"api", "ports", "it is 8002 and not 8000, because web has it already", "--port api=<machine-port>:80"}
 	if !want.isIn(plan.Choices) {
@@ -108,7 +111,7 @@ services:
 	}{
 		"of a service that the file does not have": {
 			chosen: []compose.PortChoice{{Service: "wed", Machine: 9000, Container: 80}},
-			want:   []finding{{"wed", "ports", noMatch, ""}}, shown: "8080:80 8443:443",
+			want:   []finding{{"", "ports", noMatch, ""}}, shown: "8080:80 8443:443",
 		},
 		"of a service that is left out": {
 			chosen: []compose.PortChoice{{Service: "dns", Machine: 9000, Container: 53}},
@@ -146,7 +149,7 @@ services:
 		"several of these, at once": {
 			chosen: []compose.PortChoice{{Service: "api", Machine: 9000, Container: 80}, {Service: "wed", Machine: 9001, Container: 80}, {Service: "web", Machine: 9000, Container: 443}},
 			taken:  []int{9000},
-			want:   []finding{{"api", "ports", inUse, ""}, {"wed", "ports", noMatch, ""}, {"web", "ports", same, ""}}, shown: "8080:80 0:443",
+			want:   []finding{{"api", "ports", inUse, ""}, {"", "ports", noMatch, ""}, {"web", "ports", same, ""}}, shown: "8080:80 0:443",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -40,6 +40,7 @@ func (c *computer) installPodman(version string) {
 		c.t.Fatal(err)
 	}
 	script := `#!/bin/sh
+` + imageFunctions + `
 echo "$*" >>"$HOME/asked-of-podman"
 [ ! -e "$HOME/podman.sh" ] || . "$HOME/podman.sh"
 case "$*" in
@@ -887,8 +888,9 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 }
 
 // connectAsAgent connects to a server as an agent with this certificate does, or
-// as one without any if it is empty. It returns once the server hangs up.
-func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) {
+// as one without any if it is empty. It returns once the server calls the agent or hangs up,
+// and whether it called.
+func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) (called bool) {
 	t.Helper()
 	conn, err := tls.Dial("tcp", s.address, &tls.Config{
 		InsecureSkipVerify: true, NextProtos: []string{"nori-agent"},
@@ -900,9 +902,8 @@ func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) {
 	}
 	defer conn.Close()
 	// The server refuses a certificate after the handshake of its client.
-	if _, err := conn.Read(make([]byte, 1)); err == nil {
-		t.Error("the server called an agent that it cannot identify")
-	}
+	_, err = conn.Read(make([]byte, 1))
+	return err == nil
 }
 
 func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
@@ -921,7 +922,9 @@ func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
 			ofMachine := admin.joinByHand(s, "web")
 			start := len(admin.auditLog())
 
-			connectAsAgent(t, s, certificate(ofMachine))
+			if connectAsAgent(t, s, certificate(ofMachine)) {
+				t.Error("the server called an agent that it cannot identify")
+			}
 			waitUntil(t, "the audit log has the attempt", func() bool { return len(admin.auditLog()) > start })
 			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "connect-machine", Result: "denied"}})
 		})

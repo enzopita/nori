@@ -3,12 +3,16 @@ package cli
 import (
 	"cmp"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -53,7 +57,7 @@ TARGET says which protections it relaxes, and in which app if it is an import.`,
 					target += " (covers " + scopeText(*e.GrantedScope) + ")"
 				}
 				if e.Relaxed != nil {
-					target += " (relaxes " + e.Relaxed.String() + ")"
+					target += " (relaxes " + relaxedText(*e.Relaxed) + ")"
 				}
 				if e.Operation != "" {
 					target += " (operation " + e.Operation + ")"
@@ -68,6 +72,18 @@ TARGET says which protections it relaxes, and in which app if it is an import.`,
 	}
 	command.Flags().IntVar(&limit, "limit", 100, "how many of the newest entries to list")
 	return command
+}
+
+// relaxedText names the options with what they take away, and the apps of an import.
+func relaxedText(r api.RelaxedByAction) string {
+	if len(r.Apps) == 0 {
+		return app.Relaxed(r.Relaxed).String()
+	}
+	var apps []string
+	for _, name := range slices.Sorted(maps.Keys(r.Apps)) {
+		apps = append(apps, app.Relaxed(r.Apps[name]).String()+" in "+name)
+	}
+	return strings.Join(apps, ", ")
 }
 
 // resultOf says how an action ended, and how often if it repeated. The server

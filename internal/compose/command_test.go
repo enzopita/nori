@@ -105,7 +105,7 @@ func TestHealthChecks(t *testing.T) {
 			if check == nil {
 				t.Fatalf("the app has no health check")
 			}
-			if got := fmt.Sprintf("%q disabled %t", check.Test, check.Disabled); got != test.want {
+			if got := fmt.Sprintf("%q disabled %t", check.Test, check.Disabled.Value); got != test.want {
 				t.Errorf("the health check is %s, want %s", got, test.want)
 			}
 		})
@@ -125,6 +125,32 @@ func TestHealthChecks(t *testing.T) {
 			plan := convert(t, source("services: {web: {image: x, healthcheck: "+check+"}}", nil), compose.Choices{})
 			if want := (finding{"web", "healthcheck.test", "", ""}); !want.isIn(plan.Stops) {
 				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		})
+	}
+}
+
+func TestAnEnvironmentThatComposeDoesNotAcceptStopsTheImport(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"'A=B'", "5", "{A: [b]}", "{A: {b: c}}", "{A: .inf}", "[5]", "[true]", "[null]", "[[a]]", "[{A: b}]"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source(withKey("environment: "+value), nil), compose.Choices{})
+			if want := (finding{"web", "environment", notValid, ""}); !want.isIn(plan.Stops) {
+				t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+			}
+		})
+	}
+}
+
+func TestValuesOfAnEnvironmentThatAreNotText(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]string{"5": "5", "1.50": "1.5", "true": "true", "0x10": "16", "100000000": "100000000", "'007'": "007", "''": ""} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, source(withKey("environment: {A: "+value+"}"), nil), compose.Choices{})
+			if got := appOf(t, plan, "web").Document.Variables[0].Value.Value(); got != want {
+				t.Errorf("the app gets %q, want %q", got, want)
 			}
 		})
 	}

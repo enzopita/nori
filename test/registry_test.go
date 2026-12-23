@@ -318,6 +318,7 @@ type appImage struct {
 	inIndex      bool     // whether an index lists the image, with its architecture
 	healthCheck  []string // as CMD and a program, which runs each second. 2 failures are enough
 	ofDocker     bool     // whether the image has the format of Docker, and not the one of OCI
+	copied       bool     // whether it is a copy of the same image without this, which has another digest
 	ownLayers    int      // how many more layers the image has, which only images of the same test have
 }
 
@@ -353,18 +354,17 @@ func (m *podmanMachine) newRegistry(asks *login) *registry {
 	return r
 }
 
-// useRegistry gives Podman the settings of the registry of the test.
+// useRegistry gives Podman the settings of one more registry of the test.
 func (m *podmanMachine) useRegistry(settings string) {
 	m.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(m.registrySettings()), 0o700); err != nil {
+	others, err := os.ReadFile(m.registrySettings())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.t.Fatal(err)
 	}
-	if err := os.WriteFile(m.registrySettings(), []byte(settings), 0o600); err != nil {
-		m.t.Fatal(err)
-	}
+	m.write(m.registrySettings(), string(others)+settings, 0o600)
 }
 
-// registrySettings is the file that sends Podman to the registry of the test.
+// registrySettings is the file that sends Podman to the registries of the test.
 func (m *podmanMachine) registrySettings() string {
 	m.t.Helper()
 	config, err := os.UserConfigDir()
@@ -400,11 +400,14 @@ func (r *registry) withdraw() {
 	clear(r.manifests)
 }
 
-// makesWait reports whether hold made a download wait.
-func (r *registry) makesWait() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.waiting
+// waitForDownload waits until hold makes a download wait, however busy the machine is.
+func (r *registry) waitForDownload() {
+	r.m.t.Helper()
+	waitAtMost(r.m.t, operationPatience, "Podman waits for the image", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.waiting
+	})
 }
 
 // published reports whether the registry has a version of an image with a digest.
@@ -412,6 +415,13 @@ func (r *registry) published(digest string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return strings.HasPrefix(digest, "sha256:") && r.manifests[digest] != nil
+}
+
+// digestOf returns the digest that a tag has.
+func (r *registry) digestOf(tag string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return digestOf(r.manifests[tag])
 }
 
 // push adds an image with a tag, and returns the name that a person writes.
@@ -480,7 +490,11 @@ func (r *registry) push(tag string, image appImage) string {
 		}
 		return digest
 	}
-	manifest := encode(map[string]any{"schemaVersion": 2, "mediaType": kinds.manifest, "config": configEntry, "layers": layers})
+	entries := map[string]any{"schemaVersion": 2, "mediaType": kinds.manifest, "config": configEntry, "layers": layers}
+	if image.copied { // the ID of an image is the digest of its config, so it stays
+		entries["annotations"] = map[string]string{"copied": "true"}
+	}
+	manifest := encode(entries)
 	name := r.m.name + "/app:" + tag
 	if r.login != nil {
 		name = r.host() + "/" + name

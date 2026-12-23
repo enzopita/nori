@@ -71,12 +71,12 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	command.Flags().BoolVar(&job, "job", false, "run the app once, until it ends, and never again by itself. This cannot change later")
 	following.addTo(command)
-	return changesWith(command, options.readFiles, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string, files []app.File) (api.Operation, error) {
+	return changesWith(command, options.readFiles, func(r changeRun, args []string, files []app.File) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
 		}
-		if command.Flags().Changed("machine") {
+		if r.command.Flags().Changed("machine") {
 			// An empty name would otherwise ask the server to choose.
 			if err := api.InvalidField("body.machine", api.MachineName(machine).Check()); err != nil {
 				return api.Operation{}, err
@@ -86,8 +86,8 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err := options.change(&document, args[1:], files); err != nil {
 			return api.Operation{}, err
 		}
-		warn(command, exposedSecretsWarning(document))
-		return with.CreateApp(command.Context(), project, api.NewApp{
+		warn(r.command, exposedSecretsWarning(document))
+		return r.change.CreateApp(r.command.Context(), project, api.NewApp{
 			Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
 		})
 	}, following.follow)
@@ -208,9 +208,9 @@ only its project, take that out in the same change.
 The machine downloads the image, and waits for the apps that this one depends on,
 before it stops anything. If one of the two fails, the app goes on as it was. If the
 app does not become ready, Nori goes back to the revision that it had, and the command
-exits with 7. Going back restores the configuration and the image, never data. With
---stay-after-failure, the app stays at the new revision, and the machine goes on
-starting it.
+exits with 7. Going back restores the configuration and image using current secret
+values. It never restores data. With --stay-after-failure, the app stays at the new
+revision, and the machine goes on starting it.
 
 The app keeps each port that it has on its machine. With --port 8080:80, the port 80
 of the app moves to the 8080 of the machine. A port that something else has is
@@ -235,22 +235,19 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	removals.addTo(command)
 	seen.addTo(command)
 	following.addTo(command)
-	return changesWith(command, options.readFiles, func(command *cobra.Command, c *client.Client, with *client.Change, args []string, files []app.File) (api.Operation, error) {
+	return changesWith(command, options.readFiles, func(r changeRun, args []string, files []app.File) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
 		}
-		found, err := c.App(command.Context(), project, name)
+		found, err := r.appAsSeen(project, name, seen)
 		if err != nil {
-			return api.Operation{}, err
-		}
-		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
 		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
 		for _, variable := range removed {
 			if _, exists := change.Document.Variables[variable]; !exists {
-				return api.Operation{}, usageError{fmt.Errorf("the app has no variable %q", variable)}
+				return api.Operation{}, doesNotHave("remove-variable", "a variable")
 			}
 			delete(change.Document.Variables, variable)
 		}
@@ -272,8 +269,8 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err := options.change(&change.Document, args[1:], files); err != nil {
 			return api.Operation{}, err
 		}
-		warn(command, exposedSecretsWarning(change.Document))
-		return with.ChangeApp(command.Context(), project, name, change)
+		warn(r.command, exposedSecretsWarning(change.Document))
+		return r.change.ChangeApp(r.command.Context(), project, name, change)
 	}, following.follow)
 }
 
@@ -378,16 +375,13 @@ needs admin permission over the whole installation, as any new revision of it do
 If the app does not become ready, it ends as nori app change does. If someone else
 changes the app at the same time, nothing changes, and the command exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
-		func(command *cobra.Command, c *client.Client, with *client.Change, project, name string) (api.Operation, error) {
-			found, err := c.App(command.Context(), project, name)
+		func(r changeRun, project, name string) (api.Operation, error) {
+			found, err := r.appAsSeen(project, name, seen)
 			if err != nil {
 				return api.Operation{}, err
 			}
-			if err := seen.check(found.Seen()); err != nil {
-				return api.Operation{}, err
-			}
-			warn(command, exposedSecretsWarning(found.Document))
-			return with.UpdateImage(command.Context(), project, name, found.Seen())
+			warn(r.command, exposedSecretsWarning(found.Document))
+			return r.change.UpdateImage(r.command.Context(), project, name, found.Seen())
 		})
 	seen.addTo(command)
 	return command
@@ -469,37 +463,29 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().BoolVar(&yes, "yes", false, "remove the app without asking")
 	seen.addTo(command)
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changes(command, func(r changeRun, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
 		}
-		return removeApp(command, c, with, project, name, seen, yes)
+		return r.removeApp(project, name, seen, yes)
 	}, following.follow)
 }
 
 // removeApp shows an app, and starts the operation that removes it if the person says
 // so.
-func removeApp(command *cobra.Command, c *client.Client, with *client.Change, project, name string, seen seenFlag, yes bool) (api.Operation, error) {
+func (r changeRun) removeApp(project, name string, seen seenFlag, yes bool) (api.Operation, error) {
 	for {
-		found, err := c.App(command.Context(), project, name)
+		found, err := r.appAsSeen(project, name, seen)
 		if err != nil {
 			return api.Operation{}, err
 		}
-		if err := seen.check(found.Seen()); err != nil {
+		question := fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",
+			fullName(found.Project, found.Name), found.Machine, found.ID, found.Document.Image, stateText(&found))
+		if err := consent(r.command, yes, nil, question); err != nil {
 			return api.Operation{}, err
 		}
-		if !yes {
-			removes, err := confirm(command, fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",
-				fullName(found.Project, found.Name), found.Machine, found.ID, found.Document.Image, stateText(&found)))
-			if err != nil {
-				return api.Operation{}, err
-			}
-			if !removes {
-				return api.Operation{}, errNotConfirmed
-			}
-		}
-		started, err := with.RemoveApp(command.Context(), project, name, found.Seen())
+		started, err := r.change.RemoveApp(r.command.Context(), project, name, found.Seen())
 		refused, ok := errors.AsType[*api.Error](err)
 		if !ok || refused.Code != "revision-changed" || yes || seen.isGiven() {
 			return started, err
@@ -508,14 +494,14 @@ func removeApp(command *cobra.Command, c *client.Client, with *client.Change, pr
 		if refused.Current != nil && string(refused.Current.ID) != found.ID {
 			happened = "another app got the name"
 		}
-		fmt.Fprintf(command.ErrOrStderr(), "Nothing was removed: meanwhile, %s.\n", happened) //nolint:errcheck // the question that follows fails too
+		fmt.Fprintf(r.command.ErrOrStderr(), "Nothing was removed: meanwhile, %s.\n", happened) //nolint:errcheck // the question that follows fails too
 	}
 }
 
 // newAppActionCommand returns a command that starts an operation on an app that
 // exists, and that needs nothing but its name.
 func newAppActionCommand(action, short, long string,
-	start func(command *cobra.Command, c *client.Client, with *client.Change, project, name string) (api.Operation, error),
+	start func(r changeRun, project, name string) (api.Operation, error),
 ) *cobra.Command {
 	var following followFlags
 	command := &cobra.Command{
@@ -526,12 +512,12 @@ func newAppActionCommand(action, short, long string,
 		Args:    cobra.ExactArgs(1),
 	}
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+	return changes(command, func(r changeRun, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
 		}
-		return start(command, c, with, project, name)
+		return start(r, project, name)
 	}, func(command *cobra.Command, c *client.Client, args []string, o api.Operation) error {
 		if action == "stop" && app.Action(o.Action) != app.Stop {
 			return following.followStoppedJob(command, c, o)
@@ -542,9 +528,9 @@ func newAppActionCommand(action, short, long string,
 
 // plainly starts an operation that needs to know nothing of the app but its name.
 func plainly(start func(with *client.Change, ctx context.Context, project, name string) (api.Operation, error),
-) func(*cobra.Command, *client.Client, *client.Change, string, string) (api.Operation, error) {
-	return func(command *cobra.Command, _ *client.Client, with *client.Change, project, name string) (api.Operation, error) {
-		return start(with, command.Context(), project, name)
+) func(changeRun, string, string) (api.Operation, error) {
+	return func(r changeRun, project, name string) (api.Operation, error) {
+		return start(r.change, r.command.Context(), project, name)
 	}
 }
 

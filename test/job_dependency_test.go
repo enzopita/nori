@@ -91,8 +91,12 @@ func TestAppWaitsUntilAJobEndedWell(t *testing.T) {
 				t.Error("the app started before the job ended")
 			}
 			n.machine().endsJob(n.job.ID, 0)
-			if o := n.admin.ended(started.ID); o.Result != "succeeded" || !slices.Equal(o.steps(), steps) {
-				t.Errorf("the operation has %s (%s) with the steps %v, want succeeded with %v", o.Result, o.Reason, o.steps(), steps)
+			o := n.admin.ended(started.ID)
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if !slices.Equal(o.steps(), steps) {
+				t.Errorf("the steps are %q, want %q", o.steps(), steps)
 			}
 			if got := n.machine().containersOf(n.job.ID); got != 2 {
 				t.Errorf("the job had %d containers, want 2, because the app never runs it", got)
@@ -114,8 +118,11 @@ func TestAppStaysAsItWasIfAJobDoesNotEndWell(t *testing.T) {
 
 			o := n.admin.ended(started.ID)
 			const want = "it depends on blog/migrate, which did not end well the last time that it ran, and nothing runs it again by itself. To run it: nori app run blog/migrate"
-			if o.Result != "failed" || o.Reason != want {
-				t.Errorf("the operation has %s (%s), want failed (%s)", o.Result, o.Reason, want)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+			}
+			if o.Reason != want {
+				t.Errorf("the reason is %q, want %q", o.Reason, want)
 			}
 			n.checkUntouched(action)
 		})
@@ -224,23 +231,30 @@ func TestJobWaitsForTheAppsThatItNeeds(t *testing.T) {
 		t.Errorf("the job had %d containers before the app that it needs was healthy, want 1", got)
 	}
 	web.checksAppsWith("true")
-	if o := admin.ended(started.ID); o.Result != "succeeded" || !slices.Equal(o.steps(), []string{"waiting", "starting", "running"}) {
-		t.Errorf("the operation has %s (%s) with the steps %v, want succeeded with waiting, starting and running", o.Result, o.Reason, o.steps())
+	o := admin.ended(started.ID)
+	if o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if want := []string{"waiting", "starting", "running"}; !slices.Equal(o.steps(), want) {
+		t.Errorf("the steps are %q, want %q", o.steps(), want)
 	}
 }
 
-func TestWhatAnAppWaitsForDependsOnWhetherTheOtherIsAJob(t *testing.T) {
+func TestWhatAnAppWaitsForDependsOnWhetherTheOtherIsAJob(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.checksAppsWith("true")
 	admin.createdApp("blog/migrate", "--job")
 	admin.createdApp("blog/db", "--health-cmd", "ready")
-	for needs, says := range map[string]string{
+	for needs, says := range map[string]string{ //nolint:paralleltest // the cases share a server
 		"migrate":         "the app is a job, so another one can only wait until it ended well: --depends-on migrate=ended-well",
 		"migrate=healthy": "the app is a job, so another one can only wait until it ended well: --depends-on migrate=ended-well",
 		"db=ended-well":   "the app is not a job, so it never ends well. Wait until it started or is healthy",
 	} {
-		r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", needs, "--json")
-		checkFailureSays(t, r, "invalid-request", says+" (body.document.dependencies[0].until)")
+		t.Run(needs, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", needs, "--json")
+			checkFailureSays(t, r, "invalid-request", says+" (body.document.dependencies[0].until)")
+		})
 	}
 }

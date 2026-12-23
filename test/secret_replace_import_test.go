@@ -63,26 +63,39 @@ func TestReplacedSecretReachesTheAppsOfAnImport(t *testing.T) {
 	files := s.web.filesOfApps()
 
 	r := s.admin.operateWith(newSecretValue, "secret", "replace", "umami/DB_PASSWORD", "--yes")
+	if r.exitCode != 0 {
+		t.Errorf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
 	if want := "Replaced the secret DB_PASSWORD of the project umami:\n" +
 		"  db on web: updated, and running with the new value\n" +
-		"  web on web: updated, and running with the new value\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("secret replace exited with %d and printed:\n%s%s\nwant:\n%s", r.exitCode, r.stdout, r.stderr, want)
+		"  web on web: updated, and running with the new value\n"; r.stdout != want {
+		t.Errorf("secret replace printed %q, want %q", r.stdout, want)
 	}
 	r = s.admin.operateWith("another "+newSecretValue, "secret", "replace", "umami/SEED_TOKEN", "--yes")
+	if r.exitCode != 0 {
+		t.Errorf("for the job, secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
 	if want := "Replaced the secret SEED_TOKEN of the project umami:\n" +
-		"  migrate on web: prepared: it is a job, and gets the new value the next time that it runs\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("for the job, secret replace exited with %d and printed:\n%s%s\nwant:\n%s", r.exitCode, r.stdout, r.stderr, want)
+		"  migrate on web: prepared: it is a job, and gets the new value the next time that it runs\n"; r.stdout != want {
+		t.Errorf("for the job, secret replace printed %q, want %q", r.stdout, want)
 	}
 
 	s.checkReceives("db", "PASSWORD", newSecretValue)
 	s.checkReceives("web", "PASSWORD", newSecretValue)
 	s.checkReceives("migrate", "TOKEN", "another "+newSecretValue)
-	if got := s.web.filesOfApps(); len(files) != 1 || !slices.Equal(got, files) {
-		t.Errorf("the machine has config files with %q, want %q, as before", got, files)
+	if len(files) != 1 {
+		t.Errorf("the machine has the files %q, want one", files)
+	}
+	if got := s.web.filesOfApps(); !slices.Equal(got, files) {
+		t.Errorf("the machine has the files %q, want %q", got, files)
 	}
 	for name, want := range map[string]string{"db": "healthy", "migrate": "finished", "web": "running"} {
-		if now := s.app(name); now.State != want || len(now.Drift) != 0 {
-			t.Errorf("%s is %s with the drift %+v, want it to be %s without any", name, now.State, now.Drift, want)
+		now := s.app(name)
+		if now.State != want {
+			t.Errorf("%s is %s, want %s", name, now.State, want)
+		}
+		if len(now.Drift) != 0 {
+			t.Errorf("%s has the drift %+v, want none", name, now.Drift)
 		}
 	}
 }
@@ -93,14 +106,23 @@ func TestSecretIsReplacedWhileTheJobOfAnImportRuns(t *testing.T) {
 	s := runsJobOfImport(t)
 
 	refused := s.admin.operateWith(newSecretValue, "secret", "replace", "umami/DB_PASSWORD", "--yes", "--json")
-	if f := parseFailure(t, refused.stderr); refused.exitCode != exitConflict || f.Code != "operation-running" || f.Operation != s.id {
-		t.Errorf("secret replace exited with %d, the code %q and the operation %q, want %d, operation-running and the import, %s: %s",
-			refused.exitCode, f.Code, f.Operation, exitConflict, s.id, f.Error)
+	f := parseFailure(t, refused.stderr)
+	if refused.exitCode != exitConflict {
+		t.Errorf("secret replace exited with %d, want %d: %s", refused.exitCode, exitConflict, refused.stderr)
+	}
+	if f.Code != "operation-running" {
+		t.Errorf("secret replace printed the code %q, want operation-running", f.Code)
+	}
+	if f.Operation != s.id {
+		t.Errorf("secret replace printed the operation %q, want %q", f.Operation, s.id)
 	}
 	r := s.admin.operateWith(newSecretValue, "secret", "replace", "umami/SEED_TOKEN", "--yes")
+	if r.exitCode != 0 {
+		t.Errorf("for the job, secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
 	if want := "Replaced the secret SEED_TOKEN of the project umami:\n" +
-		"  migrate on web: prepared: it is a job that runs now with the value from before, and gets the new value the next time that it runs\n"; r.exitCode != 0 || r.stdout != want {
-		t.Errorf("for the job, secret replace exited with %d and printed:\n%s%s\nwant:\n%s", r.exitCode, r.stdout, r.stderr, want)
+		"  migrate on web: prepared: it is a job that runs now with the value from before, and gets the new value the next time that it runs\n"; r.stdout != want {
+		t.Errorf("for the job, secret replace printed %q, want %q", r.stdout, want)
 	}
 	s.checkReceives("migrate", "TOKEN", "quiet-otter")
 	s.endsItsJob()
@@ -204,8 +226,11 @@ func TestReplacementDownloadsAgainAnImageThatPodmanCannotRead(t *testing.T) {
 			if got := web.variablesInSecrets(id)["A"]; got != newSecretValue {
 				t.Errorf("the app receives %q, want the new value", got)
 			}
-			if web.isDamaged(version1) || !web.hasImage(version1) {
-				t.Error("the machine still has the damaged image, or none")
+			if web.isDamaged(version1) {
+				t.Error("the machine still has the damaged image")
+			}
+			if !web.hasImage(version1) {
+				t.Error("the machine does not have the image")
 			}
 		})
 	}

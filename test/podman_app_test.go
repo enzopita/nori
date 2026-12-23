@@ -51,7 +51,7 @@ func (m *podmanMachine) inspect(created app, format string) string {
 // unitOf returns the unit of an app.
 func (m *podmanMachine) unitOf(id string) string {
 	m.t.Helper()
-	content, err := os.ReadFile(filepath.Join(m.units(), appPrefix+id+".container"))
+	content, err := os.ReadFile(m.quadletOf(app{ID: id}))
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -126,8 +126,17 @@ func TestPodmanAppIsReadyAfterItRanForTenSeconds(t *testing.T) {
 		t.Error("the app does not start with the machine")
 	}
 	listed := admin.containerNamed(appPrefix + created.ID)
-	if want := "app"; listed.Kind != want || listed.Project != "blog" || listed.App != "web" || listed.AppID != created.ID {
-		t.Errorf("the list of containers has %+v, want it to be the app blog/web", listed)
+	if want := "app"; listed.Kind != want {
+		t.Errorf("the list of containers has the kind %q, want %q", listed.Kind, want)
+	}
+	if listed.Project != "blog" {
+		t.Errorf("the list of containers has the project %q, want blog", listed.Project)
+	}
+	if listed.App != "web" {
+		t.Errorf("the list of containers has the app %q, want web", listed.App)
+	}
+	if listed.AppID != created.ID {
+		t.Errorf("the list of containers has the ID of the app %s, want %s", listed.AppID, created.ID)
 	}
 }
 
@@ -157,7 +166,7 @@ func TestPodmanDownloadThatIsCancelledLeavesNothing(t *testing.T) {
 	release := registry.hold()
 	defer release()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-	waitUntil(t, "Podman waits for the image", registry.makesWait)
+	registry.waitForDownload()
 
 	if r := admin.cancel(started.ID); r.exitCode != 0 {
 		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
@@ -256,10 +265,16 @@ func TestPodmanAppThatEndsBeforeItIsReadyFails(t *testing.T) {
 			if want := "failed"; failed.State != want {
 				t.Errorf("the app is %s, want %s", failed.State, want)
 			}
-			if failed.Revision == nil || failed.Revision.Number != 1 || failed.Revision.Ready {
-				t.Errorf("the revision is %+v, want the first one, not ready", failed.Revision)
+			if failed.Revision == nil {
+				t.Fatal("there is no revision")
 			}
-			state := strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=ActiveState", "--value", appPrefix+failed.ID))
+			if failed.Revision.Number != 1 {
+				t.Errorf("the revision is %d, want 1", failed.Revision.Number)
+			}
+			if failed.Revision.Ready {
+				t.Error("the revision is ready")
+			}
+			state := m.property(failed, "ActiveState")
 			if state != "failed" && state != "inactive" {
 				t.Errorf("the service of the app is %s", state)
 			}
@@ -307,38 +322,39 @@ func TestPodmanImageThatAnAppCannotUseIsRefused(t *testing.T) {
 	}
 }
 
-func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) {
+func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog", "shop")
 	apps := m.createServing(admin, "blog/web", "blog/db", "shop/db", "shop/site")
 
-	for _, test := range []struct{ from, address, answer string }{
-		{"blog/web", "http://db:8080", "blog/db"},
-		{"shop/site", "http://db:8080", "shop/db"},
-		{"blog/web", m.addressOf(apps["blog/db"]), "blog/db"},
-		{"blog/web", "http://site:8080", ""},
-		{"blog/web", m.addressOf(apps["shop/db"]), ""},
-		{"shop/db", m.addressOf(apps["blog/web"]), ""},
+	for name, test := range map[string]struct{ from, address, answer string }{ //nolint:paralleltest // the cases share a server
+		"an app of its project by name":                  {"blog/web", "http://db:8080", "blog/db"},
+		"an app of another project from there":           {"shop/site", "http://db:8080", "shop/db"},
+		"an app of its project by address":               {"blog/web", m.addressOf(apps["blog/db"]), "blog/db"},
+		"an app of another project by name":              {"blog/web", "http://site:8080", ""},
+		"an app of another project by address":           {"blog/web", m.addressOf(apps["shop/db"]), ""},
+		"an app of the first project from the other one": {"shop/db", m.addressOf(apps["blog/web"]), ""},
 	} {
-		got, err := m.fetch(apps[test.from], test.address)
-		if test.answer == "" {
-			if err == nil {
-				t.Errorf("%s reaches %s of another project, which answers %q", test.from, test.address, got)
+		t.Run(name, func(t *testing.T) {
+			got, err := m.in(t).fetch(apps[test.from], test.address)
+			if test.answer == "" {
+				if err == nil {
+					t.Errorf("%s reaches %s of another project, which answers %q", test.from, test.address, got)
+				}
+				return
 			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("%s does not reach %s: %v", test.from, test.address, err)
-			continue
-		}
-		if got != test.answer {
-			t.Errorf("%s receives %q from %s, want %q", test.from, got, test.address, test.answer)
-		}
+			if err != nil {
+				t.Fatalf("%s does not reach %s: %v", test.from, test.address, err)
+			}
+			if got != test.answer {
+				t.Errorf("%s receives %q from %s, want %q", test.from, got, test.address, test.answer)
+			}
+		})
 	}
 }
 
-func TestPodmanProjectsStayApartWhenAnotherOneStops(t *testing.T) {
+func TestPodmanProjectsStayApartWhenAnotherOneStops(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	m.useIptables() // where the end of one network opens the others
@@ -346,13 +362,20 @@ func TestPodmanProjectsStayApartWhenAnotherOneStops(t *testing.T) {
 	apps := m.createServing(admin, "blog/web", "shop/web", "docs/web")
 
 	m.run("systemctl", "--user", "stop", appPrefix+apps["docs/web"].ID)
-	for from, to := range map[string]string{"blog/web": "shop/web", "shop/web": "blog/web"} {
-		if got, err := m.fetch(apps[from], "http://web:8080"); err != nil || got != from {
-			t.Errorf("%s answers %q to itself: %v", from, got, err)
-		}
-		if got, err := m.fetch(apps[from], m.addressOf(apps[to])); err == nil {
-			t.Errorf("%s reaches %s of another project, which answers %q", from, to, got)
-		}
+	for from, to := range map[string]string{"blog/web": "shop/web", "shop/web": "blog/web"} { //nolint:paralleltest // the cases share a server
+		t.Run(from+" and "+to, func(t *testing.T) {
+			m := m.in(t)
+			got, err := m.fetch(apps[from], "http://web:8080")
+			if err != nil {
+				t.Errorf("it does not reach itself: %v", err)
+			}
+			if got != from {
+				t.Errorf("it answers %q to itself, want %q", got, from)
+			}
+			if got, err := m.fetch(apps[from], m.addressOf(apps[to])); err == nil {
+				t.Errorf("it reaches the app of another project, which answers %q", got)
+			}
+		})
 	}
 }
 
@@ -397,7 +420,7 @@ func TestPodmanContainerWithTheNameOfAnAppIsNotReplaced(t *testing.T) {
 	id := m.run("podman", "run", "--detach", "--name", name, m.createImage(), "sleep", "infinity")
 
 	release()
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	ended := admin.operation(started.ID)
 	if want := "failed"; ended.Result != want {
 		t.Errorf("the operation has %s, want %s", ended.Result, want)

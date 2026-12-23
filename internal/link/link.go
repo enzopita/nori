@@ -1,7 +1,9 @@
 // Package link lets a server call its agents. An agent opens the connection and
 // keeps it open, and then answers the calls that the server makes over it, so
-// that no machine needs an open port. No other package knows what goes over the
-// connection.
+// that no machine needs an open port. No other package knows which calls there are and how
+// they go over the connection. What they say about apps has its JSON format in the types of
+// the package app, and what they say about the machine and its containers in the ones of
+// the package api.
 package link
 
 import (
@@ -96,7 +98,7 @@ var (
 	ErrOldNumber = fmt.Errorf("%w, because it does not have the number of the last connection of this machine", ErrNotAccepted)
 	// ErrMissingOperation means that the agent does not have the permission for an
 	// operation that the server let it begin.
-	ErrMissingOperation = fmt.Errorf("%w, because it has no record of an operation that the server let it begin", ErrNotAccepted)
+	ErrMissingOperation = fmt.Errorf("%w, because it has no record, or an old one, of an operation that the server let it begin", ErrNotAccepted)
 	// errUnknownReason is for a reason that only a newer server has.
 	errUnknownReason = fmt.Errorf("%w, for a reason that only a newer version of Nori knows", ErrNotAccepted)
 )
@@ -174,7 +176,7 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	mux.HandleFunc("POST "+refusePath, func(w http.ResponseWriter, r *http.Request) {
 		told, err := read[refusal](r.Body)
 		if err != nil {
-			http.Error(w, "the refusal is not clear", http.StatusBadRequest)
+			answerUnclear(w, "the refusal", err)
 			return
 		}
 		why, known := reasons[told.Reason]
@@ -278,7 +280,7 @@ func (n numbers) show(w http.ResponseWriter, r *http.Request) {
 func (n numbers) keep(w http.ResponseWriter, r *http.Request) {
 	given, err := read[connectionNumber](r.Body)
 	if err != nil {
-		http.Error(w, "the number is not clear", http.StatusBadRequest)
+		answerUnclear(w, "the number of the connection", err)
 		return
 	}
 	if err := n.connection.pass(func() error { return n.machine.KeepNumber(given.Number) }); err != nil {

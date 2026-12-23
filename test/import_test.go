@@ -562,9 +562,12 @@ services:
 		"second": fmt.Sprintf("it is %d and not %d, because first has it already", got["second"], port),
 		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80", got["third"]),
 	} {
-		if text := textAbout(plan.Choices, service, "ports"); text != want {
-			t.Errorf("the plan says about the port of %s: %q, want %q", service, text, want)
-		}
+		t.Run(service, func(t *testing.T) {
+			t.Parallel()
+			if text := textAbout(plan.Choices, service, "ports"); text != want {
+				t.Errorf("the plan says about its port %q, want %q", text, want)
+			}
+		})
 	}
 }
 
@@ -700,17 +703,24 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 		t.Helper()
 		term := admin.in(t).openTerminal("import", path)
 		term.waitFor("ADMIN_PASSWORD (web), hidden, or Enter for a new password: ")
+		term.typeKeys(password + "\r")
+		term.waitFor("SITE_NAME (web, worker): ")
+		return term
+	}
+
+	t.Run("and hides only the secret", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path)
+		term.waitFor("ADMIN_PASSWORD (web), hidden, or Enter for a new password: ")
 		if term.showsWhatIsTyped() {
 			t.Error("the terminal shows what is typed while it asks for a secret")
 		}
-		term.typeKeys(password + "\r")
+		term.typeKeys("\r")
 		term.waitFor("SITE_NAME (web, worker): ")
 		if !term.showsWhatIsTyped() {
 			t.Error("the terminal hides what is typed while it asks for what is not a secret")
 		}
-		return term
-	}
-
+	})
 	t.Run("and makes the plan with them", func(t *testing.T) {
 		t.Parallel()
 		term := askedForSite(t, "correct-horse")
@@ -784,6 +794,130 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 			t.Errorf("import exited with %d, want %d", code, exitFailure)
 		}
 	})
+}
+
+// needsPaths is a Compose file with a password that has no value, and two paths of files
+// without one. Only the last path cannot be empty.
+const needsPaths = `
+services:
+  db:
+    image: postgres
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      POSTGRES_PASSWORD_FILE: ${POSTGRES_PASSWORD_FILE}
+      SIGNING_KEY_FILE: ${WHERE:?say where}
+    secrets: [pw]
+secrets: {pw: {file: ./pw.txt}}
+`
+
+func TestImportAsksForAPathWithoutOfferingAPassword(t *testing.T) {
+	t.Parallel()
+	const offer = "ADMIN_PASSWORD (db), hidden, or Enter for a new password: "
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(needsPaths, map[string]string{"pw.txt": "correct-horse"})
+
+	for name, typed := range map[string]string{"and hides one that is no file": "/nowhere/to-be-seen", "which can be empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			term := admin.in(t).openTerminal("import", path)
+			term.waitFor(offer)
+			term.typeKeys("\r")
+			term.waitFor("POSTGRES_PASSWORD_FILE (db), hidden: ")
+			if term.showsWhatIsTyped() {
+				t.Error("the terminal shows what is typed while it asks for a path that can be a secret")
+			}
+			term.typeKeys(typed + "\r")
+			term.waitFor("WHERE (db), hidden: ")
+			term.typeKeys("\r")
+			term.waitFor("WHERE (db), hidden: \r\nWHERE (db), hidden: ") // it cannot be empty
+			if term.showsWhatIsTyped() {
+				t.Error("the terminal shows what is typed while it asks again")
+			}
+			term.typeKeys("/run/secrets/pw\r")
+			term.waitFor("[y/N] ")
+			term.typeKeys("no\r")
+			if code := term.exitCode(); code != exitFailure {
+				t.Errorf("import exited with %d, want %d", code, exitFailure)
+			}
+
+			screen := term.screen.String()
+			for _, want := range []string{"ADMIN_PASSWORD, of db, a new password", "SIGNING_KEY_FILE=${WHERE}"} {
+				if !strings.Contains(screen, want) {
+					t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)
+				}
+			}
+			if isSecret := strings.Contains(screen, "POSTGRES_PASSWORD_FILE, of db, which you typed"); isSecret != (typed != "") {
+				t.Errorf("what the person typed is a secret: %t, want %t. The terminal shows:\n%s", isSecret, typed != "", screen)
+			}
+			for _, unwanted := range []string{"to-be-seen", "WHERE, of db", "POSTGRES_PASSWORD_FILE, of db, a new password"} {
+				if strings.Contains(screen, unwanted) {
+					t.Errorf("the terminal shows:\n%s\nwant it not to say %q", screen, unwanted)
+				}
+			}
+		})
+	}
+	t.Run("also with --secret", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path, "--secret", "POSTGRES_PASSWORD_FILE")
+		term.waitFor(offer)
+		term.typeKeys("\r")
+		term.waitFor("POSTGRES_PASSWORD_FILE (db), hidden: ")
+	})
+	t.Run("and shows one that is no secret", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path, "--not-secret", "POSTGRES_PASSWORD_FILE")
+		term.waitFor(offer)
+		term.typeKeys("\r")
+		term.waitFor("POSTGRES_PASSWORD_FILE (db): ")
+		if !term.showsWhatIsTyped() {
+			t.Error("the terminal hides what is typed while it asks for what is not a secret")
+		}
+	})
+}
+
+func TestImportNamesAMissingPathWithoutATerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const names = "these variables have no value: ADMIN_PASSWORD, POSTGRES_PASSWORD_FILE, WHERE. " +
+		"Give them one in the .env beside the Compose file, or run the command in a terminal"
+	beside := map[string]string{"pw.txt": "correct-horse"}
+	path := admin.writeCompose(needsPaths, beside)
+
+	inJSON := admin.nori("", "import", path, "--json")
+	if inJSON.exitCode != exitFailure {
+		t.Errorf("import exited with %d, want %d", inJSON.exitCode, exitFailure)
+	}
+	for _, want := range []string{
+		`"importable":false`,
+		`{"name":"ADMIN_PASSWORD","secret":true,"services":["db"]}`,
+		`{"name":"POSTGRES_PASSWORD_FILE","secret":true,"services":["db"],"may_be_path":true}`,
+		`{"name":"WHERE","secret":true,"services":["db"],"may_be_path":true}`,
+	} {
+		if !strings.Contains(inJSON.stdout, want) {
+			t.Errorf("import printed %s, want it to have %s", inJSON.stdout, want)
+		}
+	}
+	if refused := parseFailure(t, inJSON.stderr); refused.Code != "missing-values" || refused.Error != names {
+		t.Errorf("import failed with %+v, want missing-values and %q", refused, names)
+	}
+	confirmed := admin.nori("", "import", path, "--yes")
+	if confirmed.exitCode != exitFailure {
+		t.Errorf("import --yes exited with %d, want %d", confirmed.exitCode, exitFailure)
+	}
+	if !strings.Contains(confirmed.stderr, names) {
+		t.Errorf("import --yes printed %q, want it to say %q", confirmed.stderr, names)
+	}
+
+	stopped := admin.nori("", "import", admin.writeCompose(strings.Replace(needsPaths, "image: postgres", "image: postgres\n    privileged: true", 1), beside), "--json")
+	if stopped.exitCode != exitFailure {
+		t.Errorf("with something else that stops it, import exited with %d, want %d", stopped.exitCode, exitFailure)
+	}
+	if code := parseFailure(t, stopped.stderr).Code; code != "import-stopped" {
+		t.Errorf("with something else that stops it, the code is %q, want import-stopped", code)
+	}
+	if projects := admin.projects(); len(projects) != 1 {
+		t.Errorf("the server has the projects %+v, want only the one from before", projects)
+	}
 }
 
 // sentFile is a file that nori sends with a Compose file.
@@ -884,6 +1018,64 @@ func TestImportSendsOnlyFilesOfTheFolderOfTheComposeFile(t *testing.T) {
 				t.Errorf("nori sent %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// The command reads the Compose file to find what to send, and the server reads it again.
+// Each option that changes a path has to mean the same for both.
+func TestImportFindsTheFilesThatItsOptionsDecide(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  folder: {image: nginx, volumes: ["./${DIR}:/mnt"]}
+  file: {image: nginx, volumes: ["./${PASSWORD_PATH}:/mnt"]}
+`, map[string]string{".env": "DIR=conf\nPASSWORD_PATH=conf/a\n", "conf/a": "text"})
+	for name, test := range map[string]struct {
+		options []string
+		want    string // path of the only file of the only app
+	}{
+		"a folder by the name that the plan shows": {[]string{"--without", "file", "--folder", "${DIR}=files"}, "/mnt/a"},
+		"a folder by the name that it has":         {[]string{"--without", "file", "--folder", "conf=files"}, "/mnt/a"},
+		"a path that is no secret":                 {[]string{"--without", "folder", "--not-secret", "PASSWORD_PATH"}, "/mnt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := admin.in(t).planOf(append([]string{path}, test.options...)...)
+			if len(plan.Stops) != 0 {
+				t.Errorf("the import is stopped by %+v", plan.Stops)
+			}
+			var got []string
+			for _, file := range plan.Apps[0].Files {
+				got = append(got, file.Path)
+			}
+			if want := []string{test.want}; !slices.Equal(got, want) {
+				t.Errorf("the app has the files %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestFolderThatWouldBecomeTwoThingsStopsTheImport(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose("services: {web: {image: nginx, volumes: ['./conf:/mnt']}}", map[string]string{"conf/a": "text"})
+	plan := admin.planOf(path, "--folder", "conf=files", "--folder", "./conf=volume")
+	if want := "--folder says two things about ./conf"; !strings.Contains(textAbout(plan.Stops, "web", "volumes"), want) {
+		t.Errorf("the import is stopped by %+v, want %q", plan.Stops, want)
+	}
+}
+
+func TestFolderWithoutAnyFileStopsTheImport(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose("services: {web: {image: nginx, volumes: ['./conf:/mnt']}}", nil)
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(path), "conf", "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := admin.planOf(path, "--folder", "conf=files")
+	if want := "there is no file in ./conf"; !strings.Contains(textAbout(plan.Stops, "web", "volumes"), want) {
+		t.Errorf("the import is stopped by %+v, want %q", plan.Stops, want)
 	}
 }
 
@@ -1062,7 +1254,7 @@ func TestPlanUsesNoVariableOfAnyEnvironment(t *testing.T) {
 	}
 }
 
-func TestNothingShowsAValueOfTheEnv(t *testing.T) {
+func TestNothingShowsAValueOfTheEnv(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	// The values reach every kind of option, and some of them stop the import.
@@ -1094,18 +1286,43 @@ services:
 		"the plan with a password in clear": {"import", path, "--not-secret", "PASSWORD", "--not-secret", "DB_PASSWORD"},
 		"the audit log":                     {"audit", "list", "--json"},
 	} {
-		r := admin.nori("", args...)
-		if r.stdout == "" {
-			t.Errorf("%s is empty: %s", name, r.stderr)
-		}
-		shown[name] = r.stdout + r.stderr
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.nori("", args...)
+			if r.stdout == "" {
+				t.Errorf("it is empty: %s", r.stderr)
+			}
+			shown[name] = r.stdout + r.stderr
+		})
 	}
 	shown["the log of the server"] = s.stdout.String() + s.stderr.String()
-	for where, text := range shown {
+	for where, text := range shown { //nolint:paralleltest // the cases above share a server
 		for _, value := range []string{"correct-horse", "quiet-otter", "4242", "77.77.77.77"} {
 			if strings.Contains(text, value) {
 				t.Errorf("%s has %q:\n%s", where, value, text)
 			}
+		}
+	}
+}
+
+func TestPlanSaysThatTheEnvDecidesAnOption(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const file = `
+services:
+  web:
+    image: nginx
+    init: ${FLAG}
+    read_only: ${FLAG}
+    security_opt: ["no-new-privileges:${PROTECTED}"]
+    healthcheck: {disable: "${FLAG}"}
+`
+	shown := admin.nori("", "import", admin.writeCompose(file, map[string]string{".env": "FLAG=true\nPROTECTED=false\n"})).stdout
+	for _, want := range []string{
+		"  Init:          ${FLAG}\n", "  Read-only:     ${FLAG}\n", "  Privileges:    ${PROTECTED}\n", "  Health check:  disabled: ${FLAG}\n",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
 		}
 	}
 }

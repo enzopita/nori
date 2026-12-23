@@ -56,9 +56,9 @@ type Machine struct {
 // trying, and can be accepted.
 type Refusal struct {
 	ID     string        `json:"id" doc:"Identifies the agent and the reason, to accept that agent"`
-	Reason RefusalReason `json:"reason" doc:"With old-number, the agent does not have the number that the server gave on the last connection of the machine. With missing-operation, it has no record of an operation that the server let it begin. Either way, it is a copy, or the machine or the server was restored from a backup, or the connection failed at the wrong moment"`
+	Reason RefusalReason `json:"reason" doc:"With old-number, the agent does not have the number that the server gave on the last connection of the machine. With missing-operation, it has no record, or an old one, of an operation that the server let it begin. Either way, it is a copy, or the machine or the server was restored from a backup, or the connection failed at the wrong moment"`
 	// Operations is empty for most agents with an old number.
-	Operations []string `json:"operations" doc:"IDs of the operations that the server let the machine begin, and that the agent has no record of. Accepting the agent ends them as abandoned"`
+	Operations []string `json:"operations" doc:"IDs of the operations that the server let the machine begin, and of which the agent has no record, or an old one. Accepting the agent ends them as abandoned"`
 }
 
 // RefusalReason is why the server refused an agent.

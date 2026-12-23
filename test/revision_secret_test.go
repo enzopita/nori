@@ -25,8 +25,12 @@ func TestAppGoesBackToTheSecretsThatItUsed(t *testing.T) {
 		}
 	}
 	waitUntil(t, "the app went back", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "succeeded" || !slices.Equal(o.Exposed, []string{"TOKEN"}) {
-		t.Errorf("the operation is %+v, want it to succeed and to expose TOKEN", o)
+	o := admin.operation(started.ID)
+	if o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if want := []string{"TOKEN"}; !slices.Equal(o.Exposed, want) {
+		t.Errorf("the exposed secrets are %q, want %q", o.Exposed, want)
 	}
 	web.checkReceivesSecrets(created.ID)
 	used := map[string][]string{}
@@ -126,11 +130,19 @@ func TestNoriWarnsBeforeARevisionExposesASecret(t *testing.T) {
 		t.Errorf("app update-image printed %q, want it to start with %q", r.stderr, warning)
 	}
 	admin.changed("change", "blog/web", "--", "run")
-	if r := admin.change("go-back", "blog/web", "1"); r.exitCode != 0 || !strings.HasPrefix(r.stderr, warning) {
-		t.Errorf("app go-back exited with %d and printed %q, want it to start with %q", r.exitCode, r.stderr, warning)
+	r := admin.change("go-back", "blog/web", "1")
+	if r.exitCode != 0 {
+		t.Errorf("app go-back exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if r := admin.change("go-back", "blog/web", "2"); r.exitCode != 0 || strings.Contains(r.stderr, "Warning") {
-		t.Errorf("going back to a revision that exposes nothing exited with %d and printed %q, want no warning", r.exitCode, r.stderr)
+	if !strings.HasPrefix(r.stderr, warning) {
+		t.Errorf("app go-back printed %q, want it to begin with %q", r.stderr, warning)
+	}
+	answered := admin.change("go-back", "blog/web", "2")
+	if answered.exitCode != 0 {
+		t.Errorf("going back to a revision that exposes nothing exited with %d: %s", answered.exitCode, answered.stderr)
+	}
+	if want := "Warning"; strings.Contains(answered.stderr, want) {
+		t.Errorf("going back to a revision that exposes nothing printed %q, want it not to say %q", answered.stderr, want)
 	}
 	waitUntilForgotten(t, filepath.Dir(web.agentFile()))
 }

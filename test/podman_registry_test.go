@@ -88,7 +88,7 @@ func TestPodmanAppIsCreatedFromAPrivateImage(t *testing.T) {
 	}
 }
 
-func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) {
+func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -100,19 +100,31 @@ func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) {
 
 	admin.changeCredential("remove", "blog", registry.host(), "")
 	registry.server.Close()
-	for what, starts := range map[string]func(){
-		"systemd restarted it":           func() { m.run("systemctl", "--user", "restart", appPrefix+created.ID) },
-		"nori restarted it":              func() { admin.changed("restart", "blog/web") },
-		"nori stopped it and started it": func() { admin.changed("stop", "blog/web"); admin.changed("start", "blog/web") },
+	for what, starts := range map[string]func(m *podmanMachine, admin *computer){ //nolint:paralleltest // the cases share a server
+		"systemd restarts it": func(m *podmanMachine, _ *computer) {
+			m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+		},
+		"nori restarts it": func(_ *podmanMachine, admin *computer) { admin.changed("restart", "blog/web") },
+		"nori stops it and starts it": func(_ *podmanMachine, admin *computer) {
+			admin.changed("stop", "blog/web")
+			admin.changed("start", "blog/web")
+		},
 	} {
-		before := m.container(created)
-		starts()
-		if now := m.container(created); now == "" || now == before {
-			t.Errorf("after %s, the app has the container %q, want another one than %q", what, now, before)
-		}
-		if state := m.inspect(created, "{{.State.Status}}"); state != "running" {
-			t.Errorf("after %s, the container of the app is %s, want running", what, state)
-		}
+		t.Run(what, func(t *testing.T) {
+			m, admin := m.in(t), admin.in(t)
+			before := m.container(created)
+			starts(m, admin)
+			now := m.container(created)
+			if now == "" {
+				t.Error("the app has no container")
+			}
+			if now == before {
+				t.Errorf("the app has the container %q, want another one", now)
+			}
+			if state := m.inspect(created, "{{.State.Status}}"); state != "running" {
+				t.Errorf("the container of the app is %s, want running", state)
+			}
+		})
 	}
 }
 
@@ -121,8 +133,14 @@ func TestPodmanAppRestartsWithoutTheRegistryAndTheCredential(t *testing.T) {
 func (m *podmanMachine) checkAsItWas(admin *computer, before app, container, when string) {
 	m.t.Helper()
 	now := readJSON[app](admin, "app", "show", before.Project+"/"+before.Name)
-	if now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
-		m.t.Errorf("%s, the app is %+v, want %+v", when, now, before)
+	if now.State != "running" {
+		m.t.Errorf("%s, the app is %s, want running", when, now.State)
+	}
+	if now.Image != before.Image {
+		m.t.Errorf("%s, the app has the image %s, want %s", when, now.Image, before.Image)
+	}
+	if *now.Revision != *before.Revision {
+		m.t.Errorf("%s, the app has the revision %+v, want %+v", when, *now.Revision, *before.Revision)
 	}
 	if got := m.container(before); got != container {
 		m.t.Errorf("%s, the app has the container %q, want %q", when, got, container)
@@ -230,17 +248,95 @@ func TestPodmanPrivateImageOnTheMachineIsRefusedToAnotherProject(t *testing.T) {
 			}
 
 			for way, image := range map[string]string{"by its tag": image, "by its digest": created.Image} {
-				r := admin.createApp("shop/web", "--image", image)
-				if r.exitCode != exitNotDone {
-					t.Errorf("%s, app create exited with %d, want %d", way, r.exitCode, exitNotDone)
-				}
-				if want := "the project shop has no credential for " + registry.host(); !strings.Contains(r.stderr, want) {
-					t.Errorf("%s, printed %q, want it to say %q", way, r.stderr, want)
-				}
+				t.Run(way, func(t *testing.T) {
+					admin := admin.in(t)
+					r := admin.createApp("shop/web", "--image", image)
+					if r.exitCode != exitNotDone {
+						t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+					}
+					if want := "the project shop has no credential for " + registry.host(); !strings.Contains(r.stderr, want) {
+						t.Errorf("printed %q, want it to say %q", r.stderr, want)
+					}
+				})
 			}
 			if left := m.traces(m.projects[1]); left != "" {
 				t.Errorf("the machine has this of the other project:\n%s", left)
 			}
+		})
+	}
+}
+
+// A copy of an image in another registry is the same image for Podman, with another digest,
+// and Podman does not say which registry has which one.
+func TestPodmanAppsKeepTheDigestThatTheirRegistryHas(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		order []string
+		waits bool // whether the first app runs before the other one is created
+	}{
+		"the public image first":  {[]string{"public", "private"}, true},
+		"the private image first": {[]string{"private", "public"}, true},
+		"both at once":            {[]string{"public", "private"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			asks := login{password: rand.Text()}
+			public, private := m.startRegistry(), m.startPrivateRegistry(asks)
+			image := serving("hello")
+			image.inIndex = true // as the images of Docker Hub
+			images := map[string]string{"public": public.push("1", image)}
+			image.inIndex, image.copied = false, true
+			images["private"] = private.push("1", image)
+			digests := map[string]string{"public": public.digestOf("1"), "private": private.digestOf("1")}
+			admin.addRegistryCredential("blog", private.host(), "octocat", asks.password)
+
+			watches := func(operation string) {
+				t.Helper()
+				if r := admin.operate("operation", "watch", operation); r.exitCode != 0 {
+					t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+				}
+			}
+			var started []string
+			for _, name := range test.order {
+				operation := readJSON[appOperation](admin, "app", "create", "blog/"+name, "--image", images[name], "--no-wait")
+				if test.waits {
+					watches(operation.ID)
+				}
+				started = append(started, operation.ID)
+			}
+			for _, id := range started {
+				watches(id)
+			}
+			if images := m.images(); len(images) != 1 {
+				t.Fatalf("the machine has the images %v, want one for both apps", images)
+			}
+
+			apps := map[string]app{}
+			for name, registry := range map[string]*registry{"public": public, "private": private} {
+				created := readJSON[app](admin, "app", "show", "blog/"+name)
+				_, digest, _ := strings.Cut(created.Image, "@")
+				if !registry.published(digest) {
+					t.Errorf("the %s registry does not have the image of its app, %s", name, created.Image)
+				}
+				if test.waits && digest != digests[name] {
+					t.Errorf("the app of the %s registry has the digest %s, want the one of its tag, %s", name, digest, digests[name])
+				}
+				registry.push("1", serving("moved"))
+				apps[name] = created
+			}
+
+			m.losesNameOfImage(apps["public"])
+			for name, created := range apps {
+				if r := admin.change("apply", "blog/"+name); r.exitCode != 0 {
+					t.Errorf("app apply blog/%s exited with %d: %s", name, r.exitCode, r.stderr)
+				}
+				if got, err := m.fetch(created, "http://"+name+":8080"); err != nil || got != "hello" {
+					t.Errorf("the app blog/%s answers %q (%v), want hello", name, got, err)
+				}
+			}
+			m.checkKeepsNothing(asks.password)
 		})
 	}
 }
@@ -252,12 +348,8 @@ func TestPodmanLoginOfTheUserOfTheMachineIsNotUsed(t *testing.T) {
 	asks := login{password: rand.Text()}
 	registry := m.startPrivateRegistry(asks)
 	image := registry.push("1", appImage{command: []string{"serve", "hello"}})
+	m.logins = []string{registry.host()}
 	m.run("podman", "login", "--username", "octocat", "--password", asks.password, registry.host())
-	t.Cleanup(func() {
-		if _, err := m.try("podman", "logout", registry.host()); err != nil {
-			t.Error(err)
-		}
-	})
 	m.run("podman", "pull", "--quiet", image) // so that only Nori could refuse it
 
 	r := admin.createApp("blog/web", "--image", image)
@@ -348,7 +440,7 @@ func TestPodmanKeepsNothingOfACredentialWhenTheAgentIsKilled(t *testing.T) {
 	if r := admin.createApp("blog/web", "--image", image, "--no-wait"); r.exitCode != 0 {
 		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
 	}
-	waitUntil(t, "Podman downloads", registry.makesWait)
+	registry.waitForDownload()
 	for line := range strings.Lines(m.findPassword(asks.password)) {
 		if !strings.Contains(line, "/fd/") {
 			t.Errorf("while it downloads, the machine has the password in %s", line)
@@ -359,7 +451,7 @@ func TestPodmanKeepsNothingOfACredentialWhenTheAgentIsKilled(t *testing.T) {
 	<-agent.exited
 	release()
 	// Here nothing ends what the agent started, as systemd does for a service.
-	waitUntil(t, "Podman ends", func() bool {
+	waitAtMost(t, operationPatience, "Podman ends", func() bool {
 		_, err := m.try("pgrep", "--full", "podman .*pull .*"+image)
 		return err != nil
 	})

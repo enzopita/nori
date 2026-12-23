@@ -217,7 +217,10 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		}
 	}
 	for name, codes := range described {
-		if len(codes) == 0 || slices.Contains(codes, "") {
+		if len(codes) == 0 {
+			t.Errorf("%s has no code", name)
+		}
+		if want := ""; slices.Contains(codes, want) {
 			t.Errorf("%s has an error without a code: %q", name, codes)
 		}
 	}
@@ -234,9 +237,12 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		"get /api/v1/machines 401":                {"unauthenticated"},
 		"get /api/v1/machines 500":                {"internal-error"},
 	} {
-		if got := described[name]; !slices.Equal(got, want) {
-			t.Errorf("%s has the codes %v, want %v", name, got, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := described[name]; !slices.Equal(got, want) {
+				t.Errorf("it has the codes %v, want %v", got, want)
+			}
+		})
 	}
 }
 

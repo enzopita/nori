@@ -27,7 +27,7 @@ func exitCode(code api.Code) int {
 		return exitNotReady
 	case "undone", "failed", "cancelled", "abandoned":
 		return exitNotDone
-	case "revision-changed", "operation-running", "drift", "plan-changed", "in-use", "refusal-changed", "project-partly-removed", "too-late-to-cancel":
+	case "revision-changed", "operation-running", "drift", "app-outdated", "plan-changed", "in-use", "refusal-changed", "project-partly-removed", "too-late-to-cancel":
 		return exitConflict
 	case "machine-offline":
 		return exitOffline

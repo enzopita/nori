@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -41,7 +42,10 @@ func networks(ctx context.Context) ([]thing, error) {
 		Labels  map[string]string `json:"labels"`
 		Options map[string]string `json:"options"`
 	}
-	if err := list(ctx, &listed, "network", "ls", "--format", "json"); err != nil {
+	err := answeredSoon(ctx, func(ctx context.Context) error {
+		return list(ctx, &listed, "network", "ls", "--format", "json")
+	})
+	if err != nil {
 		return nil, err
 	}
 	found := make([]thing, 0, len(listed))
@@ -57,7 +61,10 @@ func volumes(ctx context.Context) ([]thing, error) {
 		Name   string            `json:"Name"`
 		Labels map[string]string `json:"Labels"`
 	}
-	if err := list(ctx, &listed, "volume", "ls", "--format", "json"); err != nil {
+	err := answeredSoon(ctx, func(ctx context.Context) error {
+		return list(ctx, &listed, "volume", "ls", "--format", "json")
+	})
+	if err != nil {
 		return nil, err
 	}
 	found := make([]thing, 0, len(listed))
@@ -68,7 +75,7 @@ func volumes(ctx context.Context) ([]thing, error) {
 }
 
 // units lists the units of apps. The container of an app that is stopped does not
-// exist, and its unit does.
+// exist, and its unit does. Another operation can remove an app meanwhile.
 func units() ([]thing, error) {
 	directory, err := unitDirectory()
 	if err != nil {
@@ -81,6 +88,9 @@ func units() ([]thing, error) {
 	found := make([]thing, 0, len(files))
 	for _, file := range files {
 		content, err := os.ReadFile(file)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +201,7 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 		return nil
 	}
 	// Without the option, the apps of another network can reach these by address.
-	_, err = run(ctx, "network", "create", "--opt", "isolate=strict", "--label", projectLabel+"="+a.Project.ID,
+	err = act(ctx, nil, "network", "create", "--opt", "isolate=strict", "--label", projectLabel+"="+a.Project.ID,
 		"--label", rangeLabel+"="+strconv.Itoa(a.Project.IDRange), name)
 	return err
 }
@@ -228,6 +238,6 @@ func removeNetwork(ctx context.Context, project app.Project) error {
 	if !slices.ContainsFunc(connected, func(n thing) bool { return n.name == name && n.labels[projectLabel] == project.ID }) {
 		return nil
 	}
-	_, err = run(ctx, "network", "rm", name)
+	err = act(ctx, nil, "network", "rm", name)
 	return err
 }

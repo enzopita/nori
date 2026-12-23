@@ -150,19 +150,26 @@ func (r *removalFlags) apply(document *app.Document) error {
 	}
 	return cmp.Or(
 		removeCapabilities(document, r.capabilities),
-		removeFrom(&document.Tmpfs, folders, "tmpfs", folderOf),
-		removeFrom(&document.Files, r.files, "config file", pathOf),
-		removeFrom(&document.Ulimits, r.ulimits, "ulimit", limitOf),
-		removeFrom(&document.ExtraHosts, r.extraHosts, "extra host", hostOf),
+		removeFrom(&document.Tmpfs, folders, doesNotHave("remove-tmpfs", "a tmpfs"), folderOf),
+		removeFrom(&document.Files, r.files, doesNotHave("remove-file", "a config file"), pathOf),
+		removeFrom(&document.Ulimits, r.ulimits, doesNotHave("remove-ulimit", "a ulimit"), limitOf),
+		removeFrom(&document.ExtraHosts, r.extraHosts, doesNotHave("remove-extra-host", "an extra host"), hostOf),
 	)
 }
 
-// removeFrom takes out of an option all that has one of these names.
-func removeFrom[T any](option *[]T, names []string, what string, nameOf func(T) string) error {
+// doesNotHave says that an app does not have what a flag takes out of it. It names only the
+// flag, because a person can write a password there by mistake.
+func doesNotHave(flag, what string) error {
+	return usageError{fmt.Errorf("--%s names %s that the app does not have", flag, what)}
+}
+
+// removeFrom takes out of an option all that has one of these names. It fails with notThere
+// if nothing has one of them.
+func removeFrom[T any](option *[]T, names []string, notThere error, nameOf func(T) string) error {
 	for _, name := range names {
 		kept := slices.DeleteFunc(slices.Clone(*option), func(value T) bool { return nameOf(value) == name })
 		if len(kept) == len(*option) {
-			return usageError{fmt.Errorf("the app has no %s %q", what, name)}
+			return notThere
 		}
 		*option = kept
 	}
@@ -178,7 +185,7 @@ func removeCapabilities(document *app.Document, names []string) error {
 		if slices.Contains(document.DropCapabilities, name) {
 			option = &document.DropCapabilities
 		}
-		if err := removeFrom(option, []string{name}, "capability", itself); err != nil {
+		if err := removeFrom(option, []string{name}, doesNotHave("remove-capability", "a capability"), itself); err != nil {
 			return err
 		}
 	}
@@ -352,16 +359,21 @@ func withoutPath(err error) error {
 	return fmt.Errorf("cannot read the file: %w", err)
 }
 
+var errUlimit = errors.New("it is not a limit with its values, as in nofile=1024:2048 or core=0")
+
 func readUlimit(text string) (app.Ulimit, error) {
-	name, value, found := strings.Cut(text, "=")
+	name, value, _ := strings.Cut(text, "=") // without a =, the value is no number
 	softText, hardText, both := strings.Cut(value, ":")
 	if !both {
 		hardText = softText
 	}
-	soft, softErr := strconv.ParseInt(softText, 10, 64)
-	hard, hardErr := strconv.ParseInt(hardText, 10, 64)
-	if !found || softErr != nil || hardErr != nil {
-		return app.Ulimit{}, errors.New("it is not a limit with its values, as in nofile=1024:2048 or core=0")
+	soft, err := strconv.ParseInt(softText, 10, 64)
+	if err != nil {
+		return app.Ulimit{}, errUlimit
+	}
+	hard, err := strconv.ParseInt(hardText, 10, 64)
+	if err != nil {
+		return app.Ulimit{}, errUlimit
 	}
 	return app.Ulimit{Name: name, Soft: soft, Hard: hard}, nil
 }

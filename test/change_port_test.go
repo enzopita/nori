@@ -42,18 +42,24 @@ func TestChangeAddsMovesAndRemovesPorts(t *testing.T) {
 	admin.checkFree([]appPort{openPort(first, 80)})
 }
 
-func TestPortIsRemovedAsTheAppHasIt(t *testing.T) {
+func TestPortIsRemovedAsTheAppHasIt(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--port", "80")
-	for name, test := range map[string]struct{ port, says string }{
+	for name, test := range map[string]struct{ port, says string }{ //nolint:paralleltest // the cases share a server
 		"that the app does not have": {"443", "the app does not open its port 443"},
 		"that is no number":          {"8080:80", "a port to remove is written as the app has it, such as 80"},
 	} {
-		refused := parseFailure(t, admin.change("change", "blog/web", "--remove-port", test.port, "--json").stderr)
-		if refused.Code != "invalid-command" || !strings.Contains(refused.Error, test.says) {
-			t.Errorf("removing a port %s printed %+v, want invalid-command and %q", name, refused, test.says)
-		}
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			refused := parseFailure(t, admin.change("change", "blog/web", "--remove-port", test.port, "--json").stderr)
+			if refused.Code != "invalid-command" {
+				t.Errorf("the code is %q, want invalid-command", refused.Code)
+			}
+			if !strings.Contains(refused.Error, test.says) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, test.says)
+			}
+		})
 	}
 	if now := admin.appNow(); *now.Revision != *created.Revision {
 		t.Errorf("the revision is %+v, want %+v", now.Revision, created.Revision)
@@ -81,8 +87,14 @@ func TestAppHasThePortsOfBothRevisionsDuringAChange(t *testing.T) {
 			release := web.holdsStarts()
 			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--port", fmt.Sprintf("%d:80", moved), "--port", "443", "--variable", "BAD=1", "--no-wait")
 			after := started.Ports
-			if len(after) != 2 || after[0] != openPort(moved, 80) || after[1].Container != 443 {
-				t.Fatalf("the operation has the ports %+v, want %d for 80, and another one for 443", after, moved)
+			if len(after) != 2 {
+				t.Fatalf("the ports are %+v, want two", after)
+			}
+			if after[0] != openPort(moved, 80) {
+				t.Fatalf("the port is %+v, want %+v", after[0], openPort(moved, 80))
+			}
+			if after[1].Container != 443 {
+				t.Fatalf("the other port is of the port %d of the container, want 443", after[1].Container)
 			}
 			admin.waitForStep(started.ID, "starting")
 			if now := admin.appNow(); !slices.Equal(now.Ports, before) {
@@ -131,17 +143,27 @@ func TestPortOfAChangeIsRefusedBeforeAnythingChanges(t *testing.T) {
 				t.Errorf("app change exited with %d, want %d", r.exitCode, exitConflict)
 			}
 			refused := parseFailure(t, r.stderr)
-			if refused.Code != "in-use" || !strings.Contains(refused.Error, test.says) {
-				t.Errorf("app change printed %+v, want in-use and %q", refused, test.says)
+			if refused.Code != "in-use" {
+				t.Errorf("app change printed the code %q, want in-use", refused.Code)
+			}
+			if !strings.Contains(refused.Error, test.says) {
+				t.Errorf("app change printed the error %q, want it to say %q", refused.Error, test.says)
 			}
 			if got, want := locationsOf(refused), []string{"body.document.ports[2].machine"}; !slices.Equal(got, want) {
 				t.Errorf("blames %q, want %q", got, want)
 			}
-			if now := admin.appNow(); *now.Revision != *created.Revision || !slices.Equal(now.Ports, created.Ports) {
-				t.Errorf("the app is %+v, want %+v", now, created)
+			now := admin.appNow()
+			if *now.Revision != *created.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *created.Revision)
 			}
-			if now := web.unitOfApp(created.ID); now != unit || web.containersOf(created.ID) != 1 {
+			if !slices.Equal(now.Ports, created.Ports) {
+				t.Errorf("the app has the ports %+v, want %+v", now.Ports, created.Ports)
+			}
+			if now := web.unitOfApp(created.ID); now != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", now, unit)
+			}
+			if web.containersOf(created.ID) != 1 {
+				t.Errorf("the app had %d containers, want 1", web.containersOf(created.ID))
 			}
 			checkEntries(t, admin.auditLog()[start:], []entry{
 				{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Result: "denied"},
@@ -160,8 +182,11 @@ func TestPortThatNoriChoseBeforeIsRefusedWhileAnotherProgramHasIt(t *testing.T) 
 	stop := takePort(t, "127.0.0.1", chosen.Machine)
 
 	r := admin.change("change", "blog/web", "--port", "80")
-	if want := fmt.Sprintf("the app had %d before, and another program of the machine has it", chosen.Machine); r.exitCode != exitConflict || !strings.Contains(r.stderr, want) {
-		t.Errorf("app change exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitConflict, want)
+	if r.exitCode != exitConflict {
+		t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+	if want := fmt.Sprintf("the app had %d before, and another program of the machine has it", chosen.Machine); !strings.Contains(r.stderr, want) {
+		t.Errorf("app change printed %q, want it to say %q", r.stderr, want)
 	}
 	admin.checkPorts(web, []appPort{now}, "the change that was refused")
 	stop()
@@ -200,17 +225,26 @@ func TestPortThatWasTakenDuringAChangeLeavesTheAppAsItWas(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	ended := admin.operation(started.ID)
-	if want := fmt.Sprintf("the port %d of the machine is not free anymore", port); ended.Result != "failed" || !strings.Contains(ended.Reason, want) {
-		t.Errorf("the operation has %s (%s), want failed and %q", ended.Result, ended.Reason, want)
+	if ended.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", ended.Result, ended.Reason)
 	}
-	if now := web.unitOfApp(created.ID); now != unit || web.containersOf(created.ID) != 1 {
+	if want := fmt.Sprintf("the port %d of the machine is not free anymore", port); !strings.Contains(ended.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", ended.Reason, want)
+	}
+	if now := web.unitOfApp(created.ID); now != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", now, unit)
+	}
+	if web.containersOf(created.ID) != 1 {
+		t.Errorf("the app had %d containers, want 1", web.containersOf(created.ID))
 	}
 	stop()
 	admin.checkPorts(web, created.Ports, "the change that failed")
 	admin.checkFree([]appPort{openPort(port, 80)})
-	if volumes, kept := admin.volumes(), web.keptVolumes(); len(volumes) != 0 || len(kept) != 0 {
-		t.Errorf("the server has the volumes %+v and the machine has %v, want none of the change", volumes, kept)
+	if volumes := admin.volumes(); len(volumes) != 0 {
+		t.Errorf("the server has the volumes %+v, want none", volumes)
+	}
+	if kept := web.keptVolumes(); len(kept) != 0 {
+		t.Errorf("the machine has the volumes %q, want none", kept)
 	}
 }
 
@@ -311,15 +345,25 @@ func TestAppIsNotAppliedAgainWhileAnotherProgramHasItsPort(t *testing.T) {
 	stop := takePort(t, "127.0.0.1", port)
 
 	r := admin.change("apply", "blog/web")
-	if want := fmt.Sprintf("the port %d of the machine is not free anymore", port); r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
-		t.Errorf("app apply exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	if r.exitCode != exitNotDone {
+		t.Errorf("app apply exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
 	}
-	if got := web.unitOfApp(created.ID); got != unit || web.containersOf(created.ID) != containers {
-		t.Errorf("the app got another container, or its unit is\n%s\nwant nothing to change:\n%s", got, unit)
+	if want := fmt.Sprintf("the port %d of the machine is not free anymore", port); !strings.Contains(r.stderr, want) {
+		t.Errorf("app apply printed %q, want it to say %q", r.stderr, want)
+	}
+	if got := web.unitOfApp(created.ID); got != unit {
+		t.Errorf("the unit of the app is\n%s\nwant nothing to change:\n%s", got, unit)
+	}
+	if web.containersOf(created.ID) != containers {
+		t.Errorf("the app had %d containers, want %d", web.containersOf(created.ID), containers)
 	}
 	stop()
 	admin.changed("apply", "blog/web")
-	if now := admin.appNow(); now.State != "running" || len(now.Drift) != 0 {
-		t.Errorf("the app is %s with the drift %+v, want running without any", now.State, now.Drift)
+	now := admin.appNow()
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 }

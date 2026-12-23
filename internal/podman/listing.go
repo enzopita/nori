@@ -47,14 +47,40 @@ func CheckListing(ctx context.Context) error {
 	return checkListingWithin(ctx, limit)
 }
 
-// statesLimit is how long Podman has to list the containers for the states of the apps. The
-// server waits for less than 2 seconds more.
+// inCheckLimit asks something of Podman, which has the checkLimit to answer.
+func inCheckLimit(ctx context.Context, ask func(context.Context) error) error {
+	limit, err := time.ParseDuration(checkLimit)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return ask(ctx)
+}
+
+var errNoAnswer = errors.New("no answer from Podman in time")
+
+// answeredSoon asks something that Podman can say at once, and returns errNoAnswer if it does
+// not within the checkLimit. An operation that waits for ever is in the way of each later one
+// on its app. What is about images can take longer, while Podman writes one that it downloads.
+func answeredSoon(ctx context.Context, ask func(context.Context) error) error {
+	return inCheckLimit(ctx, func(ctx context.Context) error {
+		err := ask(ctx)
+		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return errNoAnswer // whatever it said until then
+		}
+		return err
+	})
+}
+
+// statesLimit is how long Podman has for all that the states of the apps need. The server
+// waits for less than 2 seconds more.
 const statesLimit = 3 * time.Second
 
 func checkListingWithin(ctx context.Context, limit time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	if _, err := run(ctx, "ps", "--all", "--quiet"); err != nil {
+	if err := act(ctx, nil, "ps", "--all", "--quiet"); err != nil {
 		return ListingError{CauseOf(ctx, err), err}
 	}
 	return nil
@@ -72,7 +98,7 @@ func (c ListingCause) stateReason() app.StateReason {
 // ran with ctx. A command that downloads can fail with the words of a registry, and one
 // that runs a container with the ones of an app, so this is not for them.
 func CauseOf(ctx context.Context, err error) ListingCause {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, errNoAnswer) {
 		return TimedOut // whatever it said until then
 	}
 	return causeIn(err)

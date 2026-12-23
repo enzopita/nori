@@ -27,9 +27,6 @@ const (
 	projectMaxLength = app.MaxName
 	// intentMaxLength is enough for a hash of 512 bits in hexadecimal.
 	intentMaxLength = 128
-	// podmanMaxLength is far more than the name or the image of a container takes.
-	// Podman itself does not limit the name.
-	podmanMaxLength = 1024
 	// registryMaxLength is for the longest host name, with a port.
 	registryMaxLength = 259
 	// userMaxLength is more than the names that registries give to users and robots.
@@ -101,11 +98,6 @@ var (
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
 		"made of letters, digits, dots, hyphens, + and ~, and to start with a digit",
 		shortMaxLength,
-	}
-	containerNameRule  = textRule{"the name of a container", namePattern, nameDescription, podmanMaxLength}
-	containerImageRule = textRule{
-		"the image of a container",
-		regexp.MustCompile("^[[:graph:]]*$"), "made of ASCII characters that can be printed, without spaces", podmanMaxLength,
 	}
 	containerStateRule = textRule{
 		"the state of a container",

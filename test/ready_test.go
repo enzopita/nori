@@ -93,6 +93,55 @@ func TestTimeToBecomeReadyNeverStartsOver(t *testing.T) {
 	}
 }
 
+// The agent is killed while the container of the app starts for the first time, and is back
+// an hour later. Meanwhile, systemd goes on with the app, which has a minute to become ready.
+func TestTimeToBecomeReadyGoesOnAfterAnInterruptionOfTheFirstStart(t *testing.T) {
+	t.Parallel()
+	const away = time.Hour
+	since := map[string]func(i *interruption, id, operation string){
+		"the app runs":                    func(i *interruption, id, _ string) { i.web.ranFor(id, away) },
+		"the app ended and started again": func(i *interruption, id, _ string) { i.web.startsAppAgain(id, 3) },
+		"the app waits to start again":    func(i *interruption, id, _ string) { i.web.endsApp(id, 3) },
+		"the machine started again": func(i *interruption, id, operation string) {
+			i.web.ranFor(id, 0)
+			i.web.changesMade(operation, "boot", "another")
+		},
+	}
+	for name, happens := range since {
+		for action, want := range map[string]string{"change": "undone", "start": "failed"} {
+			t.Run(name+", in a "+action, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				i.web.checksAppsWith("")
+				created := i.admin.createdApp("blog/web", "--health-cmd", "true", "--ready-timeout", "1m")
+				if action == "start" {
+					i.admin.changed("stop", "blog/web")
+				}
+				release := i.web.makesSystemd("starts-held")
+				started := readJSON[appOperation](i.admin, append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)...)
+				waitUntil(t, "systemd is asked to start the app", func() bool { return i.web.systemd().makesWait("starts-held") })
+				kill(i.agent.cmd)
+				<-i.agent.exited
+				release()
+				waitUntil(t, "systemd starts the app", func() bool { return i.web.systemd().appState(appPrefix+created.ID).Active == "active" })
+				i.web.changesMade(started.ID, "began", time.Now().Add(-away).Format(time.RFC3339Nano))
+				happens(i, created.ID, started.ID)
+
+				// The revision from before works, and has a time of its own.
+				check := "exit 1"
+				if action == "change" {
+					check = `! grep -q CHANGED "$HOME/.config/containers/systemd/$3.container"`
+				}
+				i.web.checksAppsWith(check)
+				i.web.startAgent("agent")
+				if o := i.admin.ended(started.ID); o.Result != want || !strings.Contains(o.Reason, "within 1m") {
+					t.Errorf("the operation has %s (%s), want %s because the minute was over", o.Result, o.Reason, want)
+				}
+			})
+		}
+	}
+}
+
 // The container is gone between two attempts, and that is no reason that a person can use.
 func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
 	t.Parallel()
@@ -109,8 +158,12 @@ func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
 
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	const want = "it did not run for 200ms in a row within 3s. It ended by itself once, with the exit code 1."
-	if o := admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, want) {
-		t.Errorf("the operation has %s (%s), want it to have failed and to say %q", o.Result, o.Reason, want)
+	o := admin.operation(started.ID)
+	if o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if !strings.Contains(o.Reason, want) {
+		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
 }
 
@@ -123,18 +176,35 @@ func TestAppThatDoesNotGoBackStaysAtTheNewRevision(t *testing.T) {
 
 	r := admin.change("change", "blog/web", "--variable", "BROKEN=1", "--stay-after-failure", "--json")
 	refused := checkFailure(t, r, "failed", "the app blog/web did not become ready with the revision 2, and stays at it", "It ended by itself")
-	if o := admin.operation(refused.Operation); slices.Contains(o.steps(), "going-back") || o.Made != 2 {
-		t.Errorf("the operation is %+v, want it not to go back, and to make the revision 2", o)
+	o := admin.operation(refused.Operation)
+	if want := "going-back"; slices.Contains(o.steps(), want) {
+		t.Errorf("the steps are %q, want them not to have %q", o.steps(), want)
+	}
+	if o.Made != 2 {
+		t.Errorf("the operation made the revision %d, want 2", o.Made)
 	}
 	now := admin.appNow()
-	if now.State != "restarting" || now.Revision.Number != 2 || !now.Revision.Tried || now.Revision.Ready {
-		t.Errorf("the app is %+v with the revision %+v, want it restarting, with the revision 2 not ready", now, now.Revision)
+	if now.State != "restarting" {
+		t.Errorf("the app is %s, want restarting", now.State)
+	}
+	if now.Revision.Number != 2 {
+		t.Errorf("the app has the revision %d, want 2", now.Revision.Number)
+	}
+	if !now.Revision.Tried {
+		t.Error("nobody tried the revision of the app")
+	}
+	if now.Revision.Ready {
+		t.Error("the revision of the app is ready")
 	}
 	if !web.startsWithMachine(before.ID) {
 		t.Error("the app does not start with its machine")
 	}
-	if got := web.secretsOfPodman(); len(got) != 1 || slices.Equal(got, secrets) {
-		t.Errorf("the machine has the secrets %v, want only the one of the new revision, and not %v", got, secrets)
+	got := web.secretsOfPodman()
+	if len(got) != 1 {
+		t.Errorf("the machine has the secrets %q, want one", got)
+	}
+	if slices.Equal(got, secrets) {
+		t.Errorf("the machine has the secrets %v of before, want only the one of the new revision", got)
 	}
 
 	// The option counts for the next change too, until someone takes it away.
@@ -145,17 +215,20 @@ func TestAppThatDoesNotGoBackStaysAtTheNewRevision(t *testing.T) {
 	}
 }
 
-func TestTimeToBecomeReadyThatIsNotValidIsRefused(t *testing.T) {
+func TestTimeToBecomeReadyThatIsNotValidIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, wrong := range []string{"2", "9s", "25h", "1m0.5s", "soon"} {
-		r := admin.createApp("blog/web", "--image", "nginx:1.29", "--ready-timeout", wrong, "--json")
-		refused := parseFailure(t, r.stderr)
-		if got, want := locationsOf(refused), []string{"body.document.ready_timeout"}; !slices.Equal(got, want) {
-			t.Errorf("with %q, it blames %q, want %q", wrong, got, want)
-		}
-		if want := "from 10 seconds to 1 day"; !strings.Contains(refused.Error, want) {
-			t.Errorf("with %q, printed %q, want it to say %q", wrong, refused.Error, want)
-		}
+	for _, wrong := range []string{"2", "9s", "25h", "1m0.5s", "soon"} { //nolint:paralleltest // the cases share a server
+		t.Run(wrong, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--ready-timeout", wrong, "--json")
+			refused := parseFailure(t, r.stderr)
+			if got, want := locationsOf(refused), []string{"body.document.ready_timeout"}; !slices.Equal(got, want) {
+				t.Errorf("it blames %q, want %q", got, want)
+			}
+			if want := "from 10 seconds to 1 day"; !strings.Contains(refused.Error, want) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, want)
+			}
+		})
 	}
 }

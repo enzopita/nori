@@ -69,8 +69,11 @@ func TestPodmanProjectStaysWhileSomeoneElseUsesItsNetwork(t *testing.T) {
 	before := m.container(created)
 
 	r := admin.removeProject("blog", "--yes")
-	if r.exitCode != exitNotDone || !strings.Contains(r.stderr, m.name) {
-		t.Errorf("project remove exited with %d and printed %q, want %d and the name of the container", r.exitCode, r.stderr, exitNotDone)
+	if r.exitCode != exitNotDone {
+		t.Errorf("project remove exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if !strings.Contains(r.stderr, m.name) {
+		t.Errorf("project remove printed %q, want it to say %q", r.stderr, m.name)
 	}
 	if now := m.container(created); now != before {
 		t.Errorf("the container of the app was %q, and is %q", before, now)

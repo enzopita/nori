@@ -260,14 +260,17 @@ func TestVolumesOfAProjectNeedTheirOwnConfirmation(t *testing.T) {
 	}
 }
 
-func TestRemovingAProjectNeedsYesOutsideATerminal(t *testing.T) {
+func TestRemovingAProjectNeedsYesOutsideATerminal(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, args := range [][]string{{"blog", "--json"}, {"blog", "--delete-volumes", "--json"}} {
-		r := admin.nori("yes\n", append([]string{"project", "remove"}, args...)...)
-		if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
-			t.Errorf("project remove %v: the code is %q, want %q", args, got, want)
-		}
+	for _, args := range [][]string{{"blog", "--json"}, {"blog", "--delete-volumes", "--json"}} { //nolint:paralleltest // the cases share a server
+		t.Run("project remove "+strings.Join(args, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.nori("yes\n", append([]string{"project", "remove"}, args...)...)
+			if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
+				t.Errorf("the code is %q, want %q", got, want)
+			}
+		})
 	}
 	if projects := admin.projects(); len(projects) != 1 {
 		t.Errorf("the server has the projects %+v, want blog", projects)
@@ -362,14 +365,19 @@ var changesToAProject = map[string][]string{
 func (c *computer) checkUnchangeable(code, operation string) {
 	c.t.Helper()
 	for name, args := range changesToAProject {
-		r := c.nori("secret", append(args, "--json")...)
-		if r.exitCode != exitConflict {
-			c.t.Errorf("%s: exited with %d, want %d", name, r.exitCode, exitConflict)
-		}
-		refused := parseFailure(c.t, r.stderr)
-		if refused.Code != code || refused.Operation != operation {
-			c.t.Errorf("%s: the code is %q and the operation %q, want %q and %q", name, refused.Code, refused.Operation, code, operation)
-		}
+		c.t.Run(name, func(t *testing.T) {
+			r := c.in(t).nori("secret", append(args, "--json")...)
+			if r.exitCode != exitConflict {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != code {
+				t.Errorf("the code is %q, want %q", refused.Code, code)
+			}
+			if refused.Operation != operation {
+				t.Errorf("the operation is %q, want %q", refused.Operation, operation)
+			}
+		})
 	}
 }
 
@@ -377,8 +385,12 @@ func (c *computer) checkUnchangeable(code, operation string) {
 // stopped and has no drift: Nori itself removed it, and nobody can apply it again.
 func (c *computer) checkAppIsOnlyStopped() {
 	c.t.Helper()
-	if now := c.appNow(); now.State != "stopped" || len(now.Drift) > 0 {
-		c.t.Errorf("the app is %s, with the drift %+v, want it stopped and without drift", now.State, now.Drift)
+	now := c.appNow()
+	if now.State != "stopped" {
+		c.t.Errorf("the app is %s, want stopped", now.State)
+	}
+	if len(now.Drift) > 0 {
+		c.t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 }
 
@@ -589,23 +601,34 @@ func TestRemovalSaysWhatEachMachineDoes(t *testing.T) {
 		`^Steps: +stopping on db, deleting on db, stopping on web$`, `^Began: `, `^Ended: `, `^Log: +-$`)
 }
 
-func TestRemovingAProjectNeedsAdminOverTheInstallation(t *testing.T) {
+func TestRemovingAProjectNeedsAdminOverTheInstallation(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
 	admin.createdApp("blog/web")
-	for name, client := range map[string]*computer{
+	for name, client := range map[string]*computer{ //nolint:paralleltest // the cases share a server
 		"admin over the project":        signedInWith(t, admin.createProjectToken("over-blog", "admin", "blog"), s),
 		"operate over the installation": signedInWith(t, admin.createToken("operator", "operate"), s),
 	} {
-		start := len(admin.auditLog())
-		r := client.removeProject("blog", "--yes", "--json")
-		if r.exitCode != exitDenied {
-			t.Errorf("with %s, project remove exited with %d, want %d", name, r.exitCode, exitDenied)
-		}
-		denied := admin.auditLog()[start:]
-		if len(denied) != 1 || denied[0].Action != "remove-project" || denied[0].Target != "blog" || denied[0].Result != "denied" {
-			t.Errorf("with %s, the audit log has %+v, want that removing blog was denied", name, denied)
-		}
+		t.Run(name, func(t *testing.T) {
+			start := len(admin.in(t).auditLog())
+			r := client.in(t).removeProject("blog", "--yes", "--json")
+			if r.exitCode != exitDenied {
+				t.Errorf("project remove exited with %d, want %d", r.exitCode, exitDenied)
+			}
+			denied := admin.in(t).auditLog()[start:]
+			if len(denied) != 1 {
+				t.Fatalf("the audit log has %+v, want one entry", denied)
+			}
+			if got := denied[0].Action; got != "remove-project" {
+				t.Errorf("the audit log has the action %q, want remove-project", got)
+			}
+			if got := denied[0].Target; got != "blog" {
+				t.Errorf("the audit log has the target %q, want blog", got)
+			}
+			if got := denied[0].Result; got != "denied" {
+				t.Errorf("the audit log has the result %q, want denied", got)
+			}
+		})
 	}
 	if admin.removedAll(web) {
 		t.Error("the project was removed")
@@ -698,11 +721,19 @@ func TestNewProjectWithTheNameOfARemovedOneIsAnother(t *testing.T) {
 	if list := admin.nori("", "registry", "list", "blog").stdout; strings.Contains(list, "ghcr.io") {
 		t.Errorf("the new project has the credential of the old one:\n%s", list)
 	}
-	if second := admin.createdApp("blog/web"); second.ID == removed.ID || second.Revision.Number != 1 {
-		t.Errorf("the app of the new project is %+v, want a new one", second)
+	second := admin.createdApp("blog/web")
+	if second.ID == removed.ID {
+		t.Errorf("the app of the new project has the ID %s, want another one than %s", second.ID, removed.ID)
 	}
-	if o := admin.operation(removed.Revision.Operation); o.AppID != removed.ID || o.Result != "succeeded" {
-		t.Errorf("the operation that created the old app is %+v, want it to stay", o)
+	if second.Revision.Number != 1 {
+		t.Errorf("the app of the new project has the revision %d, want 1", second.Revision.Number)
+	}
+	o := admin.operation(removed.Revision.Operation)
+	if o.AppID != removed.ID {
+		t.Errorf("the operation that created the old app has the ID of the app %s, want %s", o.AppID, removed.ID)
+	}
+	if o.Result != "succeeded" {
+		t.Errorf("the operation that created the old app has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 }
 
@@ -823,8 +854,11 @@ func TestProjectIsNotRemovedWhileItsJobRuns(t *testing.T) {
 	admin.waitForStep(running.ID, "running")
 
 	refused := parseFailure(t, admin.removeProject("blog", "--yes", "--json").stderr)
-	if refused.Code != "operation-running" || refused.Operation != running.ID {
-		t.Errorf("the code is %q and the operation %q, want operation-running and %q", refused.Code, refused.Operation, running.ID)
+	if refused.Code != "operation-running" {
+		t.Errorf("the code is %q, want operation-running", refused.Code)
+	}
+	if refused.Operation != running.ID {
+		t.Errorf("the operation is %q, want %q", refused.Operation, running.ID)
 	}
 	if state := admin.jobNow().State; state != "running" {
 		t.Errorf("the job is %s, want running", state)

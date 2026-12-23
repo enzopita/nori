@@ -41,8 +41,11 @@ services:
 	// The plan names the option, and a person fills in the port.
 	before := admin.planOf(path)
 	automatic := textAbout(before.Choices, "api", "ports")
-	if want := "the file does not say which port of the machine to use, so it is "; !strings.HasPrefix(automatic, want) || strings.Contains(automatic, "Compose file") {
-		t.Errorf("the plan says %q, want only %q and the port", automatic, want)
+	if want := "the file does not say which port of the machine to use, so it is "; !strings.HasPrefix(automatic, want) {
+		t.Errorf("the plan says %q, want it to begin with %q", automatic, want)
+	}
+	if want := "Compose file"; strings.Contains(automatic, want) {
+		t.Errorf("the plan says %q, want it not to say %q", automatic, want)
 	}
 	const option = "--port api=<machine-port>:80"
 	if shown := admin.nori("", "import", path).stdout; !strings.Contains(shown, "  api ports: "+automatic+"\n      "+option+"\n") {
@@ -70,13 +73,16 @@ services:
 	}
 	shown := admin.nori("", append([]string{"import"}, chosen...)...).stdout
 	for service, port := range map[string]int{"api": ofAPI, "site": ofSite} {
-		says := fmt.Sprintf("the machine port is %d because --port says so", port)
-		if got := textAbout(plan.Choices, service, "ports"); got != says {
-			t.Errorf("the plan says about the port of %s: %q, want %q", service, got, says)
-		}
-		if want := "  " + service + " ports: " + says + "\n"; !strings.Contains(shown, want) {
-			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
-		}
+		t.Run(service, func(t *testing.T) {
+			t.Parallel()
+			says := fmt.Sprintf("the machine port is %d because --port says so", port)
+			if got := textAbout(plan.Choices, service, "ports"); got != says {
+				t.Errorf("the plan says about its port %q, want %q", got, says)
+			}
+			if want := "  " + service + " ports: " + says + "\n"; !strings.Contains(shown, want) {
+				t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
+			}
+		})
 	}
 
 	if r := admin.operate(append([]string{"import", "--plan", plan.Mark}, chosen...)...); r.exitCode != 0 {
@@ -217,7 +223,7 @@ services:
 		args          []string
 		service, want string
 	}{
-		"of a service that is not there":    {choice("wed", free, 80), "wed", noPortToMatch},
+		"of a service that is not there":    {choice("wed", free, 80), "", noPortToMatch}, // which can be a password in the wrong place
 		"of a service that is left out":     {choice("dns", free, 53), "dns", noPortToMatch},
 		"that the service does not open":    {choice("site", free, 81), "site", noPortToMatch},
 		"twice for one port":                {append(choice("site", free, 80), choice("site", free+1, 80)...), "site", portRepeated},
@@ -234,8 +240,15 @@ services:
 			if len(plan.Stops) != 1 {
 				t.Fatalf("the stops are %+v, want one", plan.Stops)
 			}
-			if stop := plan.Stops[0]; stop.Service != test.service || stop.Option != "ports" || stop.Text != test.want {
-				t.Errorf("the import is stopped by %+v, want %q in the ports of %s", stop, test.want, test.service)
+			stop := plan.Stops[0]
+			if stop.Service != test.service {
+				t.Errorf("the import is stopped by the service %q, want %q", stop.Service, test.service)
+			}
+			if stop.Option != "ports" {
+				t.Errorf("the import is stopped by the option %q, want ports", stop.Option)
+			}
+			if stop.Text != test.want {
+				t.Errorf("the import is stopped because of %q, want %q", stop.Text, test.want)
 			}
 			if plan.Mark != "" {
 				t.Errorf("a plan that is not possible has the mark %q", plan.Mark)
@@ -245,7 +258,7 @@ services:
 				t.Errorf("import exited with %d, want %d", r.exitCode, exitFailure)
 			}
 			_, stops, _ := strings.Cut(r.stdout, "This stops the import\n")
-			if want := "  " + test.service + " ports: " + test.want + "\n"; !strings.HasPrefix(stops, want) {
+			if want := "  " + strings.TrimSpace(test.service+" ports") + ": " + test.want + "\n"; !strings.HasPrefix(stops, want) {
 				t.Errorf("import printed:\n%s\nwant it to have %q", r.stdout, want)
 			}
 			if strings.Contains(r.stdout, "127.0.0.1:0 ") {

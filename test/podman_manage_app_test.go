@@ -68,12 +68,19 @@ func TestPodmanAppIsStartedAgainUntilWhatItNeedsIsBack(t *testing.T) {
 	})
 	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second} {
 		// Starting a container takes a while, and systemd rounds the waits down a little.
-		if waits[i] < want*9/10 || waits[i] > want+4*time.Second {
-			t.Errorf("systemd waited %s before the attempt %d, want about %s: %s", waits[i], i+1, want, waits)
+		if waits[i] < want*9/10 {
+			t.Errorf("systemd waited %s before the start %d, want at least %s", waits[i], i+2, want*9/10)
+		}
+		if waits[i] > want+4*time.Second {
+			t.Errorf("systemd waited %s before the start %d, want at most %s", waits[i], i+2, want+4*time.Second)
 		}
 	}
-	if failing := admin.appNow(); failing.State != "restarting" || failing.Failures < 4 {
-		t.Errorf("the app is %s and failed %d times, want restarting and at least 4", failing.State, failing.Failures)
+	failing := admin.appNow()
+	if failing.State != "restarting" {
+		t.Errorf("the app is %s, want restarting", failing.State)
+	}
+	if failing.Failures < 4 {
+		t.Errorf("the app failed %d times, want at least 4", failing.Failures)
 	}
 
 	// An attempt that someone asks systemd for counts like the others, so this gets in
@@ -147,8 +154,12 @@ func TestPodmanStoppingAnAppEndsTheAttempts(t *testing.T) {
 	waitAtMost(t, 30*time.Second, "the app ends by itself", func() bool { return admin.appNow().State == "restarting" })
 
 	admin.changed("stop", "blog/web")
-	if now := admin.appNow(); now.State != "stopped" || now.Failures != 0 {
-		t.Errorf("the app is %s and failed %d times, want stopped and none", now.State, now.Failures)
+	now := admin.appNow()
+	if now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped", now.State)
+	}
+	if now.Failures != 0 {
+		t.Errorf("the app failed %d times, want 0", now.Failures)
 	}
 	time.Sleep(4 * time.Second) // more than the wait that the app had
 	if now := m.container(created); now != "" {
@@ -189,7 +200,10 @@ func TestPodmanAppIsStoppedStartedAndRestarted(t *testing.T) {
 			t.Errorf("app %s ended after %s, before the app was ready", action, took)
 		}
 		now := m.container(created)
-		if now == "" || now == before {
+		if now == "" {
+			t.Errorf("after app %s, the app has no container", action)
+		}
+		if now == before {
 			t.Errorf("after app %s, the container is %q, want another one than %q", action, now, before)
 		}
 		before = now
@@ -211,15 +225,28 @@ func TestPodmanRemovedAppLeavesNothing(t *testing.T) {
 	web, api := admin.createdApp("blog/web", "--image", image), admin.createdApp("blog/api", "--image", image)
 
 	admin.changed("remove", "blog/web")
-	if left := m.traces(m.projects[0]); strings.Contains(left, web.ID) || !strings.Contains(left, api.ID) || !strings.Contains(left, "network ") {
-		t.Errorf("the machine has this, want only what the other app needs:\n%s", left)
+	there := m.traces(m.projects[0])
+	if strings.Contains(there, web.ID) {
+		t.Errorf("the machine still has something of the app %s:\n%s", web.ID, there)
+	}
+	if !strings.Contains(there, api.ID) {
+		t.Errorf("the machine has nothing of the other app, %s:\n%s", api.ID, there)
+	}
+	if want := "network "; !strings.Contains(there, want) {
+		t.Errorf("the machine has:\n%s\nwant it to have %q", there, want)
 	}
 	if got, err := m.fetch(api, "http://api:8080"); err != nil || got != "hello" {
 		t.Errorf("the other app answers %q: %v", got, err)
 	}
 	second := admin.createdApp("blog/web", "--image", image)
-	if second.ID == web.ID || second.Revision == nil || second.Revision.Number != 1 {
-		t.Errorf("the new app is %+v, want another one with the revision 1", second)
+	if second.ID == web.ID {
+		t.Errorf("the new app has the ID %s, want another one than %s", second.ID, web.ID)
+	}
+	if second.Revision == nil {
+		t.Fatal("the new app has no revision")
+	}
+	if second.Revision.Number != 1 {
+		t.Errorf("the new app has the revision %d, want 1", second.Revision.Number)
 	}
 
 	for _, name := range []string{"blog/web", "blog/api"} {
@@ -228,16 +255,14 @@ func TestPodmanRemovedAppLeavesNothing(t *testing.T) {
 	if left := m.traces(m.projects[0]); left != "" {
 		t.Errorf("the machine still has:\n%s", left)
 	}
-	for _, removed := range []app{web, api, second} {
-		if left := m.run("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", appPrefix+removed.ID+"*"); left != "" {
-			t.Errorf("systemd still has %s", left)
-		}
+	if left := m.servicesOf(web, api, second); left != "" {
+		t.Errorf("systemd still has %s", left)
 	}
 }
 
 // Someone can give a container the name of the one of an app that is stopped, copy
 // its labels, or connect a container to the network of a project.
-func TestPodmanContainersOfOthersStay(t *testing.T) {
+func TestPodmanContainersOfOthersStay(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -259,14 +284,17 @@ func TestPodmanContainersOfOthersStay(t *testing.T) {
 	}
 	before := running()
 
-	for _, action := range []string{"start", "restart", "change", "go-back", "update-image", "apply"} {
-		r := admin.change(action, "blog/web", argumentsOf[action]...)
-		if r.exitCode != exitNotDone {
-			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitNotDone)
-		}
-		if !strings.Contains(r.stderr, "the container "+named) {
-			t.Errorf("app %s printed %q, want the name of the container", action, r.stderr)
-		}
+	for _, action := range []string{"start", "restart", "change", "go-back", "update-image", "apply"} { //nolint:paralleltest // the cases share a server
+		t.Run(action, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.change(action, "blog/web", argumentsOf[action]...)
+			if r.exitCode != exitNotDone {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			if !strings.Contains(r.stderr, "the container "+named) {
+				t.Errorf("printed %q, want the name of the container", r.stderr)
+			}
+		})
 	}
 	admin.changed("stop", "blog/web")
 	if now := running(); !slices.Equal(now, before) {

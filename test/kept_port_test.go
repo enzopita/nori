@@ -35,8 +35,11 @@ func (c *computer) checkPorts(web *computer, ports []appPort, after string) {
 func (c *computer) checkTaken(port int, after string) {
 	c.t.Helper()
 	r := c.createApp("blog/other", "--image", "nginx:1.29", "--port", fmt.Sprintf("%d:80", port))
-	if want := "the app blog/web has it"; r.exitCode != exitConflict || !strings.Contains(r.stderr, want) {
-		c.t.Errorf("after %s, creating another app with the port %d exited with %d and printed %q, want %d and %q", after, port, r.exitCode, r.stderr, exitConflict, want)
+	if r.exitCode != exitConflict {
+		c.t.Errorf("after %s, creating another app with the port %d exited with %d, want %d: %s", after, port, r.exitCode, exitConflict, r.stderr)
+	}
+	if want := "the app blog/web has it"; !strings.Contains(r.stderr, want) {
+		c.t.Errorf("after %s, creating another app with the port %d printed %q, want it to say %q", after, port, r.stderr, want)
 	}
 }
 
@@ -88,7 +91,10 @@ func (c *computer) checkFree(ports []appPort) {
 	for _, port := range ports {
 		flags = append(flags, "--port", fmt.Sprintf("%d:%d", port.Machine, port.Container))
 	}
-	if other := c.createdApp("blog/other", flags...); len(ports) == 0 || !slices.Equal(other.Ports, ports) {
+	if len(ports) == 0 {
+		c.t.Error("there is no port to check")
+	}
+	if other := c.createdApp("blog/other", flags...); !slices.Equal(other.Ports, ports) {
 		c.t.Errorf("the other app has the ports %+v, want %+v", other.Ports, ports)
 	}
 	c.changed("remove", "blog/other")
@@ -173,8 +179,11 @@ func TestCreationThatItsMachineRefusesFreesItsPorts(t *testing.T) {
 	admin := hostileMachine(t, "", map[string]string{hostile.Ports: "[]"})
 	for _, name := range []string{"blog/web", "blog/other"} {
 		r := admin.createApp(name, "--image", "nginx:1.29", "--port", "8080:80")
-		if want := "the machine did not accept the operation"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
-			t.Errorf("creating %s exited with %d and printed %q, want %d and %q", name, r.exitCode, r.stderr, exitNotDone, want)
+		if r.exitCode != exitNotDone {
+			t.Errorf("creating %s exited with %d, want %d: %s", name, r.exitCode, exitNotDone, r.stderr)
+		}
+		if want := "the machine did not accept the operation"; !strings.Contains(r.stderr, want) {
+			t.Errorf("creating %s printed %q, want it to say %q", name, r.stderr, want)
 		}
 	}
 }
@@ -208,8 +217,12 @@ func TestAppKeepsItsPortsAfterAnOperationWasAbandoned(t *testing.T) {
 			i.abandons(backup)
 			i.waitForEnd("abandoned")
 
-			if now := i.admin.appNow(); !slices.Equal(now.Ports, ports) || len(now.Ports) != 1 {
+			now := i.admin.appNow()
+			if !slices.Equal(now.Ports, ports) {
 				t.Fatalf("the app has the ports %+v, want %+v", now.Ports, ports)
+			}
+			if len(now.Ports) != 1 {
+				t.Fatalf("the app has the ports %+v, want one", now.Ports)
 			}
 			i.admin.checkTaken(ports[0].Machine, name+" was abandoned")
 			i.admin.changed("remove", "blog/web")

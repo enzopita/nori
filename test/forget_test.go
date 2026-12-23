@@ -81,8 +81,12 @@ func TestMachineInUseIsNotRemoved(t *testing.T) {
 		t.Errorf("the app is %s, want running, as before", a.State)
 	}
 	admin.changed("remove", "blog/web")
-	if r := admin.nori("", "machine", "remove", "web"); r.exitCode != exitConflict || !strings.Contains(r.stderr, "blog/pages") {
-		t.Errorf("with only a volume, machine remove exited with %d, want %d and the volume: %s", r.exitCode, exitConflict, r.stderr)
+	answered := admin.nori("", "machine", "remove", "web")
+	if answered.exitCode != exitConflict {
+		t.Errorf("with only a volume, machine remove exited with %d, want %d: %s", answered.exitCode, exitConflict, answered.stderr)
+	}
+	if want := "blog/pages"; !strings.Contains(answered.stderr, want) {
+		t.Errorf("with only a volume, machine remove printed %q, want it to say %q", answered.stderr, want)
 	}
 	if r := admin.operate("volume", "delete", "blog/pages", "--yes"); r.exitCode != 0 {
 		t.Fatalf("volume delete exited with %d: %s", r.exitCode, r.stderr)
@@ -114,7 +118,10 @@ func TestMachineThatIsOfflineIsForgotten(t *testing.T) {
 	if machines, apps, volumes := i.admin.machines(), i.admin.apps(), i.admin.volumes(); len(machines)+len(apps)+len(volumes) != 0 {
 		t.Errorf("the server has the machines %+v, the apps %+v and the volumes %+v, want none", machines, apps, volumes)
 	}
-	if now := slices.Concat(i.web.traces(), i.web.keptVolumes()); len(left) == 0 || !slices.Equal(now, left) {
+	if len(left) == 0 {
+		t.Error("the machine had nothing before")
+	}
+	if now := slices.Concat(i.web.traces(), i.web.keptVolumes()); !slices.Equal(now, left) {
 		t.Errorf("the machine has %v, want %v, as before", now, left)
 	}
 	again := i.web.startAgentOffline()
@@ -124,12 +131,23 @@ func TestMachineThatIsOfflineIsForgotten(t *testing.T) {
 	if r := i.admin.nori("", "secret", "delete", "blog/PASSWORD", "--yes"); r.exitCode != 0 {
 		t.Errorf("secret delete exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if o := i.admin.operation(forgotten.Revision.Operation); o.Result != "succeeded" || o.AppID != forgotten.ID || o.Machine != "web" {
-		t.Errorf("the operation that created the app is %+v, want it as before", o)
+	o := i.admin.operation(forgotten.Revision.Operation)
+	if o.Result != "succeeded" {
+		t.Errorf("the operation that created the app has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if o.AppID != forgotten.ID {
+		t.Errorf("the operation that created the app has the ID of the app %s, want %s", o.AppID, forgotten.ID)
+	}
+	if o.Machine != "web" {
+		t.Errorf("the operation that created the app has the machine %q, want web", o.Machine)
 	}
 	newMachine(t, "5.4.2").join(i.admin, "web")
-	if created := i.admin.createdApp("blog/web", "--volume", "data:/data"); created.ID == forgotten.ID || created.Volumes[0].ID == forgotten.Volumes[0].ID {
-		t.Errorf("the new app is %+v, want another one than %+v, with another volume", created, forgotten)
+	created := i.admin.createdApp("blog/web", "--volume", "data:/data")
+	if created.ID == forgotten.ID {
+		t.Errorf("the new app has the ID %s, want another one than %s", created.ID, forgotten.ID)
+	}
+	if created.Volumes[0].ID == forgotten.Volumes[0].ID {
+		t.Errorf("the volume has the ID %s, want another one than %s", created.Volumes[0].ID, forgotten.Volumes[0].ID)
 	}
 	i.admin.checkFree(forgotten.Ports)
 	if r := i.admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
@@ -181,8 +199,11 @@ func TestForgettingAMachineNeedsYesOutsideATerminal(t *testing.T) {
 	_, admin, _ := startServerWithMachine(t)
 	start := len(admin.auditLog())
 	r := admin.nori("yes\n", "machine", "forget", "web", "--json")
-	if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; r.exitCode != exitFailure || got != want {
-		t.Errorf("machine forget exited with %d and the code %q, want %d and %q", r.exitCode, got, exitFailure, want)
+	if r.exitCode != exitFailure {
+		t.Errorf("machine forget exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
+	}
+	if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
+		t.Errorf("machine forget has the code %q, want %q", got, want)
 	}
 	if len(admin.machines()) != 1 {
 		t.Error("the machine was forgotten")
@@ -223,8 +244,11 @@ func TestForgettingAMachineAsksAgainWhenItGotSomething(t *testing.T) {
 				t.Error("the machine was forgotten")
 			}
 			term.typeKeys("yes\n")
-			if code := term.exitCode(); code != 0 || len(admin.machines()) != 0 {
+			if code := term.exitCode(); code != 0 {
 				t.Errorf("after the second yes, machine forget exited with %d:\n%s", code, term.screen.String())
+			}
+			if len(admin.machines()) != 0 {
+				t.Errorf("after the second yes, the server has the machines %+v, want none", admin.machines())
 			}
 		})
 	}
@@ -238,33 +262,50 @@ func TestServerForgetsOnlyWhatWasSeen(t *testing.T) {
 	start := len(admin.auditLog())
 
 	response := newTool(t, s).send(http.MethodPost, "/api/v1/machines/web/forget", "Bearer "+s.token(), strings.NewReader(seen))
-	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; response.StatusCode != http.StatusConflict || got != want {
-		t.Errorf("the server answered %s with the code %q, want %d and %q", response.Status, got, http.StatusConflict, want)
+	if response.StatusCode != http.StatusConflict {
+		t.Errorf("the server answered the status code %d, want %d", response.StatusCode, http.StatusConflict)
 	}
-	if len(admin.machines()) != 1 || len(admin.apps()) != 1 {
-		t.Error("the machine was forgotten")
+	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; got != want {
+		t.Errorf("the server answered the code %q, want %q", got, want)
+	}
+	if got := len(admin.machines()); got != 1 {
+		t.Errorf("the server has %d machines, want 1", got)
+	}
+	if got := len(admin.apps()); got != 1 {
+		t.Errorf("the server has %d apps, want 1", got)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "first", Action: "forget-machine", Target: "web", Result: "denied"},
 	})
 }
 
-func TestForgettingAMachineNeedsAdminOverTheInstallation(t *testing.T) {
+func TestForgettingAMachineNeedsAdminOverTheInstallation(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/web")
-	for name, client := range map[string]*computer{
+	for name, client := range map[string]*computer{ //nolint:paralleltest // the cases share a server
 		"admin over the project":        signedInWith(t, admin.createProjectToken("over-blog", "admin", "blog"), s),
 		"operate over the installation": signedInWith(t, admin.createToken("operator", "operate"), s),
 	} {
-		start := len(admin.auditLog())
-		if r := client.nori("", "machine", "forget", "web", "--yes"); r.exitCode != exitDenied {
-			t.Errorf("with %s, machine forget exited with %d, want %d: %s", name, r.exitCode, exitDenied, r.stderr)
-		}
-		denied := admin.auditLog()[start:]
-		if len(denied) != 1 || denied[0].Action != "forget-machine" || denied[0].Target != "web" || denied[0].Result != "denied" {
-			t.Errorf("with %s, the audit log has %+v, want that forgetting web was denied", name, denied)
-		}
+		t.Run(name, func(t *testing.T) {
+			start := len(admin.in(t).auditLog())
+			if r := client.in(t).nori("", "machine", "forget", "web", "--yes"); r.exitCode != exitDenied {
+				t.Errorf("machine forget exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+			}
+			denied := admin.in(t).auditLog()[start:]
+			if len(denied) != 1 {
+				t.Fatalf("the audit log has %+v, want one entry", denied)
+			}
+			if got := denied[0].Action; got != "forget-machine" {
+				t.Errorf("the audit log has the action %q, want forget-machine", got)
+			}
+			if got := denied[0].Target; got != "web" {
+				t.Errorf("the audit log has the target %q, want web", got)
+			}
+			if got := denied[0].Result; got != "denied" {
+				t.Errorf("the audit log has the result %q, want denied", got)
+			}
+		})
 	}
 	if len(admin.machines()) != 1 {
 		t.Error("the machine was forgotten")
@@ -279,9 +320,17 @@ func TestForgottenMachineIsDescribedInJSON(t *testing.T) {
 	changing := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:2", "--no-wait")
 
 	left := readJSON[forgottenMachine](admin, "machine", "forget", "web", "--yes")
-	if left.Name != "web" || !slices.Equal(left.Apps, []forgottenThing{{created.ID, "blog", "web"}}) ||
-		!slices.Equal(left.Volumes, []forgottenThing{{created.Volumes[0].ID, "blog", "data"}}) || !slices.Equal(left.Operations, []string{changing.ID}) {
-		t.Errorf("machine forget answered %+v, want what web had: the app %+v and the operation %s", left, created, changing.ID)
+	if left.Name != "web" {
+		t.Errorf("machine forget answered the name %q, want web", left.Name)
+	}
+	if want := []forgottenThing{{created.ID, "blog", "web"}}; !slices.Equal(left.Apps, want) {
+		t.Errorf("machine forget answered the apps %+v, want %+v", left.Apps, want)
+	}
+	if want := []forgottenThing{{created.Volumes[0].ID, "blog", "data"}}; !slices.Equal(left.Volumes, want) {
+		t.Errorf("machine forget answered the volumes %+v, want %+v", left.Volumes, want)
+	}
+	if want := []string{changing.ID}; !slices.Equal(left.Operations, want) {
+		t.Errorf("machine forget answered the operations %q, want %q", left.Operations, want)
 	}
 }
 
@@ -315,13 +364,30 @@ func TestForgottenMachineJoinsAgainAsANewOne(t *testing.T) {
 	forgotten := i.admin.createdApp("blog/web", "--volume", "data:/data")
 	name := appPrefix + forgotten.ID
 	i.web.podmanLists([]byte(`[{"Names":["` + name + `"],"Image":"nginx","State":"running","Labels":{"nori.app":"` + forgotten.ID + `"}}]`))
-	if listed := i.admin.containers().Containers[0]; listed.Name != name || listed.Kind != "app" || listed.App != "web" {
-		t.Fatalf("before the machine was forgotten, the container is %+v, want it to belong to the app", listed)
+	listed := i.admin.containers().Containers[0]
+	if listed.Name != name {
+		t.Fatalf("before the machine was forgotten, the container has the name %q, want %q", listed.Name, name)
+	}
+	if listed.Kind != "app" {
+		t.Fatalf("before the machine was forgotten, the container has the kind %q, want app", listed.Kind)
+	}
+	if listed.App != "web" {
+		t.Fatalf("before the machine was forgotten, the container has the app %q, want web", listed.App)
 	}
 	i.comesBack()
 
-	if listed := i.admin.containers().Containers[0]; listed.Name != name || listed.Kind != "unmanaged" || listed.App != "" || listed.AppID != "" {
-		t.Errorf("the container is %+v, want it to be unmanaged", listed)
+	unmanaged := i.admin.containers().Containers[0]
+	if unmanaged.Name != name {
+		t.Errorf("the container has the name %q, want %q", unmanaged.Name, name)
+	}
+	if unmanaged.Kind != "unmanaged" {
+		t.Errorf("the container has the kind %q, want unmanaged", unmanaged.Kind)
+	}
+	if unmanaged.App != "" {
+		t.Errorf("the container has the app %q, want none", unmanaged.App)
+	}
+	if unmanaged.AppID != "" {
+		t.Errorf("the container has the ID of the app %s, want none", unmanaged.AppID)
 	}
 	if apps, volumes := i.admin.apps(), i.admin.volumes(); len(apps)+len(volumes) != 0 {
 		t.Errorf("the server has the apps %+v and the volumes %+v, want none", apps, volumes)
@@ -372,8 +438,11 @@ func TestRemovedProjectLeavesWhatAForgottenMachineHad(t *testing.T) {
 	before := slices.Concat(i.web.traces(), i.web.keptVolumes())
 
 	r := i.admin.removeProject("blog", "--yes", "--delete-volumes")
-	if name := appPrefix + forgotten.ID; r.exitCode != exitNotDone || !strings.Contains(r.stderr, name) {
-		t.Errorf("project remove exited with %d, want %d and that it names %s: %s", r.exitCode, exitNotDone, name, r.stderr)
+	if r.exitCode != exitNotDone {
+		t.Errorf("project remove exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if name := appPrefix + forgotten.ID; !strings.Contains(r.stderr, name) {
+		t.Errorf("project remove printed %q, want it to say %q", r.stderr, name)
 	}
 	if after := slices.Concat(i.web.traces(), i.web.keptVolumes()); !slices.Equal(after, before) {
 		t.Errorf("the machine has %v, want %v, as before", after, before)

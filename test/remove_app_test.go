@@ -54,8 +54,15 @@ func TestRemovedAppLeavesNothing(t *testing.T) {
 				{User: "admin", AccessTokenName: "first", Action: "remove-app", Target: "blog/web", Operation: entries[0].Operation, Result: "accepted"},
 				{User: "admin", AccessTokenName: "first", Action: "remove-app", Target: "blog/web", Operation: entries[0].Operation, Result: "succeeded"},
 			})
-			if o := admin.operation(entries[0].Operation); o.Action != "remove" || o.AppID != created.ID || o.Result != "succeeded" {
-				t.Errorf("the operation is %+v, want the one that removed the app %s", o, created.ID)
+			o := admin.operation(entries[0].Operation)
+			if o.Action != "remove" {
+				t.Errorf("the action is %q, want remove", o.Action)
+			}
+			if o.AppID != created.ID {
+				t.Errorf("the ID of the app is %s, want %s", o.AppID, created.ID)
+			}
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 			}
 		})
 	}
@@ -72,8 +79,15 @@ func TestRemovingAnAppLeavesTheOthersOfItsProject(t *testing.T) {
 	if got := web.traces(); !slices.Equal(got, want) {
 		t.Errorf("the machine has %v, want %v", got, want)
 	}
-	if apps := admin.apps(); len(apps) != 1 || apps[0].ID != other.ID || apps[0].State != "running" {
-		t.Errorf("the apps are %+v, want only blog/api, running", apps)
+	apps := admin.apps()
+	if len(apps) != 1 {
+		t.Fatalf("the apps are %+v, want one", apps)
+	}
+	if apps[0].ID != other.ID {
+		t.Errorf("the app has the ID %s, want %s", apps[0].ID, other.ID)
+	}
+	if apps[0].State != "running" {
+		t.Errorf("the app is %s, want running", apps[0].State)
 	}
 }
 
@@ -87,8 +101,14 @@ func TestNewAppTakesTheNameOfARemovedOne(t *testing.T) {
 	if second.ID == first.ID {
 		t.Errorf("both apps have the ID %s", second.ID)
 	}
-	if second.Revision == nil || second.Revision.Number != 1 || second.Revision.Operation == first.Revision.Operation {
-		t.Errorf("the revision is %+v, want the first one of the new app", second.Revision)
+	if second.Revision == nil {
+		t.Fatal("there is no revision")
+	}
+	if second.Revision.Number != 1 {
+		t.Errorf("the revision is %d, want 1", second.Revision.Number)
+	}
+	if second.Revision.Operation == first.Revision.Operation {
+		t.Errorf("the operation of the revision is %q, want another one than %q", second.Revision.Operation, first.Revision.Operation)
 	}
 	if apps := admin.apps(); len(apps) != 1 || apps[0].ID != second.ID {
 		t.Errorf("the apps are %+v, want only the new one", apps)
@@ -167,8 +187,12 @@ func TestRemovingAsksAgainWhenTheNameIsOfAnotherApp(t *testing.T) {
 	term.typeKeys("yes\n")
 	asks := regexp.MustCompile(`(?s)\[y/N\] .*Nothing was removed.*` + second.ID + `.*\[y/N\] `)
 	waitUntil(t, "it asks again", func() bool { return asks.MatchString(term.screen.String()) })
-	if now := admin.appNow(); now.ID != second.ID || now.State != "running" {
-		t.Errorf("the app is %+v, want the second one, running", now)
+	now := admin.appNow()
+	if now.ID != second.ID {
+		t.Errorf("the app has the ID %s, want %s", now.ID, second.ID)
+	}
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
 	}
 	term.typeKeys("yes\n")
 	if code := term.exitCode(); code != 0 {
@@ -190,8 +214,12 @@ func TestRemovingAsksAgainWhenTheAppChanged(t *testing.T) {
 	term.typeKeys("yes\n")
 	asks := regexp.MustCompile(`(?s)\[y/N\] .*Nothing was removed: meanwhile, someone changed the app.*nginx:1\.30.*\[y/N\] `)
 	waitUntil(t, "it asks again", func() bool { return asks.MatchString(term.screen.String()) })
-	if now := admin.appNow(); now.ID != created.ID || now.State != "running" {
-		t.Errorf("the app is %+v, want it running", now)
+	now := admin.appNow()
+	if now.ID != created.ID {
+		t.Errorf("the app has the ID %s, want %s", now.ID, created.ID)
+	}
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
 	}
 	term.typeKeys("no\n")
 	if code := term.exitCode(); code == 0 {
@@ -222,8 +250,11 @@ func TestServerRemovesOnlyTheRevisionThatWasConfirmed(t *testing.T) {
 	if answered.Code != "revision-changed" {
 		t.Errorf("the code is %q, want revision-changed", answered.Code)
 	}
-	if answered.Current.ID != created.ID || answered.Current.Revision != 2 {
-		t.Errorf("the current revision is %+v, want the revision 2 of the same app", answered.Current)
+	if answered.Current.ID != created.ID {
+		t.Errorf("the current revision has the ID %s, want %s", answered.Current.ID, created.ID)
+	}
+	if answered.Current.Revision != 2 {
+		t.Errorf("the current revision is %d, want 2", answered.Current.Revision)
 	}
 	if now := admin.appNow(); now.State != "running" {
 		t.Errorf("the app is %+v, want it running", now)
@@ -258,8 +289,12 @@ func TestServerRemovesOnlyTheAppThatWasConfirmed(t *testing.T) {
 	if got, want := locationsOf(refused), []string{"query.id", "query.revision"}; !slices.Equal(got, want) {
 		t.Errorf("without the ID and the revision, it blames %q, want %q", got, want)
 	}
-	if now := admin.appNow(); now.ID != second.ID || now.State != "running" {
-		t.Errorf("the app is %+v, want the second one, running", now)
+	now := admin.appNow()
+	if now.ID != second.ID {
+		t.Errorf("the app has the ID %s, want %s", now.ID, second.ID)
+	}
+	if now.State != "running" {
+		t.Errorf("the app is %s, want running", now.State)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "first", Action: "remove-app", Target: "blog/web", Result: "denied"},

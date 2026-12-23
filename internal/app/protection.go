@@ -21,10 +21,11 @@ var capabilities = strings.Fields(`AUDIT_CONTROL AUDIT_READ AUDIT_WRITE BLOCK_SU
 var usualCapabilities = strings.Fields("CHOWN DAC_OVERRIDE FOWNER FSETID KILL NET_BIND_SERVICE SETFCAP SETGID SETPCAP SETUID SYS_CHROOT")
 
 // Relaxed is which protections of every app a document takes away (ADR 0007), as its
-// options say it. The zero value takes none.
+// options say it. The zero value takes none. The database of the server keeps it as the
+// tags say.
 type Relaxed struct {
-	AddCapabilities   []string `json:"add_capabilities,omitempty" doc:"Capabilities that Podman does not give to every app"`
-	GainNewPrivileges bool     `json:"gain_new_privileges,omitempty" doc:"Whether a program of the app can gain more privileges than the app started with"`
+	AddCapabilities   []string `json:"add_capabilities,omitempty"`
+	GainNewPrivileges bool     `json:"gain_new_privileges,omitempty"`
 }
 
 // Any reports whether there is any.
@@ -53,12 +54,13 @@ func (r Relaxed) String() string {
 	return strings.Join(options, " and ")
 }
 
-// RelaxedByAction is which protections an action takes away, as the audit log keeps it.
+// RelaxedByAction is which protections an action takes away. The database of the server keeps
+// it as the tags say.
 type RelaxedByAction struct {
 	Relaxed // from all its apps together
 	// Apps says it for each app of an import, by its name. Any other action is about one
 	// app, which its entry in the audit log names already.
-	Apps map[string]Relaxed `json:"apps,omitempty" doc:"Which app of an import relaxes what, by the name of the app. The entry of any other action has its only app as the target"`
+	Apps map[string]Relaxed `json:"apps,omitempty"`
 }
 
 // WithApp returns what the action takes away with one more app of an import.
@@ -66,19 +68,6 @@ func (r RelaxedByAction) WithApp(name string, relaxed Relaxed) RelaxedByAction {
 	apps := map[string]Relaxed{name: relaxed}
 	maps.Copy(apps, r.Apps)
 	return RelaxedByAction{Relaxed: r.With(relaxed), Apps: apps}
-}
-
-// String names the options with what they take away, for a person, and the apps if it has
-// them.
-func (r RelaxedByAction) String() string {
-	if len(r.Apps) == 0 {
-		return r.Relaxed.String()
-	}
-	var apps []string
-	for _, name := range slices.Sorted(maps.Keys(r.Apps)) {
-		apps = append(apps, r.Apps[name].String()+" in "+name)
-	}
-	return strings.Join(apps, ", ")
 }
 
 // Relaxed returns which protections the document takes away. An app that adds only

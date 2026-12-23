@@ -20,7 +20,7 @@ func everyCharacter() string {
 	return text.String()
 }
 
-func TestPodmanAppReadsItsFilesAndDoesNotChangeThem(t *testing.T) {
+func TestPodmanAppReadsItsFilesAndDoesNotChangeThem(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -37,14 +37,17 @@ func TestPodmanAppReadsItsFilesAndDoesNotChangeThem(t *testing.T) {
 	created := admin.createdApp("blog/web", args...)
 
 	for path, want := range files {
-		if got := m.read(created, path); got != want {
-			t.Errorf("the app reads %d bytes in %s, want %d", len(got), path, len(want))
-		}
+		t.Run(path, func(t *testing.T) {
+			m := m.in(t)
+			if got := m.read(created, path); got != want {
+				t.Errorf("the app reads %d bytes in %s, want %d", len(got), path, len(want))
+			}
+		})
 	}
 	inApp := func(user string, command ...string) (string, error) {
 		return m.try("podman", append([]string{"exec", "--user", user, appPrefix + created.ID}, command...)...)
 	}
-	for _, user := range []string{"0", "1000"} {
+	for _, user := range []string{"0", "1000"} { //nolint:paralleltest // the cases above share an app
 		for _, change := range []string{"overwrite", "open"} {
 			if _, err := inApp(user, "/"+appProgram, change, "/etc/hosts"); err == nil {
 				t.Errorf("the user %s of the app could %s its file", user, change)

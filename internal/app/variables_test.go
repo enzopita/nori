@@ -138,13 +138,16 @@ func TestSecretsHaveToExistAndToFitInTheVariables(t *testing.T) {
 			}
 			_, withValues := document.Environment(secrets)
 			for who, err := range map[string]error{"the server": document.CheckSecrets(test.sizes), "the agent": withValues} {
-				option := ""
-				if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-					option = invalid.Option
-				}
-				if option != test.option {
-					t.Errorf("%s blames %q, want %q: %v", who, option, test.option, err)
-				}
+				t.Run(who, func(t *testing.T) {
+					t.Parallel()
+					option := ""
+					if invalid, ok := errors.AsType[app.InvalidError](err); ok {
+						option = invalid.Option
+					}
+					if option != test.option {
+						t.Errorf("it blames %q, want %q: %v", option, test.option, err)
+					}
+				})
 			}
 		})
 	}

@@ -156,25 +156,19 @@ func refusal(contents Contents, confirmed Confirmed, unfinished string) error {
 		}
 		return fmt.Errorf("the project has volumes (%s), and %w", strings.Join(names, ", "), ErrVolumesNotConfirmed)
 	case len(contents.Offline) > 0:
-		return offlineError(fmt.Sprintf("a project is removed only while all of its machines are online, and %s %s not, so nothing was removed",
-			strings.Join(contents.Offline, " and "), isOrAre(contents.Offline)))
+		return OfflineError{contents.Offline}
 	default:
 		return nil
 	}
 }
 
-// offlineError is an ErrMachineOffline that says which machines are not connected, and what
-// did not happen because of that.
-type offlineError string
+// OfflineError is an ErrMachineOffline that says which machines of a project are not
+// connected.
+type OfflineError struct{ Machines []string }
 
-func (e offlineError) Error() string { return string(e) }
-
-// Is reports whether target is ErrMachineOffline.
-func (offlineError) Is(target error) bool { return target == ErrMachineOffline }
-
-// isOnline reports whether the machine with a fingerprint is connected.
-func isOnline(machines []access.Machine, fingerprint trust.Fingerprint) bool {
-	return slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == fingerprint })
+func (e OfflineError) Error() string {
+	return fmt.Sprintf("a project is removed only while all of its machines are online, and %s %s not, so nothing was removed",
+		strings.Join(e.Machines, " and "), isOrAre(e.Machines))
 }
 
 func isOrAre(names []string) string {
@@ -182,4 +176,12 @@ func isOrAre(names []string) string {
 		return "are"
 	}
 	return "is"
+}
+
+// Is reports whether target is ErrMachineOffline.
+func (OfflineError) Is(target error) bool { return target == ErrMachineOffline }
+
+// isOnline reports whether the machine with a fingerprint is connected.
+func isOnline(machines []access.Machine, fingerprint trust.Fingerprint) bool {
+	return slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == fingerprint })
 }

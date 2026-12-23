@@ -67,8 +67,12 @@ func TestRevisionsSayWhoMadeThemAndHow(t *testing.T) {
 	admin := createThreeRevisions(t)
 	got := admin.revisions()
 	for i := range got {
-		if at := got[i].CreatedAt; at.Before(began) || at.After(time.Now()) {
+		at := got[i].CreatedAt
+		if at.Before(began) {
 			t.Errorf("the revision %d is of %s, and the test began at %s", got[i].Number, at, began)
+		}
+		if at.After(time.Now()) {
+			t.Errorf("the revision %d is of %s, which has not come yet", got[i].Number, at)
 		}
 		if made := admin.operation(got[i].Operation); made.Made != got[i].Number {
 			t.Errorf("the revision %d is of the operation %+v, which made another one", got[i].Number, made)
@@ -130,8 +134,15 @@ func TestRevisionThatDidNotBecomeReadySaysSo(t *testing.T) {
 	if r := admin.createApp("blog/web", "--image", "nginx:1.29"); r.exitCode != exitNotDone {
 		t.Fatalf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
 	}
-	if got := admin.revisions(); len(got) != 1 || !got[0].Tried || got[0].Ready {
-		t.Errorf("the revisions are %+v, want one that was tried and is not ready", got)
+	got := admin.revisions()
+	if len(got) != 1 {
+		t.Fatalf("the revisions are %+v, want one", got)
+	}
+	if !got[0].Tried {
+		t.Error("nobody tried the revision")
+	}
+	if got[0].Ready {
+		t.Error("the revision is ready")
 	}
 	if r := admin.nori("", "app", "revision", "list", "blog/web"); !strings.Contains(r.stdout, "create  no ") {
 		t.Errorf("app revision list printed\n%s\nwant it to say that the revision is not ready", r.stdout)
@@ -142,14 +153,26 @@ func TestRevisionIsShownWhole(t *testing.T) {
 	t.Parallel()
 	admin := createThreeRevisions(t)
 	got := readJSON[revision](admin, "app", "revision", "show", "blog/web", "2")
-	if want := admin.revisions()[1]; got.Operation != want.Operation || got.Image != movedImage || got.AccessTokenName != "client" || !got.Ready {
-		t.Errorf("the revision is %+v, want what the list says, %+v", got, want)
+	if want := admin.revisions()[1]; got.Operation != want.Operation {
+		t.Errorf("the operation of the revision is %q, want %q", got.Operation, want.Operation)
+	}
+	if got.Image != movedImage {
+		t.Errorf("the image of the revision is %s, want %s", got.Image, movedImage)
+	}
+	if got.AccessTokenName != "client" {
+		t.Errorf("the access token name of the revision is %q, want client", got.AccessTokenName)
+	}
+	if !got.Ready {
+		t.Error("the revision is not ready")
 	}
 	if got.Document == nil {
 		t.Fatal("the revision has no document")
 	}
-	if got.Document.Image != "nginx:1.30" || !maps.Equal(got.Document.Variables, map[string]string{"A": "2", "B": " x"}) {
-		t.Errorf("the document is %+v, want the one of the change", *got.Document)
+	if got.Document.Image != "nginx:1.30" {
+		t.Errorf("the document has the image %s, want nginx:1.30", got.Document.Image)
+	}
+	if want := map[string]string{"A": "2", "B": " x"}; !maps.Equal(got.Document.Variables, want) {
+		t.Errorf("the document has the variables %v, want %v", got.Document.Variables, want)
 	}
 	r := admin.nori("", "app", "revision", "show", "blog/web", "3")
 	for _, want := range []string{
@@ -292,8 +315,14 @@ func TestRevisionsStayUntilTheAppIsRemoved(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("the new app has the revisions %+v, want one of its own", got)
 	}
-	if got[0].Number != 1 || got[0].Operation == first.Revision.Operation || got[0].Operation != second.Revision.Operation {
-		t.Errorf("the new app has the revision %+v, want one of its own", got[0])
+	if got[0].Number != 1 {
+		t.Errorf("the revision is %d, want 1", got[0].Number)
+	}
+	if got[0].Operation == first.Revision.Operation {
+		t.Errorf("the operation of the revision is %q, want another one than %q", got[0].Operation, first.Revision.Operation)
+	}
+	if got[0].Operation != second.Revision.Operation {
+		t.Errorf("the operation of the revision is %q, want %q", got[0].Operation, second.Revision.Operation)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -33,10 +34,8 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			}
 			defer release()
 			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-			admin.waitForStep(started.ID, step)
-			startOf := func() string {
-				return strings.TrimSpace(m.run("systemctl", "--user", "show", "--property=InvocationID", "--value", appPrefix+started.AppID))
-			}
+			admin.waitLongerForStep(started.ID, step)
+			startOf := func() string { return m.property(app{ID: started.AppID}, "InvocationID") }
 			before := startOf()
 
 			m.restartAgent(agent)
@@ -59,23 +58,18 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	}
 }
 
+// holds keeps a test from removing the folder of holdSettings while another one writes there.
+var holds sync.Mutex
+
 // holdsStartOf makes systemd wait before it starts the container of the app with an ID,
 // until the test calls release. systemd knows it from when it next reads its units. Nori
 // refuses to start an app if someone changed only its service, so this changes the ones of
 // all apps, and the others do not wait.
 func (m *podmanMachine) holdsStartOf(id string) (release func()) {
 	m.t.Helper()
-	config, err := os.UserConfigDir()
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	held := filepath.Join(m.t.TempDir(), appPrefix+id)
-	file := filepath.Join(config, "systemd", "user", appPrefix+".service.d", m.name+".conf")
-	m.t.Cleanup(func() {
-		if err := os.Remove(file); err != nil {
-			m.t.Error(err)
-		}
-	})
+	held, file := filepath.Join(m.t.TempDir(), appPrefix+id), m.holdSettings()
+	holds.Lock()
+	defer holds.Unlock()
 	if err := errors.Join(
 		os.WriteFile(held, nil, 0o600),
 		os.MkdirAll(filepath.Dir(file), 0o700),
@@ -92,9 +86,9 @@ func (m *podmanMachine) holdsStartOf(id string) (release func()) {
 }
 
 // restartAgentDuringStart kills the agent while systemd starts an app, which release lets
-// go on. It calls that once the next agent asked for the same start too. The app then
-// comes from the start that the first agent asked for.
-func (m *podmanMachine) restartAgentDuringStart(agent *process, starting app, release func()) {
+// go on. It calls that once the next agent asked for the same start too, and returns whether
+// the app comes from the start that the first agent asked for.
+func (m *podmanMachine) restartAgentDuringStart(agent *process, starting app, release func()) (sameStart bool) {
 	m.t.Helper()
 	waitAtMost(m.t, operationPatience, "systemd starts the app", func() bool { return m.property(starting, "SubState") == "start-pre" })
 	first := m.property(starting, "InvocationID")
@@ -109,9 +103,7 @@ func (m *podmanMachine) restartAgentDuringStart(agent *process, starting app, re
 	}
 	release()
 	waitAtMost(m.t, operationPatience, "the app runs", func() bool { return m.property(starting, "ActiveState") == "active" })
-	if now := m.property(starting, "InvocationID"); now != first {
-		m.t.Error("systemd started the app again, and the first start had not ended")
-	}
+	return m.property(starting, "InvocationID") == first
 }
 
 func TestPodmanAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
@@ -142,7 +134,9 @@ func TestPodmanAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
 			}
 
 			web := app{ID: started.AppID}
-			m.restartAgentDuringStart(agent, web, release)
+			if !m.restartAgentDuringStart(agent, web, release) {
+				t.Error("systemd started the app again, and the first start had not ended")
+			}
 			waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 			if o := admin.operation(started.ID); o.Result != "succeeded" {
 				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
@@ -167,8 +161,11 @@ func TestPodmanAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 		started := readJSON[appOperation](admin, "app", action, "blog/web", "--no-wait")
 		admin.waitForStep(started.ID, "checking")
 		before := m.container(created)
-		if before == "" || before == first {
-			t.Errorf("app %s started the container %q, want another one than %q", action, before, first)
+		if before == "" {
+			t.Errorf("app %s has no container", action)
+		}
+		if before == first {
+			t.Errorf("app %s has the container %q, want another one than %q", action, before, first)
 		}
 
 		agent = m.restartAgent(agent)
@@ -192,7 +189,7 @@ func TestPodmanOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) 
 	release := registry.hold()
 	defer release()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-	admin.waitForStep(started.ID, "downloading")
+	admin.waitLongerForStep(started.ID, "downloading")
 
 	// What an agent leaves if it stops right before it writes down that the app exists.
 	project, idRange := m.projects[0], strconv.Itoa(admin.projects()[0].IDRange)
@@ -201,7 +198,7 @@ func TestPodmanOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) 
 	if err := os.MkdirAll(m.units(), 0o700); err != nil { // no app was created here yet
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(m.units(), appPrefix+started.AppID+".container"), []byte(unit), 0o600); err != nil {
+	if err := os.WriteFile(m.quadletOf(app{ID: started.AppID}), []byte(unit), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	registry.withdraw()

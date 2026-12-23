@@ -66,12 +66,16 @@ func TestChangeOfTheAppsThatAnotherOneWaitsFor(t *testing.T) {
 		t.Errorf("the unit is\n%s\nwant it without %s, on which the app does not depend anymore", unit, cache.ID)
 	}
 	r := admin.change("change", "blog/web", "--remove-dependency", "cache", "--json")
-	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, `the app does not depend on "cache"`) {
-		t.Errorf("removing a dependency that is not there printed %q", r.stderr)
+	refused := parseFailure(t, r.stderr)
+	if refused.Code != "invalid-command" {
+		t.Errorf("removing a dependency that is not there printed the code %q, want invalid-command", refused.Code)
+	}
+	if want := "--remove-dependency names a dependency that the app does not have"; !strings.Contains(refused.Error, want) {
+		t.Errorf("removing a dependency that is not there printed the error %q, want it to say %q", refused.Error, want)
 	}
 }
 
-func TestDependencyThatCannotBeIsRefused(t *testing.T) {
+func TestDependencyThatCannotBeIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.checksAppsWith("true")
@@ -96,7 +100,7 @@ func TestDependencyThatCannotBeIsRefused(t *testing.T) {
 	before, start := admin.apps(), web.downloads()
 
 	const first = "(body.document.dependencies[0].app)"
-	for name, test := range map[string]struct {
+	for name, test := range map[string]struct { //nolint:paralleltest // the cases share a server
 		args   []string
 		reason string
 	}{
@@ -114,17 +118,22 @@ func TestDependencyThatCannotBeIsRefused(t *testing.T) {
 		"on a health that nobody checks":   {create("blog/web", "--machine", "web", "--depends-on", "unchecked=healthy"), "the app has no health check"},
 		"until something that nobody does": {create("blog/web", "--machine", "web", "--depends-on", "db=happy"), "body.document.dependencies[0].until"},
 	} {
-		r := admin.operate(append(test.args, "--json")...)
-		refused := parseFailure(t, r.stderr)
-		if refused.Code != "invalid-request" {
-			t.Errorf("%s: the code is %q, want invalid-request", name, refused.Code)
-		}
-		if !strings.Contains(refused.Error, test.reason) {
-			t.Errorf("%s: printed %q, want it to say %q", name, refused.Error, test.reason)
-		}
-		if strings.Contains(refused.Error, "ghost") || strings.Contains(refused.Error, "happy") {
-			t.Errorf("%s: printed %q, which has the value that was given", name, refused.Error)
-		}
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.operate(append(test.args, "--json")...)
+			refused := parseFailure(t, r.stderr)
+			if refused.Code != "invalid-request" {
+				t.Errorf("the code is %q, want invalid-request", refused.Code)
+			}
+			if !strings.Contains(refused.Error, test.reason) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, test.reason)
+			}
+			for _, given := range []string{"ghost", "happy"} {
+				if strings.Contains(refused.Error, given) {
+					t.Errorf("printed %q, which has the value %q that was given", refused.Error, given)
+				}
+			}
+		})
 	}
 	if after := admin.apps(); !slices.EqualFunc(before, after, func(a, b app) bool { return a.ID == b.ID && *a.Revision == *b.Revision }) {
 		t.Errorf("the apps are %+v, want still %+v", after, before)
@@ -134,23 +143,26 @@ func TestDependencyThatCannotBeIsRefused(t *testing.T) {
 	}
 }
 
-func TestAppKeepsTheHealthCheckThatAnotherOneWaitsFor(t *testing.T) {
+func TestAppKeepsTheHealthCheckThatAnotherOneWaitsFor(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.checksAppsWith("true")
 	admin.createdApp("blog/db", "--health-cmd", "ready")
 	admin.createdApp("blog/api", "--depends-on", "db=healthy")
-	for name, args := range map[string][]string{
+	for name, args := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"without any check":              {"--no-healthcheck"},
 		"with only the one of its image": {"--health-cmd", ""},
 	} {
-		refused := parseFailure(t, admin.change("change", "blog/db", append(args, "--json")...).stderr)
-		if want := "invalid-request"; refused.Code != want {
-			t.Errorf("%s: the code is %q, want %q", name, refused.Code, want)
-		}
-		if want := "the app api waits until this one is healthy, so it needs a health check"; !strings.Contains(refused.Error, want) {
-			t.Errorf("%s: printed %q, want it to say %q", name, refused.Error, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			refused := parseFailure(t, admin.change("change", "blog/db", append(args, "--json")...).stderr)
+			if want := "invalid-request"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if want := "the app api waits until this one is healthy, so it needs a health check"; !strings.Contains(refused.Error, want) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, want)
+			}
+		})
 	}
 	admin.changed("change", "blog/api", "--depends-on", "db=started")
 	admin.changed("change", "blog/db", "--no-healthcheck")
@@ -174,23 +186,29 @@ func TestHealthCheckOfAnImageIsKnownOnceTheAppIsAppliedAgain(t *testing.T) {
 	i.admin.changed("apply", "blog/web")
 
 	refused := parseFailure(t, i.admin.createApp("blog/api", "--image", "nginx:1.29", "--depends-on", "web=healthy", "--json").stderr)
-	if want := "the app has no health check"; refused.Code != "invalid-request" || !strings.Contains(refused.Error, want) {
-		t.Errorf("the refusal has the code %q and says %q, want invalid-request and %q", refused.Code, refused.Error, want)
+	if refused.Code != "invalid-request" {
+		t.Errorf("the refusal has the code %q, want invalid-request", refused.Code)
+	}
+	if want := "the app has no health check"; !strings.Contains(refused.Error, want) {
+		t.Errorf("the refusal has the error %q, want it to say %q", refused.Error, want)
 	}
 }
 
-func TestCommandNamesEachDependencyOnce(t *testing.T) {
+func TestCommandNamesEachDependencyOnce(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/db")
-	for name, args := range map[string][]string{
+	for name, args := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"twice":        {"--depends-on", "db", "--depends-on", "db=healthy"},
 		"without name": {"--depends-on", "=healthy"},
 	} {
-		r := admin.createApp(append([]string{"blog/web", "--image", "nginx:1.29", "--json"}, args...)...)
-		if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" {
-			t.Errorf("%s: the code is %q, want invalid-command", name, refused.Code)
-		}
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.createApp(append([]string{"blog/web", "--image", "nginx:1.29", "--json"}, args...)...)
+			if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" {
+				t.Errorf("the code is %q, want invalid-command", refused.Code)
+			}
+		})
 	}
 }
 
@@ -291,7 +309,7 @@ func TestStoppedAppDoesNotDependOnOneThatIsBeingCreated(t *testing.T) {
 
 // Only an operation that nobody knows the end of, or an import that failed, can leave an app
 // like that, so the test changes the data itself.
-func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
+func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	i := startsInterruption(t)
 	i.admin.createdApp("blog/db")
@@ -302,7 +320,7 @@ func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	i.admin.waitForMachine("web", true)
 
-	for _, args := range [][]string{
+	for _, args := range [][]string{ //nolint:paralleltest // the cases share a server
 		{"start", "blog/web"},
 		{"restart", "blog/web"},
 		{"update-image", "blog/web"},
@@ -310,10 +328,12 @@ func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
 		{"run", "blog/migrate"},
 		{"change", "blog/migrate", "--run"},
 	} {
-		refused := parseFailure(t, i.admin.change(args[0], args[1], append(args[2:], "--json")...).stderr)
-		if want := "dependency-gone"; refused.Code != want {
-			t.Errorf("%q: the code is %q, want %q", args, refused.Code, want)
-		}
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			refused := parseFailure(t, i.admin.in(t).change(args[0], args[1], append(args[2:], "--json")...).stderr)
+			if want := "dependency-gone"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+		})
 	}
 	i.admin.changed("change", "blog/web", "--remove-dependency", "db")
 	i.admin.changed("restart", "blog/web")

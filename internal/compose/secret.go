@@ -18,7 +18,7 @@ type secret struct {
 	variable string // which gives it that name, unless another secret has it
 	value    string
 	from     Origin
-	why      string
+	why      said
 }
 
 // secretFile is a secret that an app has as a file.
@@ -41,17 +41,22 @@ const (
 	becauseOfDollar  = "it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file"
 )
 
-func (c *converter) isSecret(name string) bool { return c.whySecret(name) != "" }
+func (c *converter) isSecret(service, name, value string) bool {
+	return c.whySecret(service, name, value) != ""
+}
 
-// whySecret returns why the value of a variable becomes a secret, if it does.
-func (c *converter) whySecret(name string) string {
+// whySecret returns why the value that a variable has in a service becomes a secret, if it
+// does.
+func (c *converter) whySecret(service, name, value string) said {
 	upper := strings.ToUpper(name)
+	isNamedAsOne := slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(upper, word) })
+	isPath := isOfFile(name) && slices.Contains(c.filePaths[service], value)
 	switch {
 	case slices.Contains(c.choices.Secrets, name):
 		return becauseOfPerson
 	case slices.Contains(c.choices.NotSecrets, name):
 		return ""
-	case slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(upper, word) }):
+	case isNamedAsOne && !isPath:
 		return becauseOfName
 	case c.promoted[name]:
 		return becauseOfUse
@@ -60,28 +65,58 @@ func (c *converter) whySecret(name string) string {
 	}
 }
 
+// isOfFile reports whether the name of a variable says that it has the path of a file, as
+// POSTGRES_PASSWORD_FILE does.
+func isOfFile(name string) bool { return strings.HasSuffix(strings.ToUpper(name), "_FILE") }
+
+// findFiles finds the paths of the files that each service has from configs, secrets and
+// volumes. It has to be before anything is a secret, and a path can need a variable, so it
+// converts only those, apart from the plan.
+func (c *converter) findFiles() {
+	apart := newConverter(c.source, c.choices, c.machine)
+	apart.file, apart.own, apart.given, apart.origins = c.file, c.own, c.given, c.origins
+	for _, name := range c.names {
+		apart.services[name] = map[string]any{}
+		for _, key := range []string{"configs", "secrets", "volumes"} {
+			if value, isThere := c.services[name][key]; isThere {
+				apart.services[name][key] = value
+			}
+		}
+		apart.convertService(name)
+		document := &apart.apps[name].Document
+		for _, file := range document.Files {
+			c.filePaths[name] = append(c.filePaths[name], file.Path.Value())
+		}
+		for _, file := range document.SecretFiles {
+			c.filePaths[name] = append(c.filePaths[name], file.Path.Value())
+		}
+	}
+}
+
 // notSecret returns the option that makes a variable be no secret, if one does. While a
 // person says --secret, none does.
-func (c *converter) notSecret(variable string) []string {
+func (c *converter) notSecret(variable string) []said {
 	if slices.Contains(c.choices.Secrets, variable) {
 		return nil
 	}
-	return []string{"--not-secret " + variable}
+	return []said{say("--not-secret %s", written(variable))}
 }
 
-func (c *converter) variables() variables {
-	return variables{given: c.given, own: c.own, secret: c.isSecret, keep: func(name, value string) *secret {
+// variables returns the ones that a text of a service can use.
+func (c *converter) variables(service string) variables {
+	isSecret := func(name, value string) bool { return c.isSecret(service, name, value) }
+	return variables{given: c.given, own: c.own, secret: isSecret, keep: func(name, value string) *secret {
 		from := FromComposeFile
 		if given, isGiven := c.given[name]; isGiven && given == value {
 			from = c.origins[name]
 		}
-		return c.keep(name, value, from, c.whySecret(name))
+		return c.keep(name, value, from, c.whySecret(service, name, value))
 	}}
 }
 
 // keep returns the secret of a variable with a value. The same name with another value
 // is another secret.
-func (c *converter) keep(variable, value string, from Origin, why string) *secret {
+func (c *converter) keep(variable, value string, from Origin, why said) *secret {
 	for _, known := range c.secrets {
 		if known.variable == variable && known.value == value {
 			return known
@@ -94,7 +129,7 @@ func (c *converter) keep(variable, value string, from Origin, why string) *secre
 
 // asSecret makes the whole value of a variable of an app a secret. If only another
 // variable gives it, the secret is that one, which others can use too.
-func (c *converter) asSecret(variable string, text Text, why string) Text {
+func (c *converter) asSecret(variable string, text Text, why said) Text {
 	if text.isOneSecret() {
 		return text
 	}
@@ -124,14 +159,17 @@ func (t Text) only() (part, bool) {
 func (c *converter) promote() {
 	accepted := map[string]bool{} // variables that would be promoted
 	refused := map[string]bool{}  // used where Nori takes no secret
-	expander := variables{given: c.given, own: c.own, secret: func(string) bool { return false }}
+	expander := variables{given: c.given, own: c.own, secret: func(string, string) bool { return false }}
 	for _, name := range c.names {
 		for key, value := range c.services[name] {
 			if key == "environment" {
-				for _, variable := range environmentOf(value) {
+				variables, _ := environmentOf(value) // and environment stops the import if it is not valid
+				for _, variable := range variables {
 					text, err := expander.expand(variable.value)
-					only, isOne := text.only()
-					if err == nil && isOne && only.name != "" && c.isSecret(variable.name) {
+					if err != nil {
+						continue
+					}
+					if only, isOne := text.only(); isOne && only.name != "" && c.isSecret(name, variable.name, text.Value()) {
 						accepted[only.name] = true
 					}
 				}
@@ -305,6 +343,9 @@ func (c *converter) findCopy(p part) (*secret, int, bool) {
 	var longest *secret
 	if p.kind == literalPart || p.kind == givenPart {
 		for _, known := range c.secrets {
+			if c.isOnlyPath(known) {
+				continue
+			}
 			isLonger := longest == nil || len(known.value) > len(longest.value)
 			if len(known.value) >= shortestCopy && isLonger && strings.Contains(p.value, known.value) {
 				longest = known
@@ -315,6 +356,20 @@ func (c *converter) findCopy(p part) (*secret, int, bool) {
 		return nil, 0, false
 	}
 	return longest, strings.Index(p.value, longest.value), true
+}
+
+// isOnlyPath reports whether a secret is only the path of a file that another service has.
+// The variable of that service, and the mount of the file, show the path.
+func (c *converter) isOnlyPath(known *secret) bool {
+	if known.why != becauseOfName || !isOfFile(known.variable) {
+		return false
+	}
+	for _, paths := range c.filePaths {
+		if slices.Contains(paths, known.value) {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutCopies puts secrets in the place of their values. Where Nori takes no secret,
@@ -411,11 +466,11 @@ func (c *converter) nameSecrets() {
 	slices.SortFunc(c.secrets, func(a, b *secret) int { return cmp.Compare(a.name, b.name) })
 	for _, s := range c.secrets {
 		if err := app.CheckSecret(app.Hidden(s.value)); err != nil {
-			c.stop(users[s][0], "", fmt.Sprintf("%s is a secret, and %s", s.name, err))
+			c.stop(users[s][0], "", say("%s is a secret, and %s", written(s.name), reason(err)))
 		}
-		text := fmt.Sprintf("%s is a secret, because %s", s.name, s.why)
+		text := say("%s is a secret, because %s", written(s.name), s.why)
 		if s.name != s.variable {
-			text = fmt.Sprintf("%s, of %s, is a secret with the name %s, because %s", s.variable, users[s][0], s.name, s.why)
+			text = say("%s, of %s, is a secret with the name %s, because %s", written(s.variable), written(users[s][0]), written(s.name), s.why)
 		}
 		switch s.why {
 		case becauseOfFile:
@@ -431,7 +486,7 @@ func (c *converter) nameSecrets() {
 		c.apps[file.service].Document.SecretFiles[file.index].Secret = file.use.name
 	}
 	if c.hasOpenValues() {
-		who := "no variable is a secret"
+		var who said = "no variable is a secret"
 		if len(c.secrets) != 0 {
 			who = "the other variables are not secrets"
 		}
@@ -478,7 +533,7 @@ func (c *converter) checkArguments() {
 		document := &c.apps[name].Document
 		c.checkPrograms(name, document)
 		for _, place := range []struct {
-			key   string
+			key   said
 			texts []Text
 		}{{"entrypoint", document.Entrypoint}, {"command", document.Command}, {"healthcheck.test", document.HealthCheck.test()}} {
 			var secrets []string
@@ -493,8 +548,8 @@ func (c *converter) checkArguments() {
 				}
 			}
 			if len(secrets) != 0 {
-				c.warn(name, place.key, fmt.Sprintf(
-					"every user of the machine who can list its processes can read %s here, as with Docker", strings.Join(secrets, ", ")))
+				c.warn(name, place.key, say(
+					"every user of the machine who can list its processes can read %s here, as with Docker", listed(secrets)))
 			}
 		}
 	}
@@ -504,7 +559,7 @@ func (c *converter) checkArguments() {
 // check, as the document does. If the command begins with the program because the image has
 // no entrypoint, only the machine finds out.
 func (c *converter) checkPrograms(service string, document *Document) {
-	key, words := "entrypoint", document.Entrypoint
+	key, words := said("entrypoint"), document.Entrypoint
 	if words != nil && len(words) == 0 {
 		key, words = "command", document.Command
 	}
@@ -520,10 +575,10 @@ func (c *converter) checkPrograms(service string, document *Document) {
 }
 
 // refuseSecretIn stops the import if a text, which is somewhere in a service, has a secret.
-func (c *converter) refuseSecretIn(service, key, where string, text Text) {
+func (c *converter) refuseSecretIn(service string, key, where said, text Text) {
 	for _, p := range text.parts {
 		if p.kind == secretPart {
-			c.stop(service, key, refusesIt+", "+where+", and "+p.use.variable+" is one. Its arguments can have one", c.notSecret(p.use.variable)...)
+			c.stop(service, key, say(refusesIt+", %s, and %s is one. Its arguments can have one", where, written(p.use.variable)), c.notSecret(p.use.variable)...)
 			return
 		}
 	}
@@ -534,7 +589,8 @@ func (c *converter) checkVariables() {
 	for _, name := range c.names {
 		for _, v := range c.apps[name].Document.Variables {
 			if !v.Value.isWritable() {
-				c.stop(name, "environment."+v.Name, "it has a $ right before a secret, which an app of Nori can have only in a secret", "--secret "+v.Name)
+				c.stop(name, say("environment.%s", written(v.Name)), "it has a $ right before a secret, which an app of Nori can have only in a secret",
+					say("--secret %s", written(v.Name)))
 			}
 		}
 	}

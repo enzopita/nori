@@ -74,7 +74,14 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil && interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
-	cleanAfter(ctx, order, ofOperation(order))
+	now, readErr := journal.Made()
+	if readErr != nil {
+		return app.Outcome{}, readErr
+	}
+	isAsBefore := now.Restored || !now.Replaced && hasUnit(order.App.ID, now.Unit)
+	if isAsBefore { // otherwise, the app can still need what the change gave it
+		cleanAfter(ctx, order, ofOperation(order))
+	}
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
 		var interruption error
@@ -83,7 +90,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 			return app.Outcome{}, interruption
 		}
 	}
-	outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+	outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, !isAsBefore
 	return outcome, nil
 }
 
@@ -143,13 +150,20 @@ func clearChange(ctx context.Context, order app.Order) error {
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
-// replaces the container, and returns why the app did not become ready, if it did not.
+// replaces the container, and returns why the app did not become ready, if it did not. It
+// does nothing if the app got that far before.
 func applyChange(ctx context.Context, order app.Order, made Made, journal Journal) error {
+	if made.Stays {
+		return nil
+	}
 	if order.Stopped {
 		if err := journal.Commit(); err != nil {
 			return err
 		}
-		return writeUnit(ctx, order.App.ID, []byte(made.Next))
+		if err := writeUnit(ctx, order.App.ID, []byte(made.Next)); err != nil {
+			return err
+		}
+		return staysFromNowOn(journal)
 	}
 	if !made.Replaced {
 		if err := journal.Begin(app.Stopping); err != nil {
@@ -172,16 +186,18 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 
 // goBack gives an app its unit from before a change again, and waits until it is
 // ready. If someone wants the app to run and it does not become ready, systemd goes on
-// trying.
+// trying. If this fails before Made.Restored, the app can still have the unit or the
+// container of the change.
 func goBack(ctx context.Context, order app.Order, made Made, journal Journal) error {
 	if err := journal.Begin(app.GoingBack); err != nil {
 		return err
 	}
-	if order.Stopped {
-		return writeUnit(ctx, order.App.ID, []byte(made.Unit))
-	}
 	if !made.Restored {
-		if err := writeUnit(ctx, order.App.ID, startingWithMachine(made.Unit)); err != nil {
+		unit := []byte(made.Unit)
+		if !order.Stopped {
+			unit = startingWithMachine(made.Unit)
+		}
+		if err := writeUnit(ctx, order.App.ID, unit); err != nil {
 			return err
 		}
 		if made.Replaced { // otherwise, the container from before can still run
@@ -192,6 +208,9 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 		if err := journal.Keep(func(m *Made) { m.Restored = true }); err != nil {
 			return err
 		}
+	}
+	if order.Stopped {
+		return nil
 	}
 	since, err := startOnce(ctx, order.App.ID, journal, func(m *Made) *time.Time { return &m.TriedAgain })
 	if err != nil {
@@ -214,9 +233,9 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 // container to replace it, or its job without anyone who looks at it, and did not end. The
 // operation wrote down that it began to stop the app, or to run the job.
 //
-// What it wrote down is not enough. The container can still run, and the operation can have
-// ended long ago if the agent is from a backup. So the unit of the app has to be the last
-// one that the operation wrote and, unless it is a job, one that someone wants to run.
+// What it wrote down is not enough, also if it is the last one that changed the app, as
+// ReachOf says: the container can still run. So the unit of the app has to be the last one
+// that the operation wrote and, unless it is a job, one that someone wants to run.
 func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	unit, err := readUnit(order.App.ID)
 	if errors.Is(err, fs.ErrNotExist) {
