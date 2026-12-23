@@ -82,7 +82,7 @@ type Operation struct {
 	Volumes         []OperationVolume `json:"volumes" doc:"Volumes that the operation gives to the app. The ones that the image keeps data in are known only once the operation ends. If the operation failed before the app had them, the ones that it created are gone"`
 	Revision        int64             `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
 	Result          OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
-	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
+	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, or why it does not go on now while it runs, for a person"`
 	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
 	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`

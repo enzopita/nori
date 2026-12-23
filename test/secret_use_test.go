@@ -259,7 +259,7 @@ func TestSecretMovedToAnotherPlaceIsNotSent(t *testing.T) {
 			if r.exitCode != exitNotDone {
 				t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
 			}
-			if want := "the server could not let the machine begin, and nothing changed"; !strings.Contains(r.stderr, want) {
+			if want := "the server cannot read the secret MINE of the project blog, so the machine did not begin, and nothing changed"; !strings.Contains(r.stderr, want) {
 				t.Errorf("printed %q, want it to say %q", r.stderr, want)
 			}
 			if traces := web.traces(); len(traces) != 0 {

@@ -152,11 +152,23 @@ func (c *ProjectChange) UseSecrets(ctx context.Context, operation string, names 
 	return sizes, nil
 }
 
-// Secrets returns the values of the secrets that the operation uses, by name. Only an
-// operation reads them, to give them to its machine.
+// UnreadableSecretError is ErrUnreadable for the secret with a name.
+type UnreadableSecretError struct {
+	Name string
+	err  error
+}
+
+func (e UnreadableSecretError) Error() string { return e.err.Error() }
+
+func (e UnreadableSecretError) Unwrap() error { return e.err }
+
+// Secrets returns the values of the secrets that the operation uses, by name. It returns
+// an UnreadableSecretError if the key of the server does not open one. Only an operation
+// reads them, to give them to its machine.
 func (c *OperationChange) Secrets(ctx context.Context) (map[string]app.Hidden, error) {
 	rows, err := c.tx.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.version, secrets.sealed_value
-		FROM operation_secrets JOIN secrets ON secrets.id = operation_secrets.secret_id WHERE operation_secrets.operation_id = ?`, c.Operation.ID)
+		FROM operation_secrets JOIN secrets ON secrets.id = operation_secrets.secret_id WHERE operation_secrets.operation_id = ?
+		ORDER BY secrets.name`, c.Operation.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +185,9 @@ func (c *OperationChange) Secrets(ctx context.Context) (map[string]app.Hidden, e
 			return nil, errors.New("a secret of the operation was deleted")
 		}
 		value, err := c.sealer.open(secretLabel(c.Operation.App.Project.ID, id, name, version), sealed)
+		if errors.Is(err, ErrUnreadable) {
+			return nil, UnreadableSecretError{name, err}
+		}
 		if err != nil {
 			return nil, err
 		}

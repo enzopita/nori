@@ -124,10 +124,13 @@ func TestAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
 				w := startsWaiting(t, action, "healthy", "--ready-timeout", "1m") // the commands of the test take a while
 				w.admin.createsSecrets()
 				w.machine().passesChecksOfOthers(w.db.ID)
+				// An agent that was killed while it waits downloads the image again.
+				w.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+				w.machine().hasPrivateImages("ghcr.io", "octocat", registryPassword)
 				before := w.machine().secretsOfPodman()
-				args := append([]string{"app", action, "blog/web", "--no-wait"}, withSecrets...)
+				args := append([]string{"app", action, "blog/web", "--image", "ghcr.io/owner/site:2", "--no-wait"}, withSecrets...)
 				if action == "create" {
-					args = append(args, "--image", "nginx:1.29", "--depends-on", "db=healthy")
+					args = append(args, "--depends-on", "db=healthy")
 				}
 				started := readJSON[appOperation](w.admin, args...)
 				w.admin.waitForStep(started.ID, "waiting")
