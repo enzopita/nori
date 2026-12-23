@@ -1,6 +1,7 @@
 package test
 
 import (
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"slices"
@@ -177,6 +178,62 @@ func TestRemovingAsksAgainWhenTheNameIsOfAnotherApp(t *testing.T) {
 	}
 }
 
+func TestRemovingAsksAgainWhenTheAppChanged(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	term := admin.openTerminal("app", "remove", "blog/web")
+	term.waitFor("[y/N] ")
+	admin.changed("change", "blog/web", "--image", "nginx:1.30")
+
+	term.typeKeys("yes\n")
+	asks := regexp.MustCompile(`(?s)\[y/N\] .*Nothing was removed: meanwhile, someone changed the app.*nginx:1\.30.*\[y/N\] `)
+	waitUntil(t, "it asks again", func() bool { return asks.MatchString(term.screen.String()) })
+	if now := admin.appNow(); now.ID != created.ID || now.State != "running" {
+		t.Errorf("the app is %+v, want it running", now)
+	}
+	term.typeKeys("no\n")
+	if code := term.exitCode(); code == 0 {
+		t.Errorf("app remove exited with 0:\n%s", term.screen.String())
+	}
+	if apps := admin.apps(); len(apps) != 1 {
+		t.Errorf("the server has the apps %+v, want the one that nobody confirmed", apps)
+	}
+}
+
+func TestServerRemovesOnlyTheRevisionThatWasConfirmed(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("change", "blog/web", "--image", "nginx:1.30")
+
+	refused := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/apps/web?id="+created.ID+"&revision=1", "Bearer "+s.token(), nil)
+	var answered struct {
+		Code    string `json:"code"`
+		Current struct {
+			ID       string `json:"id"`
+			Revision int64  `json:"revision"`
+		} `json:"current"`
+	}
+	if err := json.Unmarshal([]byte(readAll(t, refused)), &answered); err != nil {
+		t.Fatal(err)
+	}
+	if answered.Code != "revision-changed" {
+		t.Errorf("the code is %q, want revision-changed", answered.Code)
+	}
+	if answered.Current.ID != created.ID || answered.Current.Revision != 2 {
+		t.Errorf("the current revision is %+v, want the revision 2 of the same app", answered.Current)
+	}
+	if now := admin.appNow(); now.State != "running" {
+		t.Errorf("the app is %+v, want it running", now)
+	}
+
+	accepted := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/apps/web?id="+created.ID+"&revision=2", "Bearer "+s.token(), nil)
+	if accepted.StatusCode != http.StatusAccepted {
+		t.Errorf("with the current revision, the server answered %s: %s", accepted.Status, readAll(t, accepted))
+	}
+}
+
 func TestServerRemovesOnlyTheAppThatWasConfirmed(t *testing.T) {
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
@@ -185,7 +242,7 @@ func TestServerRemovesOnlyTheAppThatWasConfirmed(t *testing.T) {
 	second := admin.createdApp("blog/web")
 	start := len(admin.auditLog())
 
-	response := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/apps/web?id="+first.ID, "Bearer "+s.token(), nil)
+	response := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/apps/web?revision=1&id="+first.ID, "Bearer "+s.token(), nil)
 	if response.StatusCode != http.StatusConflict {
 		t.Errorf("the server answered %s, want %d", response.Status, http.StatusConflict)
 	}
@@ -197,8 +254,8 @@ func TestServerRemovesOnlyTheAppThatWasConfirmed(t *testing.T) {
 	if want := "invalid-request"; refused.Code != want {
 		t.Errorf("without the ID, the code is %q, want %q", refused.Code, want)
 	}
-	if got, want := locationsOf(refused), []string{"query.id"}; !slices.Equal(got, want) {
-		t.Errorf("without the ID, it blames %q, want %q", got, want)
+	if got, want := locationsOf(refused), []string{"query.id", "query.revision"}; !slices.Equal(got, want) {
+		t.Errorf("without the ID and the revision, it blames %q, want %q", got, want)
 	}
 	if now := admin.appNow(); now.ID != second.ID || now.State != "running" {
 		t.Errorf("the app is %+v, want the second one, running", now)

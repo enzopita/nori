@@ -39,7 +39,11 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/apps/{app}/stop":    changeOfApp("stop"),
 	"post /api/v1/projects/{project}/apps/{app}/restart": changeOfApp("restart"),
 	"delete /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
-		return change{"DELETE", "/api/v1/projects/blog/apps/web?id=" + admin.createdApp("blog/web").ID, ""}
+		return change{"DELETE", "/api/v1/projects/blog/apps/web?revision=1&id=" + admin.createdApp("blog/web").ID, ""}
+	},
+	"put /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
+		created := admin.createdApp("blog/web")
+		return change{"PUT", "/api/v1/projects/blog/apps/web", `{"id":"` + created.ID + `","revision":1,"document":{"image":"nginx:1.30"}}`}
 	},
 	"post /api/v1/projects/{project}/registry-credentials": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects/blog/registry-credentials", `{"registry":"ghcr.io","user":"octocat","password":"new"}`}

@@ -192,6 +192,10 @@ var migrations = []string{
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
 	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
+
+	// A revision of an app that was stopped was not tried until the app starts.
+	`ALTER TABLE revisions ADD COLUMN tried_at INTEGER;
+	UPDATE revisions SET tried_at = created_at;`,
 }
 
 // Store is an open database.

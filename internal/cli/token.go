@@ -34,7 +34,8 @@ A new project with the name of one that was removed is another project, which th
 access token does not cover.
 
 The permission read also shows the logs of the apps that the access token covers.
-An app can write a secret to its own log, such as a password in an error.`,
+An app can write a secret to its own log, such as a password in an error. What a
+health check prints counts as a log too, so it is in no error and not in the audit log.`,
 		Example: "  nori token create assistant\n" +
 			"  nori token create deploy-script --permission operate\n" +
 			"  nori token create client --permission admin --project blog --project shop",

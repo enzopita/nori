@@ -50,6 +50,25 @@ func TestExactImageHasTheDigestInsteadOfTheTag(t *testing.T) {
 	}
 }
 
+func TestSameImageCanHaveTwoNames(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		a, b string
+		same bool
+	}{
+		{"nginx", "docker.io/library/nginx:latest", true},
+		{"nginx:1.29", "docker.io/nginx:1.29", true},
+		{"nginx:1.29", "nginx:1.30", false},
+		{"nginx:1.29", "ghcr.io/library/nginx:1.29", false},
+		{"nginx:1.29@" + digest, "nginx@" + digest, true},
+		{"nginx:1.29", "nginx@" + digest, false},
+	} {
+		if got := app.IsSameImage(test.a, test.b); got != test.same {
+			t.Errorf("that %s and %s are the same image is %t, want %t", test.a, test.b, got, test.same)
+		}
+	}
+}
+
 func TestReasonIsOneShortLineThatATerminalCanShow(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{
@@ -90,6 +109,11 @@ func TestProgressThatNoAgentSendsIsRefused(t *testing.T) {
 		"with a reason in several lines": {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "a\nb"}}, false},
 		"with an image that is no name":  {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: "\x1b"}}, false},
 		"with an image that is not full": {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: "nginx"}}, false},
+		"with an image that can move": {app.Progress{Outcome: &app.Outcome{
+			Result: app.Succeeded, Applied: true, Image: "docker.io/library/nginx:latest",
+		}}, false},
+		"that was undone":                {app.Progress{Outcome: &app.Outcome{Result: app.Undone, Reason: "no"}}, true},
+		"that was undone and is applied": {app.Progress{Outcome: &app.Outcome{Result: app.Undone, Applied: true, Image: image}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -409,20 +409,22 @@ const (
 // one that the operation takes, if it takes any. After a question mark, it is what the
 // operation takes in the query.
 var operationUsers = map[string]struct{ who, body string }{
-	"get /api/v1/whoami":                                                {forAnyone, ""},
-	"get /api/v1/certificate-authority":                                 {forAnyone, ""},
-	"get /api/v1/machines":                                              {forAnyone, ""},
-	"get /api/v1/containers":                                            {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects":                                              {forAnyone, ""}, // only its projects
-	"get /api/v1/projects/{project}":                                    {forProject, ""},
-	"get /api/v1/apps":                                                  {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects/{project}/apps":                               {forProject, ""},
-	"post /api/v1/projects/{project}/apps":                              {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
-	"get /api/v1/projects/{project}/apps/{app}":                         {forProject, ""},
-	"post /api/v1/projects/{project}/apps/{app}/start":                  {forProject, ""},
-	"post /api/v1/projects/{project}/apps/{app}/stop":                   {forProject, ""},
-	"post /api/v1/projects/{project}/apps/{app}/restart":                {forProject, ""},
-	"delete /api/v1/projects/{project}/apps/{app}":                      {forProject, "?id=aaaaaaaaaaaa"},
+	"get /api/v1/whoami":                                 {forAnyone, ""},
+	"get /api/v1/certificate-authority":                  {forAnyone, ""},
+	"get /api/v1/machines":                               {forAnyone, ""},
+	"get /api/v1/containers":                             {forAnyone, ""}, // only the ones of its projects
+	"get /api/v1/projects":                               {forAnyone, ""}, // only its projects
+	"get /api/v1/projects/{project}":                     {forProject, ""},
+	"get /api/v1/apps":                                   {forAnyone, ""}, // only the ones of its projects
+	"get /api/v1/projects/{project}/apps":                {forProject, ""},
+	"post /api/v1/projects/{project}/apps":               {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
+	"get /api/v1/projects/{project}/apps/{app}":          {forProject, ""},
+	"put /api/v1/projects/{project}/apps/{app}":          {forProject, `{"id":"aaaaaaaaaaaa","revision":1,"document":{"image":"nginx"}}`},
+	"post /api/v1/projects/{project}/apps/{app}/start":   {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, ""},
+	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, "?id=aaaaaaaaaaaa&revision=1"},
+
 	"get /api/v1/projects/{project}/apps/{app}/logs":                    {forProject, ""},
 	"get /api/v1/projects/{project}/apps/{app}/logs/follow":             {forProject, ""},
 	"get /api/v1/operations/{operation}":                                {forOperation, ""},

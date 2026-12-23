@@ -35,15 +35,17 @@ const (
 	waiting // it ended by itself, and systemd will start it again
 )
 
-// status is what the server is told of an app that did not end for good. One that
-// failed shows as running only once it is ready again.
-func (a appearance) status(ready time.Duration) app.Status {
-	state := app.StateRunning
-	switch {
-	case a.phase == waiting, a.failures > 0 && (a.phase == starting || a.ran < ready):
+// status is what the server is told of an app that did not end for good, with what
+// Podman found if it checked the app. One that failed is restarting until it is ready
+// again.
+func (a appearance) status(ready time.Duration, found health) app.Status {
+	state := app.StateStarting
+	if a.phase == running {
+		state = stateOfHealth[found]
+	}
+	isReady := state == app.StateHealthy || state == app.StateRunning && a.ran >= ready
+	if a.phase == waiting || a.failures > 0 && !isReady && state != app.StateUnhealthy {
 		state = app.StateRestarting
-	case a.phase == starting:
-		state = app.StateStarting
 	}
 	return app.Status{State: state, Failures: a.failures}
 }

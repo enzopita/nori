@@ -33,7 +33,8 @@ import (
 // is a copy, or it never heard. The server then refuses it. Otherwise it calls Allow
 // again for each operation that still counts, and Close for the others. Before it calls
 // Allow for one that someone cancelled meanwhile, it calls Cancel. An operation that the
-// agent stopped in the middle of goes on only after that.
+// agent stopped in the middle of goes on only after that, unless it had stopped the
+// container of an app to replace it: that app does not wait for the server.
 type Apps interface {
 	// Kept returns the operations that the server did not close.
 	Kept() (app.Kept, error)

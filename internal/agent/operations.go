@@ -37,8 +37,10 @@ type operations struct {
 
 // attempt is an operation that this process carries out.
 type attempt struct {
-	news   chan struct{}      // closed when there is something new to tell
-	cancel context.CancelFunc // stops what the operation does, once its record is cancelled
+	news chan struct{} // closed when there is something new to tell
+	// cancel stops what the operation does, once its record is cancelled. It is nil until
+	// the operation reads its record for the first time.
+	cancel context.CancelFunc
 }
 
 // record is what the agent keeps of an operation.
@@ -60,7 +62,7 @@ const (
 )
 
 // openOperations returns the operations that the agent with the data in a directory
-// kept. None of them goes on before Allow. It fails if a record is damaged.
+// kept. None of them goes on before resume or Allow. It fails if a record is damaged.
 func openOperations(data string, work *background.Group) (*operations, error) {
 	o := &operations{directory: filepath.Join(data, operationsName), work: work, working: map[string]*attempt{}}
 	if _, err := o.Kept(); err != nil {
@@ -192,9 +194,9 @@ func (o *operations) Accept(order app.Order) error {
 // trusts nothing that the server says.
 func check(order app.Order) error {
 	switch order.Action {
-	case app.Create:
+	case app.Create, app.Change:
 		if order.Document == nil {
-			return errors.New("the server sent an order to create an app without its configuration")
+			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
 		if err := order.Document.Check(); err != nil {
 			return err
@@ -206,6 +208,15 @@ func check(order app.Order) error {
 	default:
 		return errors.New("the server sent an order for an action that this agent does not know")
 	}
+	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
+		return errors.New("the server sent an order with what only a change of an app uses")
+	}
+	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
+		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
+	}
+	if order.Image != "" && !app.IsExact(order.Image) {
+		return errors.New("the server sent an order to keep a version of an image that is not exact")
+	}
 	for _, id := range []string{order.Operation, order.App.ID, order.App.Project.ID} {
 		if !app.IsID(id) {
 			return errors.New("the server sent an order with an ID that it does not create")
@@ -215,6 +226,28 @@ func check(order app.Order) error {
 		return errors.New("the server sent an order with a range of user IDs that does not exist")
 	}
 	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check())
+}
+
+// resume goes on with the operations that stopped the container of an app when the agent
+// ended, without waiting for the server: the app comes back only once they end, and it
+// does not depend on the server (ADR 0003). They have all that they need on the machine.
+// The other operations wait for Allow, because the server can have ended them since.
+func (o *operations) resume() error {
+	records, err := o.all()
+	if err != nil {
+		return err
+	}
+	for id, kept := range records {
+		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
+		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
+			continue
+		}
+		slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
+		if err := o.Allow(id, app.Confidential{}); err != nil {
+			slog.Error("could not go on with an operation before the server asks for it", "operation", id, "error", err)
+		}
+	}
+	return nil
 }
 
 // checkConfidential does what check does, for what is confidential. The error has no
@@ -275,10 +308,8 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 			return false, err
 		}
 	}
-	cancelled, cancel := context.WithCancel(context.Background())
 	err = o.work.Go(func(ctx context.Context) {
-		defer cancel()
-		o.finish(ctx, cancelled, kept.Order, confidential)
+		o.finish(ctx, kept.Order, confidential)
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		close(o.working[id].news)
@@ -288,10 +319,9 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 		}
 	})
 	if err != nil {
-		cancel()
 		return false, err
 	}
-	o.working[id] = &attempt{make(chan struct{}), cancel}
+	o.working[id] = &attempt{news: make(chan struct{})}
 	return true, nil
 }
 
@@ -319,7 +349,7 @@ func (o *operations) Cancel(id string) error {
 	if err := o.write(kept); err != nil {
 		return err
 	}
-	if works {
+	if works && working.cancel != nil {
 		working.cancel()
 	}
 	return nil
@@ -327,10 +357,10 @@ func (o *operations) Cancel(id string) error {
 
 // finish carries an order out until it ends or is cancelled, and keeps how it ends. If
 // the agent stops first, the operation goes on when the server allows it again.
-func (o *operations) finish(ctx, cancelled context.Context, order app.Order, confidential app.Confidential) {
+func (o *operations) finish(ctx context.Context, order app.Order, confidential app.Confidential) {
 	var outcome app.Outcome
 	ended := insist(ctx, order.Operation, func() (err error) {
-		outcome, err = o.carryOutOrUndo(ctx, cancelled, order, confidential)
+		outcome, err = o.carryOutOrUndo(ctx, order, confidential)
 		return err
 	})
 	if ended {
@@ -363,21 +393,33 @@ func insist(ctx context.Context, id string, do func() error) bool {
 // carryOutOrUndo carries an order out, unless its record says that it was cancelled, or
 // says so before the end. Then it makes the machine be as it was before the operation,
 // which did not begin to replace what runs.
-func (o *operations) carryOutOrUndo(ctx, cancelled context.Context, order app.Order, confidential app.Confidential) (app.Outcome, error) {
-	kept, err := journal{o, order.Operation}.read()
+func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confidential app.Confidential) (app.Outcome, error) {
+	untilCancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelled, err := o.heed(order.Operation, cancel)
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	if !kept.Cancelled {
-		untilCancelled, stop := context.WithCancel(ctx)
-		defer context.AfterFunc(cancelled, stop)()
-		defer stop()
+	if !cancelled {
 		outcome, err := o.carryOut(untilCancelled, order, confidential)
 		if kept, readErr := (journal{o, order.Operation}).read(); readErr != nil || !kept.Cancelled {
 			return outcome, errors.Join(err, readErr)
 		}
 	}
 	return app.Outcome{Result: app.Cancelled}, o.apps.Undo(ctx, order)
+}
+
+// heed makes whoever cancels an operation that this process carries out call cancel from
+// now on. It reports whether someone cancelled it before.
+func (o *operations) heed(id string, cancel context.CancelFunc) (cancelled bool, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kept, err := o.find(id)
+	if err != nil {
+		return false, err
+	}
+	o.working[id].cancel = cancel
+	return kept.Cancelled, nil
 }
 
 // carryOut does what an order says, from where it stopped if it began before. An
@@ -472,7 +514,7 @@ func (o *operations) Close(id string) error {
 		return err
 	}
 	kept.Closed = true
-	kept.Order.Document = nil // nobody needs what the person wrote in it anymore
+	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
 	if err := o.write(kept); err != nil {
 		return err
 	}

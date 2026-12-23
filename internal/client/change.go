@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/enzopita/nori/internal/api"
 )
@@ -121,6 +122,16 @@ func (c *Change) CreateApp(ctx context.Context, project string, app api.NewApp) 
 	return send[api.Operation](ctx, c, http.MethodPost, path, app)
 }
 
+// ChangeApp starts the operation that gives an app another document. It fails with the
+// code revision-changed if the app is not at the revision that the change starts from.
+func (c *Change) ChangeApp(ctx context.Context, project, name string, change api.ChangedApp) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return send[api.Operation](ctx, c, http.MethodPut, path, change)
+}
+
 // StartApp starts the operation that starts an app.
 func (c *Change) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
 	return c.changeApp(ctx, project, name, "start")
@@ -145,13 +156,14 @@ func (c *Change) changeApp(ctx context.Context, project, name, action string) (a
 }
 
 // RemoveApp starts the operation that removes an app. It fails with the code
-// revision-changed if the app with the name is not the one with this ID.
-func (c *Change) RemoveApp(ctx context.Context, project, name, id string) (api.Operation, error) {
+// revision-changed if the app with the name is not at the revision that was confirmed.
+func (c *Change) RemoveApp(ctx context.Context, project, name string, confirmed api.SeenApp) (api.Operation, error) {
 	path, err := pathOfApp(project, name)
 	if err != nil {
 		return api.Operation{}, err
 	}
-	return send[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+	query := url.Values{"id": {string(confirmed.ID)}, "revision": {strconv.FormatInt(confirmed.Revision, 10)}}
+	return send[api.Operation](ctx, c, http.MethodDelete, path+"?"+query.Encode(), nil)
 }
 
 // CancelOperation cancels the operation with an ID.

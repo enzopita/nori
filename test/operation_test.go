@@ -222,6 +222,7 @@ func TestResultThatAMachineCannotSayIsNotShown(t *testing.T) {
 		"because no operation ends with it":        `{"result":"hidden","applied":false}`,
 		"because it did nothing":                   `{"result":"succeeded","applied":false,"reason":"hidden"}`,
 		"because its image is not a version":       `{"result":"succeeded","applied":true,"image":"hidden\nimage"}`,
+		"because only a change is undone":          `{"result":"undone","applied":false,"reason":"hidden"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -261,6 +262,37 @@ func TestCreationWithoutAnImageIsRefused(t *testing.T) {
 	}
 	if o := admin.operation(started.ID); o.Result != "running" || len(o.Steps) != 0 {
 		t.Errorf("the operation is %+v, want it to be running and to say nothing", o)
+	}
+}
+
+func TestChangeWithoutAnImageIsRefused(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	const nameless = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true`
+	machine := &hostile.Machine{
+		Certificate: admin.joinByHand(s, "web"),
+		Answers:     map[string]string{hostile.Description: hostile.HonestMachine},
+		Progress:    nameless + `,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`,
+	}
+	leave := connectHostile(t, s, machine)
+	admin.waitForMachine("web", true)
+	admin.createdApp("blog/web")
+	leave()
+	admin.waitForMachine("web", false)
+	machine.Progress = nameless + `}}`
+	t.Cleanup(connectHostile(t, s, machine))
+	admin.waitForMachine("web", true)
+
+	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--variable", "A=1", "--no-wait")
+	waitUntil(t, "the log says what is wrong with the result", func() bool {
+		return strings.Contains(s.stderr.String(), "the machine does not say which version of the image the app has")
+	})
+	if tries := "could not record how an operation goes"; strings.Contains(s.stderr.String(), tries) {
+		t.Errorf("the server tried to record the result:\n%s", s.stderr.String())
+	}
+	if o := admin.operation(started.ID); o.Result != "running" {
+		t.Errorf("the operation is %+v, want it to be running", o)
 	}
 }
 

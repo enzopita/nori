@@ -1,0 +1,140 @@
+package test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The nori of the tests gives an app 3 seconds to become ready, instead of 2 minutes.
+
+func TestAppCanHaveMoreTimeToBecomeReady(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("exit 1")
+	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx:1.29", "--health-cmd", "true", "--ready-timeout", "1m", "--no-wait")
+	// The 3 seconds have room for 7 checks.
+	waitUntil(t, "nori checks the app for more than 3 seconds", func() bool { return web.checks() > 8 })
+	web.checksAppsWith("")
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if shown := admin.nori("", "app", "show", "blog/web").stdout; !strings.Contains(shown, "\nReady within: 1m\n") {
+		t.Errorf("app show printed\n%s\nwant it to have the time of the app", shown)
+	}
+}
+
+func TestTimeToBecomeReadyIsTheOneOfTheRevision(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		action, code, reason string
+		args                 []string
+	}{
+		"when the app starts again": {"restart", "failed", "did not pass within 10s", nil},
+		"when a change goes back": {
+			"change", "failed", "did not pass within 3s. ",
+			[]string{"--ready-timeout", ""},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.checksAppsWith("")
+			admin.createdApp("blog/web", "--health-cmd", "true", "--ready-timeout", "10s")
+			web.checksAppsWith("exit 1")
+
+			r := admin.change(test.action, "blog/web", append(test.args, "--json")...)
+			refused := checkFailure(t, r, test.code, test.reason)
+			if test.action == "change" && !strings.Contains(refused.Error, "Going back did not work either: its health check did not pass within 10s") {
+				t.Errorf("printed %q, want it to say that the revision from before had its own 10 seconds", refused.Error)
+			}
+		})
+	}
+}
+
+func TestTimeToBecomeReadyNeverStartsOver(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		action string
+		args   []string
+		checks int // after the agent is back
+	}{
+		"when a change goes on":  {"change", []string{"--variable", "BROKEN=1"}, 2}, // one of the new revision, and one of the one from before
+		"when a restart goes on": {"restart", nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("")
+			i.admin.createdApp("blog/web", "--health-cmd", "true")
+			i.web.checksAppsWith("exit 1")
+			arguments := append([]string{"app", test.action, "blog/web", "--no-wait"}, test.args...)
+			started := readJSON[appOperation](i.admin, arguments...)
+			i.admin.waitForStep(started.ID, "checking")
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			checked := i.web.checks()
+			time.Sleep(3 * time.Second) // all the time that the app has
+			if test.action == "change" {
+				i.web.checksAppsWith(`! grep -q BROKEN "$HOME/.config/containers/systemd/$3.container"`)
+			}
+
+			i.web.startAgent("agent")
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			if o := i.admin.operation(started.ID); !strings.Contains(o.Reason, "its health check did not pass within 3s") {
+				t.Errorf("the operation has %s (%s), want it to say that the time passed", o.Result, o.Reason)
+			}
+			if got := i.web.checks() - checked; got != test.checks {
+				t.Errorf("after the time passed, nori checked the app %d times, want %d", got, test.checks)
+			}
+		})
+	}
+}
+
+func TestAppThatDoesNotGoBackStaysAtTheNewRevision(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	before := admin.createdApp("blog/web", "--variable", "A=x\uffff")
+	secrets := web.secretsOfPodman()
+	web.failsToRunAppsWith("BROKEN=1")
+
+	r := admin.change("change", "blog/web", "--variable", "BROKEN=1", "--stay-after-failure", "--json")
+	refused := checkFailure(t, r, "failed", "the app blog/web did not become ready with the revision 2, and stays at it", "It ended by itself")
+	if o := admin.operation(refused.Operation); slices.Contains(o.steps(), "going-back") || o.Made != 2 {
+		t.Errorf("the operation is %+v, want it not to go back, and to make the revision 2", o)
+	}
+	now := admin.appNow()
+	if now.State != "restarting" || now.Revision.Number != 2 || !now.Revision.Tried || now.Revision.Ready {
+		t.Errorf("the app is %+v with the revision %+v, want it restarting, with the revision 2 not ready", now, now.Revision)
+	}
+	if !web.startsWithMachine(before.ID) {
+		t.Error("the app does not start with its machine")
+	}
+	if got := web.secretsOfPodman(); len(got) != 1 || slices.Equal(got, secrets) {
+		t.Errorf("the machine has the secrets %v, want only the one of the new revision, and not %v", got, secrets)
+	}
+
+	// The option counts for the next change too, until someone takes it away.
+	r = admin.change("change", "blog/web", "--variable", "BROKEN=1 and more", "--stay-after-failure=false", "--json")
+	checkFailure(t, r, "failed", "Going back did not work either")
+	if got := admin.appNow().Revision.Number; got != 2 {
+		t.Errorf("the app has the revision %d, want the one from before, 2", got)
+	}
+}
+
+func TestTimeToBecomeReadyThatIsNotValidIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	for _, wrong := range []string{"2", "9s", "25h", "1m0.5s", "soon"} {
+		r := admin.createApp("blog/web", "--image", "nginx:1.29", "--ready-timeout", wrong, "--json")
+		refused := parseFailure(t, r.stderr)
+		if got, want := locationsOf(refused), []string{"body.document.ready_timeout"}; !slices.Equal(got, want) {
+			t.Errorf("with %q, it blames %q, want %q", wrong, got, want)
+		}
+		if want := "from 10 seconds to 1 day"; !strings.Contains(refused.Error, want) {
+			t.Errorf("with %q, printed %q, want it to say %q", wrong, refused.Error, want)
+		}
+	}
+}

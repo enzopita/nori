@@ -18,7 +18,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Start, app.Stop, app.Restart, app.Remove)
+	return enumOf(app.Create, app.Change, app.Start, app.Stop, app.Restart, app.Remove)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -28,6 +28,7 @@ type OperationResult string
 const (
 	OperationRunning   OperationResult = OperationResult(app.Running)
 	OperationSucceeded OperationResult = OperationResult(app.Succeeded)
+	OperationUndone    OperationResult = OperationResult(app.Undone)
 	OperationFailed    OperationResult = OperationResult(app.Failed)
 	OperationCancelled OperationResult = OperationResult(app.Cancelled)
 	OperationUnknown   OperationResult = OperationResult(app.Unknown)
@@ -36,7 +37,7 @@ const (
 
 // Schema lists the results.
 func (OperationResult) Schema(huma.Registry) *huma.Schema {
-	return enumOf(OperationRunning, OperationSucceeded, OperationFailed, OperationCancelled, OperationUnknown, OperationAbandoned)
+	return enumOf(OperationRunning, OperationSucceeded, OperationUndone, OperationFailed, OperationCancelled, OperationUnknown, OperationAbandoned)
 }
 
 // OperationStep is a part of an operation that takes time.
@@ -48,17 +49,18 @@ const (
 	StepStopping    OperationStep = OperationStep(app.Stopping)
 	StepStarting    OperationStep = OperationStep(app.Starting)
 	StepChecking    OperationStep = OperationStep(app.Checking)
+	StepGoingBack   OperationStep = OperationStep(app.GoingBack)
 )
 
 // Schema lists the steps.
 func (OperationStep) Schema(huma.Registry) *huma.Schema {
-	return enumOf(StepDownloading, StepStopping, StepStarting, StepChecking)
+	return enumOf(StepDownloading, StepStopping, StepStarting, StepChecking, StepGoingBack)
 }
 
 // BegunStep is a step that an operation began. It ends when the next one begins, or
 // with the operation.
 type BegunStep struct {
-	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready"`
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready"`
 	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
 }
 
@@ -71,8 +73,9 @@ type Operation struct {
 	AppID           string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine         MachineName     `json:"machine" doc:"Name of the machine where the app is"`
 	Document        *app.Document   `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
-	Result          OperationResult `json:"result" doc:"How the operation ended, or running while it did not. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
-	Reason          string          `json:"reason,omitempty" doc:"Why the operation failed or was abandoned, for a person"`
+	Revision        int64           `json:"revision,omitempty" doc:"Number of the revision that the operation made. It is missing if it made none, or did not yet"`
+	Result          OperationResult `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
+	Reason          string          `json:"reason,omitempty" doc:"Why the operation did not succeed, for a person"`
 	CancelRequested bool            `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
 	Steps           []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
 	CreatedAt       time.Time       `json:"created_at" doc:"When the operation was accepted"`
@@ -82,7 +85,7 @@ type Operation struct {
 func operationOf(o project.Operation) Operation {
 	described := Operation{
 		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
-		Machine: MachineName(o.App.Machine.Name), Document: o.Document, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested,
+		Machine: MachineName(o.App.Machine.Name), Document: o.Document, Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested,
 		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
 			return BegunStep{Step: OperationStep(s.Step), BeganAt: time.Unix(s.At, 0).UTC()}
 		}),
