@@ -454,11 +454,11 @@ func (c *computer) failsToRunAppsWith(text string) {
 	}
 }
 
-// holdsJobs makes every job that starts from now on run until the test ends it. Without
-// this, a job ends well at once.
-func (c *computer) holdsJobs() {
+// holdsJobs makes every job that starts from now on run until the test ends it, or until the
+// test calls release. Without this, a job ends well at once.
+func (c *computer) holdsJobs() (release func()) {
 	c.t.Helper()
-	c.makesSystemd("jobs-held")
+	return c.makesSystemd("jobs-held")
 }
 
 // endsJob makes the job with an ID end by itself.

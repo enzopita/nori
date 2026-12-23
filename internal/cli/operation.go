@@ -287,11 +287,15 @@ func stepText(o api.Operation, step api.OperationStep) string {
 // doneText and failedText say how an operation ended. A new action has words of its
 // own in both.
 func doneText(o api.Operation) string {
-	where := fmt.Sprintf("the app %s on %s", subject(o), o.Machine)
+	kind := "app"
+	if o.Job {
+		kind = "job"
+	}
+	where := fmt.Sprintf("the %s %s on %s", kind, subject(o), o.Machine)
 	switch app.Action(o.Action) {
 	case app.Create:
 		if began(o, api.StepRunning) {
-			return fmt.Sprintf("Created the job %s on %s, and it ended well\n", subject(o), o.Machine) + createdVolumesText(o)
+			return "Created " + where + ", and it ended well\n" + createdVolumesText(o)
 		}
 		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Change:
@@ -299,21 +303,23 @@ func doneText(o api.Operation) string {
 			name := subject(o)
 			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", name) + shownDrift(o.Drift, name)
 		}
-		if o.Document != nil && o.Document.Job {
-			return doneChangeOfJob(o)
+		changed := fmt.Sprintf("Changed %s to the revision %d", where, o.Revision)
+		switch {
+		case !began(o, api.StepStarting):
+			return changed + untriedText(o) + createdVolumesText(o)
+		case began(o, api.StepRunning):
+			return changed + ", and it ended well\n" + createdVolumesText(o)
+		default:
+			return changed + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 		}
-		if !began(o, api.StepStarting) {
-			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision) + createdVolumesText(o)
-		}
-		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.GoBack:
 		if o.Revision == 0 {
 			name := subject(o)
 			return fmt.Sprintf("The app %s is as its revision %d already, so nothing changed\n", name, o.BackTo) + shownDrift(o.Drift, name)
 		}
-		went := fmt.Sprintf("The app %s on %s went back to its revision %d, which is now also its revision %d", subject(o), o.Machine, o.BackTo, o.Revision)
+		went := fmt.Sprintf("The %s %s on %s went back to its revision %d, which is now also its revision %d", kind, subject(o), o.Machine, o.BackTo, o.Revision)
 		if !began(o, api.StepStarting) {
-			return went + ". It is stopped, so nobody tried that revision yet\n" + createdVolumesText(o)
+			return went + untriedText(o) + createdVolumesText(o)
 		}
 		return went + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.UpdateImage:
@@ -324,9 +330,9 @@ func doneText(o api.Operation) string {
 		if o.Revision == 0 {
 			return fmt.Sprintf("The app %s has the newest version of %s already, so nothing changed\n", subject(o), image)
 		}
-		has := fmt.Sprintf("The app %s on %s has the newest version of %s now, as its revision %d", subject(o), o.Machine, image, o.Revision)
+		has := fmt.Sprintf("The %s %s on %s has the newest version of %s now, as its revision %d", kind, subject(o), o.Machine, image, o.Revision)
 		if !began(o, api.StepStarting) {
-			return has + ". It is stopped, so nobody tried that revision yet\n" + createdVolumesText(o)
+			return has + untriedText(o) + createdVolumesText(o)
 		}
 		return has + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Start:
@@ -339,8 +345,11 @@ func doneText(o api.Operation) string {
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
 	case app.Run:
-		return fmt.Sprintf("Ran the job %s on %s, and it ended well\n", subject(o), o.Machine)
+		return "Ran " + where + ", and it ended well\n"
 	case app.Apply:
+		if o.Job {
+			return "Applied again what Nori recorded of " + where + ". It did not run because of that\n"
+		}
 		if !began(o, api.StepStarting) {
 			return "Applied again what Nori recorded of " + where + ". It stays stopped until someone starts it\n"
 		}
@@ -354,13 +363,12 @@ func doneText(o api.Operation) string {
 	}
 }
 
-func doneChangeOfJob(o api.Operation) string {
-	name := subject(o)
-	changed := fmt.Sprintf("Changed the job %s on %s to the revision %d", name, o.Machine, o.Revision)
-	if !began(o, api.StepRunning) {
-		return changed + ". It did not run with it. To run it: nori app run " + name + "\n" + createdVolumesText(o)
+// untriedText says that an app or a job got another revision and did not run with it.
+func untriedText(o api.Operation) string {
+	if o.Job {
+		return ". It did not run with it. To run it: nori app run " + subject(o) + "\n"
 	}
-	return changed + ", and it ended well\n" + createdVolumesText(o)
+	return ". It is stopped, so nobody tried that revision yet\n"
 }
 
 // subject is the full name of what an operation is about.

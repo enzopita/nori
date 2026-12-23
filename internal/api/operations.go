@@ -74,6 +74,7 @@ type Operation struct {
 	Project         ProjectName       `json:"project" doc:"Name of the project of the app or of the volume"`
 	App             AppName           `json:"app,omitempty" doc:"Name of the app. It is missing if the operation is about a volume"`
 	AppID           string            `json:"app_id,omitempty" doc:"ID of the app. Another app can have the name later"`
+	Job             bool              `json:"job,omitempty" doc:"Whether the app is a job"`
 	Volume          VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is about an app"`
 	VolumeID        string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
 	Machine         MachineName       `json:"machine" doc:"Name of the machine where the operation happens"`
@@ -103,7 +104,7 @@ func startedOf(started project.StartedChange) Operation {
 
 func operationOf(o project.Operation) Operation {
 	described := Operation{
-		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
+		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID, Job: o.App.Document.Job,
 		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Ports: []OpenPort{},
 		Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested, StopRequested: o.StopRequested,
 		Steps: each(o.Steps, func(s store.BegunStep) BegunStep {
