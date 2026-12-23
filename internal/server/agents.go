@@ -157,7 +157,12 @@ func (a *connectedAgents) Of(machine trust.Fingerprint) (project.Agent, error) {
 	if agent == nil {
 		return nil, project.ErrMachineOffline
 	}
-	return agent, nil
+	select {
+	case <-agent.Disconnected():
+		return nil, project.ErrMachineOffline // it leaves once the server kept when it saw it
+	default:
+		return agent, nil
+	}
 }
 
 // The errors of these methods are for the log.
