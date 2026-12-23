@@ -174,18 +174,27 @@ func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
 
 // Project returns the project with a name.
 func (c *Client) Project(ctx context.Context, name string) (api.Project, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+	path, err := pathOfProject(name)
+	if err != nil {
 		return api.Project{}, err
 	}
-	return fetch[api.Project](ctx, c, api.ProjectsPath+"/"+url.PathEscape(name))
+	return fetch[api.Project](ctx, c, path)
+}
+
+func pathOfProject(name string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(name), nil
 }
 
 // ProjectContents returns what removing the project with a name deletes.
 func (c *Client) ProjectContents(ctx context.Context, name string) (api.ProjectContents, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+	path, err := pathOfProject(name)
+	if err != nil {
 		return api.ProjectContents{}, err
 	}
-	return fetch[api.ProjectContents](ctx, c, api.ProjectsPath+"/"+url.PathEscape(name)+"/contents")
+	return fetch[api.ProjectContents](ctx, c, path+"/contents")
 }
 
 // MachineContents returns what projects have on the machine with a name.
@@ -351,10 +360,11 @@ func registryCredentialOf(project, registry string) (string, error) {
 
 // registryCredentialsOf returns the path of the registry credentials of a project.
 func registryCredentialsOf(project string) (string, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+	path, err := pathOfProject(project)
+	if err != nil {
 		return "", err
 	}
-	return api.ProjectsPath + "/" + url.PathEscape(project) + "/registry-credentials", nil
+	return path + "/registry-credentials", nil
 }
 
 // Secrets lists the secrets of a project, without their values.
@@ -398,18 +408,20 @@ func pathOfSecret(project string, name api.SecretName) (string, error) {
 
 // secretsOf returns the path of the secrets of a project.
 func secretsOf(project string) (string, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+	path, err := pathOfProject(project)
+	if err != nil {
 		return "", err
 	}
-	return api.ProjectsPath + "/" + url.PathEscape(project) + "/secrets", nil
+	return path + "/secrets", nil
 }
 
 // appsOf returns the path of the apps of a project.
 func appsOf(project string) (string, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+	path, err := pathOfProject(project)
+	if err != nil {
 		return "", err
 	}
-	return api.ProjectsPath + "/" + url.PathEscape(project) + "/apps", nil
+	return path + "/apps", nil
 }
 
 // Volumes lists the volumes of every project that the access token covers.
@@ -427,13 +439,14 @@ func (c *Client) Volume(ctx context.Context, project, name string) (api.Volume, 
 }
 
 func pathOfVolume(project, name string) (string, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+	path, err := pathOfProject(project)
+	if err != nil {
 		return "", err
 	}
 	if err := api.InvalidField("path.volume", api.VolumeName(name).Check()); err != nil {
 		return "", err
 	}
-	return api.ProjectsPath + "/" + url.PathEscape(project) + "/volumes/" + url.PathEscape(name), nil
+	return path + "/volumes/" + url.PathEscape(name), nil
 }
 
 // Operation returns the operation with an ID, as it is now.
