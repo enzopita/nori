@@ -57,6 +57,11 @@ nori secret list blog --json
 
 Read logs in pieces, because `--follow` does not end by itself. An app is ready if its `state` is `healthy`, or `running` without a health check. `restarting` means that it keeps failing.
 
+If an app has a `state_reason`, Podman on its machine cannot list the containers. Nori can still stop the app then, but not start it again. So stop, change and repair nothing there, and tell the person what to do:
+
+- `podman-database-damaged`: read “If Podman reports database damage” in the Nori guide before they stop, start or delete anything on that machine.
+- `podman-unavailable`: run `nori doctor` on that machine, as the user `nori`.
+
 ## Create an app
 
 ```sh
