@@ -275,6 +275,7 @@ func valueText(value any) string {
 }
 
 func newAppGoBackCommand() *cobra.Command {
+	var seen seenFlag
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "go-back <project>/<app> <revision>",
@@ -302,6 +303,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app go-back blog/web 3",
 		Args:    cobra.ExactArgs(2),
 	}
+	seen.addTo(command)
 	following.addTo(command)
 	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
@@ -314,6 +316,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		}
 		found, err := c.App(command.Context(), project, name)
 		if err != nil {
+			return api.Operation{}, err
+		}
+		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
 		old, err := c.Revision(command.Context(), project, name, to)

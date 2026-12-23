@@ -95,6 +95,7 @@ type ReplacedApp struct {
 	Machine MachineName  `json:"machine" doc:"Name of the machine of the app"`
 	Result  SecretResult `json:"result" doc:"With replacing, the machine did not end its part. With updated, the app runs with the new value. With not-ready, it has the new value, and did not become ready with it. With prepared, it gets the new value the next time that it starts. With outdated, it has the value from before, until someone applies it again. With unknown, nobody knows which value it has"`
 	Reason  string       `json:"reason,omitempty" doc:"Why the app does not run with the new value, for a person"`
+	Gone    bool         `json:"gone,omitempty" doc:"Whether the app does not exist anymore. It is only where the operation can say the same"`
 }
 
 func replacedAppsOf(o project.Operation) []ReplacedApp {

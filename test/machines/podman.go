@@ -26,7 +26,7 @@ func testPodman(ctx context.Context, testFlags []string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(files)) }()
-	publicKey, err := prepareFiles(ctx, files)
+	keys, err := prepareFiles(ctx, files)
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func testPodman(ctx context.Context, testFlags []string) (err error) {
 			build(ctx, "linux", "test", "-c", "-o", filepath.Join(files, "tests"), "github.com/enzopita/nori/test"),
 		)
 	}()
-	created, err := createMachine(ctx, run, blueprint{m.name, images[system], run.Zone(), publicKey, 2})
+	created, err := createMachine(ctx, run, blueprint{m.name, images[system], run.Zone(), keys, 2})
 	if created != nil {
 		defer func() { err = errors.Join(err, deleteMachine(ctx, m.name)) }()
 	}

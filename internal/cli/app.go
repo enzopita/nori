@@ -187,6 +187,7 @@ func newAppChangeCommand() *cobra.Command {
 	var removed, removedFiles, closed, emptied, unneeded []string
 	var removals removalFlags
 	var run bool
+	var seen seenFlag
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app> [-- <command>...]",
@@ -232,6 +233,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
 	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	removals.addTo(command)
+	seen.addTo(command)
 	following.addTo(command)
 	return changesWith(command, options.readFiles, func(command *cobra.Command, c *client.Client, with *client.Change, args []string, files []app.File) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
@@ -240,6 +242,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		}
 		found, err := c.App(command.Context(), project, name)
 		if err != nil {
+			return api.Operation{}, err
+		}
+		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
 		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
@@ -359,7 +364,8 @@ func shownRun(a *api.App) string {
 }
 
 func newAppUpdateImageCommand() *cobra.Command {
-	return newAppActionCommand("update-image", "Give an app the newest version of its image", `Ask the registry which version the name of the image has now, such as nginx:1.29, and
+	var seen seenFlag
+	command := newAppActionCommand("update-image", "Give an app the newest version of its image", `Ask the registry which version the name of the image has now, such as nginx:1.29, and
 give it to the app if the app has another one. Everything else stays as it is.
 
 An app keeps the exact version of its image until you use this command, or name
@@ -377,9 +383,14 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if err != nil {
 				return api.Operation{}, err
 			}
+			if err := seen.check(found.Seen()); err != nil {
+				return api.Operation{}, err
+			}
 			warn(command, exposedSecretsWarning(found.Document))
 			return with.UpdateImage(command.Context(), project, name, found.Seen())
 		})
+	seen.addTo(command)
+	return command
 }
 
 func newAppStartCommand() *cobra.Command {
@@ -437,39 +448,45 @@ Ctrl+C stops only the watching: the job goes on.`, plainly((*client.Change).RunA
 
 func newAppRemoveCommand() *cobra.Command {
 	var yes bool
+	var seen seenFlag
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "remove <project>/<app>",
 		Short: "Remove an app from its machine",
 		Long: `Remove an app from its machine: its container, and what Nori created for it. Its
 volumes stay with their data, and nori volume delete deletes them. An image that Nori
-downloaded goes too, unless something else on the machine has it. The containers that
-Nori did not create stay as they are. Another app can then have the name. An app that
-others depend on cannot be removed.
+downloaded goes too, unless something else on the machine has it. Other containers stay
+unless you gave one the exact name reserved for this app. Another app can then have the
+name. An app that others depend on cannot be removed.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
-gets the name, it removes nothing, and asks again.
+gets the name, it removes nothing, and asks again. With --if-revision, removal stops
+on a mismatch without asking again.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app remove blog/web",
 		Args:    cobra.ExactArgs(1),
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "remove the app without asking")
+	seen.addTo(command)
 	following.addTo(command)
 	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
 		project, name, err := splitFullName(args[0])
 		if err != nil {
 			return api.Operation{}, err
 		}
-		return removeApp(command, c, with, project, name, yes)
+		return removeApp(command, c, with, project, name, seen, yes)
 	}, following.follow)
 }
 
 // removeApp shows an app, and starts the operation that removes it if the person says
 // so.
-func removeApp(command *cobra.Command, c *client.Client, with *client.Change, project, name string, yes bool) (api.Operation, error) {
+func removeApp(command *cobra.Command, c *client.Client, with *client.Change, project, name string, seen seenFlag, yes bool) (api.Operation, error) {
 	for {
 		found, err := c.App(command.Context(), project, name)
 		if err != nil {
+			return api.Operation{}, err
+		}
+		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
 		if !yes {
@@ -484,7 +501,7 @@ func removeApp(command *cobra.Command, c *client.Client, with *client.Change, pr
 		}
 		started, err := with.RemoveApp(command.Context(), project, name, found.Seen())
 		refused, ok := errors.AsType[*api.Error](err)
-		if !ok || refused.Code != "revision-changed" || yes {
+		if !ok || refused.Code != "revision-changed" || yes || seen.isGiven() {
 			return started, err
 		}
 		happened := "someone changed the app"

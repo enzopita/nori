@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,7 +76,8 @@ With --json, an error has a code that tells more.`,
 	// Whatever fails before the command starts is a mistake in how it was called.
 	started := false
 	root.PersistentPreRunE = func(command *cobra.Command, _ []string) error {
-		if err := command.ValidateFlagGroups(); err != nil { // Cobra would do it after this
+		// Cobra would check these after this.
+		if err := cmp.Or(command.ValidateRequiredFlags(), command.ValidateFlagGroups()); err != nil {
 			return err
 		}
 		started = true
@@ -261,6 +263,14 @@ func newGroupCommand(use, short string, commands ...*cobra.Command) *cobra.Comma
 	}
 	group.AddCommand(commands...)
 	return group
+}
+
+// amountOf says how many there are of something, as in 1 byte or 2 bytes.
+func amountOf[N int | int64 | uint64](n N, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
 }
 
 // table aligns rows in columns, for a person to read.

@@ -25,6 +25,9 @@ func (AppName) Schema(huma.Registry) *huma.Schema { return appNameRule.schema() 
 // AppID is the ID of an app.
 type AppID string
 
+// Check returns why no app has the ID, if none can.
+func (id AppID) Check() error { return appIDRule.check(string(id)) }
+
 // Schema describes the IDs that the API accepts.
 func (AppID) Schema(huma.Registry) *huma.Schema { return appIDRule.schema() }
 
@@ -168,6 +171,15 @@ func (a *App) Seen() SeenApp {
 		seen.Revision = a.Revision.Number
 	}
 	return seen
+}
+
+// RevisionChanged is the error of the server for an app that is not at the revision that a
+// caller read.
+func RevisionChanged(read, now SeenApp) *Error {
+	return revisionChanged.answer(project.OtherRevisionError{
+		Seen:    project.Seen{App: string(read.ID), Revision: read.Revision},
+		Current: project.Seen{App: string(now.ID), Revision: now.Revision},
+	})
 }
 
 // ChangedApp is what a caller sends to change an app.

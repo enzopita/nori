@@ -139,11 +139,14 @@ func (o *operations) find(id string) (record, error) {
 // write replaces the record of an operation, and tells whoever waits for something
 // new. The caller holds the lock.
 func (o *operations) write(changed record) error {
+	id := changed.Order.Operation
+	if !app.IsID(id) { // it would be part of a path
+		return errWrongID
+	}
 	content, err := json.Marshal(changed)
 	if err != nil {
 		return err
 	}
-	id := changed.Order.Operation
 	file, err := private.Create(filepath.Join(o.folder(id), recordName))
 	if err != nil {
 		return err

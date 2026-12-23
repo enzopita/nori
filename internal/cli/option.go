@@ -434,7 +434,7 @@ func shownOptions(d app.Document) string {
 
 // shownFile is how a person reads a config file, whose content can be long.
 func shownFile(file app.File) string {
-	size := fmt.Sprintf("%d bytes", len(file.Content))
+	size := amountOf(len(file.Content), "byte")
 	if file.Executable {
 		size += ", executable"
 	}

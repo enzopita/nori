@@ -298,8 +298,11 @@ func (s *service) folderFiles(key, folder string, from Text, target string) {
 		}
 		s.addFile(key, File{Path: literal(path.Join(target, inside)), Content: found.Content, From: file, Executable: found.Executable})
 	}
-	s.choose(s.name, key, fmt.Sprintf("the %d files of %s become configuration files, which the app can only read", len(names), from),
-		"--folder "+path.Clean(from.Shown())+"=volume")
+	become := fmt.Sprintf("the %d files of %s become configuration files", len(names), from)
+	if len(names) == 1 {
+		become = fmt.Sprintf("the only file of %s becomes a configuration file", from)
+	}
+	s.choose(s.name, key, become+", which the app can only read", "--folder "+path.Clean(from.Shown())+"=volume")
 }
 
 func (s *service) addFile(key string, file File) {

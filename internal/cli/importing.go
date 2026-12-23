@@ -19,7 +19,7 @@ import (
 func partAsOperation(o api.Operation, part *api.OperationPart) api.Operation {
 	return api.Operation{
 		ID: part.ID, Action: part.Action, Project: o.Project, App: part.App, Machine: part.Machine, Ports: part.Ports,
-		Volumes: part.Volumes, Revision: part.Revision, Result: part.Result, Reason: part.Reason, Steps: part.Steps,
+		Volumes: part.Volumes, Revision: part.Revision, Result: part.Result, Reason: part.Reason, Steps: part.Steps, Gone: part.Gone,
 	}
 }
 
@@ -113,7 +113,9 @@ func createdByImportText(o api.Operation) string {
 func doneImportText(o api.Operation) string {
 	var ports []api.OpenPort
 	for i := range o.Parts {
-		ports = append(ports, o.Parts[i].Ports...)
+		if !o.Parts[i].Gone {
+			ports = append(ports, o.Parts[i].Ports...)
+		}
 	}
 	machine := machinesText(o)
 	return fmt.Sprintf("Created the project %s on %s\n", subject(o), machine) + createdByImportText(o) + howToOpen(api.MachineName(machine), ports)
@@ -131,11 +133,15 @@ func failedImport(command *cobra.Command, o api.Operation) error {
 	if createdProject(o) {
 		report(command, strings.TrimSuffix(createdByImportText(o), "\n"))
 		for _, part := range partsOfApps(o) {
-			if part.Result != api.OperationSucceeded && ranApp(partAsOperation(o, part)) {
+			if part.Result != api.OperationSucceeded && ranApp(partAsOperation(o, part)) && !part.Gone {
 				text = append(text, fmt.Sprintf("To see what %s wrote: %s", part.App, logOfOperation(fullName(o.Project, part.App), part.ID)))
 			}
 		}
-		text = append(text, "To remove what was created: nori project remove "+subject(o))
+		if o.Gone {
+			text = append(text, projectIsGone)
+		} else {
+			text = append(text, "To remove what was created: nori project remove "+subject(o))
+		}
 	}
 	return operationError{api.Code(o.Result), o.ID, strings.Join(text, ". ")}
 }

@@ -83,7 +83,7 @@ It answers only on its own machine. The command prints how to [open it from your
 
 The list of machines shows which ones are online, and when the others were last seen. A machine that loses the network shows as offline within 20 seconds, and comes back on its own.
 
-The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. It says which app each one belongs to. The others are unmanaged, and Nori never changes them: it did not create them, or it forgot the machine that had them. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
+The list of containers has those of every machine, including the stopped ones, or only those of one machine with `--machine web`. It says which app each one belongs to. The others are unmanaged. Nori leaves them alone. If you run containers as the user `nori`, leave names of the form `nori-app-<id>` to Nori. The ID is the one in `nori app show <project>/<app> --json`. If you give another container that exact name, starting or stopping the unit can delete it, even during a reboot while the agent is off. A container named just `web` is safe from an app named `blog/web`. It sees only the containers of the user `nori`, and not those of root or of other users. When a machine does not answer, the list still shows the containers of the others, and a warning names the one that is missing.
 
 A project is for apps that belong together, such as a site and its database. An administrator of the installation creates one, and everyone sees the ones that their access token covers:
 
@@ -214,7 +214,7 @@ The images of the current and of the previous revision stay on the machine, also
 
 If Podman cannot read an image that an operation needs, Nori deletes it and downloads it again. A loss of power during a download can leave files of an image empty or missing without Podman noticing it, so the next download first deletes all that was left, with every layer that no image has. If you did something with the image that keeps Nori from deleting it, as above, the operation fails, and says how to delete it yourself.
 
-If someone else changes the app between the moment when the command reads it and the moment when it changes it, nothing happens, and the code is `revision-changed`. Look at the app again before you repeat it.
+By default, the command uses the revision it reads when it starts. To act on an earlier read, keep `id` and `revision.number` from `nori app show blog/web --json`. For example, if they were `abcdefgh2345` and `4`, run `nori app update-image blog/web --if-revision abcdefgh2345:4`. You can also use this option with `app change`, `app go-back` and `app remove`. If either part changed, the command exits with 8 and the code `revision-changed`. With `--if-revision`, removal stops on a mismatch without asking again.
 
 If the agent or the machine stops while a change or a restart has the app stopped, the agent finishes it, or goes back, as soon as it runs again. If it cannot connect to the server, it does not wait for it.
 
@@ -229,7 +229,7 @@ nori app remove blog/web
 
 An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready in time, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. An image that Nori downloaded goes too, unless another app or a container of yours has it. The containers that Nori did not create stay. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name and the ports.
+Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. An image that Nori downloaded goes too, unless another app or a container of yours has it. Other containers stay unless you gave one the exact name reserved for this app. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. With `--if-revision`, removal stops on a mismatch without asking again. Once the app is removed, another one can have the name and the ports.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 

@@ -94,6 +94,7 @@ type Operation struct {
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order. If it has parts, they have the steps"`
 	Apps            []ReplacedApp     `json:"apps,omitempty" doc:"What happened to each app that used the secret when the operation began to replace it, by name. It is missing for any other operation"`
 	Parts           []OperationPart   `json:"parts" doc:"What ends separately in an operation on more than one app. A removal of a project has one part for each machine. A replacement of a secret has one for each app, by machine and by app. An import has one that downloads every image, and then one for each app, after the ones that it depends on. The result of the operation is unknown while the one of a part is, then running while a part runs, and then abandoned if a part was. Otherwise it succeeded only if every part did"`
+	Gone            bool              `json:"gone,omitempty" doc:"Whether the app, the volume, the secret or the project that the operation is about does not exist anymore. Only the answer about an operation that ended, to whoever asks for it by its ID, says it"`
 	Drift           []Drift           `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app. Only the answer to a change that asks for what the app has already can have it, because that repairs nothing"`
 	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
@@ -111,6 +112,7 @@ type OperationPart struct {
 	Revision int64             `json:"revision,omitempty" doc:"Number of the revision that the part made. It is missing if it made none, or did not yet"`
 	Result   OperationResult   `json:"result" doc:"How the part ended, or running or unknown while it did not"`
 	Reason   string            `json:"reason,omitempty" doc:"Why the part did not succeed, or why it does not go on now while it runs, for a person"`
+	Gone     bool              `json:"gone,omitempty" doc:"Whether the app does not exist anymore. It is only where the operation can say the same"`
 	Steps    []BegunStep       `json:"steps" doc:"Steps that the machine began, in order"`
 }
 
@@ -158,6 +160,20 @@ func operationOf(o project.Operation) Operation {
 	return described
 }
 
+// endedOperationOf describes an operation with what does not exist anymore, if it ended.
+func endedOperationOf(o project.EndedOperation) Operation {
+	described := operationOf(o.Operation)
+	described.Gone = o.IsGone(project.Subject(o.Operation))
+	for i := range described.Parts {
+		id := o.Parts[i].App.ID
+		described.Parts[i].Gone = id != "" && o.IsGone(id)
+	}
+	for i := range described.Apps {
+		described.Apps[i].Gone = o.IsGone(string(described.Apps[i].AppID))
+	}
+	return described
+}
+
 type operationResponse struct{ Body Operation }
 
 // OperationID is the ID of an operation.
@@ -184,7 +200,11 @@ func (r routes) registerOperations() {
 		if err != nil {
 			return nil, err
 		}
-		return &operationResponse{Body: operationOf(found)}, nil
+		ended, err := r.projects.AsNow(ctx, identityFrom(ctx), found)
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: endedOperationOf(ended)}, nil
 	})
 
 	registerChange(r, huma.Operation{

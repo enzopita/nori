@@ -123,9 +123,13 @@ func hasOption(help, option string) bool {
 	return strings.Contains(help, " "+option+" ") || strings.Contains(help, " "+option+"[")
 }
 
+// kept is what the shell has in the variables of the documents, which keep what someone read.
+var kept = strings.NewReplacer("$id", "abcdefgh2345", "$number", "4")
+
 // checkMentioned checks that nori has each command and each option that a text mentions.
 func checkMentioned(t *testing.T, text string) {
 	t.Helper()
+	text = kept.Replace(text)
 	stranger := newComputer(t)
 	help := helpOfCommands(stranger, "nori")
 	commands, spans := mentioned(t, text)

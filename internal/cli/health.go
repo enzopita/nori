@@ -106,7 +106,7 @@ func shownHealthCheck(check *app.HealthCheck) string {
 		}
 	}
 	if check.Retries != 0 {
-		fmt.Fprintf(&options, ", unhealthy after %d failures", check.Retries)
+		options.WriteString(", unhealthy after " + amountOf(check.Retries, "failure"))
 	}
 	return fmt.Sprintf("Health check: %s%s\n", strings.Join(texts, " "), options.String())
 }
