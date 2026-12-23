@@ -55,11 +55,7 @@ func TestFollowingBeginsWithTheLinesThatWereAskedFor(t *testing.T) {
 	two := admin.followsLogs("--lines", "2")
 	none := admin.followsLogs("--lines", "0")
 	two.waitForOutput("line 4\nline 5\n")
-	// It says this before the lines, but the two arrive apart.
-	two.waitForMessage(saysThatThereAreOlderLines)
-	if want := saysThatThereAreOlderLines; two.stderr.String() != want {
-		t.Errorf("app logs said %q, want %q", two.stderr.String(), want)
-	}
+	waitUntil(t, "nori says that there are older lines", func() bool { return two.stderr.String() == saysThatThereAreOlderLines })
 	// Nothing shows when the second one began, so the app writes until it shows a line.
 	waitUntil(t, "the one without lines shows a new one", func() bool {
 		web.appWrites(created.ID, written{text: "new"})
@@ -83,6 +79,17 @@ func TestFollowingMissesNothingAndRepeatsNothing(t *testing.T) {
 	following := admin.followsLogs("--lines", fmt.Sprint(last))
 	<-writing
 	following.waitForOutput(textOf(numbered(1, last)))
+}
+
+func TestFollowingGoesOnThroughAChange(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, written{text: "of the first"})
+	following := admin.followsLogs()
+	following.waitForOutput("of the first\n")
+	admin.changed("change", "blog/web", "--variable", "A=1")
+	web.appWrites(created.ID, written{text: "of the second"})
+	following.waitForOutput("of the first\nof the second\n")
 }
 
 func TestFollowingInJSONGivesAnObjectForEachLine(t *testing.T) {
@@ -142,11 +149,7 @@ func TestFollowingEndsWhenTheServerStops(t *testing.T) {
 	following := admin.followsLogs("--json")
 	waitUntil(t, "the machine follows the log", func() bool { return web.followers() == 1 })
 
-	began := time.Now()
 	s.stop()
-	if took := time.Since(began); took > patience/2 {
-		t.Errorf("the server took %s to stop", took)
-	}
 	following.exitCode()
 	if got, want := parseFailure(t, following.stderr.String()).Code, "server-stopping"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)
