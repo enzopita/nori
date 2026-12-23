@@ -33,13 +33,13 @@ func (c *computer) change(action, name string, args ...string) result {
 	if action == "remove" {
 		args = append(args, "--yes")
 	}
-	return c.nori("", args...)
+	return c.operate(args...)
 }
 
-// changed is change on the app blog/web, which has to work.
-func (c *computer) changed(action string) {
+// changed is change, which has to work.
+func (c *computer) changed(action, name string) {
 	c.t.Helper()
-	if r := c.change(action, "blog/web"); r.exitCode != 0 {
+	if r := c.change(action, name); r.exitCode != 0 {
 		c.t.Fatalf("app %s exited with %d: %s", action, r.exitCode, r.stderr)
 	}
 }
@@ -100,16 +100,16 @@ func TestChangeThatIsAlreadySoWorks(t *testing.T) {
 	created := admin.createdApp("blog/web")
 	since := web.systemd().appState(appPrefix + created.ID).Since
 
-	admin.changed("start")
+	admin.changed("start", "blog/web")
 	if got := web.systemd().appState(appPrefix + created.ID).Since; got != since {
 		t.Error("starting an app that was running started another container")
 	}
-	admin.changed("stop")
-	admin.changed("stop")
+	admin.changed("stop", "blog/web")
+	admin.changed("stop", "blog/web")
 	if state := admin.appNow().State; state != "stopped" {
 		t.Errorf("the app that was stopped twice is %s, want stopped", state)
 	}
-	admin.changed("restart")
+	admin.changed("restart", "blog/web")
 	if state := admin.appNow().State; state != "running" {
 		t.Errorf("the stopped app that was restarted is %s, want running", state)
 	}
@@ -124,7 +124,7 @@ func TestStoppedAppStaysStoppedWhenNoriRestarts(t *testing.T) {
 	agent := web.join(admin, "web")
 	admin.createProject("blog")
 	created := admin.createdApp("blog/web")
-	admin.changed("stop")
+	admin.changed("stop", "blog/web")
 
 	agent.stop()
 	s.stop()
@@ -148,7 +148,7 @@ func TestAppThatDoesNotBecomeReadyGoesOnBeingStarted(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
 			created := admin.createdApp("blog/web")
-			admin.changed("stop")
+			admin.changed("stop", "blog/web")
 			web.failsToRunApps()
 
 			r := admin.change(action, "blog/web", "--json")
@@ -175,7 +175,7 @@ func TestAppThatDoesNotBecomeReadyGoesOnBeingStarted(t *testing.T) {
 				t.Error("the app does not start with the machine, although someone wants it to run")
 			}
 
-			admin.changed("stop")
+			admin.changed("stop", "blog/web")
 			if now := admin.appNow(); now.State != "stopped" || now.Failures != 0 {
 				t.Errorf("the app is %s and failed %d times, want stopped and none", now.State, now.Failures)
 			}
@@ -189,7 +189,7 @@ func TestStartingAnAppThatIsRestartingTriesAtOnce(t *testing.T) {
 	created := admin.createdApp("blog/web")
 	web.endsApp(created.ID, 7)
 
-	admin.changed("start")
+	admin.changed("start", "blog/web")
 	if now := admin.appNow(); now.State != "running" || now.Failures != 0 {
 		t.Errorf("the app is %s and failed %d times, want running and none", now.State, now.Failures)
 	}
@@ -204,7 +204,7 @@ func TestRevisionIsReadyOnceTheAppStartsWithIt(t *testing.T) {
 	}
 	web.runsAppsAgain()
 
-	admin.changed("start")
+	admin.changed("start", "blog/web")
 	started := admin.appNow()
 	if started.State != "running" {
 		t.Errorf("the app is %s, want running", started.State)
@@ -246,7 +246,7 @@ func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
 	if r := admin.nori("", "operation", "watch", first.ID); r.exitCode != 0 {
 		t.Fatalf("operation watch exited with %d: %s", r.exitCode, r.stderr)
 	}
-	admin.changed("stop")
+	admin.changed("stop", "blog/web")
 	web.failsToRunApps()
 	second := readJSON[appOperation](admin, "app", "start", "blog/web", "--no-wait")
 	admin.waitForStep(second.ID, "checking")
@@ -397,7 +397,7 @@ func TestAppDoesNotReplaceAContainerOfSomeoneElse(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	admin.changed("stop")
+	admin.changed("stop", "blog/web")
 	web.podmanLists([]byte(`[{"Names":["` + appPrefix + created.ID + `"],"Image":"nginx","State":"exited","Labels":null}]`))
 
 	for _, action := range []string{"start", "restart"} {

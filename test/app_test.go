@@ -63,17 +63,23 @@ func (c *computer) apps() []app {
 	}](c, "app", "list").Apps
 }
 
-// creationPatience is how long creating an app can take: the released nori waits
-// for 10 seconds to say that it is ready.
-const creationPatience = time.Minute
+// operationPatience is how long an operation can take: the released nori gives an app
+// 2 minutes to become ready.
+const operationPatience = 3 * time.Minute
 
-// createApp runs nori app create to its end, which can take longer than the other
-// commands.
+// operate runs a command that waits for an operation to its end, which can take
+// longer than the other commands.
+func (c *computer) operate(args ...string) result {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), operationPatience)
+	defer cancel()
+	return runToEnd(ctx, c.t, c.command(ctx, args...))
+}
+
+// createApp runs nori app create to its end.
 func (c *computer) createApp(args ...string) result {
 	c.t.Helper()
-	ctx, cancel := context.WithTimeout(c.t.Context(), creationPatience)
-	defer cancel()
-	return runToEnd(ctx, c.t, c.command(ctx, append([]string{"app", "create"}, args...)...))
+	return c.operate(append([]string{"app", "create"}, args...)...)
 }
 
 // createdApp creates an app from an image that works, and returns it.

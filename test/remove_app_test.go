@@ -12,7 +12,7 @@ func TestRemovedAppLeavesNothing(t *testing.T) {
 	t.Parallel()
 	for name, prepare := range map[string]func(admin, web *computer, created app){
 		"when it was running": func(*computer, *computer, app) {},
-		"when it was stopped": func(admin, _ *computer, _ app) { admin.changed("stop") },
+		"when it was stopped": func(admin, _ *computer, _ app) { admin.changed("stop", "blog/web") },
 		"when it was failing": func(_, web *computer, created app) { web.endsApp(created.ID, 3) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestRemovingAnAppLeavesTheOthersOfItsProject(t *testing.T) {
 	created, other := admin.createdApp("blog/web"), admin.createdApp("blog/api")
 	before := web.traces()
 
-	admin.changed("remove")
+	admin.changed("remove", "blog/web")
 	want := slices.DeleteFunc(before, func(name string) bool { return strings.Contains(name, created.ID) })
 	if got := web.traces(); !slices.Equal(got, want) {
 		t.Errorf("the machine has %v, want %v", got, want)
@@ -76,7 +76,7 @@ func TestNewAppTakesTheNameOfARemovedOne(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	first := admin.createdApp("blog/web")
-	admin.changed("remove")
+	admin.changed("remove", "blog/web")
 
 	second := admin.createdApp("blog/web")
 	if second.ID == first.ID {
@@ -156,7 +156,7 @@ func TestRemovingAsksAgainWhenTheNameIsOfAnotherApp(t *testing.T) {
 	admin.createdApp("blog/web")
 	term := admin.openTerminal("app", "remove", "blog/web")
 	term.waitFor("[y/N] ")
-	admin.changed("remove")
+	admin.changed("remove", "blog/web")
 	second := admin.createdApp("blog/web")
 
 	term.typeKeys("yes\n")
@@ -178,7 +178,7 @@ func TestServerRemovesOnlyTheAppThatWasConfirmed(t *testing.T) {
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	first := admin.createdApp("blog/web")
-	admin.changed("remove")
+	admin.changed("remove", "blog/web")
 	second := admin.createdApp("blog/web")
 	start := len(admin.auditLog())
 
@@ -209,7 +209,7 @@ func TestRemovingAnAppLeavesTheContainersOfOthers(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	admin.changed("stop")
+	admin.changed("stop", "blog/web")
 	// Labels can be copied, and a name can be taken while the app is stopped. Only both
 	// together are of Nori.
 	web.podmanLists([]byte(`[
@@ -217,7 +217,7 @@ func TestRemovingAnAppLeavesTheContainersOfOthers(t *testing.T) {
 		{"Names":["copy"],"Image":"nginx","State":"running","Labels":{"nori.app":"` + created.ID + `"}}
 	]`))
 
-	admin.changed("remove")
+	admin.changed("remove", "blog/web")
 	for _, asked := range web.askedOfPodman() {
 		if strings.HasPrefix(asked, "rm ") {
 			t.Errorf("the agent asked Podman for %q, which removes a container of someone else", asked)
@@ -235,7 +235,7 @@ func TestRemovingAnAppRemovesAContainerThatWasLeftBehind(t *testing.T) {
 	name := appPrefix + created.ID
 	web.podmanLists([]byte(`[{"Names":["` + name + `"],"Image":"nginx","State":"exited","Labels":{"nori.app":"` + created.ID + `"}}]`))
 
-	admin.changed("remove")
+	admin.changed("remove", "blog/web")
 	if want := "rm --force --ignore --volumes " + name; !slices.Contains(web.askedOfPodman(), want) {
 		t.Errorf("the agent asked Podman for %q, want also %q", web.askedOfPodman(), want)
 	}

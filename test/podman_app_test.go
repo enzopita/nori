@@ -219,7 +219,7 @@ func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) {
 	}
 	apps := map[string]app{}
 	for _, name := range names {
-		waitAtMost(t, creationPatience, "the app "+name+" is created", func() bool { return admin.operation(started[name].ID).Result != "running" })
+		waitAtMost(t, operationPatience, "the app "+name+" is created", func() bool { return admin.operation(started[name].ID).Result != "running" })
 		if o := admin.operation(started[name].ID); o.Result != "succeeded" {
 			t.Fatalf("the app %s was not created: %s", name, o.Reason)
 		}
