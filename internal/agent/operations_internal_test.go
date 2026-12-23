@@ -332,6 +332,17 @@ func TestAgentForgetsTheOperationsThatWereClosedLongAgo(t *testing.T) {
 	}
 }
 
+func TestAgentWritesNoRecordOutsideItsFolder(t *testing.T) {
+	t.Parallel()
+	o, data := openNew(t)
+	if err := o.write(record{Order: app.Order{Operation: "../../outside"}}); !errors.Is(err, errWrongID) {
+		t.Errorf("the agent says %v, want %v", err, errWrongID)
+	}
+	if _, err := os.Stat(filepath.Join(data, "..", "outside")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the agent wrote outside of its folder: %v", err)
+	}
+}
+
 func TestDamagedRecordOfAnOperationSaysWhatToDo(t *testing.T) {
 	t.Parallel()
 	o, data := openNew(t)
