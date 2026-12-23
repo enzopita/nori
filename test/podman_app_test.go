@@ -62,6 +62,33 @@ func (m *podmanMachine) fetch(from app, address string) (string, error) {
 	return m.try("podman", "exec", appPrefix+from.ID, "/"+appProgram, "fetch", address)
 }
 
+// createServing creates apps that answer with their full names, all at the same time,
+// as several people would.
+func (m *podmanMachine) createServing(admin *computer, names ...string) map[string]app {
+	m.t.Helper()
+	registry := m.startRegistry()
+	started := map[string]appOperation{}
+	for _, name := range names {
+		image := registry.push(strings.ReplaceAll(name, "/", "-"), appImage{command: []string{"serve", name}})
+		started[name] = readJSON[appOperation](admin, "app", "create", name, "--image", image, "--no-wait")
+	}
+	apps := map[string]app{}
+	for _, name := range names {
+		waitAtMost(m.t, operationPatience, "the app "+name+" is created", func() bool { return admin.operation(started[name].ID).Result != "running" })
+		if o := admin.operation(started[name].ID); o.Result != "succeeded" {
+			m.t.Fatalf("the app %s was not created: %s", name, o.Reason)
+		}
+		apps[name] = readJSON[app](admin, "app", "show", name)
+	}
+	return apps
+}
+
+// addressOf returns where an app answers, without its name.
+func (m *podmanMachine) addressOf(created app) string {
+	m.t.Helper()
+	return "http://" + m.inspect(created, "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}") + ":8080"
+}
+
 func TestPodmanAppIsReadyAfterItRanForTenSeconds(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
@@ -241,33 +268,15 @@ func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog", "shop")
-	registry := m.startRegistry()
-	names := []string{"blog/web", "blog/db", "shop/db", "shop/site"}
-	started := map[string]appOperation{}
-	for _, name := range names { // at the same time, as several people would
-		project, tag, _ := strings.Cut(name, "/")
-		image := registry.push(project+"-"+tag, appImage{command: []string{"serve", name}})
-		started[name] = readJSON[appOperation](admin, "app", "create", name, "--image", image, "--no-wait")
-	}
-	apps := map[string]app{}
-	for _, name := range names {
-		waitAtMost(t, operationPatience, "the app "+name+" is created", func() bool { return admin.operation(started[name].ID).Result != "running" })
-		if o := admin.operation(started[name].ID); o.Result != "succeeded" {
-			t.Fatalf("the app %s was not created: %s", name, o.Reason)
-		}
-		apps[name] = readJSON[app](admin, "app", "show", name)
-	}
-	address := func(name string) string {
-		return "http://" + m.inspect(apps[name], "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}") + ":8080"
-	}
+	apps := m.createServing(admin, "blog/web", "blog/db", "shop/db", "shop/site")
 
 	for _, test := range []struct{ from, address, answer string }{
 		{"blog/web", "http://db:8080", "blog/db"},
 		{"shop/site", "http://db:8080", "shop/db"},
-		{"blog/web", address("blog/db"), "blog/db"},
+		{"blog/web", m.addressOf(apps["blog/db"]), "blog/db"},
 		{"blog/web", "http://site:8080", ""},
-		{"blog/web", address("shop/db"), ""},
-		{"shop/db", address("blog/web"), ""},
+		{"blog/web", m.addressOf(apps["shop/db"]), ""},
+		{"shop/db", m.addressOf(apps["blog/web"]), ""},
 	} {
 		got, err := m.fetch(apps[test.from], test.address)
 		if test.answer == "" {
@@ -282,6 +291,24 @@ func TestPodmanAppsReachOnlyTheOnesOfTheirProject(t *testing.T) {
 		}
 		if got != test.answer {
 			t.Errorf("%s receives %q from %s, want %q", test.from, got, test.address, test.answer)
+		}
+	}
+}
+
+func TestPodmanProjectsStayApartWhenAnotherOneStops(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	m.useIptables() // where the end of one network opens the others
+	_, admin, _ := m.joinWithProjects("blog", "shop", "docs")
+	apps := m.createServing(admin, "blog/web", "shop/web", "docs/web")
+
+	m.run("systemctl", "--user", "stop", appPrefix+apps["docs/web"].ID)
+	for from, to := range map[string]string{"blog/web": "shop/web", "shop/web": "blog/web"} {
+		if got, err := m.fetch(apps[from], "http://web:8080"); err != nil || got != from {
+			t.Errorf("%s answers %q to itself: %v", from, got, err)
+		}
+		if got, err := m.fetch(apps[from], m.addressOf(apps[to])); err == nil {
+			t.Errorf("%s reaches %s of another project, which answers %q", from, to, got)
 		}
 	}
 }

@@ -10,6 +10,9 @@ import (
 // webImage is a small web server from Docker Hub, written as a person writes it.
 const webImage = "nginx:1.29-alpine"
 
+// notDone is how nori exits when an operation did not work.
+const notDone = 7
+
 // listedApp is what "nori app show" says about an app.
 type listedApp struct {
 	ID    string `json:"id"`
@@ -37,9 +40,8 @@ type startedOperation struct {
 // fails waits until an operation ends, which has to fail.
 func (m *machine) fails(t *testing.T, o startedOperation) {
 	t.Helper()
-	const failed = 7 // how nori exits when an operation did not work
-	if r := m.run(t, "nori operation watch "+o.ID); r.exitCode != failed {
-		t.Errorf("the operation on an app that ends at once exited with %d, want %d: %s", r.exitCode, failed, r.stderr)
+	if r := m.run(t, "nori operation watch "+o.ID); r.exitCode != notDone {
+		t.Errorf("the operation on an app that ends at once exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
 	}
 }
 
@@ -118,6 +120,8 @@ func (m *machine) checkIsolation(t *testing.T, apps appsOf) {
 	t.Helper()
 	m.must(t, strings.Replace(m.create("web", webImage), "blog/", "shop/", 1))
 	outsider := answerOf[listedApp](t, m, "app show shop/"+m.system+"-web")
+	// The network of a third project comes and goes with its only app.
+	m.must(t, strings.Replace(m.create("web", webImage), "blog/", "docs/", 1)+" && nori app stop docs/"+m.system+"-web")
 	address := strings.TrimSpace(m.must(t, "sudo -iu nori podman container inspect"+
 		" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nori-app-"+apps.db.ID))
 	fetch := func(from listedApp, host string) result {
@@ -156,8 +160,8 @@ podman ps --all --format "{{.Names}}"; podman network ls --format "{{.Name}}"'`
 			t.Errorf("the machine still has something of the app %s:\n%s", app.ID, left)
 		}
 	}
-	if networks := strings.Count(left, "nori-project-"); networks != 1 {
-		t.Errorf("the machine has %d networks of projects, want only the one of shop:\n%s", networks, left)
+	if networks := strings.Count(left, "nori-project-"); networks != 2 {
+		t.Errorf("the machine has %d networks of projects, want only the ones of shop and docs:\n%s", networks, left)
 	}
 	if now := m.unmanaged(t); now != apps.unmanaged {
 		t.Errorf("the container that Nori does not manage was %s, and is now %s", apps.unmanaged, now)
@@ -173,14 +177,20 @@ func TestAppsComeBack(t *testing.T) {
 			t.FailNow()
 		}
 	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t); m.createImage(t) })
+	step(t, "prepare", func(t *testing.T, m *machine) {
+		m.prepare(t)
+		m.createImage(t)
+		// People who also have Docker are told to do this, and it must not open the projects.
+		m.must(t, `sudo mkdir -p /etc/containers/containers.conf.d &&
+printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/containers.conf.d/99-fix-firewall.conf`)
+	})
 	i := install(t, home, machines...)
 	apps := map[*machine]*appsOf{}
 	for _, m := range machines {
 		i.join(t, m)
 		apps[m] = &appsOf{}
 	}
-	home.must(t, "nori project create blog && nori project create shop")
+	home.must(t, "nori project create blog && nori project create shop && nori project create docs")
 	step(t, "create", func(t *testing.T, m *machine) {
 		*apps[m] = m.createApps(t)
 		m.checkApps(t, *apps[m])
