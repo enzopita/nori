@@ -72,6 +72,7 @@ func encode(t *testing.T, value any) string {
 // createWith asks the API for the app blog/<name> with a document.
 func (tool *tool) createWith(name, document string) *http.Response {
 	tool.t.Helper()
+	tool.http.Timeout = answerLimit // a large document is slow if nori looks for data races
 	return tool.send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+tool.server.token(),
 		strings.NewReader(`{"name":"`+name+`","document":`+document+`}`))
 }
@@ -361,22 +362,12 @@ func TestSizeOfVariablesHasALimit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			tool := newTool(t, s)
-			tool.http.Timeout = answerLimit // a large document is slow if nori looks for data races
-			response := tool.createWith(strings.ReplaceAll(name, " ", "-"), documentOf(t, "nginx:1.29", test.variables))
-			answered := readAll(t, response)
+			called, document := strings.ReplaceAll(name, " ", "-"), documentOf(t, "nginx:1.29", test.variables)
 			if test.reason == "" {
-				if response.StatusCode != http.StatusAccepted {
-					t.Fatalf("the server answered %s: %s", response.Status, answered)
-				}
-				var started appOperation
-				if err := json.Unmarshal([]byte(answered), &started); err != nil {
-					t.Fatal(err)
-				}
-				// Each answer about the operation would have the whole document.
-				waitAtMost(t, answerLimit, "the app is ready", func() bool { return web.in(t).hasReady(started.AppID) })
+				newTool(t, s).createLarge(web.in(t), called, document)
 				return
 			}
+			answered := readAll(t, newTool(t, s).createWith(called, document))
 			refused := parseFailure(t, answered)
 			if want := "invalid-request"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)

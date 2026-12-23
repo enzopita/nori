@@ -125,11 +125,11 @@ func TestFileThatTheCommandCannotReadIsRefused(t *testing.T) {
 	}
 }
 
-// createLarge creates an app with a large document, and waits until it is ready. It looks
-// for that on the machine, because every answer about the operation has the whole document.
+// createLarge creates an app with a large document, and waits until it is ready and the
+// machine has nothing left to do for it. It looks for that on the machine, because every
+// answer about the operation has the whole document.
 func (tool *tool) createLarge(machine *computer, name, document string) {
 	tool.t.Helper()
-	tool.http.Timeout = answerLimit // it is slow if nori looks for data races
 	response := tool.createWith(name, document)
 	answered := readAll(tool.t, response)
 	if response.StatusCode != http.StatusAccepted {
@@ -139,7 +139,12 @@ func (tool *tool) createLarge(machine *computer, name, document string) {
 	if err := json.Unmarshal([]byte(answered), &started); err != nil {
 		tool.t.Fatal(err)
 	}
-	waitAtMost(tool.t, answerLimit, "the app is ready", func() bool { return machine.hasReady(started.AppID) })
+	waitAtMost(tool.t, answerLimit, "the agent and the server finish the operation", func() bool {
+		return strings.Contains(machine.record(started.ID), `"closed":true`)
+	})
+	if !machine.hasReady(started.AppID) {
+		tool.t.Fatalf("the app is not ready: %.1000s", machine.record(started.ID))
+	}
 }
 
 func TestSizeOfFilesHasALimit(t *testing.T) {
