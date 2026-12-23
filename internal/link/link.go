@@ -28,6 +28,7 @@ const (
 	describePath   = "/v1/machine"
 	containersPath = "/v1/containers"
 	appsPath       = "/v1/apps"
+	portsPath      = "/v1/ports"
 	operationsPath = "/v1/operations"
 	numberPath     = "/v1/number"
 	lifePath       = "/v1/sign-of-life"

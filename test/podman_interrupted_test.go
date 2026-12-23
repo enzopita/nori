@@ -102,6 +102,9 @@ func TestPodmanOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) 
 	project, idRange := m.projects[0], strconv.Itoa(admin.projects()[0].IDRange)
 	m.run("podman", "network", "create", "--opt", "isolate=strict", "--label", "nori.project="+project, "--label", "nori.id-range="+idRange, "nori-project-"+project)
 	unit := fmt.Sprintf("[Container]\nImage=%s\nLabel=nori.app=%s\nLabel=nori.project=%s\nLabel=nori.id-range=%s\n", image, started.AppID, project, idRange)
+	if err := os.MkdirAll(m.units(), 0o700); err != nil { // no app was created here yet
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(m.units(), appPrefix+started.AppID+".container"), []byte(unit), 0o600); err != nil {
 		t.Fatal(err)
 	}
