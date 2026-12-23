@@ -54,7 +54,7 @@ func (o *operation) removeProject(ctx context.Context) (applied bool, err error)
 		if err := o.notes.Begin(app.Deleting); err != nil {
 			return false, err
 		}
-		if err := doom(o.notes, kept...); err != nil {
+		if err := o.doom(kept...); err != nil {
 			return false, err
 		}
 		for _, volume := range kept {

@@ -208,8 +208,8 @@ func finishDeleting(ctx context.Context, order app.Order, name string) error {
 }
 
 // doom writes down that an operation deletes volumes from now on.
-func doom(notes Notes, names ...string) error {
-	return notes.Keep(func(m *Made) {
+func (o *operation) doom(names ...string) error {
+	return o.notes.Keep(func(m *Made) {
 		m.Doomed = append(m.Doomed, names...)
 		slices.Sort(m.Doomed)
 		m.Doomed = slices.Compact(m.Doomed)
@@ -237,9 +237,9 @@ func removeVolumesOf(ctx context.Context, operation string) error {
 // The unit of an app can have a volume that the server believes unused, after a change
 // that was abandoned or that could not go back. While the app is between two attempts,
 // it has no container, and Podman would delete its data.
-func deleteVolume(ctx context.Context, order app.Order, notes Notes) (applied bool, err error) {
-	project, name := order.App.Project, volumeName(order.Volume)
-	if err := notes.Begin(app.Deleting); err != nil {
+func (o *operation) deleteVolume(ctx context.Context) (applied bool, err error) {
+	project, name := o.order.App.Project, volumeName(o.order.Volume)
+	if err := o.notes.Begin(app.Deleting); err != nil {
 		return false, err
 	}
 	kept, err := volumes(ctx)
@@ -248,7 +248,7 @@ func deleteVolume(ctx context.Context, order app.Order, notes Notes) (applied bo
 	}
 	i := slices.IndexFunc(kept, func(t thing) bool { return t.name == name })
 	if i < 0 {
-		return deleteUnlisted(ctx, order, name, notes)
+		return o.deleteUnlisted(ctx, name)
 	}
 	if hasLostLabels(kept[i]) {
 		return false, lostVolumesError{[]string{name}}
@@ -266,7 +266,7 @@ func deleteVolume(ctx context.Context, order app.Order, notes Notes) (applied bo
 				project.Name, unit.app)
 		}
 	}
-	if err := doom(notes, name); err != nil {
+	if err := o.doom(name); err != nil {
 		return false, err
 	}
 	if err := deleteData(ctx, name); err != nil {
@@ -276,7 +276,7 @@ func deleteVolume(ctx context.Context, order app.Order, notes Notes) (applied bo
 }
 
 // deleteUnlisted does what deleteVolume does for a volume that Podman does not list.
-func deleteUnlisted(ctx context.Context, order app.Order, name string, notes Notes) (applied bool, err error) {
+func (o *operation) deleteUnlisted(ctx context.Context, name string) (applied bool, err error) {
 	hasFiles, err := hasFilesOf(ctx, name)
 	if err != nil {
 		return false, err
@@ -284,14 +284,14 @@ func deleteUnlisted(ctx context.Context, order app.Order, name string, notes Not
 	if !hasFiles {
 		return true, nil
 	}
-	made, err := notes.Made()
+	made, err := o.notes.Made()
 	if err != nil {
 		return false, err
 	}
 	if !slices.Contains(made.Doomed, name) {
 		return false, lostVolumesError{[]string{name}}
 	}
-	if err := finishDeleting(ctx, order, name); err != nil {
+	if err := finishDeleting(ctx, o.order, name); err != nil {
 		return false, err
 	}
 	return true, nil

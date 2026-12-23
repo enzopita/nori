@@ -195,7 +195,7 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 		applied, err := o.remove(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.DeleteVolume:
-		applied, err := deleteVolume(ctx, o.order, o.notes)
+		applied, err := o.deleteVolume(ctx)
 		return outcomeOf(ctx, applied, err)
 	case app.RemoveProject:
 		applied, err := o.removeProject(ctx)
