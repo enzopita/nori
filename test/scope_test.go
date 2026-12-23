@@ -401,6 +401,7 @@ const (
 	forProject = "an access token that covers the project"
 	// forOperation is for whoever has one that covers the project of the operation.
 	forOperation = "an access token that covers the project of the operation"
+	forKeyOwner  = "the access token that used the key"
 )
 
 // operationUsers says who can use each operation of the API. A new operation needs
@@ -451,6 +452,8 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/access-tokens":                         {forInstallation, `{"name":"mine","permission":"admin","scope":{"kind":"installation"}}`},
 	"delete /api/v1/access-tokens/{name}":                {forInstallation, ""},
 	"get /api/v1/audit-log":                              {forInstallation, ""},
+	"post /api/v1/operations/{operation}/cancel":         {forOperation, ""},
+	"get /api/v1/request-keys/{key}":                     {forKeyOwner, ""},
 }
 
 func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
@@ -483,6 +486,7 @@ func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
 					forJoinToken:    {401, "unauthenticated"},
 					forProject:      {404, "project-not-found"},
 					forOperation:    {404, "operation-not-found"},
+					forKeyOwner:     {404, "request-key-not-found"},
 				}[operation.who]
 				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io", "{revision}", "1").Replace(path)
 				url = regexp.MustCompile(`{\w+}`).ReplaceAllString(url, "nothing")

@@ -243,28 +243,23 @@ changes the app at the same time, nothing changes, and the command exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app go-back blog/web 3",
 		Args:    cobra.ExactArgs(2),
-		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
-			project, name, err := splitFullName(args[0])
-			if err != nil {
-				return err
-			}
-			to, err := readRevision(args[1])
-			if err != nil {
-				return err
-			}
-			found, err := c.App(command.Context(), project, name)
-			if err != nil {
-				return err
-			}
-			started, err := c.GoBack(command.Context(), project, name, api.BackToRevision{SeenApp: found.Seen(), BackTo: to})
-			if err != nil {
-				return err
-			}
-			return following.follow(command, c, started)
-		}),
 	}
 	following.addTo(command)
-	return command
+	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
+		project, name, err := splitFullName(args[0])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		to, err := readRevision(args[1])
+		if err != nil {
+			return api.Operation{}, err
+		}
+		found, err := c.App(command.Context(), project, name)
+		if err != nil {
+			return api.Operation{}, err
+		}
+		return with.GoBack(command.Context(), project, name, api.BackToRevision{SeenApp: found.Seen(), BackTo: to})
+	}, following.follow)
 }
 
 // readRevision reads the number of a revision that a person wrote.

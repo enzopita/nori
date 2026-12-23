@@ -137,7 +137,7 @@ func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name 
 		old, err := m.control.View(by).Revision(ctx, found.ID, to)
 		return old.Document, err
 	})
-	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionGoBack, project, name,
+	return m.changeApp(ctx, by, app.GoBack, access.ActionGoBack, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
@@ -181,7 +181,7 @@ func whyNotItsPorts(refusal error) error {
 // image has now, as ChangeApp does. It makes a new revision, unless the app has that
 // version already, which only its machine finds out.
 func (m *Manager) UpdateImage(ctx context.Context, by access.Identity, project, name string, from Seen) (Operation, error) {
-	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionUpdateImage, project, name,
+	return m.changeApp(ctx, by, app.UpdateImage, access.ActionUpdateImage, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}

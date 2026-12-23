@@ -89,6 +89,14 @@ func startServerWithUnusedVolume(t *testing.T, more ...string) (s *server, admin
 	return s, admin, web, removed
 }
 
+// leavesVolume makes the volume blog/data, which no app uses, and returns its ID.
+func (c *computer) leavesVolume() string {
+	c.t.Helper()
+	left := c.createdApp("blog/db", "--volume", "data:/data").Volumes[0].ID
+	c.changed("remove", "blog/db")
+	return left
+}
+
 func TestVolumeThatNoAppUsesShowsTheLastOne(t *testing.T) {
 	t.Parallel()
 	before := time.Now().Truncate(time.Second)

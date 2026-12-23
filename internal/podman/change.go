@@ -33,7 +33,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation)))
+			return outcomeOf(ctx, false, errors.Join(err, clearChange(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -107,6 +107,12 @@ func (a *Apps) prepareChange(ctx context.Context, order app.Order, confidential 
 	})
 }
 
+// clearChange removes what prepareChange left of a change that will not happen, except
+// for the image. The app has its unit from before.
+func clearChange(ctx context.Context, order app.Order) error {
+	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation))
+}
+
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
 // replaces the container, and returns why the app did not become ready, if it did not.
 func applyChange(ctx context.Context, order app.Order, made Made, journal Journal) error {
@@ -121,6 +127,9 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 		return err
 	}
 	if order.Stopped {
+		if err := journal.Commit(); err != nil {
+			return err
+		}
 		return writeUnit(ctx, order.App.ID, content)
 	}
 	if !made.Replaced {

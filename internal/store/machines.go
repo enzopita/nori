@@ -47,20 +47,12 @@ type JoinToken struct {
 const joinTokenUsable = `join_tokens.used_at IS NULL AND join_tokens.expires_at > unixepoch() AND
 	(SELECT revoked_at FROM access_tokens WHERE id = join_tokens.access_token_id) IS NULL`
 
-// CreateJoinToken creates a join token on behalf of the access token with the
-// id by, and adds entry to the audit log. It returns ErrRevoked if by was
-// revoked.
-func (s *Store) CreateJoinToken(ctx context.Context, by int64, hash []byte, expiresAt time.Time, entry AuditEntry) error {
-	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		if err := requireActive(ctx, tx, by); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO join_tokens (access_token_id, hash, expires_at) VALUES (?, ?, ?)`,
-			by, hash, expiresAt.Unix()); err != nil {
-			return err
-		}
-		return addAuditEntry(ctx, tx, entry)
-	})
+// CreateJoinToken creates a join token on behalf of the access token that makes the
+// change.
+func (c *InstallationChange) CreateJoinToken(ctx context.Context, hash []byte, expiresAt time.Time) error {
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO join_tokens (access_token_id, hash, expires_at) VALUES (?, ?, ?)`,
+		c.by, hash, expiresAt.Unix())
+	return err
 }
 
 // FindJoinToken returns the join token with a hash, even if it is not usable
@@ -271,28 +263,30 @@ func (s *Store) RefuseAgent(ctx context.Context, fingerprint [sha256.Size]byte, 
 var ErrOtherRefusal = errors.New("not the last refusal of the machine")
 
 // AcceptAgent makes the number of the agent that was refused the right one for
-// the machine with a name. It calls abandon with each operation that the agent has no
-// permission for. It returns ErrNotFound if no machine has the name, and
-// ErrOtherRefusal if the last refusal is not the one with this ID.
-func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID string, abandon func(*OperationChange) error) error {
+// the machine with a name, and returns why it was refused. It calls abandon with each
+// operation that the agent has no permission for. It returns ErrNotFound if no machine
+// has the name, and ErrOtherRefusal if the last refusal is not the one with this ID.
+func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID string, abandon func(*OperationChange) error) (reason string, err error) {
 	machine, err := scanMachine(c.tx.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE name = ? AND removed_at IS NULL`, name).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if machine.Refusal == nil || machine.Refusal.ID != refusalID {
-		return ErrOtherRefusal
+		return "", ErrOtherRefusal
 	}
 	for _, id := range machine.Refusal.Without {
 		if err := changeOperation(ctx, c.tx, c.sealer, id, abandon); err != nil && !errors.Is(err, ErrNotFound) { // it ended
-			return err
+			return "", err
 		}
 	}
-	_, err = c.tx.ExecContext(ctx, `UPDATE machines SET number = refused_number, offered_number = NULL, `+withoutRefusal+`
-		WHERE fingerprint = ?`, machine.Fingerprint[:])
-	return err
+	if _, err := c.tx.ExecContext(ctx, `UPDATE machines SET number = refused_number, offered_number = NULL, `+withoutRefusal+`
+		WHERE fingerprint = ?`, machine.Fingerprint[:]); err != nil {
+		return "", err
+	}
+	return machine.Refusal.Reason, nil
 }
 
 // Machines returns every machine that was not removed, by name.

@@ -3,7 +3,9 @@ package test
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -14,6 +16,16 @@ const (
 	serverBudget = 35_000_000
 	agentBudget  = 30_000_000
 )
+
+// settleTime is how long after its last work a server counts as idle. It gives the memory
+// of a large request back within some seconds, and until then it is not idle yet. Do not
+// wait for the memory to be within the budget instead: that would measure while it still
+// falls, and would hide a server that takes minutes.
+const settleTime = 10 * time.Second
+
+// samples is how many servers a test measures, each with its agent. The same work leaves
+// more memory in one process than in another, and each one has to stay within the budget.
+const samples = 3
 
 // residentMemory returns how many bytes of memory the process occupies. It
 // counts the whole of what the process shares with others, such as the pages of
@@ -40,6 +52,13 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 	if !testsRelease() {
 		t.Skip("mise run test:memory measures the binary that is released")
 	}
+	what := fmt.Sprintf("an idle server and one agent with 5 apps, %v after a plan of the largest size", settleTime)
+	checkMemory(t, what, startIdle)
+}
+
+// startIdle starts a server that did its work, and the agent that did it with it.
+func startIdle(t *testing.T) (*server, *process) {
+	t.Helper()
 	s, admin := startServerAndSignIn(t)
 	agent := newMachine(t, "5.4.2").join(admin, "web")
 	admin.createProject("blog")
@@ -50,15 +69,12 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 	for i := range started {
 		waitAtMost(t, operationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
 	}
-
-	// Nothing takes as much memory as a plan of the largest size. The server is idle again
-	// once it gave that memory back.
+	// Nothing takes as much memory as this.
 	if plan := admin.planOf(admin.writeCompose(largestCompose())); !plan.Importable {
 		t.Fatalf("the stops of the plan are %+v, want none", plan.Stops)
 	}
-	waitAtMost(t, patience, "the server gives back the memory of the plan", func() bool { return s.residentMemory() <= serverBudget })
-
-	checkMemory(t, "an idle server that made a large plan, with one connected agent that has 5 apps", s, agent)
+	time.Sleep(settleTime) // nothing tells that a server is idle: this is what idle means here
+	return s, agent
 }
 
 func TestNoriWithSlowFollowersStaysWithinTheMemoryBudget(t *testing.T) {
@@ -66,6 +82,14 @@ func TestNoriWithSlowFollowersStaysWithinTheMemoryBudget(t *testing.T) {
 	if !testsRelease() {
 		t.Skip("mise run test:memory measures the binary that is released")
 	}
+	what := fmt.Sprintf("a server and an agent while %d callers follow a log of 20 MB and do not read it", maxFollowers)
+	checkMemory(t, what, startWithSlowFollowers)
+}
+
+// startWithSlowFollowers starts a server and an agent that send a log to callers that do
+// not read it.
+func startWithSlowFollowers(t *testing.T) (*server, *process) {
+	t.Helper()
 	s, admin := startServerAndSignIn(t)
 	web := newMachine(t, "5.4.2")
 	agent := web.join(admin, "web")
@@ -80,44 +104,53 @@ func TestNoriWithSlowFollowersStaysWithinTheMemoryBudget(t *testing.T) {
 		lines[i].text = strings.Repeat("x", 1000)
 	}
 	web.appWrites(created.ID, lines...)
-
-	checkMemory(t, fmt.Sprintf("a server and an agent while %d callers follow a log of 20 MB and do not read it", maxFollowers), s, agent)
-	if n := web.followers(); n != maxFollowers {
-		t.Errorf("only %d of the %d still follow the log, so nothing was measured", n, maxFollowers)
-	}
+	t.Cleanup(func() { // once the memory was measured
+		if n := web.followers(); n != maxFollowers {
+			t.Errorf("only %d of the %d still follow the log, so nothing was measured", n, maxFollowers)
+		}
+	})
+	return s, agent
 }
 
-// checkMemory checks that a server and an agent stay within the budget for some
-// seconds.
-func checkMemory(t *testing.T, what string, s *server, agent *process) {
+// checkMemory checks that servers and their agents stay within the budget for some
+// seconds, each from when prepare returns it.
+func checkMemory(t *testing.T, what string, prepare func(*testing.T) (*server, *process)) {
 	t.Helper()
-	// Nothing tells that memory will not grow any more, so this waits only to
-	// catch what grows while nothing changes. The highest value counts.
-	var serverUse, agentUse int
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		serverUse = max(serverUse, s.residentMemory())
-		agentUse = max(agentUse, agent.residentMemory())
-	}
-
-	memories := []struct {
-		process     string
-		use, budget int
-	}{
-		{"server", serverUse, serverBudget},
-		{"agent", agentUse, agentBudget},
-	}
-	summary := "### Memory of " + what + "\n\n| Process | Uses | Limit |\n| --- | --- | --- |\n"
-	for _, m := range memories {
-		summary += fmt.Sprintf("| %s | %s | %s |\n", m.process, megabytes(m.use), megabytes(m.budget))
-	}
-	addToSummary(t, summary) // before the checks, so that a run that fails shows it too
-
-	for _, m := range memories {
-		t.Run(m.process, func(t *testing.T) {
+	var mu sync.Mutex
+	var servers, agents []int
+	t.Cleanup(func() { // after every sample, and also when one is above its limit
+		if len(servers) == 0 {
+			return
+		}
+		summary := "### Memory of " + what + "\n\n| Process | Highest | Lowest | Limit |\n| --- | --- | --- | --- |\n"
+		row := func(process string, uses []int, budget int) {
+			summary += fmt.Sprintf("| %s | %s | %s | %s |\n", process, megabytes(slices.Max(uses)), megabytes(slices.Min(uses)), megabytes(budget))
+		}
+		row("server", servers, serverBudget)
+		row("agent", agents, agentBudget)
+		addToSummary(t, summary)
+	})
+	for i := range samples {
+		t.Run(fmt.Sprint(i+1), func(t *testing.T) {
 			t.Parallel()
-			t.Logf("uses %s", megabytes(m.use))
-			if m.use > m.budget {
-				t.Errorf("the %s is above its limit of %s", m.process, megabytes(m.budget))
+			s, agent := prepare(t)
+			// Nothing tells that memory will not grow any more, so this waits only to
+			// catch what grows while nothing changes. The highest value counts.
+			var serverUse, agentUse int
+			for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+				serverUse = max(serverUse, s.residentMemory())
+				agentUse = max(agentUse, agent.residentMemory())
+			}
+			mu.Lock()
+			servers, agents = append(servers, serverUse), append(agents, agentUse)
+			mu.Unlock()
+
+			t.Logf("the server uses %s, and the agent %s", megabytes(serverUse), megabytes(agentUse))
+			if serverUse > serverBudget {
+				t.Errorf("the server uses %s, above its limit of %s", megabytes(serverUse), megabytes(serverBudget))
+			}
+			if agentUse > agentBudget {
+				t.Errorf("the agent uses %s, above its limit of %s", megabytes(agentUse), megabytes(agentBudget))
 			}
 		})
 	}
