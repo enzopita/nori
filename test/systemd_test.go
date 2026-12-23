@@ -344,7 +344,7 @@ func TestStandInForSystemdReloadsWhileItIsAskedForMore(t *testing.T) {
 	for name, ask := range map[string]func() error{
 		"a reload":        s.reload,
 		"another reload":  s.reload,
-		"starting an app": func() error { return s.runForApp("start", app) },
+		"starting an app": func() error { return errors.Join(s.runForApp("stop", app), s.runForApp("start", app)) },
 	} {
 		asked.Go(func() {
 			for range times {
