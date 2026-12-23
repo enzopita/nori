@@ -4,6 +4,8 @@
 package compose
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/enzopita/nori/internal/app"
@@ -70,11 +72,18 @@ type Choices struct {
 	Without             []string
 	Secrets, NotSecrets []string // names of variables
 	Jobs, NotJobs       []string // names of services
-	Folders             map[string]FolderUse
+	Folders             []FolderChoice
 	Ports               []PortChoice
 	// Registries are the names of the users of the credentials that the import has, by the
 	// registry. Nothing here has their passwords.
 	Registries map[string]string
+}
+
+// Wanted is a path beside a Compose file that its plan needs.
+type Wanted struct {
+	Path string
+	// HasFiles is whether a folder there becomes files, so the plan needs each one in it.
+	HasFiles bool
 }
 
 // PortChoice is the port of the machine that a person wants for one port of a service. The
@@ -82,6 +91,13 @@ type Choices struct {
 type PortChoice struct {
 	Service            string
 	Machine, Container int
+}
+
+// FolderChoice is what a person wants a folder to become. Its path is the one of the file
+// or the one that the plan shows, which has names of variables instead of their values.
+type FolderChoice struct {
+	Path string
+	Use  FolderUse
 }
 
 // FolderUse is what a folder with something in it becomes.
@@ -211,23 +227,35 @@ type Document struct {
 	ShmSize          Number[int64]   // bytes, or 0 for the size that Podman gives
 	Tmpfs            []Tmpfs
 	Ulimits          []Ulimit
-	Init             bool
-	ReadOnly         bool
+	Init             Number[bool]
+	ReadOnly         Number[bool]
 	ExtraHosts       []ExtraHost
 	StopSignal       Text
 	StopTimeout      Number[time.Duration] // or 0 for the one of Podman
 
 	AddCapabilities   []Text
 	DropCapabilities  []Text
-	GainNewPrivileges bool // turns off no-new-privileges
+	GainNewPrivileges Number[bool] // turns off no-new-privileges
 }
 
 // Number is a number of an app, or anything else that is not text, that remembers which
-// variables of the .env gave it. If there is any, the plan does not show it.
+// variables of the .env gave it. If there is any, the plan does not show it, also when it
+// is 0 or false: a plan without it would say so.
 type Number[T any] struct {
 	Value T
 	Given []string
 }
+
+// String returns what the plan shows, so that no mistake prints the value.
+func (n Number[T]) String() string {
+	if len(n.Given) != 0 {
+		return "${" + strings.Join(n.Given, "}, ${") + "}"
+	}
+	return fmt.Sprint(n.Value)
+}
+
+// GoString returns what String does, for the same reason.
+func (n Number[T]) GoString() string { return n.String() }
 
 // Variable is a variable of an app.
 type Variable struct {
@@ -246,7 +274,7 @@ type File struct {
 	Path       Text
 	Content    string // which the plan never shows
 	From       Text   // path beside the Compose file, or empty if the content is in the Compose file
-	Executable bool
+	Executable Number[bool]
 }
 
 // SecretFile is a whole secret as a file of an app.
@@ -266,8 +294,8 @@ type Port struct {
 // HealthCheck says how to find out whether an app works. A time or a number that is 0
 // is the one that Podman gives.
 type HealthCheck struct {
-	Disabled                       bool   // also the one that the image has
-	Test                           []Text // starts with CMD or CMD-SHELL, as in Compose
+	Disabled                       Number[bool] // also the one that the image has
+	Test                           []Text       // starts with CMD or CMD-SHELL, as in Compose
 	Interval, Timeout, StartPeriod Number[time.Duration]
 	Retries                        Number[uint64]
 }

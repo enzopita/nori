@@ -237,6 +237,34 @@ services:
 	})
 }
 
+// The plan says once what is wrong with a healthcheck, and one that only says that it is not
+// disabled is none.
+func TestWaitingForAServiceWithoutAUsableCheck(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		check string
+		want  string // the only thing that stops the import
+	}{
+		"none":                   {"null", "db to be healthy, and that service has no healthcheck"},
+		"one that says nothing":  {"{disable: false}", "db to be healthy, and that service has no healthcheck"},
+		"one that is disabled":   {"{disable: true}", "db to be healthy, and that service has no healthcheck"},
+		"one that is not valid":  {"{test: [curl, a]}", "test"},
+		"one with something new": {"{test: a, mystery: 5}", "Nori does not know this option"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := "services: {web: {image: web, depends_on: {db: {condition: service_healthy}}}, db: {image: postgres, healthcheck: " + test.check + "}}"
+			plan := convert(t, source(file, nil), compose.Choices{})
+			if len(plan.Stops) != 1 {
+				t.Fatalf("the import is stopped by %+v, want one reason", plan.Stops)
+			}
+			if got := plan.Stops[0].Key + " " + plan.Stops[0].Text; !strings.Contains(got, test.want) {
+				t.Errorf("the import is stopped by %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestNothingWaitsForAJobToBeHealthy(t *testing.T) {
 	t.Parallel()
 	const file = `

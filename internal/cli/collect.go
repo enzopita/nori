@@ -22,6 +22,36 @@ var (
 	overrideNames = []string{"compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"}
 )
 
+// collectSource returns a source with the files as they are now.
+func collectSource(args []string, source api.ImportSource) (api.ImportSource, error) {
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
+	}
+	read, folder, err := readComposeFile(name)
+	if err != nil {
+		return api.ImportSource{}, err
+	}
+	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
+	source.Beside, err = besideOf(source, folder)
+	if err != nil {
+		return api.ImportSource{}, err
+	}
+	return source, nil
+}
+
+// besideOf collects what the Compose file names in its folder. The module that converts
+// the file says what that is, so both sides agree.
+func besideOf(sent api.ImportSource, folder string) ([]api.BesideFile, error) {
+	// The values of the .env can be in the paths of the other files.
+	env, err := collect(folder, len(sent.File), []compose.Wanted{{Path: compose.EnvName}})
+	if err != nil {
+		return nil, err
+	}
+	sent.Beside = env
+	return collect(folder, len(sent.File), compose.Paths(sent.ForConverter()))
+}
+
 // readComposeFile returns a Compose file, and what a plan needs to know of its folder.
 // Without a name, it looks for the file where Docker Compose does.
 func readComposeFile(name string) (source api.ImportSource, folder string, err error) {
@@ -98,15 +128,15 @@ type collector struct {
 
 // collect returns what is at each path beside a Compose file. The files of a folder
 // come with it if they become configuration files.
-func collect(folder string, taken int, paths []string, folders map[string]compose.FolderUse) ([]api.BesideFile, error) {
+func collect(folder string, taken int, paths []compose.Wanted) ([]api.BesideFile, error) {
 	resolved, err := filepath.EvalSymlinks(folder)
 	if err != nil {
 		return nil, err
 	}
 	c := &collector{folder: resolved, left: compose.MaxSize - taken}
-	for _, name := range paths {
-		if kind := c.add(name); kind == compose.FoundFolder && folders[name] == compose.FolderAsFiles {
-			c.addFilesOf(name)
+	for _, wanted := range paths {
+		if kind := c.add(wanted.Path); kind == compose.FoundFolder && wanted.HasFiles {
+			c.addFilesOf(wanted.Path)
 		}
 	}
 	return c.found, nil

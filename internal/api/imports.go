@@ -195,9 +195,9 @@ type PlannedApp struct {
 	Hidden            []HiddenOption      `json:"hidden,omitempty" doc:"Options that are not here because the .env gives them"`
 }
 
-// HiddenOption is an option with a number that the plan does not show.
+// HiddenOption is an option that is not text, with a value that the plan does not show.
 type HiddenOption struct {
-	Option    string   `json:"option" doc:"Option of the app, such as memory or ports.0.machine"`
+	Option    string   `json:"option" doc:"Option of the app, such as memory, init or ports.0.machine"`
 	Variables []string `json:"variables" doc:"Names of the variables that give it"`
 }
 
@@ -331,8 +331,9 @@ func (r routes) registerImports() {
 // importOf returns what a caller sent as the server uses it.
 func importOf(sent ImportSource) (project.NewImport, error) {
 	wanted := project.NewImport{
-		Machine: string(sent.Machine), Source: sourceOf(sent), Choices: choicesOf(sent.Choices), Passwords: map[string]app.Hidden{},
+		Machine: string(sent.Machine), Passwords: map[string]app.Hidden{},
 	}
+	wanted.Source, wanted.Choices = sent.ForConverter()
 	if sizeOf(wanted.Source) > compose.MaxSize {
 		return project.NewImport{}, InvalidField("body.beside", errors.New("the Compose file and the files beside it have more than 4 MiB together"))
 	}
@@ -358,30 +359,35 @@ func sizeOf(source compose.Source) int {
 	return size
 }
 
-func sourceOf(sent ImportSource) compose.Source {
+// ForConverter returns the source and the choices as the converter takes them. Whoever
+// collects the files uses it too, so the paths that the plan needs are the same for both.
+func (s ImportSource) ForConverter() (compose.Source, compose.Choices) {
+	return s.source(), s.Choices.forConverter()
+}
+
+func (s ImportSource) source() compose.Source {
 	source := compose.Source{
-		File: sent.File, Folder: sent.Folder, Override: sent.Override,
+		File: s.File, Folder: s.Folder, Override: s.Override,
 		Found: map[string]compose.Found{}, Values: map[string]compose.Answer{},
 	}
-	for _, file := range sent.Beside {
+	for _, file := range s.Beside {
 		source.Found[file.Path] = compose.Found{Kind: compose.FoundKind(file.Kind), Content: file.Content, Executable: file.Executable}
 	}
-	for _, value := range sent.Values {
+	for _, value := range s.Values {
 		source.Values[value.Name] = compose.Answer{Value: value.Value, Generated: value.Generated}
 	}
 	return source
 }
 
-func choicesOf(sent ImportCorrection) compose.Choices {
+func (c ImportCorrection) forConverter() compose.Choices {
 	choices := compose.Choices{
-		Project: string(sent.Project), Without: sent.Without, Secrets: sent.Secrets, NotSecrets: sent.NotSecrets,
-		Jobs: sent.Jobs, NotJobs: sent.NotJobs, Folders: map[string]compose.FolderUse{},
-		Registries: map[string]string{},
+		Project: string(c.Project), Without: c.Without, Secrets: c.Secrets, NotSecrets: c.NotSecrets,
+		Jobs: c.Jobs, NotJobs: c.NotJobs, Registries: map[string]string{},
 	}
-	for _, folder := range sent.Folders {
-		choices.Folders[folder.Path] = compose.FolderUse(folder.Use)
+	for _, folder := range c.Folders {
+		choices.Folders = append(choices.Folders, compose.FolderChoice{Path: folder.Path, Use: compose.FolderUse(folder.Use)})
 	}
-	for _, port := range sent.Ports {
+	for _, port := range c.Ports {
 		choices.Ports = append(choices.Ports, compose.PortChoice(port))
 	}
 	return choices
@@ -423,12 +429,12 @@ type hiddenOptions []HiddenOption
 
 // shownNumber returns a number of a plan, or 0 if the plan has to hide it. It then says
 // so in hidden.
-func shownNumber[T comparable](hidden *hiddenOptions, option string, number compose.Number[T]) T {
-	var nothing T
-	if len(number.Given) == 0 || number.Value == nothing {
+func shownNumber[T any](hidden *hiddenOptions, option string, number compose.Number[T]) T {
+	if len(number.Given) == 0 {
 		return number.Value
 	}
 	*hidden = append(*hidden, HiddenOption{Option: option, Variables: number.Given})
+	var nothing T
 	return nothing
 }
 
@@ -463,8 +469,9 @@ func plannedAppOf(a *compose.App) PlannedApp {
 		User: d.User.Shown(), WorkingDirectory: d.WorkingDirectory.Shown(),
 		Memory: shownNumber(&hidden, "memory", d.Memory), CPUs: shownNumber(&hidden, "cpus", d.CPUs),
 		Processes: shownNumber(&hidden, "processes", d.Processes), ShmSize: shownNumber(&hidden, "shm_size", d.ShmSize),
-		Init: d.Init, ReadOnly: d.ReadOnly, StopSignal: d.StopSignal.Shown(), StopTimeout: shownTime(&hidden, "stop_timeout", d.StopTimeout),
-		AddCapabilities: shownTexts(d.AddCapabilities), DropCapabilities: shownTexts(d.DropCapabilities), GainNewPrivileges: d.GainNewPrivileges,
+		Init: shownNumber(&hidden, "init", d.Init), ReadOnly: shownNumber(&hidden, "read_only", d.ReadOnly), StopSignal: d.StopSignal.Shown(), StopTimeout: shownTime(&hidden, "stop_timeout", d.StopTimeout),
+		AddCapabilities: shownTexts(d.AddCapabilities), DropCapabilities: shownTexts(d.DropCapabilities),
+		GainNewPrivileges: shownNumber(&hidden, "gain_new_privileges", d.GainNewPrivileges),
 	}
 	for _, v := range d.Variables {
 		planned.Variables = append(planned.Variables, PlannedVariable{Name: v.Name, Value: v.Value.Shown()})
@@ -472,8 +479,10 @@ func plannedAppOf(a *compose.App) PlannedApp {
 	for _, m := range d.Volumes {
 		planned.Volumes = append(planned.Volumes, PlannedMount{Volume: m.Volume, Folder: m.Folder.Shown()})
 	}
-	for _, f := range d.Files {
-		planned.Files = append(planned.Files, PlannedFile{Path: f.Path.Shown(), From: f.From.Shown(), Executable: f.Executable})
+	for i, f := range d.Files {
+		planned.Files = append(planned.Files, PlannedFile{
+			Path: f.Path.Shown(), From: f.From.Shown(), Executable: shownNumber(&hidden, "files."+strconv.Itoa(i)+".executable", f.Executable),
+		})
 	}
 	for i, f := range d.SecretFiles {
 		file := PlannedSecretFile{Secret: f.Secret, Path: f.Path.Shown(), User: f.User.Shown(), Group: f.Group.Shown()}
@@ -490,7 +499,7 @@ func plannedAppOf(a *compose.App) PlannedApp {
 	}
 	if h := d.HealthCheck; h != nil {
 		planned.HealthCheck = &PlannedHealthCheck{
-			Disabled: h.Disabled, Test: shownTexts(h.Test), Interval: shownTime(&hidden, "health_check.interval", h.Interval),
+			Disabled: shownNumber(&hidden, "health_check.disabled", h.Disabled), Test: shownTexts(h.Test), Interval: shownTime(&hidden, "health_check.interval", h.Interval),
 			Timeout: shownTime(&hidden, "health_check.timeout", h.Timeout), StartPeriod: shownTime(&hidden, "health_check.start_period", h.StartPeriod),
 			Retries: shownNumber(&hidden, "health_check.retries", h.Retries),
 		}

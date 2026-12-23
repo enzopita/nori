@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -224,23 +223,6 @@ func startImport(command *cobra.Command, with *client.Change, args []string, sou
 	return imported{Operation: started}, nil
 }
 
-// collectSource returns a source with the files as they are now.
-func collectSource(args []string, source api.ImportSource) (api.ImportSource, error) {
-	name := ""
-	if len(args) == 1 {
-		name = args[0]
-	}
-	read, folder, err := readComposeFile(name)
-	if err != nil {
-		return api.ImportSource{}, err
-	}
-	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
-	if source.Beside, err = besideOf(source, folder); err != nil {
-		return api.ImportSource{}, err
-	}
-	return source, nil
-}
-
 // showOnlyPlan answers with a plan that nothing is created from, and returns why that is
 // not possible, if it is not.
 func showOnlyPlan(command *cobra.Command, plan api.ImportPlan) error {
@@ -305,10 +287,13 @@ func portChoice(text string) (api.PortChoice, error) {
 	return api.PortChoice{Service: text[:at], Machine: machine, Container: container}, nil
 }
 
-// portIn returns the port that a text is, and reports whether it is one.
+// portIn returns the port that a text is, and whether it is one.
 func portIn(text string) (int, bool) {
 	port, err := strconv.ParseUint(text, 10, 16) // which takes no sign
-	return int(port), err == nil && port != 0
+	if err != nil {
+		return 0, false
+	}
+	return int(port), port != 0
 }
 
 // planImport asks the server for the plan of a source. In a terminal, it asks the person
@@ -349,27 +334,6 @@ func withValue(values []api.GivenValue, value api.GivenValue) []api.GivenValue {
 		}
 	}
 	return append(values, value)
-}
-
-// besideOf collects what the Compose file names in its folder. The module that converts
-// the file says what that is, so both sides agree.
-func besideOf(sent api.ImportSource, folder string) ([]api.BesideFile, error) {
-	source := compose.Source{File: sent.File, Folder: sent.Folder, Values: map[string]compose.Answer{}}
-	for _, value := range sent.Values {
-		source.Values[value.Name] = compose.Answer{Value: value.Value, Generated: value.Generated}
-	}
-	uses := map[string]compose.FolderUse{}
-	for _, choice := range sent.Choices.Folders {
-		uses[path.Clean(choice.Path)] = compose.FolderUse(choice.Use)
-	}
-	choices := compose.Choices{Project: string(sent.Choices.Project), Without: sent.Choices.Without, Folders: uses}
-	// Its values can be in the paths of the other files.
-	env, err := collect(folder, len(sent.File), []string{compose.EnvName}, nil)
-	if err != nil {
-		return nil, err
-	}
-	source.Found = map[string]compose.Found{compose.EnvName: {Kind: compose.FoundKind(env[0].Kind), Content: env[0].Content}}
-	return collect(folder, len(sent.File), compose.Paths(source, choices), uses)
 }
 
 // askValue asks the person at a terminal for the value of a variable.
@@ -609,20 +573,23 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	show("Extra hosts", lines...)
 	showOne("Stop signal", app.StopSignal)
 	showOne("Time to stop", number("stop_timeout", app.StopTimeout))
-	if app.Init {
-		show("Init", "yes")
+	yes := func(option string, value bool, text string) string {
+		if !value {
+			text = ""
+		}
+		return number(option, text)
 	}
-	if app.ReadOnly {
-		show("Read-only", "yes")
-	}
+	showOne("Init", yes("init", app.Init, "yes"))
+	showOne("Read-only", yes("read_only", app.ReadOnly, "yes"))
 	showOne("Adds", strings.Join(app.AddCapabilities, ", "))
 	showOne("Drops", strings.Join(app.DropCapabilities, ", "))
-	if app.GainNewPrivileges {
-		show("Privileges", "a program can gain new ones")
-	}
+	showOne("Privileges", yes("gain_new_privileges", app.GainNewPrivileges, "a program can gain new ones"))
 }
 
 func healthText(h *api.PlannedHealthCheck, hidden map[string]string) string {
+	if disabled := hidden["health_check.disabled"]; disabled != "" {
+		return "disabled: " + disabled
+	}
 	if h.Disabled {
 		return "none, not even the one of the image"
 	}

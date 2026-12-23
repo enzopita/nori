@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/distribution/reference"
 	"github.com/opencontainers/go-digest"
@@ -145,11 +146,31 @@ var errNotImage = errors.New("it is not the name of an image, such as nginx:1.29
 // docker.io/library/nginx:latest. A name with a digest loses its tag, which the
 // digest makes useless.
 func FullImage(name string) (string, error) {
-	named, err := reference.ParseDockerRef(name)
+	named, err := parseImage(name)
 	if err != nil {
-		return "", errNotImage // the one of the library can have the name
+		return "", err
 	}
 	return named.String(), nil
+}
+
+// parseImage reads the name of an image as Docker does, with its registry in lowercase, as
+// every host name. The rest of the server and the agent find the credential of a registry
+// by that name.
+func parseImage(name string) (reference.Named, error) {
+	named, err := reference.ParseDockerRef(name)
+	if err != nil {
+		return nil, errNotImage // the one of the library can have the name
+	}
+	registry := reference.Domain(named)
+	lower := strings.ToLower(registry)
+	if lower == registry || !strings.ContainsAny(lower, ".:") && lower != "localhost" {
+		return named, nil // in lowercase, a name such as REGISTRY would be a user of docker.io
+	}
+	named, err = reference.ParseDockerRef(lower + strings.TrimPrefix(named.String(), registry))
+	if err != nil {
+		return nil, errNotImage
+	}
+	return named, nil
 }
 
 // IsSameImage reports whether two names mean the same image, such as nginx and
@@ -166,7 +187,7 @@ func IsSameImage(a, b string) bool {
 
 // IsExact reports whether a name is one that ExactImage returns.
 func IsExact(name string) bool {
-	named, err := reference.ParseDockerRef(name)
+	named, err := parseImage(name)
 	if err != nil || named.String() != name {
 		return false
 	}
@@ -177,9 +198,9 @@ func IsExact(name string) bool {
 // ExactImage names the version of an image that has a digest. Its tag can move to
 // another version, and the digest never does.
 func ExactImage(name, versionDigest string) (string, error) {
-	named, err := reference.ParseDockerRef(name)
+	named, err := parseImage(name)
 	if err != nil {
-		return "", errNotImage
+		return "", err
 	}
 	version, err := digest.Parse(versionDigest)
 	if err != nil {

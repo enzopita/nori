@@ -3,10 +3,8 @@ package compose
 import (
 	"cmp"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 
@@ -39,12 +37,14 @@ type converter struct {
 	secretFiles []secretFile
 	volumes     map[string]*Volume // by what they come from
 	ports       []*wantedPort
+	readChecks  map[string]bool // services with a healthcheck that is in the plan, or that says nothing
 	unreadPorts map[string]bool // services with a port that the plan does not have, because it has no value or is not valid
 	apps        map[string]*App
-	runsOnce    map[string]string // services that Docker never starts again, with the key that says so
-	runsAlways  map[string]bool   // services that Docker always starts again
-	wanted      map[string]bool   // paths beside the Compose file
-	usedFolders map[string]bool   // of Choices.Folders, by path
+	runsOnce    map[string]said // services that Docker never starts again, with the key that says so
+	runsAlways  map[string]bool // services that Docker always starts again
+	wanted      map[string]bool // paths beside the Compose file
+	asFiles     map[string]bool // the ones that become files if a folder is there
+	usedFolders map[string]bool // of Choices.Folders, by path
 }
 
 // Convert returns the plan of a Compose file. It is a function of what it receives, so
@@ -57,26 +57,25 @@ func Convert(source Source, choices Choices, machine Machine) Plan {
 
 // Paths returns the paths beside a Compose file that its plan needs, for a caller to
 // say what is there. None leaves the folder of the file, unless a link there does.
-func Paths(source Source, choices Choices) []string {
+func Paths(source Source, choices Choices) []Wanted {
 	c := newConverter(source, choices, Machine{})
 	c.convert()
-	return slices.Sorted(maps.Keys(c.wanted))
+	paths := make([]Wanted, 0, len(c.wanted))
+	for _, name := range slices.Sorted(maps.Keys(c.wanted)) {
+		paths = append(paths, Wanted{Path: name, HasFiles: c.asFiles[name]})
+	}
+	return paths
 }
 
 func newConverter(source Source, choices Choices, machine Machine) *converter {
 	// The library writes warnings to the log of the process, for whoever runs Docker.
 	logrus.SetOutput(io.Discard)
-	folders := map[string]FolderUse{}
-	for folder, use := range choices.Folders {
-		folders[path.Clean(folder)] = use
-	}
-	choices.Folders = folders
 	return &converter{
 		source: source, choices: choices, machine: machine,
 		services: map[string]map[string]any{}, left: map[string]bool{},
 		own: map[string]string{}, given: map[string]string{}, origins: map[string]Origin{}, promoted: map[string]bool{},
-		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{}, unreadPorts: map[string]bool{},
-		apps: map[string]*App{}, runsOnce: map[string]string{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, usedFolders: map[string]bool{},
+		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{}, unreadPorts: map[string]bool{}, readChecks: map[string]bool{},
+		apps: map[string]*App{}, runsOnce: map[string]said{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, asFiles: map[string]bool{}, usedFolders: map[string]bool{},
 	}
 }
 
@@ -93,33 +92,55 @@ func (c *converter) convert() {
 	c.checkChoices()
 	c.findJobs()
 	c.fitJobs()
-	c.checkDependencies()
+	order := c.checkDependencies()
 	c.choosePorts()
 	c.protectCopies()
 	c.nameSecrets()
 	c.createDocuments()
-	c.finish()
+	c.finish(order)
 }
 
-func (c *converter) stop(service, key, text string, options ...string) {
-	c.plan.Stops = append(c.plan.Stops, Finding{service, key, text, options})
+// findingOf is the only way to a Finding, so nothing gets in one that is not said. Compose
+// replaces nothing in the name of a service.
+func findingOf(service string, key, text said, options ...said) Finding {
+	found := Finding{Service: service, Key: string(key), Text: string(text)}
+	for _, option := range options {
+		found.Options = append(found.Options, string(option))
+	}
+	return found
 }
 
-func (c *converter) differ(service, key, text string) {
-	c.plan.Differences = append(c.plan.Differences, Finding{service, key, text, nil})
+func (c *converter) stop(service string, key, text said, options ...said) {
+	c.plan.Stops = append(c.plan.Stops, findingOf(service, key, text, options...))
+}
+
+// stopOnce is stop for an option of nori import that names nothing in the file. The plan does
+// not repeat what the person gave it, which can be a password in the wrong place, so two of
+// those would be the same text.
+func (c *converter) stopOnce(key, text said) {
+	wanted := findingOf("", key, text)
+	isSaid := func(f Finding) bool { return f.Service == "" && f.Key == wanted.Key && f.Text == wanted.Text }
+	if !slices.ContainsFunc(c.plan.Stops, isSaid) {
+		c.plan.Stops = append(c.plan.Stops, wanted)
+	}
+}
+
+func (c *converter) differ(service string, key, text said) {
+	c.plan.Differences = append(c.plan.Differences, findingOf(service, key, text))
 }
 
 // warn says once what to know before the import, also if two mounts of a service have the
 // same folder.
-func (c *converter) warn(service, key, text string) {
-	isSaid := func(f Finding) bool { return f.Service == service && f.Key == key && f.Text == text }
+func (c *converter) warn(service string, key, text said) {
+	warning := findingOf(service, key, text)
+	isSaid := func(f Finding) bool { return f.Service == service && f.Key == warning.Key && f.Text == warning.Text }
 	if !slices.ContainsFunc(c.plan.Warnings, isSaid) {
-		c.plan.Warnings = append(c.plan.Warnings, Finding{service, key, text, nil})
+		c.plan.Warnings = append(c.plan.Warnings, warning)
 	}
 }
 
-func (c *converter) choose(service, key, text string, options ...string) {
-	c.plan.Choices = append(c.plan.Choices, Finding{service, key, text, options})
+func (c *converter) choose(service string, key, text said, options ...said) {
+	c.plan.Choices = append(c.plan.Choices, findingOf(service, key, text, options...))
 }
 
 // unknownKey is why a key stops the import.
@@ -145,12 +166,12 @@ func (c *converter) read() bool {
 		switch key {
 		case "version", "name", "services", "volumes", "configs", "secrets":
 		case "networks":
-			c.differ("", key, "the apps of the project share one private network, which Nori creates, and no other")
+			c.differ("", "networks", "the apps of the project share one private network, which Nori creates, and no other")
 		case "include":
-			c.stop("", key, "Nori reads one Compose file, and this one needs others. Put what they have in this one")
+			c.stop("", "include", "Nori reads one Compose file, and this one needs others. Put what they have in this one")
 		default:
 			if !strings.HasPrefix(key, "x-") {
-				c.stop("", key, unknownKey)
+				c.stop("", written(key), unknownKey)
 			}
 		}
 	}
@@ -178,10 +199,10 @@ func (c *converter) read() bool {
 }
 
 // notYAML says what is wrong with a file, without anything that is in it.
-func notYAML(err error) string {
+func notYAML(err error) said {
 	const text = "the file is not valid YAML"
 	if where, ok := errors.AsType[*yaml.LoadError](err); ok && where.Mark.Line > 0 {
-		return fmt.Sprintf("%s, in line %d", text, where.Mark.Line)
+		return say("%s, in line %s", said(text), amount(where.Mark.Line))
 	}
 	return text
 }
@@ -274,7 +295,7 @@ func copyOfValue(value any) any {
 func (c *converter) leaveOut() {
 	for _, name := range c.choices.Without {
 		if _, exists := c.services[name]; !exists && !c.left[name] {
-			c.stop("", "", "--without "+name+": the file has no service with this name")
+			c.stopOnce("", "--without names a service that the file does not have")
 			continue
 		}
 		c.left[name] = true
@@ -288,14 +309,14 @@ func (c *converter) leaveOut() {
 // nameProject chooses the name of the project, as Compose does.
 func (c *converter) nameProject() {
 	text, isText := c.file["name"].(string)
-	name, why := c.source.Folder, "the file does not name the project, so it is %s, as its folder"
+	name, why := c.source.Folder, said("the file does not name the project, so it is %s, as its folder")
 	if isText && text != "" {
 		why = ""
 		found, err := c.variables().expand(text)
 		switch {
 		case c.choices.Project != "":
 		case err != nil:
-			c.stop("", "name", errNotExpandable.Error())
+			c.stop("", "name", reason(errNotExpandable))
 		case !found.isOnlyLiteral():
 			// The plan could not show a name that it has to hide.
 			c.stop("", "name", "the name of the project uses a variable. Choose the name", "--project <name>")
@@ -311,7 +332,7 @@ func (c *converter) nameProject() {
 	case c.plan.Project == "":
 		c.stop("", "name", "nothing gives the project a name that Nori accepts. Choose one", "--project <name>")
 	case c.choices.Project == "" && why != "":
-		c.choose("", "name", fmt.Sprintf(why, c.plan.Project), "--project <name>")
+		c.choose("", "name", say(why, written(c.plan.Project)), "--project <name>")
 	}
 	if _, isGiven := c.given[projectVariable]; !isGiven {
 		c.own[projectVariable] = c.plan.Project
@@ -343,12 +364,9 @@ func (c *converter) note(service string, text Text) {
 	}
 }
 
-// finish puts in the plan what it lists, in an order that is always the same.
-func (c *converter) finish() {
-	order, err := c.inOrder()
-	if err != nil {
-		order = c.names // the import is stopped, and the plan still shows the apps
-	}
+// finish puts in the plan what it lists, in an order that is always the same: the one of
+// checkDependencies for the apps.
+func (c *converter) finish(order []string) {
 	for _, name := range order {
 		c.plan.Apps = append(c.plan.Apps, *c.apps[name])
 	}

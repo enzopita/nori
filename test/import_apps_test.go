@@ -392,19 +392,21 @@ func TestImportDownloadsPrivateImages(t *testing.T) {
 	t.Parallel()
 	const says = "nori import --registry ghcr.io=<user>"
 	for name, test := range map[string]struct {
+		file     string
 		password string // that the person gives, if any
 		result   string
 		reason   string
 	}{
-		"with the right credential": {registryPassword, "succeeded", ""},
-		"but not with a wrong one":  {"another-password", "failed", "the registry ghcr.io refused the credential"},
-		"but not without one":       {"", "failed", "the import has no credential for ghcr.io"},
+		"with the right credential":                         {privateSite, registryPassword, "succeeded", ""},
+		"of a registry that the file names in another case": {strings.Replace(privateSite, "ghcr.io", "GHCR.io", 1), registryPassword, "succeeded", ""},
+		"but not with a wrong one":                          {privateSite, "another-password", "failed", "the registry ghcr.io refused the credential"},
+		"but not without one":                               {privateSite, "", "failed", "the import has no credential for ghcr.io"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
 			web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
-			args := []string{"import", admin.writeCompose(privateSite, nil), "--yes", "--no-wait", "--json"}
+			args := []string{"import", admin.writeCompose(test.file, nil), "--yes", "--no-wait", "--json"}
 			if test.password != "" {
 				args = append(args, "--registry", "ghcr.io=octocat")
 			}
@@ -500,7 +502,7 @@ func TestPlanRefusesACredentialForARegistryOfNoImage(t *testing.T) {
 	if r.exitCode != exitFailure {
 		t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
 	}
-	if want := "--registry quay.io=octocat: no image is of this registry"; !strings.Contains(r.stdout, want) {
+	if want := "--registry names a registry that no image is from"; !strings.Contains(r.stdout, want) {
 		t.Errorf("import printed:\n%s\nwant it to have %q", r.stdout, want)
 	}
 }

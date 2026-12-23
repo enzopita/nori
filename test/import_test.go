@@ -897,6 +897,64 @@ func TestImportSendsOnlyFilesOfTheFolderOfTheComposeFile(t *testing.T) {
 	}
 }
 
+// The command reads the Compose file to find what to send, and the server reads it again.
+// Each option that changes a path has to mean the same for both.
+func TestImportFindsTheFilesThatItsOptionsDecide(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  folder: {image: nginx, volumes: ["./${DIR}:/mnt"]}
+  file: {image: nginx, volumes: ["./${PASSWORD_PATH}:/mnt"]}
+`, map[string]string{".env": "DIR=conf\nPASSWORD_PATH=conf/a\n", "conf/a": "text"})
+	for name, test := range map[string]struct {
+		options []string
+		want    string // path of the only file of the only app
+	}{
+		"a folder by the name that the plan shows": {[]string{"--without", "file", "--folder", "${DIR}=files"}, "/mnt/a"},
+		"a folder by the name that it has":         {[]string{"--without", "file", "--folder", "conf=files"}, "/mnt/a"},
+		"a path that is no secret":                 {[]string{"--without", "folder", "--not-secret", "PASSWORD_PATH"}, "/mnt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := admin.in(t).planOf(append([]string{path}, test.options...)...)
+			if len(plan.Stops) != 0 {
+				t.Errorf("the import is stopped by %+v", plan.Stops)
+			}
+			var got []string
+			for _, file := range plan.Apps[0].Files {
+				got = append(got, file.Path)
+			}
+			if want := []string{test.want}; !slices.Equal(got, want) {
+				t.Errorf("the app has the files %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestFolderThatWouldBecomeTwoThingsStopsTheImport(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose("services: {web: {image: nginx, volumes: ['./conf:/mnt']}}", map[string]string{"conf/a": "text"})
+	plan := admin.planOf(path, "--folder", "conf=files", "--folder", "./conf=volume")
+	if want := "--folder says two things about ./conf"; !strings.Contains(textAbout(plan.Stops, "web", "volumes"), want) {
+		t.Errorf("the import is stopped by %+v, want %q", plan.Stops, want)
+	}
+}
+
+func TestFolderWithoutAnyFileStopsTheImport(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose("services: {web: {image: nginx, volumes: ['./conf:/mnt']}}", nil)
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(path), "conf", "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := admin.planOf(path, "--folder", "conf=files")
+	if want := "there is no file in ./conf"; !strings.Contains(textAbout(plan.Stops, "web", "volumes"), want) {
+		t.Errorf("the import is stopped by %+v, want %q", plan.Stops, want)
+	}
+}
+
 // writes returns what writes a file in a folder.
 func writes(name, content string) func(*testing.T, string) {
 	return func(t *testing.T, folder string) {
@@ -1119,6 +1177,28 @@ services:
 			if strings.Contains(text, value) {
 				t.Errorf("%s has %q:\n%s", where, value, text)
 			}
+		}
+	}
+}
+
+func TestPlanSaysThatTheEnvDecidesAnOption(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const file = `
+services:
+  web:
+    image: nginx
+    init: ${FLAG}
+    read_only: ${FLAG}
+    security_opt: ["no-new-privileges:${PROTECTED}"]
+    healthcheck: {disable: "${FLAG}"}
+`
+	shown := admin.nori("", "import", admin.writeCompose(file, map[string]string{".env": "FLAG=true\nPROTECTED=false\n"})).stdout
+	for _, want := range []string{
+		"  Init:          ${FLAG}\n", "  Read-only:     ${FLAG}\n", "  Privileges:    ${PROTECTED}\n", "  Health check:  disabled: ${FLAG}\n",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
 		}
 	}
 }
