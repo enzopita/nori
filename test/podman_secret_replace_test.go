@@ -87,10 +87,15 @@ func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
 	}
 	check(third)
 	m.checkGone(second)
+	states := map[string]string{}
 	for _, a := range admin.apps() {
-		if a.State != "running" || len(a.Drift) != 0 {
-			t.Errorf("%s is %s with the drift %+v, want it to run without any", a.Name, a.State, a.Drift)
+		states[a.Name] = a.State
+		if len(a.Drift) != 0 {
+			t.Errorf("%s has the drift %+v, want none", a.Name, a.Drift)
 		}
+	}
+	if want := map[string]string{"db": "healthy", "web": "running", "stopped": "running", "apart": "running"}; !maps.Equal(states, want) {
+		t.Errorf("the apps are %v, want %v", states, want)
 	}
 	if got := admin.nori("", "secret", "list", "blog").stdout; strings.Contains(got, "outdated") {
 		t.Errorf("once each app was applied again, secret list prints:\n%s", got)
