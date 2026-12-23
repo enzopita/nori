@@ -2,6 +2,7 @@ package compose_test
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -135,7 +136,7 @@ func TestPlatformThatNoriCannotMatchStopsTheImport(t *testing.T) {
 	for architecture, platforms := range map[string][]string{
 		"amd64": {
 			"linux/arm64", "linux/aarch64", "linux/arm64/v8", "linux/386", "linux/amd64/v2", "linux/x86_64/v3", "amd64", "x86_64", "linux",
-			"windows/amd64", "darwin/amd64", "linux/amd64/", "'linux/amd64 '", "''", "'${PLATFORM}'",
+			"windows/amd64", "darwin/amd64", "linux/amd64/", "'linux/amd64 '", "' '", "'${PLATFORM}'",
 		},
 		"arm64": {"linux/amd64", "linux/x86_64", "linux/arm64/v7", "linux/arm64/v9", "linux/arm/v7", "linux/arm", "arm64", "aarch64", "windows/arm64", "'${PLATFORM}'"},
 	} {
@@ -147,6 +148,27 @@ func TestPlatformThatNoriCannotMatchStopsTheImport(t *testing.T) {
 				checkFindings(t, "differences", plan.Differences, "platform")
 				if shown := fmt.Sprintf("%+v", plan); strings.Contains(shown, "quiet-otter") {
 					t.Errorf("the plan shows the value: %s", shown)
+				}
+			})
+		}
+	}
+}
+
+func TestEmptyPlatformIsAsNone(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ platform, env string }{
+		"in the file":               {platform: "''"},
+		"by default":                {platform: "'${PLATFORM:-}'"},
+		"because of the .env":       {platform: "'${PLATFORM}'", env: "PLATFORM="},
+		"by default, with the .env": {platform: "'${PLATFORM:-}'", env: "PLATFORM="},
+	} {
+		for _, architecture := range []string{"amd64", "arm64"} {
+			t.Run(architecture+" "+name, func(t *testing.T) {
+				t.Parallel()
+				got := convertOn(architecture, compose.Source{File: withKey("platform: " + test.platform), Found: env(test.env)}, compose.Choices{})
+				want := convertOn(architecture, compose.Source{File: "services: {web: {image: nginx}}", Found: env(test.env)}, compose.Choices{})
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the plan is\n%+v\nand without the key, it is\n%+v", got, want)
 				}
 			})
 		}

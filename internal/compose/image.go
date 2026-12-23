@@ -24,8 +24,11 @@ func (s *service) pullPolicy(key string, loaded option) {
 }
 
 // platform compares the platform of a service with the one of the machine, which is the
-// only one that the plan names.
+// only one that the plan names. An empty one is none, as in Compose.
 func (s *service) platform(key, platform string) {
+	if platform == "" {
+		return
+	}
 	architecture := s.machine.Architecture
 	if !s.machine.runs(platform) {
 		s.stopAt(key, fmt.Sprintf(
