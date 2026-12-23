@@ -674,8 +674,9 @@ func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confid
 		return app.Outcome{}, err
 	}
 	if !cancelled {
-		outcome, err := o.carryOut(untilCancelled, order, confidential)
-		kept, readErr := notes{o, order.Operation}.read()
+		written := notes{o, order.Operation}
+		outcome, err := o.apps.CarryOut(untilCancelled, order, confidential, written)
+		kept, readErr := written.read()
 		switch {
 		case readErr != nil:
 			return app.Outcome{}, errors.Join(err, readErr)
@@ -703,12 +704,6 @@ func (o *operations) heed(id string, cancel context.CancelFunc) (cancelled bool,
 	}
 	o.working[id].cancel = cancel
 	return kept.Cancelled, nil
-}
-
-// carryOut does what an order says, from where it stopped if it began before. An
-// error means that something interrupted it, and that it can go on later.
-func (o *operations) carryOut(ctx context.Context, order app.Order, confidential app.Confidential) (app.Outcome, error) {
-	return o.apps.CarryOut(ctx, order, confidential, notes{o, order.Operation})
 }
 
 // errCancelled means that an operation cannot go on, because it was cancelled.
