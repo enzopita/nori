@@ -90,51 +90,35 @@ func (c *computer) checkFree(ports []appPort) {
 
 func TestRemovalThatWasInterruptedFreesThePorts(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct {
-		interrupt func(i *interruption, backup string)
-		result    string
-	}{
-		"in its agent":  {func(i *interruption, _ string) { i.killAgent() }, "succeeded"},
-		"in its server": {func(i *interruption, _ string) { i.killServer() }, "succeeded"},
-		"in an agent that lost it": {func(i *interruption, backup string) {
-			kill(i.agent.cmd)
-			<-i.agent.exited
-			i.releaseData()
-			i.acceptRestored(backup)
-		}, "abandoned"},
+	for name, interrupt := range map[string]func(*interruption){
+		"in its agent":  (*interruption).killAgent,
+		"in its server": (*interruption).killServer,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
 			created := i.admin.createdApp("blog/web", "--port", "80", "--port", fmt.Sprintf("%d:443", freePort(t)))
-			backup := i.web.backUpAgent()
-			i.releaseData = i.web.makesSystemd("reloads-held")
-			i.operation = readJSON[appOperation](i.admin, "app", "remove", "blog/web", "--yes", "--no-wait").ID
-			waitUntil(t, "the machine removes the unit", func() bool {
-				return !slices.ContainsFunc(i.web.traces(), func(name string) bool { return strings.Contains(name, created.ID) })
-			})
+			i.removesHalf(created)
 			for _, port := range created.Ports {
 				i.checkTaken(port.Machine, "a part of the removal")
 			}
 
-			test.interrupt(i, backup)
-			i.waitForEnd(test.result)
+			interrupt(i)
+			i.waitForEnd("succeeded")
 			i.admin.checkFree(created.Ports)
 		})
 	}
 }
 
-// acceptRestored starts an agent from a backup, and lets it in although it does not have
-// the permission of an operation.
-func (i *interruption) acceptRestored(backup string) {
+// removesHalf starts to remove the app blog/web, and holds the removal once its machine
+// has removed the unit.
+func (i *interruption) removesHalf(created app) {
 	i.t.Helper()
-	i.web.restoreAgent(backup)
-	i.agent = i.web.startAgentOffline()
-	i.agent.waitForMessage(saysMissingOperation)
-	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
-		i.t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
-	}
-	i.admin.waitLongerForMachine(lettingIn, "web", true)
+	i.releaseData = i.web.makesSystemd("reloads-held")
+	i.operation = readJSON[appOperation](i.admin, "app", "remove", "blog/web", "--yes", "--no-wait").ID
+	waitUntil(i.t, "the machine removes the unit", func() bool {
+		return !slices.ContainsFunc(i.web.traces(), func(name string) bool { return strings.Contains(name, created.ID) })
+	})
 }
 
 // waitForEnd waits until the operation ends, and checks how.
@@ -189,28 +173,43 @@ func TestCreationThatItsMachineRefusesFreesItsPorts(t *testing.T) {
 	}
 }
 
-// Nobody knows whether the machine opens the ports of an app whose creation was
-// abandoned, so the app keeps them until someone removes it.
-func TestAppWhoseCreationWasAbandonedKeepsItsPortsUntilItIsRemoved(t *testing.T) {
+// Nobody knows whether the machine still opens the ports of an app after an operation
+// was abandoned, so the app keeps them until a removal ends.
+func TestAppKeepsItsPortsAfterAnOperationWasAbandoned(t *testing.T) {
 	t.Parallel()
-	i := startsInterruption(t)
-	backup := i.web.backUpAgent()
-	release := i.web.holdsDownloads()
-	started := i.admin.startsApp("--port", "80")
-	i.operation = started.ID
-	i.admin.waitForStep(started.ID, "downloading")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	release()
-	i.acceptRestored(backup)
-	i.waitForEnd("abandoned")
+	for name, begin := range map[string]func(i *interruption) (ports []appPort, release func()){
+		"its creation": func(i *interruption) ([]appPort, func()) {
+			release := i.web.holdsDownloads()
+			started := i.admin.startsApp("--port", "80")
+			i.operation = started.ID
+			i.admin.waitForStep(started.ID, "downloading")
+			return started.Ports, release
+		},
+		"its removal": func(i *interruption) ([]appPort, func()) {
+			created := i.admin.createdApp("blog/web", "--port", "80")
+			i.removesHalf(created)
+			return created.Ports, i.releaseData
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			backup := i.web.backUpAgent()
+			ports, release := begin(i)
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.abandons(backup)
+			i.waitForEnd("abandoned")
 
-	if now := i.admin.appNow(); !slices.Equal(now.Ports, started.Ports) || len(now.Ports) != 1 {
-		t.Fatalf("the app has the ports %+v, want %+v", now.Ports, started.Ports)
+			if now := i.admin.appNow(); !slices.Equal(now.Ports, ports) || len(now.Ports) != 1 {
+				t.Fatalf("the app has the ports %+v, want %+v", now.Ports, ports)
+			}
+			i.checkTaken(ports[0].Machine, name+" was abandoned")
+			i.admin.changed("remove", "blog/web")
+			i.admin.checkFree(ports)
+		})
 	}
-	i.checkTaken(started.Ports[0].Machine, "the creation was abandoned")
-	i.admin.changed("remove", "blog/web")
-	i.admin.checkFree(started.Ports)
 }
 
 func TestPortsOfARemovedMachineAreFreeOnTheNextOneWithItsName(t *testing.T) {
