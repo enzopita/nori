@@ -67,9 +67,12 @@ func TestSameImageCanHaveTwoNames(t *testing.T) {
 		{"nginx:1.29@" + digest, "nginx@" + digest, true},
 		{"nginx:1.29", "nginx@" + digest, false},
 	} {
-		if got := app.IsSameImage(test.a, test.b); got != test.same {
-			t.Errorf("that %s and %s are the same image is %t, want %t", test.a, test.b, got, test.same)
-		}
+		t.Run(test.a+" and "+test.b, func(t *testing.T) {
+			t.Parallel()
+			if got := app.IsSameImage(test.a, test.b); got != test.same {
+				t.Errorf("that they are the same image is %t, want %t", got, test.same)
+			}
+		})
 	}
 }
 
@@ -84,12 +87,15 @@ func TestReasonIsOneShortLineThatATerminalCanShow(t *testing.T) {
 		"":                          "",
 		"a\u202etxt.exe is\u2028it": "a\ufffdtxt.exe is it",
 	} {
-		if got := app.Printable(text); got != want {
-			t.Errorf("%q becomes %q, want %q", text, got, want)
-		}
-		if again := app.Printable(want); again != want {
-			t.Errorf("%q changes again, to %q", want, again)
-		}
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			if got := app.Printable(text); got != want {
+				t.Errorf("it becomes %q, want %q", got, want)
+			}
+			if again := app.Printable(want); again != want {
+				t.Errorf("%q changes again, to %q", want, again)
+			}
+		})
 	}
 }
 

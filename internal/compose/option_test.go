@@ -74,9 +74,12 @@ services:
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN SYS_TIME]"},
 		"less capabilities": {document.DropCapabilities, "[ALL]"},
 	} {
-		if got, want := fmt.Sprint(values[0]), fmt.Sprint(values[1]); got != want {
-			t.Errorf("the %s is %s, want %s", option, got, want)
-		}
+		t.Run(option, func(t *testing.T) {
+			t.Parallel()
+			if got, want := fmt.Sprint(values[0]), fmt.Sprint(values[1]); got != want {
+				t.Errorf("it is %s, want %s", got, want)
+			}
+		})
 	}
 }
 
