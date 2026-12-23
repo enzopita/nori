@@ -15,6 +15,9 @@ type listedApp struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 	Image string `json:"image"`
+	Ports []struct {
+		Machine int `json:"machine"`
+	} `json:"ports"`
 }
 
 // appsOf is what a test creates on one machine.
@@ -44,9 +47,8 @@ func (m *machine) unmanaged(t *testing.T) string {
 func (m *machine) createApps(t *testing.T) appsOf {
 	t.Helper()
 	m.startContainer(t, m.system+"-web")
-	for _, name := range []string{"web", "db"} {
-		m.must(t, m.create(name, webImage))
-	}
+	m.must(t, m.create("web", webImage)+" --port 80")
+	m.must(t, m.create("db", webImage))
 	const failed = 7 // how nori exits when an operation did not work
 	if r := m.run(t, m.create("ended", "busybox:1.37")); r.exitCode != failed {
 		t.Errorf("creating an app that ends at once exited with %d, want %d: %s", r.exitCode, failed, r.stderr)
@@ -65,6 +67,10 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 	}
 	waitUntil(t, "the apps of "+m.system+" reach each other by name", func() bool {
 		r := m.run(t, "sudo -iu nori podman exec nori-app-"+apps.web.ID+" wget -q -T 2 -O - http://"+m.system+"-db")
+		return strings.Contains(r.stdout, "Welcome to nginx")
+	})
+	waitUntil(t, "the app of "+m.system+" answers at the port that it had when it was created", func() bool {
+		r := m.run(t, fmt.Sprintf("curl --silent --max-time 2 http://127.0.0.1:%d", apps.web.Ports[0].Machine))
 		return strings.Contains(r.stdout, "Welcome to nginx")
 	})
 	if state := m.property(t, "nori-app-"+apps.ended.ID, "ActiveState"); state != "inactive" {
