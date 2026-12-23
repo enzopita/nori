@@ -57,9 +57,6 @@ const (
 	MaxSize = 4 << 20
 	// MaxFiles is how many files there can be beside a Compose file.
 	MaxFiles = 1000
-	// maxFile and maxFilesOfApp are how many bytes one configuration file, and all of the ones
-	// of an app, can have.
-	maxFile, maxFilesOfApp = 256 << 10, 1 << 20
 	// maxSecret is how many bytes a secret can have.
 	maxSecret = 256 << 10
 )
@@ -155,8 +152,8 @@ type App struct {
 }
 
 // Document is the configuration that an app would have, with the names that the
-// options have in Nori. The document of an app does not have most of them yet: each one
-// moves to app.Document with the ticket that adds it.
+// options have in Nori. The document of an app does not have all of them yet: settled
+// returns the ones that it has, whose rules are there.
 type Document struct {
 	Job              bool
 	Image            Text
@@ -258,8 +255,9 @@ const (
 
 // Tmpfs is a folder of an app in memory.
 type Tmpfs struct {
-	Folder  Text
-	Options []Text // such as size=64m
+	Folder Text
+	Size   Number[int64] // bytes, or 0 for the size that Linux gives
+	Mode   Text          // as chmod takes it, or empty for the one that Podman gives
 }
 
 // Ulimit is a limit of the kernel for the processes of an app.

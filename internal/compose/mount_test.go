@@ -176,9 +176,9 @@ func TestLimitsOfConfigurationFiles(t *testing.T) {
 		want        string // empty if the import goes on
 	}{
 		"the largest file":  {1, 256 * kib, ""},
-		"a file too large":  {1, 256*kib + 1, "more than 256 KiB"},
+		"a file too large":  {1, 256*kib + 1, "at most 256 KiB"},
 		"as much as it can": {4, 256 * kib, ""},
-		"too much together": {5, 256 * kib, "more than 1 MiB together"},
+		"too much together": {5, 256 * kib, "at most 1 MiB together"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
