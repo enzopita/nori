@@ -5,9 +5,13 @@ import (
 	"testing"
 )
 
-// databaseImage is a database from Docker Hub that needs no configuration. It declares
-// a volume for /data, and writes its data there when it stops.
-const databaseImage = "redis:8.2-alpine"
+// databaseImage is a database from Docker Hub that needs no configuration, and
+// newDatabaseImage is a newer version. Both declare a volume for /data, and write their
+// data there when they stop.
+const (
+	databaseImage    = "redis:8.2-alpine"
+	newDatabaseImage = "redis:8.4-alpine"
+)
 
 // inApp runs a program in the container of an app, and returns what it printed.
 func (m *machine) inApp(t *testing.T, app listedApp, command string) string {
@@ -52,6 +56,19 @@ func TestVolumesKeepTheirData(t *testing.T) {
 		*databases[m] = m.app(t, "db")
 		m.waitForAnswer(t, *databases[m], "redis-cli set greeting "+m.system, "OK")
 		m.must(t, userSystemctl+"restart nori-app-"+databases[m].ID)
+		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
+	})
+	step(t, "through a new version of the image", func(t *testing.T, m *machine) {
+		m.must(t, m.change("db", "--image "+newDatabaseImage))
+		if now := m.app(t, "db"); now.Image == databases[m].Image {
+			t.Errorf("the database still has the image %s", now.Image)
+		}
+		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
+	})
+	step(t, "after going back", func(t *testing.T, m *machine) {
+		if r := m.run(t, m.change("db", "--image "+endsAtOnce+" --ready-timeout 15s")); r.exitCode != notDone {
+			t.Errorf("a change that does not work exited with %d, want %d: %s", r.exitCode, notDone, r.stderr)
+		}
 		m.waitForAnswer(t, *databases[m], askDatabase, m.system)
 	})
 	step(t, "shared by the apps of one project", func(t *testing.T, m *machine) {

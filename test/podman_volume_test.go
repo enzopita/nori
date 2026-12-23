@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -43,18 +44,69 @@ func TestPodmanVolumeKeepsTheDataOfAnApp(t *testing.T) {
 
 			m.run("systemctl", "--user", "restart", appPrefix+created.ID)
 			waitUntil(t, "the app has what it kept", func() bool { return m.counted(created) == "2" })
-			var want []string
-			for _, volume := range created.Volumes {
-				want = append(want, volumePrefix+volume.ID+" "+volume.Folder)
-			}
-			// Podman gives a volume without a name to a folder of the image that has none.
-			mounts := strings.Split(m.inspect(created, `{{range .Mounts}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}`), "\n")
-			slices.Sort(want)
-			slices.Sort(mounts)
-			if !slices.Equal(mounts, want) {
-				t.Errorf("the container has the volumes %q, want %q", mounts, want)
-			}
+			m.checkVolumes(created)
 		})
+	}
+}
+
+// checkVolumes checks that the container of an app has the volumes that the server says,
+// and no others. Podman gives one without a name to a folder of the image that has none.
+func (m *podmanMachine) checkVolumes(of app) {
+	m.t.Helper()
+	var want []string
+	for _, volume := range of.Volumes {
+		want = append(want, volumePrefix+volume.ID+" "+volume.Folder)
+	}
+	mounts := strings.Split(m.inspect(of, `{{range .Mounts}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}`), "\n")
+	slices.Sort(want)
+	slices.Sort(mounts)
+	if !slices.Equal(mounts, want) {
+		m.t.Errorf("the container has the volumes %q, want %q", mounts, want)
+	}
+}
+
+func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	counts := []string{"count", "/data"}
+	admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: []string{"serve", "no data yet"}}))
+	for i, step := range []struct {
+		name   string
+		args   []string
+		result string // of the change
+	}{
+		{"an image that keeps data", []string{"--image", registry.push("2", appImage{command: counts, volume: "/data"})}, ""},
+		{"another variable", []string{"--variable", "A=1"}, ""},
+		{"a version that declares nothing", []string{"--image", registry.push("3", appImage{command: counts})}, ""},
+		{"a version that ends at once", []string{
+			"--image", registry.push("4", appImage{command: []string{"fail", "no such file"}, volume: "/config"}), "--ready-timeout", "10s",
+		}, "undone"},
+	} {
+		r := admin.change("change", "blog/web", append(step.args, "--json")...)
+		if step.result == "" && r.exitCode != 0 {
+			t.Fatalf("a change to %s exited with %d: %s", step.name, r.exitCode, r.stderr)
+		}
+		if step.result != "" {
+			checkFailure(t, r, step.result)
+		}
+		now := admin.appNow()
+		if got, want := placed(now.Volumes), []string{"/data web-data"}; !slices.Equal(got, want) {
+			t.Errorf("after %s, the app has the volumes %q, want %q", step.name, got, want)
+		}
+		if got, want := m.counted(now), strconv.Itoa(i+1); got != want {
+			t.Errorf("after %s, the app started %s times with its data, want %s", step.name, got, want)
+		}
+		m.checkVolumes(now)
+	}
+
+	left := admin.volumeNamed("blog/web-config")
+	if left.ID == "" || !slices.Contains(m.volumesOf(m.projects[0]), volumePrefix+left.ID) {
+		t.Errorf("the change that went back left the volume %+v, and the machine has %v", left, m.volumesOf(m.projects[0]))
+	}
+	if r := admin.deleteVolume("blog/web-config", "--yes"); r.exitCode != 0 {
+		t.Errorf("volume delete exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
 
