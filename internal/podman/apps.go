@@ -91,6 +91,8 @@ type Made struct {
 	// attempt, and nothing starts the job again from then on.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
+	// Boot is the ID that Linux gave to the start of the machine in which a job began.
+	Boot string `json:"boot,omitempty"`
 	// Ended says that the job ended, whether well or not, and Stopped that this was
 	// because someone stopped it.
 	Ended   bool `json:"ended,omitempty"`

@@ -1,6 +1,7 @@
 package test
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,14 @@ var jobActions = map[string][]string{
 	"create": {"--image", "nginx:1.29", "--job"},
 	"run":    nil,
 	"change": {"--variable", "TO=2", "--run"},
+}
+
+// startsAgain leaves the job with an ID as it is right after its machine started again. Linux
+// gives each start an ID, and the clock can be hours behind then, so it says nothing.
+func (c *computer) startsAgain(id string) {
+	c.t.Helper()
+	c.losesApp(id)
+	c.write(filepath.Join(c.home, bootName), "33a0ebd6-9e43-4e0c-8a4f-3f7c0c6f8d0b\n", 0o600)
 }
 
 func TestJobNeverRunsTwiceForOneOperation(t *testing.T) {
@@ -29,8 +38,9 @@ func TestJobNeverRunsTwiceForOneOperation(t *testing.T) {
 		"while it runs":                     {"running", goesOn, ends(0), "succeeded", ""},
 		"before it ended well":              {"running", ends(0), goesOn, "succeeded", ""},
 		"before it failed":                  {"running", ends(3), goesOn, "failed", "it ended with the exit code 3"},
-		"before its machine started again":  {"running", (*computer).losesApp, goesOn, "failed", "it was interrupted, because something stopped it on the machine, so nobody knows how far it got"},
-		"while it starts, with its machine": {"starting", (*computer).losesApp, goesOn, "failed", "it was interrupted"},
+		"before something stopped it":       {"running", (*computer).losesApp, goesOn, "failed", "it was interrupted, because something stopped it on the machine, so nobody knows how far it got"},
+		"before its machine started again":  {"running", (*computer).startsAgain, goesOn, "failed", "it was interrupted, because its machine started again while it ran, so nobody knows how far it got"},
+		"while it starts, with its machine": {"starting", (*computer).startsAgain, goesOn, "failed", "it was interrupted, because its machine started again while it ran"},
 	} {
 		for action, args := range jobActions {
 			t.Run(action+" "+moment, func(t *testing.T) {

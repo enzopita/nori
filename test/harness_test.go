@@ -170,11 +170,22 @@ func (c *computer) in(t *testing.T) *computer {
 	return &other
 }
 
+// bootName is the file of a computer with the ID that Linux gave to its last start, if
+// that was after the computer that runs the tests started.
+const bootName = "boot-id"
+
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 	command := append([]string{cmp.Or(c.binary, noriBinary)}, args...)
 	if c.network != nil {
 		// Only root can enter the network, and nori does not run as root.
 		command = c.network.inside(append(asOrdinaryUser(), command...)...)
+	}
+	boot := filepath.Join(c.home, bootName)
+	if _, err := os.Stat(boot); err == nil {
+		command = append([]string{
+			"unshare", "--user", "--map-current-user", "--keep-caps", "--mount", "sh", "-ec",
+			`mount --bind "$1" /proc/sys/kernel/random/boot_id; shift; exec "$@"`, "sh", boot,
+		}, command...)
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path}
