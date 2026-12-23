@@ -174,6 +174,8 @@ func whatBegan(operation Operation) string {
 	switch {
 	case operation.Action == app.DeleteVolume:
 		return "it began to delete the data"
+	case operation.Action == app.ReplaceSecret && len(operation.Parts) > 0:
+		return "it began to change the container of each app that uses the secret"
 	case operation.Run != 0:
 		return "it began to run the job. To stop only the job: nori app stop " + operation.App.FullName()
 	default:

@@ -56,7 +56,7 @@ func cancelParts(ctx context.Context, whole *store.OperationChange) error {
 		inTime = true
 	}
 	if !inTime {
-		return access.RefusedError{Reason: fmt.Errorf("%w: it began to change the container of each app that uses the secret", ErrTooLate)}
+		return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, whatBegan(whole.Operation))}
 	}
 	return nil
 }
