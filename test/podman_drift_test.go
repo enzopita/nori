@@ -73,8 +73,7 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	// A unit cannot have the character, so the variable is a secret of Podman.
-	web := admin.createdApp("blog/web", "--image", image, "--variable", "LEVEL=info", "--variable", "SECRET=a\x01")
+	web := admin.createdApp("blog/web", "--image", image, "--variable", "LEVEL=info", "--variable", "SECRET=a"+notInUnits)
 	service, unit := appPrefix+web.ID, m.unitOf(web.ID)
 	m.checkDrift(admin)
 
@@ -107,7 +106,7 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 		t.Errorf("the drift names %v, want %s too", drift[0].Options, want)
 	}
 	m.repairs(admin, web)
-	m.checkEnvironment(admin.appNow(), map[string]string{"LEVEL": "info", "SECRET": "a\x01"})
+	m.checkEnvironment(admin.appNow(), map[string]string{"LEVEL": "info", "SECRET": "a" + notInUnits})
 
 	t.Log("someone updates the container")
 	m.run("podman", "update", "--memory", "512m", service)
