@@ -5,6 +5,8 @@ import (
 	"regexp"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // textRule is what a text needs to be for the API to accept it. The text ends up
@@ -74,6 +76,7 @@ var (
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
 	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
+	logPositionRule     = textRule{"a position in a log", app.LogPositionPattern, "one that the answer to a request for a log has", 256}
 	registryNameRule    = textRule{
 		"a registry",
 		regexp.MustCompile(`^[a-z0-9.\[][a-z0-9.:\]-]*$`), // app.CheckRegistry knows the rest

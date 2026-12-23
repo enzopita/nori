@@ -39,9 +39,9 @@ func newOperationShowCommand() *cobra.Command {
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
-			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\nApp:     %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\n",
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\nApp:     %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
 				o.ID, o.Action, fullName(o.Project, o.App), o.Machine, result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
-				o.CreatedAt.UTC().Format(time.RFC3339), ended))
+				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
 		}),
 	}
 }
@@ -152,7 +152,11 @@ func answerWithResult(command *cobra.Command, o api.Operation) error {
 		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. "+
 			"To see what the app is now: nori app show %s", o.Reason, fullName(o.Project, o.App))}
 	default:
-		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
+		text := fmt.Sprintf("%s: %s", failedText(o), o.Reason)
+		if log := logCommand(o); log != "" {
+			text += ". To see what the app wrote: " + log
+		}
+		return operationError{api.Code(o.Result), o.ID, text}
 	}
 }
 
@@ -251,11 +255,15 @@ func doneText(o api.Operation) string {
 	}
 }
 
+// ranApp reports whether an operation got as far as running the app.
+func ranApp(o api.Operation) bool {
+	return slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting || s.Step == api.StepChecking })
+}
+
 func failedText(o api.Operation) string {
 	name := fullName(o.Project, o.App)
-	tried := slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting || s.Step == api.StepChecking })
 	switch action := app.Action(o.Action); {
-	case action == app.Create && tried:
+	case action == app.Create && ranApp(o):
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	case action == app.Create:
 		return fmt.Sprintf("the app %s was not created", name)
@@ -263,7 +271,7 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not stopped", name)
 	case action == app.Remove:
 		return fmt.Sprintf("the app %s was not removed", name)
-	case (action == app.Start || action == app.Restart) && tried:
+	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
 	case action == app.Start:
 		return fmt.Sprintf("the app %s was not started", name)

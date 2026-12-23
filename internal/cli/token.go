@@ -31,7 +31,10 @@ projects that you create later. What belongs to no project, such as machines,
 access tokens and the audit log, needs admin over the whole installation.
 
 A new project with the name of one that was removed is another project, which the
-access token does not cover.`,
+access token does not cover.
+
+The permission read also shows the logs of the apps that the access token covers.
+An app can write a secret to its own log, such as a password in an error.`,
 		Example: "  nori token create assistant\n" +
 			"  nori token create deploy-script --permission operate\n" +
 			"  nori token create client --permission admin --project blog --project shop",

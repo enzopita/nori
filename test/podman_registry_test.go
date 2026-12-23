@@ -3,6 +3,7 @@ package test
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,15 +19,20 @@ func logins() map[string]login {
 	}
 }
 
-// findPassword lists where the machine has the password of octocat: the files of the
-// agent, Podman and systemd, and the processes of the user. The password is not in
-// the program of the tests, which every image has.
+// startsOfLogin returns how the password of octocat begins, as it is and as a registry
+// receives it, because what repeats them can cut them.
+func startsOfLogin(password string) (patterns string) {
+	return password[:12] + "\n" + base64.StdEncoding.EncodeToString([]byte("octocat:"+password[:4])) + "\n"
+}
+
+// findPassword lists where the machine has a part of the password of octocat: the
+// files of the agent, Podman and systemd, the processes of the user, and their log.
+// The password is not in the program of the tests, which every image has.
 func (m *podmanMachine) findPassword(password string) string {
 	m.t.Helper()
-	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("octocat:"+password)), "=")
 	// In an argument, the search would find itself.
 	patterns := filepath.Join(m.t.TempDir(), "patterns")
-	if err := os.WriteFile(patterns, []byte(password+"\n"+encoded+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(patterns, []byte(startsOfLogin(password)), 0o600); err != nil {
 		m.t.Fatal(err)
 	}
 	config, err := os.UserConfigDir()
@@ -44,6 +50,7 @@ for process in /proc/[0-9]*; do
 		case "$(readlink "$file")" in /memfd:*) grep -lsF -f "$0" "$file" ;; esac
 	done
 done
+journalctl --user --no-pager --output export --since -10min | grep -qF -f "$0" && echo the journal
 true`, patterns, m.data, filepath.Join(config, "containers"), os.Getenv("XDG_RUNTIME_DIR"), storage)
 }
 
@@ -193,6 +200,38 @@ func TestPodmanSaysWhyAPrivateImageIsNotDownloaded(t *testing.T) {
 	}
 }
 
+func TestPodmanSaysNothingOfWhatARegistryRepeats(t *testing.T) {
+	t.Parallel()
+	for status, reason := range map[int]string{
+		http.StatusBadRequest: "answered 400 Bad Request",
+		http.StatusForbidden:  "refused the credential of the project blog",
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, agent := m.joinWithProjects("blog")
+			asks := login{password: rand.Text(), repeats: status}
+			registry := m.startPrivateRegistry(asks)
+			image := registry.push("1", appImage{command: []string{"serve", "hello"}})
+			admin.addRegistryCredential("blog", registry.host(), "octocat", asks.password)
+
+			r := admin.createApp("blog/web", "--image", image)
+			if r.exitCode != exitNotDone {
+				t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			if want := "the registry " + registry.host() + " " + reason; !strings.Contains(r.stderr, want) {
+				t.Errorf("printed %q, want it to say %q", r.stderr, want)
+			}
+			for start := range strings.Lines(startsOfLogin(asks.password)) {
+				start = strings.TrimSpace(start)
+				checkHides(t, "app create", r.stderr, start)
+				checkHides(t, "the log of the agent", agent.stderr.String(), start)
+			}
+			m.checkKeepsNothing(asks.password)
+		})
+	}
+}
+
 func TestPodmanKeepsNothingOfACredentialWhenTheAgentIsKilled(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
@@ -218,7 +257,7 @@ func TestPodmanKeepsNothingOfACredentialWhenTheAgentIsKilled(t *testing.T) {
 	release()
 	// Here nothing ends what the agent started, as systemd does for a service.
 	waitUntil(t, "Podman ends", func() bool {
-		_, err := m.try("pgrep", "--full", "podman pull .*"+image)
+		_, err := m.try("pgrep", "--full", "podman .*pull .*"+image)
 		return err != nil
 	})
 	m.checkKeepsNothing(asks.password)

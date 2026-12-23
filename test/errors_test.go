@@ -250,7 +250,7 @@ func TestRefusedValueIsNotRepeated(t *testing.T) { //nolint:tparallel // the che
 	c := newComputer(t)
 	s := c.startServer("--data", data)
 	c.signIn(s)
-	const tokens = "/api/v1/access-tokens"
+	const tokens, logPath = "/api/v1/access-tokens", "/api/v1/projects/blog/apps/web/logs"
 	inPath := url.PathEscape(secret)
 	joinWith := func(field string) string {
 		_, body := joinRequest(t, func(r map[string]any) { r[field] = secret })
@@ -273,6 +273,9 @@ func TestRefusedValueIsNotRepeated(t *testing.T) { //nolint:tparallel // the che
 			"in a query":                     {"GET", "/api/v1/containers?machine=" + url.QueryEscape(secret), "", "query.machine"},
 			"in a number":                    {"GET", "/api/v1/audit-log?limit=" + url.QueryEscape(secret), "", "query.limit"},
 			"in a query that is not known":   {"GET", "/api/v1/audit-log?password=" + url.QueryEscape(secret), "", "query.password"},
+			"in the position of a log":       {"GET", logPath + "?before=" + url.QueryEscape(secret), "", "query.before"},
+			"in the time of a log":           {"GET", logPath + "?since=" + url.QueryEscape(secret), "", "query.since"},
+			"in the operation of a log":      {"GET", logPath + "/follow?operation=" + url.QueryEscape(secret), "", "query.operation"},
 			"in the name of a project":       {"POST", "/api/v1/projects", `{"name":"` + secret + `"}`, "body.name"},
 			"in the name of a machine":       {"POST", "/api/v1/join", joinWith("name"), "body.name"},
 			"in an architecture":             {"POST", "/api/v1/join", joinWith("architecture"), "body.architecture"},

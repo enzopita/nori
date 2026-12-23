@@ -47,6 +47,7 @@ const (
 // appsOf is what a test creates on one machine.
 type appsOf struct {
 	web, db   listedApp // of one project
+	log       []logLine // of web
 	stopped   listedApp // someone stopped it
 	failing   listedApp // someone wants it to run, and it ends at once each time
 	ended     listedApp // ended at once when it was created, so it stays stopped
@@ -226,6 +227,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 		}
 	})
 	step(t, "apart from other projects", func(t *testing.T, m *machine) { m.checkIsolation(t, *apps[m]) })
+	step(t, "with a log", func(t *testing.T, m *machine) { apps[m].log = m.logOfWeb(t) })
 
 	step(t, "after a restart", func(t *testing.T, m *machine) {
 		m.restart(t)
@@ -234,6 +236,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
 	}
+	step(t, "and their logs go on", func(t *testing.T, m *machine) { m.checkLogOfWeb(t, apps[m].log) })
 
 	step(t, "after a restart with the server and the agents stopped", func(t *testing.T, m *machine) {
 		m.must(t, userSystemctl+"disable --now nori-agent")

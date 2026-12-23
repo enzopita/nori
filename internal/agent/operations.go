@@ -47,12 +47,11 @@ type record struct {
 	Allowed bool      `json:"allowed"` // whether the server let it begin
 	// Cancelled says that the operation is never carried out, and only undone. It is
 	// written only before a step that replaces what runs, and no such step comes after.
-	Cancelled bool       `json:"cancelled,omitempty"`
-	Steps     []app.Step `json:"steps"`
-	// Image is the exact version of the image, once the app exists on the machine.
-	Image   string       `json:"image,omitempty"`
-	Outcome *app.Outcome `json:"outcome,omitempty"`
-	Closed  bool         `json:"closed"` // as link.Apps says
+	Cancelled bool         `json:"cancelled,omitempty"`
+	Steps     []app.Step   `json:"steps"`
+	Made      podman.Made  `json:"made"`
+	Outcome   *app.Outcome `json:"outcome,omitempty"`
+	Closed    bool         `json:"closed"` // as link.Apps says
 }
 
 const (
@@ -218,10 +217,26 @@ func check(order app.Order) error {
 	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check())
 }
 
+// checkConfidential does what check does, for what is confidential. The error has no
+// part of it.
+func checkConfidential(confidential app.Confidential) error {
+	credential := confidential.Registry
+	if credential == nil {
+		return nil
+	}
+	if err := errors.Join(api.RegistryUser(credential.User).Check(), api.CheckRegistryPassword(credential.Password)); err != nil {
+		return fmt.Errorf("the server sent a credential that no registry has: %w", err)
+	}
+	return nil
+}
+
 // Allow begins an operation, or goes on with it. What is confidential stays in memory,
 // and only while the operation needs it: the record never has it. The server sends it
 // again each time.
 func (o *operations) Allow(id string, confidential app.Confidential) error {
+	if err := checkConfidential(confidential); err != nil {
+		return err
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if _, works := o.working[id]; works {
@@ -518,13 +533,13 @@ func (j journal) Begin(step app.Step) error {
 	return j.operations.beginStep(j.operation, step)
 }
 
-func (j journal) Image() (string, error) {
+func (j journal) Made() (podman.Made, error) {
 	kept, err := j.read()
-	return kept.Image, err
+	return kept.Made, err
 }
 
-func (j journal) KeepImage(image string) error {
-	return j.operations.update(j.operation, func(r *record) { r.Image = image })
+func (j journal) Keep(change func(*podman.Made)) error {
+	return j.operations.update(j.operation, func(r *record) { change(&r.Made) })
 }
 
 // onlyKept are the operations of an agent that connects only to find out whether the
@@ -542,3 +557,10 @@ func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks
 }
 func (o onlyKept) States(context.Context) (app.Statuses, error) { return nil, errOnlyChecks }
+func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {
+	return app.Logs{}, errOnlyChecks
+}
+
+func (o onlyKept) FollowLogs(context.Context, app.LogSource, app.LogPosition, func(app.LogLine) error, func() error) error {
+	return errOnlyChecks
+}

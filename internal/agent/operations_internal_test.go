@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,45 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 			}
 			if files, err := os.ReadDir(o.directory); err == nil && len(files) != 0 {
 				t.Errorf("wrote %v down", files)
+			}
+		})
+	}
+}
+
+// The server refuses these credentials when a person writes them.
+func TestAgentRefusesACredentialThatTheServerDoesNotSend(t *testing.T) {
+	t.Parallel()
+	for name, credential := range map[string]app.RegistryCredential{
+		"without a user":                   {Password: "walrus"},
+		"with a colon in the user":         {User: "walrus:octocat", Password: "walrus"},
+		"with a line in the user":          {User: "octocat\nwalrus", Password: "walrus"},
+		"without a password":               {User: "octocat"},
+		"with a password that is too long": {User: "octocat", Password: app.Hidden(strings.Repeat("walrus", 2000))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ended := background.NewGroup(t.Context())
+			ended.Stop() // so that the operation could begin, and do nothing on this computer
+			o, err := openOperations(t.TempDir(), ended)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := o.Accept(validOrder); err != nil {
+				t.Fatal(err)
+			}
+			err = o.Allow(validOrder.Operation, app.Confidential{Registry: &credential})
+			if err == nil || errors.Is(err, background.ErrStopped) {
+				t.Errorf("the answer to the credential is %v, want why the agent refuses it", err)
+			}
+			if strings.Contains(fmt.Sprint(err), "walrus") {
+				t.Errorf("the agent says %q, which has a part of the credential", err)
+			}
+			kept, err := o.find(validOrder.Operation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept.Allowed {
+				t.Error("the operation began")
 			}
 		})
 	}

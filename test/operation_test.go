@@ -239,6 +239,31 @@ func TestResultThatAMachineCannotSayIsNotShown(t *testing.T) {
 	}
 }
 
+// The server does not try to record a result that it cannot record. It would go on after
+// the machine left, and a machine could add another attempt with each connection.
+func TestCreationWithoutAnImageIsRefused(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	t.Cleanup(connectHostile(t, s, &hostile.Machine{
+		Certificate: admin.joinByHand(s, "web"),
+		Answers:     map[string]string{hostile.Description: hostile.HonestMachine},
+		Progress:    `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true}}`,
+	}))
+	admin.waitForMachine("web", true)
+	started := admin.startsApp()
+
+	waitUntil(t, "the log says what is wrong with the result", func() bool {
+		return strings.Contains(s.stderr.String(), "the machine does not say which version of the image the app has")
+	})
+	if tries := "could not record how an operation goes"; strings.Contains(s.stderr.String(), tries) {
+		t.Errorf("the server tried to record the result:\n%s", s.stderr.String())
+	}
+	if o := admin.operation(started.ID); o.Result != "running" || len(o.Steps) != 0 {
+		t.Errorf("the operation is %+v, want it to be running and to say nothing", o)
+	}
+}
+
 func TestOrderThatTheMachineDoesNotAcceptFails(t *testing.T) {
 	t.Parallel()
 	admin := hostileMachine(t, "", nil)
