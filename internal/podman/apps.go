@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,10 +17,17 @@ import (
 	"github.com/enzopita/nori/internal/systemd"
 )
 
-// Apps creates and changes the apps of this machine. The zero value is ready.
+// Apps creates and changes the apps of this machine.
 type Apps struct {
 	// reserving is held from the check that something is free until it is taken.
 	reserving sync.Mutex
+	images    images
+}
+
+// OpenApps returns the apps of this machine, for the only agent that has the data in a
+// directory.
+func OpenApps(data string) *Apps {
+	return &Apps{images: images{path: filepath.Join(data, "images.json")}}
 }
 
 // Times of an app. The tests build a nori of their own with shorter ones, as the
@@ -66,17 +76,24 @@ type Journal interface {
 // Made is what an operation has to remember to go on after an interruption, besides
 // its steps.
 type Made struct {
+	// Checked says that the app was as the server recorded it when the operation began.
+	Checked bool `json:"checked,omitempty"`
 	// Image is the exact version of the image that the operation gives to the app. It
-	// is empty until all that the container needs is ready.
-	Image string `json:"image,omitempty"`
+	// is empty until all that the container needs is ready. ImageID is the ID that Podman
+	// gives to it.
+	Image   string `json:"image,omitempty"`
+	ImageID string `json:"image_id,omitempty"`
 	// DataFolders are the ones of app.Outcome.
 	DataFolders []string `json:"data_folders,omitempty"`
 	// ImageHasCheck says whether that image has a health check.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// Waited says that the apps for which this one waits were ready.
 	Waited bool `json:"waited,omitempty"`
-	// Unit is the one that the app had before a change.
+	// Unit is the one that the app had before a change, and Next is the one that the
+	// operation gives it. They stay here only until the operation is closed. The secrets of
+	// the order are not here, so an interrupted operation could not write Next again.
 	Unit string `json:"unit,omitempty"`
+	Next string `json:"next,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Failure is why a change goes back, or why a job did not end well. It is empty if
@@ -108,11 +125,80 @@ var ErrInterrupted = errors.New("nori or the machine is stopping")
 // or from the beginning if that changes nothing. It leaves nothing of what is
 // confidential, which the order needs only to begin.
 func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
+	if order.Recorded != nil {
+		if err := checkRecorded(ctx, order, journal); err != nil {
+			return outcomeOf(ctx, false, err)
+		}
+	}
+	outcome, err := a.carryOut(ctx, order, confidential, journal)
+	// One that was not applied and began from what the server recorded can still have gone
+	// back to it, which is the only time that this unit is not the one of the order.
+	if err != nil || !order.Action.KeepsApp() || !outcome.Applied && order.Recorded == nil {
+		return outcome, err
+	}
+	keepContainer(ctx, order.App.ID)
+	kept, err := readWritten(order.App.ID)
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	outcome.Unit = &kept.Unit
+	return outcome, nil
+}
+
+// checkRecorded fails if the app of an order is not as the server recorded it, before
+// the order changes anything. The server looked too, but someone can change the app
+// between both.
+func checkRecorded(ctx context.Context, order app.Order, journal Journal) error {
+	made, err := journal.Made()
+	if err != nil || made.Checked {
+		return err
+	}
+	if err := refuseDrift(ctx, order); err != nil {
+		return err
+	}
+	id := order.App.ID
+	// So the unit is the one that Nori wrote, also if what the machine kept of it is not,
+	// because someone restored only a part of the machine.
+	unit, err := readUnit(id)
+	if err != nil {
+		return err
+	}
+	kept, err := readWritten(id)
+	if err != nil {
+		return err
+	}
+	if kept.Unit != unitOf(unit) {
+		if err := keepWritten(id, unit); err != nil {
+			return err
+		}
+	}
+	return journal.Keep(func(m *Made) { m.Checked = true })
+}
+
+// refuseDrift fails if the app of an order is not as the server recorded it at this
+// moment.
+func refuseDrift(ctx context.Context, order app.Order) error {
+	id := order.App.ID
+	now, err := look(ctx, id)
+	if err != nil {
+		return err
+	}
+	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now})
+	if err != nil {
+		return err
+	}
+	if len(drift) > 0 {
+		return app.DriftError{Drift: drift[id]}
+	}
+	return nil
+}
+
+func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	switch order.Action {
 	case app.Create:
 		return a.create(ctx, order, confidential, journal)
-	case app.Change:
-		return change(ctx, order, confidential, journal)
+	case app.Change, app.GoBack, app.UpdateImage:
+		return a.change(ctx, order, confidential, journal)
 	case app.Start:
 		applied, err := start(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
@@ -128,6 +214,8 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
 		return outcomeOf(ctx, applied, err)
+	case app.Apply:
+		return a.apply(ctx, order, confidential, journal)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
@@ -145,8 +233,10 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 	switch order.Action {
 	case app.Create:
 		return a.clear(ctx, order)
-	case app.Change:
+	case app.Change, app.GoBack, app.UpdateImage:
 		return clearChange(ctx, order)
+	case app.Apply:
+		return clearAgain(ctx, order)
 	case app.Start, app.Stop, app.Restart, app.Run, app.Remove, app.DeleteVolume:
 		return nil // they change nothing before a step that is too late to cancel
 	default:
@@ -222,10 +312,12 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 }
 
 // prepare does all that comes before the container. It can run again after an
-// interruption. If it fails, what is left goes with clear, except for the image and the
-// settings that all apps share.
+// interruption. If it fails, what is left goes with clear, except for the settings that
+// all apps share. DeleteUnusedImages deletes the image.
 func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
-	prepared, err := obtain(ctx, order, confidential, journal)
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err
 	}
@@ -238,53 +330,103 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
 		return err
 	}
-	if err := reserve(ctx, order.App); err != nil {
+	if err := reserve(ctx, order.App, false); err != nil {
 		return err
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		return err
 	}
-	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
-	})
+	return journal.Keep(prepared.keepIn)
 }
 
-// obtain downloads the image of an order, waits for the apps that it depends on, and gives
+// errNoNewerImage means that the app of an order to update its image has the newest one.
+var errNoNewerImage = errors.New("the app has the newest version of its image")
+
+// obtain gets the image of an order, waits for the apps that it depends on, and gives
 // Podman what the unit of the app needs besides the image. It changes nothing that runs,
-// and can run again after an interruption. If it fails, what is left are the image, secrets
-// and volumes of the operation.
-func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
-	variables, err := deliver(order)
+// and can run again after an interruption. If it fails, what is left are the image, and
+// the config files, secrets and volumes of the operation. The caller holds images.getting
+// until the journal has the image.
+func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
+	variables, err := deliver(order, confidential.Secrets)
 	if err != nil {
 		return configuration{}, err
 	}
-	if err := journal.Begin(app.Downloading); err != nil {
+	secretFiles, err := deliverFiles(order, confidential.Secrets)
+	if err != nil {
 		return configuration{}, err
 	}
-	image, err := download(ctx, order, confidential.Registry)
+	var check []app.Hidden
+	if order.Document.HealthCheck != nil {
+		if check, err = order.Document.HealthCheck.Command(confidential.Secrets); err != nil {
+			return configuration{}, err
+		}
+	}
+	if err := checkLimits(ctx, *order.Document); err != nil {
+		return configuration{}, err
+	}
+	got, err := a.imageFor(ctx, order, confidential.Registry, journal)
+	if err != nil {
+		return configuration{}, err
+	}
+	if order.Action == app.UpdateImage && isSame(ctx, got, order.Image) {
+		return configuration{}, errNoNewerImage
+	}
+	arguments, err := order.Document.Arguments(got.program, confidential.Secrets)
+	if err != nil {
+		return configuration{}, err
+	}
+	files, err := writeFiles(order)
 	if err != nil {
 		return configuration{}, err
 	}
 	// The app would lose what it keeps in a folder of the image each time that it
-	// starts, so each one of them has a volume.
-	dataFolders := slices.DeleteFunc(image.folders, func(folder string) bool {
-		return slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+	// starts, so each one of them has a volume, unless a person put something else there.
+	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
+		return order.Document.Fills(folder) || slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
 	})
-	// The registry was asked whether the project can still have the version that the
-	// app keeps, which can have two digests.
-	c := configurationOf(order, cmp.Or(order.Image, image.exact), dataFolders, variables)
-	c.imageHasCheck = image.hasCheck
+	mounts := slices.Clone(order.Volumes)
+	for _, folder := range dataFolders {
+		mounts = append(mounts, app.Mount{Volume: app.DataVolume(madeRevision(order), folder), Folder: folder, New: true})
+	}
+	// So the unit is the same once the server knows the volumes of the image too.
+	slices.SortFunc(mounts, func(a, b app.Mount) int { return strings.Compare(a.Folder, b.Folder) })
+	c := configuration{
+		app: order.App, operation: madeRevision(order), document: *order.Document, image: got,
+		arguments: arguments, check: check, variables: variables, files: files, secretFiles: secretFiles,
+		mounts: mounts, dataFolders: dataFolders, dependencies: order.Dependencies,
+	}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
 	if err := waitForDependencies(ctx, order, journal); err != nil {
 		return configuration{}, err
 	}
-	if err := createSecrets(ctx, order.App, variables); err != nil {
+	// The secrets come after the wait, which can take minutes and end without the app.
+	if err := c.createSecrets(ctx); err != nil {
 		return configuration{}, err
 	}
 	return c, createVolumes(ctx, order, c.mounts)
 }
+
+// imageFor gets the image that an order gives to the app, from the registry unless the
+// app keeps it on the machine.
+func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
+	if order.Action == app.GoBack || order.Action == app.Apply {
+		kept, found, err := keptImage(ctx, order)
+		if err != nil || found {
+			return kept, err
+		}
+	}
+	if err := journal.Begin(app.Downloading); err != nil {
+		return image{}, err
+	}
+	return a.download(ctx, order, credential)
+}
+
+// madeRevision returns the ID of the operation that made the revision that an order gives
+// to its app. It is another one than the operation of the order only for Apply.
+func madeRevision(order app.Order) string { return cmp.Or(order.Revision, order.Operation) }
 
 // clear removes what prepare left of the app of an order, which will not exist, except
 // for the image. It goes on after a failure, so that as little as possible stays.
@@ -300,7 +442,8 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
-	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeVolumesOf(ctx, order.Operation), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID), removeVolumesOf(ctx, order.Operation),
+		removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -394,8 +537,8 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 }
 
 // remove removes an app with all that Nori created for it, and the network of its
-// project with the last app. The image and the volumes stay. Doing it again after it
-// failed removes what is left.
+// project with the last app. The volumes stay, and DeleteUnusedImages deletes its images.
+// Doing it again after it failed removes what is left.
 func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err
@@ -411,7 +554,7 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := removeUnit(ctx, of.ID); err != nil {
 		return false, err
 	}
-	if err := removeSecrets(ctx, ofApp(of.ID)); err != nil {
+	if err := errors.Join(removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID)); err != nil {
 		return false, err
 	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {
@@ -420,8 +563,9 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	return true, nil
 }
 
-// removeContainers removes the containers of an app that is stopped. Podman does that when
-// it stops, unless something killed Podman first, such as a loss of power.
+// removeContainers removes what is left of the containers of an app that is stopped.
+// Podman removes one when it stops, unless something killed Podman first, such as a loss of
+// power.
 func removeContainers(ctx context.Context, appID string) error {
 	listed, err := listContainers(ctx)
 	if err != nil {
@@ -552,14 +696,15 @@ func wait(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// States returns the status of each app of this machine that did not end for good.
-// systemd forgets the others, or says that they failed.
-func States(ctx context.Context) (app.Statuses, error) {
+// States returns the status of each app of this machine that did not end for good, or
+// that is not as the server recorded it. systemd forgets the others, or says that they
+// failed.
+func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
 		return nil, err
 	}
-	seen, err := lookAtAll(ctx)
+	seen, err := lookAtAll(ctx, slices.Sorted(maps.Keys(recorded))...)
 	if err != nil {
 		return nil, err
 	}
@@ -577,6 +722,22 @@ func States(ctx context.Context) (app.Statuses, error) {
 		if now.phase != ended && now.phase != endedWell {
 			statuses[id] = now.status(ready, found[id])
 		}
+	}
+	drift, err := findDrift(ctx, recorded, seen)
+	if err != nil {
+		return nil, err
+	}
+	for id, differences := range drift {
+		status, goesOn := statuses[id]
+		switch {
+		case goesOn:
+		case seen[id].failed:
+			status.State = app.StateFailed
+		default:
+			status.State = app.StateStopped
+		}
+		status.Drift = differences
+		statuses[id] = status
 	}
 	return statuses, nil
 }

@@ -46,7 +46,7 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 			return err
 		}
 		if len(missing) == 0 {
-			return journal.Keep(func(m *Made) { m.Waited = true })
+			break
 		}
 		if err := journal.Begin(app.Waiting); err != nil {
 			return err
@@ -55,6 +55,13 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 			return err
 		}
 	}
+	// That can take minutes, and what comes next would lose what someone did meanwhile.
+	if len(order.Dependencies) > 0 && order.Recorded != nil {
+		if err := refuseDrift(ctx, order); err != nil {
+			return err
+		}
+	}
+	return journal.Keep(func(m *Made) { m.Waited = true })
 }
 
 // awaited is an app for which another one waits.
@@ -147,7 +154,7 @@ func (a *awaited) isThere(ctx context.Context, now appearance, steps []app.Step,
 		return false, nil
 	}
 	if now.phase == waiting {
-		a.exitCode = now.exitCode
+		a.exitCode = lastExitCode(a.exitCode, now.exitCode)
 	}
 	if there, err := a.gotThere(ctx, now); there || err != nil && !busy {
 		return there, err
@@ -231,7 +238,7 @@ func (a *awaited) whyNotThere(failures int) error {
 	switch {
 	case a.Until == app.UntilStarted:
 		fmt.Fprintf(&reason, "which did not start within %s.", a.check.timeout)
-	case a.check.err != nil && !a.check.isKnown:
+	case a.check.err != nil && !a.check.isKnown && failures == 0: // otherwise its container was only gone between two attempts
 		fmt.Fprintf(&reason, "which was not healthy within %s: %s.", a.check.timeout, a.check.err)
 	default:
 		fmt.Fprintf(&reason, "whose health check did not pass within %s.", a.check.timeout)

@@ -25,10 +25,13 @@ const (
 	ActionCreateApp       = "create-app"
 	ActionReadApp         = "read-app"
 	ActionChangeApp       = "change-app"
+	ActionGoBack          = "go-back-app"
+	ActionUpdateImage     = "update-image-app"
 	ActionStartApp        = "start-app"
 	ActionStopApp         = "stop-app"
 	ActionRestartApp      = "restart-app"
 	ActionRunApp          = "run-app"
+	ActionApplyApp        = "apply-app"
 	ActionRemoveApp       = "remove-app"
 	ActionReadLogs        = "read-logs"
 	ActionReadOperation   = "read-operation"
@@ -41,6 +44,11 @@ const (
 	ActionListRegistryCredentials   = "list-registry-credentials"
 	ActionReplaceRegistryCredential = "replace-registry-credential"
 	ActionRemoveRegistryCredential  = "remove-registry-credential"
+
+	ActionCreateSecret = "create-secret"
+	ActionListSecrets  = "list-secrets"
+	ActionReadSecret   = "read-secret"
+	ActionDeleteSecret = "delete-secret"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

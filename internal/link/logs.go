@@ -180,7 +180,8 @@ func (s *LogStream) Next() (line app.LogLine, more bool, err error) {
 	if err := s.readRecord(); err != nil {
 		return app.LogLine{}, false, fmt.Errorf("the agent does not go on with a log: %w", err)
 	}
-	if err := json.Unmarshal(s.record, &line); err != nil {
+	line, err = decode[app.LogLine](s.record)
+	if err != nil {
 		return app.LogLine{}, false, err
 	}
 	if err := line.Check(); err != nil {

@@ -69,12 +69,24 @@ func (s systemd) run(args []string) error {
 	case "show --property=ActiveState --value":
 		fmt.Println(s.activeState(unit))
 		return nil
+	case "show": // the limits that it can give, whose names are the last argument
+		for name := range strings.SplitSeq(strings.TrimPrefix(unit, "--property="), ",") {
+			limit, found := map[string]string{"DefaultLimitNOFILE": "524288", "DefaultLimitMEMLOCK": "8388608"}[name]
+			if !found {
+				limit = "infinity"
+			}
+			fmt.Println(name + "=" + limit)
+		}
+		return nil
 	case "show --property=SystemState": // about no unit, and --value is the last one
 		state := "running"
 		if _, err := os.Stat(s.state("stopping")); err == nil {
 			state = "stopping"
 		}
 		fmt.Println(state)
+		return nil
+	case "show --property=UserspaceTimestampMonotonic": // likewise
+		fmt.Println(s.started())
 		return nil
 	case "stop":
 		return s.stop(unit)
@@ -95,6 +107,15 @@ func (s systemd) run(args []string) error {
 		}
 	}
 	return fmt.Errorf("the stand-in for systemctl does not know %v", args)
+}
+
+// started returns when systemd started, in microseconds of the monotonic clock.
+func (s systemd) started() string {
+	started, err := os.ReadFile(s.state("started"))
+	if err != nil { // the machine did not restart in the test
+		return "20126164"
+	}
+	return string(started)
 }
 
 // lock keeps the units that systemd knows as they are until the caller calls unlock.

@@ -15,17 +15,24 @@ import (
 
 // app is what nori says about one app.
 type app struct {
-	ID       string `json:"id"`
-	Project  string `json:"project"`
-	Name     string `json:"name"`
-	Machine  string `json:"machine"`
-	State    string `json:"state"`
-	Failures int    `json:"failures"`
+	ID       string  `json:"id"`
+	Project  string  `json:"project"`
+	Name     string  `json:"name"`
+	Machine  string  `json:"machine"`
+	State    string  `json:"state"`
+	Failures int     `json:"failures"`
+	Drift    []drift `json:"drift"`
 	Document struct {
-		Image        string            `json:"image"`
-		Variables    map[string]string `json:"variables"`
-		Ports        []appPort         `json:"ports"`
-		Dependencies []dependency      `json:"dependencies"`
+		Image      string            `json:"image"`
+		Entrypoint []string          `json:"entrypoint"`
+		Command    []string          `json:"command"`
+		Variables  map[string]string `json:"variables"`
+		Files      []secretFile      `json:"secret_files"`
+		Ports      []appPort         `json:"ports"`
+		Health     struct {
+			Test []string `json:"test"`
+		} `json:"health_check"`
+		Dependencies []dependency `json:"dependencies"`
 	} `json:"document"`
 	Image    string         `json:"image"`
 	Ports    []appPort      `json:"ports"`
@@ -58,11 +65,14 @@ type appOperation struct {
 	Result   string    `json:"result"`
 	Reason   string    `json:"reason"`
 	Made     int       `json:"revision"`
+	Exposed  []string  `json:"exposed_secrets"`
+	BackTo   int       `json:"back_to"`
 	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
 	Volumes         []placedVolume `json:"volumes"`
 	EndedAt         string         `json:"ended_at"`
+	Drift           []drift        `json:"drift"`
 	CancelRequested bool           `json:"cancel_requested"`
 }
 
@@ -736,7 +746,7 @@ func TestAppThatSystemdStartsAfterAnotherOneIsStarting(t *testing.T) {
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
 	web.queuesApp(created.ID)
-	if state := admin.appNow().State; state != "starting" {
-		t.Errorf("the app is %s, want starting", state)
+	if now := admin.appNow(); now.State != "starting" || len(now.Drift) != 0 {
+		t.Errorf("the app is %s with the drift %+v, want starting without any", now.State, now.Drift)
 	}
 }

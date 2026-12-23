@@ -196,8 +196,11 @@ func hostileMachine(t *testing.T, progress string, answers map[string]string) *c
 	return admin
 }
 
+// digestOfUnit is one that an honest machine could give.
+const digestOfUnit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // saysCreated is what a machine says of an operation that created an app.
-const saysCreated = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
+const saysCreated = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`
 
 func TestStateThatAMachineCannotSayIsUnknown(t *testing.T) {
 	t.Parallel()
@@ -275,7 +278,7 @@ func TestChangeWithoutAnImageIsRefused(t *testing.T) {
 	machine := &hostile.Machine{
 		Certificate: admin.joinByHand(s, "web"),
 		Answers:     map[string]string{hostile.Description: hostile.HonestMachine},
-		Progress:    nameless + `,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`,
+		Progress:    nameless + `,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`,
 	}
 	leave := connectHostile(t, s, machine)
 	admin.waitForMachine("web", true)

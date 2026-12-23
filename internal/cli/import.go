@@ -45,7 +45,8 @@ file, the .env beside it and the files that it names, only from inside its folde
 with at most 4 MiB. It uses no variable of your shell.
 
 The plan never shows a value that comes from the .env, or that looks like a secret.
-To change something, run the command again with the option that the plan names.
+To change something, run the command again with the option that the plan names. If
+no option does it, the plan says what to change in the Compose file or in the .env.
 
 In a terminal, it asks for the values that are missing. A tool gives them in the
 .env. If something stops the import, the command exits with 1.`,
@@ -409,8 +410,15 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	showOne("Processes", number("processes", whole(app.Processes)))
 	showOne("/dev/shm", number("shm_size", bytesText(app.ShmSize)))
 	lines = nil
-	for _, t := range app.Tmpfs {
-		lines = append(lines, strings.TrimSuffix(t.Folder+" "+strings.Join(t.Options, ","), " "))
+	for i, t := range app.Tmpfs {
+		line := t.Folder
+		if size := number("tmpfs."+strconv.Itoa(i)+".size", bytesText(t.Size)); size != "" {
+			line += ", up to " + size
+		}
+		if t.Mode != "" {
+			line += ", with the mode " + t.Mode
+		}
+		lines = append(lines, line)
 	}
 	show("In memory", lines...)
 	lines = nil

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -42,6 +44,17 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 		admin.createdApp("blog/migrate", "--job")
 		return change{"POST", "/api/v1/projects/blog/apps/migrate/run", ""}
 	},
+	"post /api/v1/projects/{project}/apps/{app}/apply": changeOfApp("apply"),
+	"post /api/v1/projects/{project}/apps/{app}/go-back": func(_ *testing.T, admin, _ *computer) change {
+		created := admin.createdApp("blog/web")
+		admin.changed("change", "blog/web", "--port", "80")
+		return change{"POST", "/api/v1/projects/blog/apps/web/go-back", `{"id":"` + created.ID + `","revision":2,"back_to":1}`}
+	},
+	"post /api/v1/projects/{project}/apps/{app}/update-image": func(_ *testing.T, admin, web *computer) change {
+		created := admin.createdApp("blog/web")
+		web.downloadsVersion(version2, runtime.GOARCH)
+		return change{"POST", "/api/v1/projects/blog/apps/web/update-image", `{"id":"` + created.ID + `","revision":1}`}
+	},
 	"delete /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
 		return change{"DELETE", "/api/v1/projects/blog/apps/web?revision=1&id=" + admin.createdApp("blog/web").ID, ""}
 	},
@@ -62,6 +75,13 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"delete /api/v1/projects/{project}/registry-credentials/{registry}": func(_ *testing.T, admin, _ *computer) change {
 		admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
 		return change{"DELETE", "/api/v1/projects/blog/registry-credentials/ghcr.io", ""}
+	},
+	"post /api/v1/projects/{project}/secrets": func(*testing.T, *computer, *computer) change {
+		return change{"POST", "/api/v1/projects/blog/secrets", `{"name":"PASSWORD","generate":true,"show":true}`}
+	},
+	"delete /api/v1/projects/{project}/secrets/{secret}": func(_ *testing.T, admin, _ *computer) change {
+		admin.createSecret("blog/PASSWORD", secretValue)
+		return change{"DELETE", "/api/v1/projects/blog/secrets/PASSWORD?id=" + admin.secrets("blog")[0].ID, ""}
 	},
 	"post /api/v1/operations/{operation}/cancel": func(t *testing.T, admin, web *computer) change {
 		t.Helper()
@@ -143,7 +163,7 @@ func (tool *tool) sendWithKey(c change, authorization, key string) (status int, 
 }
 
 // shownOnce takes what only the first answer to a request has.
-var shownOnce = regexp.MustCompile(`,?"(access_token|join_token)":"[^"]*",?`)
+var shownOnce = regexp.MustCompile(`,?"(access_token|join_token|value)":"[^"]*",?`)
 
 func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 	t.Parallel()
@@ -162,7 +182,7 @@ func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 			if againStatus != status {
 				t.Errorf("the second time, the server answered %d, and %d the first time: %s", againStatus, status, again)
 			}
-			if want := withoutShownOnce(first); withoutShownOnce(again) != want {
+			if want := withoutShownOnce(first); again != want {
 				t.Errorf("the second time, the server answered\n%s\nwant\n%s", again, want)
 			}
 			if token := tokenPattern.FindString(again); token != "" {
@@ -206,6 +226,28 @@ func TestRequestAboutAnAppIsRepeatedWhileItsMachineIsAway(t *testing.T) {
 				t.Errorf("without the machine, the server answered\n%s\nwant\n%s", again, first)
 			}
 		})
+	}
+}
+
+// Whoever repeats a request asks what it did, and not how the app is now.
+func TestRepeatedRequestForTheSameDocumentTellsTheDriftOfThen(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+	request := change{"PUT", "/api/v1/projects/blog/apps/web", `{"id":"` + created.ID + `","revision":1,"document":{"image":"nginx:1.29"}}`}
+	first := newTool(t, s).changeWithKey(request, "Bearer "+s.token())
+	var answered appOperation
+	if err := json.Unmarshal([]byte(first), &answered); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := kindsOf(answered.Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+		t.Fatalf("the answer has the drift %v, want %v", got, want)
+	}
+
+	admin.changed("apply", "blog/web")
+	if again := newTool(t, s).changeWithKey(request, "Bearer "+s.token()); again != first {
+		t.Errorf("the second time, the server answered\n%s\nwant\n%s", again, first)
 	}
 }
 
@@ -474,6 +516,32 @@ func decode(t *testing.T, text string, into any) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(text), into); err != nil {
 		t.Fatalf("%q is not the JSON that it should be: %v", text, err)
+	}
+}
+
+// The operation and its revision each have the document. With a third one, many large
+// requests in a row would take half as much space again.
+func TestDocumentIsNotKeptAgainWithTheKey(t *testing.T) {
+	t.Parallel()
+	data, admin, web := t.TempDir(), newComputer(t), newMachine(t, "5.4.2")
+	s := admin.startServer("--data", data)
+	admin.signIn(s)
+	web.join(admin, "web")
+	admin.createProject("blog")
+	document := encode(t, map[string]any{"image": "nginx:1.29", "files": largeFiles("x", largestFiles)})
+	tool := newTool(t, s)
+	tool.http.Timeout = answerLimit // as in createWith
+	tool.waitForLarge(web, tool.sendWith(http.Header{requestKeyHeader: {"key-1"}}, http.MethodPost, "/api/v1/projects/blog/apps",
+		"Bearer "+s.token(), strings.NewReader(`{"name":"web","document":`+document+`}`)))
+	s.stop()
+	changeData(t, data, "VACUUM") // without the space that SQLite would use again
+
+	kept, err := os.Stat(filepath.Join(data, "nori.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, limit := kept.Size(), int64(len(document)*5/2); got > limit {
+		t.Errorf("the server keeps %d bytes for a document of %d, want at most %d", got, len(document), limit)
 	}
 }
 

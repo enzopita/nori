@@ -46,6 +46,7 @@ case "$*" in
 "ps --all --format json")
 	[ -e "$HOME/containers.sh" ] && . "$HOME/containers.sh"
 	cat "$HOME/containers.json" 2>/dev/null || echo "[]" ;;
+` + podmanForImages + `
 ` + podmanForApps + `
 *) echo "Error: the stand-in for podman does not know: $*" >&2; exit 125 ;;
 esac

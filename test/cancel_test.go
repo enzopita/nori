@@ -1,9 +1,11 @@
 package test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -332,14 +334,16 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			before := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff", "--volume", "pages:/pages")
+			before := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff", "--volume", "pages:/pages",
+				"--file", admin.personFile("x.conf", "old", 0o600)+":/x")
 			if test.stopped {
 				admin.changed("stop", "blog/web")
 				before = admin.appNow()
 			}
 			traces, volumes, unit := web.traces(), web.keptVolumes(), web.unitOfApp(before.ID)
 			test.holds(web)
-			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--volume", "files:/files", "--no-wait")
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--variable", "A=y\uffff", "--volume", "files:/files",
+				"--file", admin.personFile("x.conf", "new", 0o600)+":/x", "--no-wait")
 			waitUntil(t, "the change waits", func() bool { return test.held(web) })
 
 			r := admin.cancel(started.ID)
@@ -364,6 +368,9 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 			if got := admin.volumes(); len(got) != 1 || got[0].ID != before.Volumes[0].ID {
 				t.Errorf("the server has the volumes %+v, want the one from before", got)
 			}
+			if got, want := web.filesOfApps(), []string{"old"}; !slices.Equal(got, want) {
+				t.Errorf("the machine has config files with %q, want %q", got, want)
+			}
 			if got := web.unitOfApp(before.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
 			}
@@ -376,6 +383,44 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 
 // Once a change gives an app its new unit, a cancellation could not say that the app is
 // as it was. A stopped app has no container to replace, and so no step that says it.
+func TestOperationThatMakesARevisionIsCancelled(t *testing.T) {
+	t.Parallel()
+	for action, args := range map[string][]string{"go-back": {"1"}, "update-image": nil} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			had := openPort(freePort(t), 80)
+			admin.createdApp("blog/web", "--port", fmt.Sprintf("%d:80", had.Machine), "--variable", "A=x\uffff")
+			web.updatesTo(admin, version2)
+			web.updatesTo(admin, version3) // so that the machine does not have the image of the first revision
+			admin.changed("change", "blog/web", "--remove-port", "80")
+			web.downloadsVersion(version4, runtime.GOARCH)
+			web.waitForImages(version3) // the current and the previous revision have the same one
+			before := admin.appNow()
+			traces, unit := web.traces(), web.unitOfApp(before.ID)
+			web.holdsDownloads()
+			started := readJSON[appOperation](admin, append([]string{"app", action, "blog/web", "--no-wait"}, args...)...)
+			admin.waitForStep(started.ID, "downloading")
+
+			r := admin.cancel(started.ID)
+			if r.exitCode != 0 {
+				t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not changed, and is as it was\n"; r.stdout != want {
+				t.Errorf("operation cancel printed %q, want %q", r.stdout, want)
+			}
+			if now := admin.appNow(); now.State != before.State || now.Image != before.Image || *now.Revision != *before.Revision {
+				t.Errorf("the app is %+v, want %+v", now, before)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) || web.unitOfApp(before.ID) != unit {
+				t.Errorf("the machine has %v and the unit\n%s\nwant %v and\n%s", got, web.unitOfApp(before.ID), traces, unit)
+			}
+			web.goesOn()
+			admin.checkFree([]appPort{had})
+		})
+	}
+}
+
 func TestChangeIsTooLateToCancelOnceItChangesTheApp(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -414,6 +459,79 @@ func TestChangeIsTooLateToCancelOnceItChangesTheApp(t *testing.T) {
 				t.Errorf("the operation is %+v, want it to succeed with the revision 2", o)
 			}
 		})
+	}
+}
+
+// Until Nori begins to replace the container, applying an app again repairs nothing.
+func TestApplyingAgainIsCancelled(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		holds func(web *computer) (release func())
+		held  func(web *computer) bool
+	}{
+		"while it downloads an image that is gone": {
+			func(web *computer) func() {
+				web.losesImages()
+				return web.holdsDownloads()
+			},
+			func(web *computer) bool { return web.downloads() == 2 },
+		},
+		"while Podman keeps its variables": {
+			func(web *computer) func() {
+				web.keepsSecretsWith(`case "${10}" in *-2) while [ -e "$HOME/secret.sh" ]; do sleep 0.02; done; exit 1 ;; esac`)
+				return func() { web.keepsSecretsWith("") }
+			},
+			func(web *computer) bool { return len(web.secretsOfPodman()) == 3 },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff")
+			web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+			traces, unit := web.traces(), web.unitOfApp(created.ID)
+			release := test.holds(web)
+			started := readJSON[appOperation](admin, "app", "apply", "blog/web", "--no-wait")
+			waitUntil(t, "the operation waits", func() bool { return test.held(web) })
+
+			r := admin.cancel(started.ID)
+			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not applied again\n"; r.exitCode != 0 || r.stdout != want {
+				t.Errorf("operation cancel exited with %d and printed %q (%s), want %q", r.exitCode, r.stdout, r.stderr, want)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if got := web.unitOfApp(created.ID); got != unit || web.containersOf(created.ID) != 1 {
+				t.Errorf("the app got another container, or its unit is\n%s\nwant nothing to change:\n%s", got, unit)
+			}
+			if got, want := kindsOf(admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+				t.Errorf("the app has the drift %v, want still %v", got, want)
+			}
+			release()
+			admin.changed("apply", "blog/web")
+		})
+	}
+}
+
+// A stopped app has no container to replace, but its unit changes too.
+func TestApplyingAStoppedAppAgainIsTooLateToCancelOnceItBegan(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+	release := web.makesSystemd("reloads-held")
+	started := readJSON[appOperation](admin, "app", "apply", "blog/web", "--no-wait")
+	admin.waitForStep(started.ID, "stopping")
+
+	r := admin.cancel(started.ID, "--json")
+	if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	release()
+	admin.waitForResult(started.ID, "succeeded")
+	if now := admin.appNow(); now.State != "stopped" || len(now.Drift) != 0 {
+		t.Errorf("the app is %s with the drift %+v, want stopped without any", now.State, now.Drift)
 	}
 }
 
@@ -512,7 +630,10 @@ func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
 
 func TestCancelNeedsWhatStartingTheActionNeeds(t *testing.T) {
 	t.Parallel()
-	for action, wantExitCode := range map[string]int{"change": exitDenied, "stop": exitConflict, "restart": exitConflict, "remove": exitDenied} {
+	for action, wantExitCode := range map[string]int{
+		"change": exitDenied, "go-back": exitDenied, "update-image": exitDenied, "stop": exitConflict, "restart": exitConflict,
+		"apply": exitConflict, "remove": exitDenied,
+	} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			s, admin, _ := startServerWithMachine(t)

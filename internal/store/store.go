@@ -15,6 +15,7 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/private"
 )
 
@@ -242,6 +243,37 @@ var migrations = []string{
 	CREATE INDEX request_keys_by_age ON request_keys (used_at);`,
 	`ALTER TABLE operations ADD COLUMN cancelled_at INTEGER;`,
 
+	// A secret that was deleted keeps its row without its value, so that an old
+	// revision never takes another one with the same name for it.
+	`CREATE TABLE secrets (
+		id           TEXT PRIMARY KEY,
+		project_id   TEXT NOT NULL REFERENCES projects (id),
+		name         TEXT NOT NULL,
+		version      INTEGER NOT NULL,
+		sealed_value BLOB,
+		changed_at   INTEGER NOT NULL,
+		removed_at   INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX secret_names ON secrets (project_id, name) WHERE removed_at IS NULL;
+
+	-- The secrets that the document of an operation uses, and which version of each one.
+	-- They belong to the revision that the operation makes, if it makes one.
+	CREATE TABLE operation_secrets (
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		secret_id    TEXT NOT NULL REFERENCES secrets (id),
+		version      INTEGER NOT NULL,
+		PRIMARY KEY (operation_id, secret_id)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
+
+	// Number of the revision of the app that the operation goes back to, if it does.
+	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
+
+	// How Nori left the unit of an app on its machine, and whether the machine starts the
+	// app, which is not so for one that a person wants to run and that was never ready.
+	// Both are NULL while nobody knows.
+	`ALTER TABLE apps ADD COLUMN unit TEXT;
+	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
 	// Each time that a job ran, or may do so because of an operation that did not end. The
 	// ID grows with each one, and never comes back. The operation says how it ended. The
 	// revision is the one that the job had already, or NULL if the operation makes it.
@@ -289,14 +321,17 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 
+	// The cache is 256 KiB for each connection. With the 2 MB of SQLite, an app with large
+	// files would leave the server with 6 MB more for good.
 	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: url.Values{
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)", "cache_size(-256)"},
 		"_txlock": {"immediate"},
 	}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
 	}
+	memory.AlsoGiveBack(giveBackMemory)
 	// SQLite keeps the newest data in the second file, and creates the third with it.
 	files := []string{path, path + "-wal", path + "-shm", filepath.Join(dir, keyName)}
 	s := &Store{db: db, sealer: sealer, files: files}

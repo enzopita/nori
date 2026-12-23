@@ -1,0 +1,177 @@
+package test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// exposedWarning is what nori says before it puts secrets where every user of the
+// machine can see them.
+func exposedWarning(names string) string {
+	return "Warning: every user of the machine can see the value of these secrets, because the entrypoint, the command or the health check has them: " + names + "\n"
+}
+
+// waitUntilForgotten waits until an agent, by the directory of its data, forgets what its
+// operations did. Until then, it has a copy of the units.
+func waitUntilForgotten(t *testing.T, data string) {
+	t.Helper()
+	records, err := filepath.Glob(filepath.Join(data, "operations", "*", "record.json"))
+	if err != nil || len(records) == 0 {
+		t.Fatalf("the agent has the records %q (%v), want one for each operation", records, err)
+	}
+	for _, record := range records {
+		waitUntil(t, "the agent closes an operation", func() bool {
+			content, err := os.ReadFile(record)
+			return err == nil && strings.Contains(string(content), `"closed":true`)
+		})
+	}
+}
+
+func TestHealthCheckReceivesItsSecrets(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("")
+	admin.createSecret("blog/PASSWORD", secretValue)
+	newTool(t, s).createSecretExactly(admin.createToken("tool", "admin"), "ODD", "'\r\n\\\u0080\uffff'"+asSecret("PASSWORD"))
+
+	written := "check --password " + asSecret("PASSWORD") + asSecret("ODD") + " $" + asSecret("PASSWORD")
+	created := admin.createdApp("blog/web", "--health-cmd", written)
+	exposesSecrets(t, created.ID)
+	// Quadlet reads one text between quotes, and systemd replaces %% and $$ with one.
+	checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--health-cmd=[\"/bin/sh\",\"-c\",\"check --password `+
+		`walrus-7 \\\"quoted\\\" $$HOME %%s'\\r\\n\\\\\\u0080\\uffff'$${PASSWORD} $${PASSWORD}\"]"`)
+	if got, want := created.Document.Health.Test, []string{"CMD-SHELL", written}; !slices.Equal(got, want) {
+		t.Errorf("the document has the health check %q, want it as it was written: %q", got, want)
+	}
+	for _, secret := range admin.secrets("blog") {
+		if !slices.Equal(secret.Apps, []string{"web"}) {
+			t.Errorf("the secret %s is used by %q, want web", secret.Name, secret.Apps)
+		}
+	}
+	if r := admin.nori("", "secret", "delete", "blog/PASSWORD", "--yes", "--json"); parseFailure(t, r.stderr).Code != "in-use" {
+		t.Errorf("deleting the secret printed %q, want it to be in use", r.stderr)
+	}
+}
+
+// Podman runs with the command and the health check in its arguments, and the journal keeps the
+// arguments of what writes to it. Podman writes its events there, and the ID of a new
+// container.
+func TestOnlyAnAppThatExposesASecretStartsWithoutTheJournal(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("")
+	admin.createSecret("blog/PASSWORD", secretValue)
+	silent := []string{"GlobalArgs=--events-backend=none", "StandardOutput=null"}
+
+	created := admin.createdApp("blog/web", "--health-cmd", "check $"+asSecret("PASSWORD"), "-e", "A="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/a")
+	for _, line := range silent {
+		if unit := web.unitOfApp(created.ID); strings.Contains(unit, line) {
+			t.Errorf("without an exposed secret, the unit has %s:\n%s", line, unit)
+		}
+	}
+	exposesSecrets(t, created.ID)
+	admin.changed("change", "blog/web", "--health-cmd", "check "+asSecret("PASSWORD"))
+	checkUnitHas(t, web.unitOfApp(created.ID), silent...)
+	admin.changed("change", "blog/web", "--health-cmd", "check", "--", "run", asSecret("PASSWORD"))
+	checkUnitHas(t, web.unitOfApp(created.ID), silent...)
+	waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+}
+
+func TestNoriWarnsBeforeItExposesASecret(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("")
+	admin.createSecret("blog/USER", secretValue)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	exposed := []string{"--health-cmd", "check " + asSecret("USER") + asSecret("PASSWORD") + asSecret("USER")}
+	hidden := []string{"-e", "A=" + asSecret("USER"), "--secret-file", "USER:/run/a", "--health-cmd", "check $" + asSecret("USER")}
+	create := func(name string, args ...string) []string {
+		return append([]string{"app", "create", name, "--image", "nginx:1.29", "--no-wait"}, args...)
+	}
+	change := func(args ...string) []string {
+		return append([]string{"app", "change", "blog/web", "--no-wait"}, args...)
+	}
+	for _, step := range []struct {
+		name    string
+		args    []string
+		exposes []string
+	}{
+		{"creating an app that exposes them", create("blog/web", exposed...), []string{"PASSWORD", "USER"}},
+		{"changing something else in it", change("-e", "LEVEL=debug"), []string{"PASSWORD", "USER"}},
+		{"changing its health check", change(hidden...), nil},
+		{"changing it back", change(exposed...), []string{"PASSWORD", "USER"}},
+		{"changing its command too", change(append(hidden, "--", "run", asSecret("PASSWORD"))...), []string{"PASSWORD"}},
+		{"changing its entrypoint", change("--entrypoint", asSecret("USER"), "--", "run"), []string{"USER"}},
+		{"creating an app that hides them", create("blog/db", append(hidden, "--", "run", "$"+asSecret("USER"))...), nil},
+	} {
+		want, exposes := "", len(step.exposes) != 0
+		if exposes {
+			want = exposedWarning(strings.Join(step.exposes, ", "))
+		}
+		r := admin.nori("", step.args...)
+		if r.exitCode != 0 || !strings.HasPrefix(r.stderr, want) || strings.Contains(r.stderr, "Warning") != exposes {
+			t.Errorf("%s exited with %d and printed %q, want it to start with %q", step.name, r.exitCode, r.stderr, want)
+		}
+		started := admin.operation(strings.Fields(r.stdout)[2]) // The operation <ID> started
+		if exposes {
+			exposesSecrets(t, started.AppID)
+		}
+		if !slices.Equal(started.Exposed, step.exposes) {
+			t.Errorf("%s: the operation says that it exposes %q, want %q", step.name, started.Exposed, step.exposes)
+		}
+		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+		waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+	}
+}
+
+func TestNoAppHasAHealthCheckWithASecretThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	create := []string{"blog/web", "--image", "nginx:1.29", "--health-cmd", "zebra " + asSecret("NOBODY")}
+	r := admin.createApp(append(create, "--json")...)
+	refused := parseFailure(t, r.stderr)
+	if want := "secret-not-found"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if got, want := locationsOf(refused), []string{"body.document.health_check.test"}; !slices.Equal(got, want) {
+		t.Errorf("blames %q, want %q", got, want)
+	}
+	if strings.Contains(r.stderr, "zebra") {
+		t.Errorf("repeats the health check: %s", r.stderr)
+	}
+	// The warning comes before the server hears of it.
+	if r := admin.createApp(create...); !strings.HasPrefix(r.stderr, exposedWarning("NOBODY")) {
+		t.Errorf("printed %q, want the warning first", r.stderr)
+	}
+	if apps := admin.apps(); len(apps) != 0 {
+		t.Errorf("the server has the apps %+v, want none", apps)
+	}
+	if traces := web.traces(); len(traces) != 0 {
+		t.Errorf("the machine has %v, want nothing", traces)
+	}
+}
+
+func TestSizeOfAHealthCheckHasALimit(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("")
+	const most = 16 << 10
+	largest := strings.Repeat("walrus-7", most/8)[len("check "):]
+	admin.createSecret("blog/LARGEST", largest)
+	admin.createSecret("blog/LARGER", largest+"x")
+
+	created := admin.createdApp("blog/web", "--health-cmd", "check "+asSecret("LARGEST"))
+	exposesSecrets(t, created.ID)
+	checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--health-cmd=[\"/bin/sh\",\"-c\",\"check `+largest+`\"]"`)
+	refused := parseFailure(t, admin.change("change", "blog/web", "--health-cmd", "check "+asSecret("LARGER"), "--json").stderr)
+	if got, want := locationsOf(refused), []string{"body.document.health_check.test"}; refused.Code != "invalid-request" || !slices.Equal(got, want) {
+		t.Errorf("one byte more has the code %q and blames %q, want invalid-request and %q", refused.Code, got, want)
+	}
+	if now := admin.appNow(); *now.Revision != *created.Revision {
+		t.Errorf("the revision is %+v, want %+v", now.Revision, created.Revision)
+	}
+	waitUntilForgotten(t, filepath.Dir(web.agentFile()))
+}

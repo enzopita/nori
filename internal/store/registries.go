@@ -91,8 +91,9 @@ func (c *ProjectChange) RemoveRegistryCredential(ctx context.Context, registry s
 }
 
 // RegistryCredential returns the credential that the project of the operation has for a
-// registry, with its password. It returns ErrNotFound if there is none. Only an
-// operation reads a password, to give it to its machine.
+// registry, with its password. It returns ErrNotFound if there is none, and ErrUnreadable
+// if the key of the server does not open the password. Only an operation reads a password,
+// to give it to its machine.
 func (c *OperationChange) RegistryCredential(ctx context.Context, registry string) (app.RegistryCredential, error) {
 	project := c.Operation.App.Project.ID
 	var user string

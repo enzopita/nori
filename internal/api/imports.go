@@ -102,7 +102,7 @@ type ImportPlan struct {
 	Stops       []Finding       `json:"stops" doc:"Everything that stops the import"`
 	Differences []Finding       `json:"differences" doc:"Everything that is different from Docker"`
 	Warnings    []Finding       `json:"warnings" doc:"What to know before the import"`
-	Choices     []Finding       `json:"choices" doc:"Everything that Nori decided, with the option that changes it"`
+	Choices     []Finding       `json:"choices" doc:"Everything that Nori decided. Each one has the options that change it or, if none does, a text that says what to change in the Compose file or in the .env"`
 }
 
 // Finding is something that the plan says about a Compose file.
@@ -110,7 +110,7 @@ type Finding struct {
 	Service string   `json:"service,omitempty" doc:"Name of the service. It is missing if it is about the whole file"`
 	Option  string   `json:"option,omitempty" doc:"Option of the service or of the file, such as healthcheck.test"`
 	Text    string   `json:"text" doc:"What it is, for a person"`
-	Fixes   []string `json:"fixes,omitempty" doc:"Options of nori import, each of which changes it"`
+	Fixes   []string `json:"fixes,omitempty" doc:"Options of nori import, each of which changes it. A person fills in what is in <>, as in --secret <variable>. It is missing if no option changes it"`
 }
 
 // MissingValue is a variable without a value.
@@ -226,8 +226,9 @@ type PlannedDependency struct {
 
 // PlannedTmpfs is a folder in memory.
 type PlannedTmpfs struct {
-	Folder  string   `json:"folder" doc:"Folder in the container"`
-	Options []string `json:"options,omitempty" doc:"Options, such as size=64m"`
+	Folder string `json:"folder" doc:"Folder in the container"`
+	Size   int64  `json:"size,omitempty" doc:"How many bytes it can have"`
+	Mode   string `json:"mode,omitempty" doc:"Who can use it, as chmod takes it"`
 }
 
 // PlannedUlimit is a limit of the kernel.
@@ -423,8 +424,10 @@ func plannedAppOf(a *compose.App) PlannedApp {
 	for _, dependency := range d.Dependencies {
 		planned.Dependencies = append(planned.Dependencies, PlannedDependency{App: dependency.App, Until: WaitCondition(dependency.Until)})
 	}
-	for _, t := range d.Tmpfs {
-		planned.Tmpfs = append(planned.Tmpfs, PlannedTmpfs{Folder: t.Folder.Shown(), Options: shownTexts(t.Options)})
+	for i, t := range d.Tmpfs {
+		planned.Tmpfs = append(planned.Tmpfs, PlannedTmpfs{
+			Folder: t.Folder.Shown(), Size: shownNumber(&hidden, "tmpfs."+strconv.Itoa(i)+".size", t.Size), Mode: t.Mode.Shown(),
+		})
 	}
 	for i, u := range d.Ulimits {
 		at := "ulimits." + strconv.Itoa(i)

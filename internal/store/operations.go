@@ -26,9 +26,10 @@ type Operation struct {
 	// Run is the number of the time that a job runs because of the operation, or 0 if no
 	// job does. A later one has a higher number.
 	Run    int64
+	BackTo *OldRevision // the one that the operation goes back to, if it does
 	Steps  []BegunStep
 	Result app.Result
-	Reason string // why it did not succeed, if it ended like that
+	Reason string // why it did not succeed, or why it does not go on now while it runs
 	// Allowed says that the machine may have changed something.
 	Allowed bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
@@ -45,6 +46,14 @@ type Operation struct {
 	EndedAt       time.Time // zero while it runs
 }
 
+// OldRevision is a revision that an app had before.
+type OldRevision struct {
+	Number int64
+	Image  string // exact version
+	// ImageLacksCheck is the one of Revision.
+	ImageLacksCheck bool
+}
+
 // BegunStep is a step that an operation began.
 type BegunStep struct {
 	Step app.Step `json:"step"`
@@ -58,13 +67,14 @@ const (
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
 		coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0),
 		operations.ended_at IS NULL AND EXISTS (SELECT 1 FROM job_runs WHERE job_runs.operation_id = operations.id AND job_runs.stopped_at IS NOT NULL),
-		coalesce(deleted.id, ''), coalesce(deleted.name, '')`
+		coalesce(deleted.id, ''), coalesce(deleted.name, ''), operations.back_to, older.image, older.image_has_check IS FALSE`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
 		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
 		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id)
 		JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id)
-		` + lastOfApps
+		` + lastOfApps + `
+		LEFT JOIN revisions AS older ON older.app_id = operations.app_id AND older.number = operations.back_to`
 )
 
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
@@ -79,9 +89,11 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		var o Operation
 		var document, steps, volumes string
 		var createdAt int64
-		var endedAt sql.NullInt64
+		var endedAt, backTo sql.NullInt64
+		var oldImage sql.NullString
+		var oldLacksCheck bool
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name)
+			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
 		}
@@ -92,6 +104,9 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
 		if endedAt.Valid {
 			o.EndedAt = time.Unix(endedAt.Int64, 0).UTC()
+		}
+		if backTo.Valid {
+			o.BackTo = &OldRevision{backTo.Int64, oldImage.String, oldLacksCheck}
 		}
 		found = append(found, o)
 	}
@@ -175,6 +190,19 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 func (c *ProjectChange) accept(ctx context.Context, operation string) (Operation, error) {
 	c.entry.Operation, c.entry.Result = operation, accepted
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
+}
+
+// StartGoingBack starts an operation that gives an app again what one of its revisions
+// had, as StartOperation does.
+func (c *ProjectChange) StartGoingBack(ctx context.Context, appID string, to WholeRevision) (Operation, error) {
+	started, err := c.StartOperation(ctx, appID, app.GoBack, &to.Document)
+	if err != nil {
+		return Operation{}, err
+	}
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET back_to = ? WHERE id = ?`, to.Number, started.ID); err != nil {
+		return Operation{}, err
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, started.ID)
 }
 
 // RunJob records that an operation that this change started runs its app, which is a job.
@@ -274,6 +302,16 @@ func (c *OperationChange) Allow(ctx context.Context) error {
 	return err
 }
 
+// Explain records why the operation does not go on now, or that it does if the reason is
+// empty.
+func (c *OperationChange) Explain(ctx context.Context, reason string) error {
+	if reason == c.Operation.Reason {
+		return nil // the server asks each second
+	}
+	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET reason = ? WHERE id = ?`, reason, c.Operation.ID)
+	return err
+}
+
 // Begin records which steps the operation began until now. It keeps the ones that it
 // has, and when they began.
 func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
@@ -311,9 +349,25 @@ func (c *OperationChange) SetImageHasCheck(ctx context.Context, has bool) error 
 	return err
 }
 
-// SetShouldRun records whether a person wants the app to run.
+// SetShouldRun records whether a person wants the app to run, and so whether its machine
+// should start it.
 func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ? WHERE id = ?`, shouldRun, c.Operation.App.ID)
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ?1, starts = ?1 WHERE id = ?2`, shouldRun, c.Operation.App.ID)
+	return err
+}
+
+// SetUnit records how the operation left the unit of the app.
+func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET unit = ?, starts = ? WHERE id = ?`, unit.Digest, unit.Starts, c.Operation.App.ID)
+	return err
+}
+
+// SetImage records the exact version of the image that the app has, and whether that one
+// has a health check, if nobody knew it, because the operation that made the revision was
+// abandoned.
+func (c *OperationChange) SetImage(ctx context.Context, image string, hasCheck bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET image = ?2, image_has_check = ?3
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1) AND image = ''`, c.Operation.App.ID, image, hasCheck)
 	return err
 }
 

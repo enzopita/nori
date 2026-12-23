@@ -255,37 +255,71 @@ func TestChangeThatWasInterruptedLeavesThePortsOfOneRevision(t *testing.T) {
 	}
 }
 
+// abandonsMove starts to give another port to the app blog/web, and abandons that
+// operation once the new container runs.
+func (i *interruption) abandonsMove(to appPort) {
+	i.t.Helper()
+	backup := i.web.backUpAgent()
+	release := i.web.holdsStarts()
+	i.operation = readJSON[appOperation](i.admin, "app", "change", "blog/web", "--port", fmt.Sprintf("%d:80", to.Machine), "--no-wait").ID
+	i.admin.waitForStep(i.operation, "starting")
+	letsCheck := i.web.holdsChecks()
+	release()
+	i.admin.waitForStep(i.operation, "checking")
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	letsCheck()
+	i.abandons(backup)
+	i.waitForEnd("abandoned")
+}
+
 // Nobody knows which of the two revisions the machine has after its change was
-// abandoned, so the app keeps the ports of both until a change works.
+// abandoned, so the app keeps the ports of both until someone applies it again.
 func TestAppHasThePortsOfBothRevisionsAfterItsChangeWasAbandoned(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
 	before, after := openPort(freePort(t), 80), openPort(freePort(t), 80)
 	created := i.admin.createdApp("blog/web", "--port", fmt.Sprintf("%d:80", before.Machine))
-	backup := i.web.backUpAgent()
-	release := i.web.holdsChecks()
-	i.operation = readJSON[appOperation](i.admin, "app", "change", "blog/web", "--port", fmt.Sprintf("%d:80", after.Machine), "--no-wait").ID
-	i.admin.waitForStep(i.operation, "checking")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	release()
-	i.abandons(backup)
-	i.waitForEnd("abandoned")
-	i.web.pullsWith("echo 'manifest unknown' >&2; exit 125")
-	third := openPort(freePort(t), 80)
-	if r := i.admin.change("change", "blog/web", "--image", "nginx:1.30", "--port", fmt.Sprintf("%d:80", third.Machine)); r.exitCode != exitNotDone {
-		t.Errorf("a change to an image that does not exist exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
-	}
-	i.web.pullsWith("")
+	i.abandonsMove(after)
 	i.admin.checkTaken(before.Machine, "the change was abandoned")
 	i.admin.checkTaken(after.Machine, "the change was abandoned")
-	i.admin.checkFree([]appPort{third})
 
-	// The container of the app has the port that the same change asks for once more.
-	takePort(t, "127.0.0.1", after.Machine)
+	// The container of the app has the port that the same change asks for once more, which
+	// is no reason to refuse it.
+	stop := takePort(t, "127.0.0.1", after.Machine)
 	i.web.podmanLists(fmt.Appendf(nil, `[{"Names":[%q],"Image":"nginx","State":"running","Created":1,"Labels":{"nori.app":%q},
 		"Ports":[{"host_ip":"127.0.0.1","container_port":80,"host_port":%d,"range":1,"protocol":"tcp"}]}]`, appPrefix+created.ID, created.ID, after.Machine))
-	i.admin.changed("change", "blog/web", "--port", fmt.Sprintf("%d:80", after.Machine))
-	i.admin.checkPorts(i.web, []appPort{after}, "the same change once more")
-	i.admin.checkFree([]appPort{before})
+	refused := parseFailure(t, i.admin.change("change", "blog/web", "--port", fmt.Sprintf("%d:80", after.Machine), "--json").stderr)
+	if want := "drift"; refused.Code != want {
+		t.Errorf("the same change once more was refused with the code %q (%s), want %q", refused.Code, refused.Error, want)
+	}
+	stop()
+	i.web.podmanLists([]byte("[]"))
+
+	i.admin.changed("apply", "blog/web")
+	i.admin.checkPorts(i.web, []appPort{before}, "applying the app again")
+	i.admin.checkFree([]appPort{after})
+}
+
+func TestAppIsNotAppliedAgainWhileAnotherProgramHasItsPort(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	port := freePort(t)
+	created := admin.createdApp("blog/web", "--port", fmt.Sprintf("%d:80", port))
+	web.asksSystemd("stop", created.ID)
+	unit, containers := web.unitOfApp(created.ID), web.containersOf(created.ID)
+	stop := takePort(t, "127.0.0.1", port)
+
+	r := admin.change("apply", "blog/web")
+	if want := fmt.Sprintf("the port %d of the machine is not free anymore", port); r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
+		t.Errorf("app apply exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	}
+	if got := web.unitOfApp(created.ID); got != unit || web.containersOf(created.ID) != containers {
+		t.Errorf("the app got another container, or its unit is\n%s\nwant nothing to change:\n%s", got, unit)
+	}
+	stop()
+	admin.changed("apply", "blog/web")
+	if now := admin.appNow(); now.State != "running" || len(now.Drift) != 0 {
+		t.Errorf("the app is %s with the drift %+v, want running without any", now.State, now.Drift)
+	}
 }

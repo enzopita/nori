@@ -2,14 +2,11 @@ package compose
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/enzopita/nori/internal/app"
 )
 
 // secret is a secret of the plan while it is being made. The texts that have it point
@@ -39,6 +36,7 @@ const (
 	becauseOfCopy    = "it has the value of another secret in it"
 	becauseOfAddress = "it has an address with a password"
 	becauseOfFile    = "the Compose file has it as one"
+	becauseOfDollar  = "it has a $ right before another one, and an app of Nori can have that only in a secret. To have it as text, change it in the Compose file"
 )
 
 func (c *converter) isSecret(name string) bool { return c.whySecret(name) != "" }
@@ -58,6 +56,15 @@ func (c *converter) whySecret(name string) string {
 	default:
 		return ""
 	}
+}
+
+// notSecret returns the option that makes a variable be no secret, if one does. While a
+// person says --secret, none does.
+func (c *converter) notSecret(variable string) []string {
+	if slices.Contains(c.choices.Secrets, variable) {
+		return nil
+	}
+	return []string{"--not-secret " + variable}
 }
 
 func (c *converter) variables() variables {
@@ -204,13 +211,15 @@ func (c *converter) protectCopies() {
 		document := &c.apps[name].Document
 		for i := range document.Variables {
 			v := &document.Variables[i]
-			if v.Value.isOneSecret() || slices.Contains(c.choices.NotSecrets, v.Name) {
+			if v.Value.isOneSecret() || c.isAccepted(v) {
 				continue
 			}
 			switch {
+			case !c.withoutCopies(v.Value, true).isWritable():
+				v.Value = c.asSecret(v.Name, v.Value, becauseOfDollar)
 			case v.Value.hasAddressPassword():
 				v.Value = c.asSecret(v.Name, v.Value, becauseOfAddress)
-			case c.hasCopy(v.Value), !v.Value.isWritable():
+			case c.hasCopy(v.Value):
 				v.Value = c.asSecret(v.Name, v.Value, becauseOfCopy)
 			}
 		}
@@ -224,6 +233,14 @@ func (c *converter) protectCopies() {
 			*text = c.withoutCopies(*text, false)
 		}
 	}
+}
+
+// isAccepted reports whether a person said that the value of a variable is no secret, by
+// its name or by the one of the variable that gives it.
+func (c *converter) isAccepted(v *Variable) bool {
+	only, isOne := v.Value.only()
+	return slices.Contains(c.choices.NotSecrets, v.Name) ||
+		isOne && only.name != "" && slices.Contains(c.choices.NotSecrets, only.name)
 }
 
 // withSecrets returns the texts of a document that can have a secret in them.
@@ -395,18 +412,51 @@ func (c *converter) nameSecrets() {
 		if s.name != s.variable {
 			text = fmt.Sprintf("%s, of %s, is a secret with the name %s, because %s", s.variable, users[s][0], s.name, s.why)
 		}
-		if s.why == becauseOfFile {
+		switch s.why {
+		case becauseOfFile:
+			c.choose("", "secrets", text+". If it is not, put it in configs of the Compose file")
+		case becauseOfDollar:
 			c.choose("", "secrets", text)
-		} else {
-			c.choose("", "secrets", text, "--not-secret "+s.variable)
+		default:
+			c.choose("", "secrets", text, c.notSecret(s.variable)...)
 		}
 		c.plan.Secrets = append(c.plan.Secrets, Secret{Name: s.name, Value: hidden(s.name, s.value), From: s.from, Apps: users[s]})
 	}
 	for _, file := range c.secretFiles {
 		c.apps[file.service].Document.SecretFiles[file.index].Secret = file.use.name
 	}
+	if c.hasOpenValues() {
+		who := "no variable is a secret"
+		if len(c.secrets) != 0 {
+			who = "the other variables are not secrets"
+		}
+		c.choose("", "secrets", who+", so whoever can read the project sees their values", "--secret <variable>")
+	}
 	c.checkArguments()
 	c.checkVariables()
+	c.checkOptions()
+}
+
+// hasOpenValues reports whether an app has the value of a variable as text, and nobody
+// said that it is not a secret.
+func (c *converter) hasOpenValues() bool {
+	isOpen := func(p part) bool {
+		return p.value != "" && p.kind != secretPart && !slices.Contains(c.choices.NotSecrets, p.name)
+	}
+	for _, name := range c.names {
+		document := &c.apps[name].Document
+		for i := range document.Variables {
+			if v := &document.Variables[i]; !c.isAccepted(v) && slices.ContainsFunc(v.Value.parts, isOpen) {
+				return true
+			}
+		}
+		for _, text := range document.arguments() {
+			if slices.ContainsFunc(text.parts, func(p part) bool { return p.kind == givenPart && isOpen(p) }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rank says which of the secrets with the same name keeps it.
@@ -445,40 +495,15 @@ func (c *converter) checkArguments() {
 	}
 }
 
-// checkVariables refuses the variables that no app can receive. The rules are the ones of
-// the document of an app, about what the app receives, so a secret has them too.
+// checkVariables refuses the variables that the document cannot write.
 func (c *converter) checkVariables() {
 	for _, name := range c.names {
-		received, areFine := map[string]string{}, true
 		for _, v := range c.apps[name].Document.Variables {
-			value := strings.ReplaceAll(v.Value.Value(), "${", "$${") // as a document writes this text
-			received[v.Name] = value
-			// One at a time, because the document only says what is wrong with the first one.
-			if err := cannotReceive(map[string]string{v.Name: value}); err != nil {
-				c.stop(name, "environment."+v.Name, err.Error())
-				areFine = false
+			if !v.Value.isWritable() {
+				c.stop(name, "environment."+v.Name, "it has a $ right before a secret, which an app of Nori can have only in a secret", "--secret "+v.Name)
 			}
 		}
-		if err := cannotReceive(received); areFine && err != nil {
-			c.stop(name, "environment", err.Error())
-		}
 	}
-}
-
-// cannotReceive returns why no app can receive these variables, if that is so. It never
-// has the value of one.
-func cannotReceive(variables map[string]string) error {
-	_, err := app.Document{Variables: variables}.Environment()
-	return whyInvalid(err)
-}
-
-// whyInvalid returns what is wrong with the option that an error of a document of an app
-// names. The plan names it as the Compose file does.
-func whyInvalid(err error) error {
-	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-		return invalid.Reason
-	}
-	return err
 }
 
 func (h *HealthCheck) test() []Text {

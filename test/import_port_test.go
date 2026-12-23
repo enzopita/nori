@@ -49,9 +49,9 @@ func TestPlanShowsAnotherPortIfTheMachineUsesTheOneOfTheFile(t *testing.T) {
 			if got <= port {
 				t.Errorf("the plan has the port %d, want one after %d", got, port)
 			}
-			want := fmt.Sprintf("%d is not free on 127.0.0.1, so it is %d", port, got)
-			if len(plan.Choices) != 1 || plan.Choices[0].Text != want {
-				t.Errorf("the choices are %+v, want %q", plan.Choices, want)
+			want := fmt.Sprintf("it is %d and not %d, because something on the machine has it already. To choose another one, change it in ports of the Compose file", got, port)
+			if text := textAbout(plan.Choices, "site", "ports"); text != want {
+				t.Errorf("the plan says about the port: %q, want %q", text, want)
 			}
 			// What the plan shows can be created.
 			admin.createdApp("blog/site", "--port", fmt.Sprintf("%d:80", got))

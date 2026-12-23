@@ -72,6 +72,26 @@ func TestStops(t *testing.T) {
 			file: "services: {web: {image: nginx, volumes: ['./a/../../nginx.conf:/etc/nginx/nginx.conf']}}",
 			want: finding{"web", "volumes", "it is outside", ""},
 		},
+		"variables at an address": {
+			file: "services: {web: {image: nginx, env_file: 'https://example.com/app.env'}}",
+			want: finding{"web", "env_file", "https://example.com/app.env: it is at an address", ""},
+		},
+		"optional variables at an address": {
+			file: "services: {web: {image: nginx, env_file: [{path: 'https://example.com/app.env', required: false}]}}",
+			want: finding{"web", "env_file", "it is at an address", ""},
+		},
+		"a mount of an address": {
+			file: "services: {web: {image: nginx, volumes: [{type: bind, source: 'https://example.com/nginx.conf', target: /etc/nginx/nginx.conf}]}}",
+			want: finding{"web", "volumes", "it is at an address", ""},
+		},
+		"a configuration at an address": {
+			file: "{services: {web: {image: nginx, configs: [site]}}, configs: {site: {file: 'https://example.com/site.conf'}}}",
+			want: finding{"web", "configs.site.file", "it is at an address", ""},
+		},
+		"a secret at an address": {
+			file: "{services: {web: {image: nginx, secrets: [key]}}, secrets: {key: {file: 'https://example.com/key'}}}",
+			want: finding{"web", "secrets.key.file", "it is at an address", ""},
+		},
 		"the folder of the file itself": {
 			file: "services: {web: {image: nginx, volumes: ['.:/app']}}",
 			want: finding{"web", "volumes", "the folder of the Compose file itself", ""},
@@ -196,25 +216,9 @@ func TestStops(t *testing.T) {
 			file: "services: {web: {image: nginx}}\n---\nservices: {db: {image: postgres}}\n",
 			want: finding{"", "", "more than one YAML document", ""},
 		},
-		"a service to leave out that does not exist": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Without: []string{"wed"}},
-			want: finding{"", "", "no service", "--without wed"},
-		},
 		"every service left out": {
 			file: "services: {web: {image: nginx}}", choices: compose.Choices{Without: []string{"web"}},
 			want: finding{"", "services", "every service", ""},
-		},
-		"a job that does not exist": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Jobs: []string{"wed"}},
-			want: finding{"", "", "no service", "--job wed"},
-		},
-		"a secret that nothing uses": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Secrets: []string{"DB_PAS"}},
-			want: finding{"", "", "no service", "--secret DB_PAS"},
-		},
-		"a folder that nothing uses": {
-			file: "services: {web: {image: nginx}}", choices: compose.Choices{Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
-			want: finding{"", "", "no service", "--folder conf=files"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -225,6 +229,33 @@ func TestStops(t *testing.T) {
 			}
 			if len(plan.Stops) != 1 {
 				t.Errorf("%d things stop the import, want 1: %+v", len(plan.Stops), plan.Stops)
+			}
+		})
+	}
+}
+
+func TestAnOptionThatChangesNothingStops(t *testing.T) {
+	t.Parallel()
+	for want, choices := range map[string]compose.Choices{
+		"--without wed: the file has no service with this name":                    {Without: []string{"wed"}},
+		"--job wed: the plan has no service with this name":                        {Jobs: []string{"wed"}},
+		"--not-job wed: the plan has no service with this name":                    {NotJobs: []string{"wed"}},
+		"--not-job web: it would not become a job, so there is nothing to correct": {NotJobs: []string{"web"}},
+		"--secret DB_PAS: no service has or uses this variable":                    {Secrets: []string{"DB_PAS"}},
+		"--not-secret DB_PAS: no service has or uses this variable":                {NotSecrets: []string{"DB_PAS"}},
+		"--folder conf=files: no service has this folder, or it has nothing in it": {Folders: map[string]compose.FolderUse{"conf": compose.FolderAsFiles}},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			stops := convert(t, source("services: {web: {image: nginx}}", nil), choices).Stops
+			if len(stops) != 1 {
+				t.Fatalf("the import is stopped by %+v, want one reason", stops)
+			}
+			if stops[0].Text != want {
+				t.Errorf("the reason is %q, want %q", stops[0].Text, want)
+			}
+			if len(stops[0].Options) != 0 {
+				t.Errorf("the plan names %q, which changes nothing", stops[0].Options)
 			}
 		})
 	}
@@ -379,7 +410,7 @@ services:
 		"extra hosts":       {document.ExtraHosts, "[{host.docker.internal host-gateway}]"},
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN]"},
 		"less capabilities": {document.DropCapabilities, "[ALL]"},
-		"tmpfs":             {document.Tmpfs, "[{/tmp [size=64m mode=1777]} {/run []}]"},
+		"tmpfs":             {document.Tmpfs, "[{/tmp {67108864 []} 1777} {/run {0 []} }]"},
 		"entrypoint":        {fmt.Sprintf("%q", document.Entrypoint), `["/entry" "a b"]`},
 		"command":           {fmt.Sprintf("%q", document.Command), `["serve" "--name" "two words"]`},
 		"health check":      {fmt.Sprintf("%q", document.HealthCheck.Test), `["CMD-SHELL" "curl -f http://localhost || exit 1"]`},
@@ -472,6 +503,36 @@ func TestNameOfTheProject(t *testing.T) {
 	}
 }
 
+func TestThePlanNamesTheOptionThatNamesTheProject(t *testing.T) {
+	t.Parallel()
+	const service = "services: {web: {image: nginx}}"
+	for name, test := range map[string]struct {
+		file    string
+		choices compose.Choices
+		want    string // or empty if there was nothing to decide
+	}{
+		"of the folder":                       {file: service, want: "the file does not name the project, so it is myblog, as its folder"},
+		"of the file, but not as it is there": {file: "{name: My Site, " + service + "}", want: "no project can have the name that the file gives, so it is mysite"},
+		"of the file":                         {file: "{name: site, " + service + "}"},
+		"that a person chose":                 {file: service, choices: compose.Choices{Project: "shop"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			for _, choice := range aboutKey(planOf(t, compose.Source{File: test.file, Folder: "My Blog"}, test.choices).Choices, "name") {
+				got += fmt.Sprintf("%s: %s", choice.Text, choice.Options)
+			}
+			want := ""
+			if test.want != "" {
+				want = test.want + ": [--project <name>]"
+			}
+			if got != want {
+				t.Errorf("the plan says %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestNameOfTheProjectIsAVariable(t *testing.T) {
 	t.Parallel()
 	const file = "services: {web: {image: nginx, environment: {NAME: '${COMPOSE_PROJECT_NAME}'}}}"
@@ -482,12 +543,15 @@ func TestNameOfTheProjectIsAVariable(t *testing.T) {
 
 func TestNameOfTheProjectFromTheEnvHasToBeChosen(t *testing.T) {
 	t.Parallel()
-	plan := convert(t, compose.Source{File: "{name: '${NAME}', services: {web: {image: nginx}}}", Found: env("NAME=hidden-name")}, compose.Choices{})
+	plan := convert(t, compose.Source{File: "{name: '${NAME}', services: {web: {image: nginx}}}", Folder: "My Blog", Found: env("NAME=hidden-name")}, compose.Choices{})
 	if want := (finding{"", "name", "", "--project <name>"}); !want.isIn(plan.Stops) {
 		t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
 	}
 	if shown := fmt.Sprintf("%+v", plan); strings.Contains(shown, "hidden-name") {
 		t.Errorf("the plan shows the name: %s", shown)
+	}
+	if choices := aboutKey(plan.Choices, "name"); len(choices) != 0 {
+		t.Errorf("the plan also says %+v, and the name is still to be chosen", choices)
 	}
 }
 

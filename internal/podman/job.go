@@ -110,14 +110,10 @@ func changeJob(ctx context.Context, order app.Order, made Made, journal Journal)
 // configureJob gives a job that does not run its new unit. If it fails, the job has the
 // one from before, unless something interrupted that too.
 func configureJob(ctx context.Context, order app.Order, made Made, journal Journal) error {
-	content, err := changedUnit(order, made)
-	if err != nil {
-		return err
-	}
 	if err := journal.Commit(); err != nil {
 		return err
 	}
-	if err := writeUnit(ctx, order.App.ID, content); err != nil {
+	if err := writeUnit(ctx, order.App.ID, []byte(made.Next)); err != nil {
 		if !interrupted(ctx) {
 			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(made.Unit)), clearChange(ctx, order))
 		}
