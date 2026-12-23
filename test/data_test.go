@@ -30,6 +30,20 @@ func changeData(t *testing.T, dir, statement string, args ...any) {
 	}
 }
 
+// countInData returns what a query counts in the data of a server.
+func countInData(t *testing.T, dir, query string) (count int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nori.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRowContext(t.Context(), query).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
 func TestServerRefusesDataWithoutItsKey(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {

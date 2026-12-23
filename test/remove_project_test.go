@@ -82,6 +82,24 @@ func TestProjectWithoutAppsIsRemovedAtOnce(t *testing.T) {
 	})
 }
 
+// Nothing that nori prints tells a credential that was deleted from one that no project has.
+func TestServerForgetsTheCredentialsOfARemovedProject(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	admin.signIn(admin.startServer("--data", data))
+	for _, name := range []string{"blog", "shop"} {
+		admin.createProject(name)
+		admin.addRegistryCredential(name, "ghcr.io", "octocat", "secret")
+	}
+
+	if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if got := countInData(t, data, `SELECT count(*) FROM registry_credentials`); got != 1 {
+		t.Errorf("the server has %d credentials, want only the one of the other project", got)
+	}
+}
+
 // removedAll reports whether the project blog was removed, which has something on these
 // machines, and fails if only a part of it was.
 func (c *computer) removedAll(machines ...*computer) bool {
