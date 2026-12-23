@@ -587,6 +587,15 @@ func (c *computer) endsApp(id string, times int) {
 	}
 }
 
+// givesUpApp makes the app with an ID end by itself for the last time: systemd does not
+// start it again.
+func (c *computer) givesUpApp(id string) {
+	c.t.Helper()
+	if err := c.systemd().keepAppState(appPrefix+id, appState{Active: "failed", Sub: "failed", ExitCode: 125}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // startsAppAgain is when systemd starts the app with an ID again, after it ended by
 // itself for the nth time.
 func (c *computer) startsAppAgain(id string, times int) {

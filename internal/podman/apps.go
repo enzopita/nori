@@ -196,7 +196,7 @@ func refuseDrift(ctx context.Context, order app.Order) error {
 	if err != nil {
 		return err
 	}
-	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now})
+	drift, err := findDrift(ctx, app.Recorded{id: *order.Recorded}, map[string]appearance{id: now}, true)
 	if err != nil {
 		return err
 	}
@@ -762,7 +762,10 @@ func wait(ctx context.Context, interval time.Duration) error {
 
 // States returns the status of each app of this machine that did not end for good, or
 // that is not as the server recorded it. systemd forgets the others, or says that they
-// failed.
+// failed. While Podman cannot list the containers, the ones that failed are there too, and
+// each one has the reason.
+//
+// It asks Podman for the containers once at most, and not at all if no app needs one.
 func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
@@ -772,29 +775,30 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	if err != nil {
 		return nil, err
 	}
-	var found map[string]health
-	for _, now := range seen {
-		if now.phase == running {
-			if found, err = healthOfApps(ctx); err != nil {
-				return nil, err
-			}
-			break
-		}
+	found, err := healthOf(ctx, seen)
+	unlisted, isUnlisted := errors.AsType[ListingError](err)
+	if err != nil && !isUnlisted {
+		return nil, err
 	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
-		if now.phase != ended && now.phase != endedWell {
+		goesOn := now.phase != ended && now.phase != endedWell
+		switch {
+		case isUnlisted && (goesOn || now.failed):
+			statuses[id] = now.statusBecause(unlisted.Cause.stateReason())
+		case goesOn:
 			statuses[id] = now.status(ready, found[id])
 		}
 	}
-	drift, err := findDrift(ctx, recorded, seen)
+	// Podman would not say how the containers are either, and that is no drift.
+	drift, err := findDrift(ctx, recorded, seen, !isUnlisted)
 	if err != nil {
 		return nil, err
 	}
 	for id, differences := range drift {
-		status, goesOn := statuses[id]
+		status, isThere := statuses[id]
 		switch {
-		case goesOn:
+		case isThere:
 		case seen[id].failed:
 			status.State = app.StateFailed
 		default:
@@ -804,6 +808,25 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 		statuses[id] = status
 	}
 	return statuses, nil
+}
+
+// healthOf is healthOfApps for the apps of a machine as systemd sees them. If none runs, it
+// only finds out whether Podman can list the containers, for the ones that systemd starts
+// or gave up on: that can be why they do not run.
+func healthOf(ctx context.Context, seen map[string]appearance) (map[string]health, error) {
+	runs, isTried := false, false
+	for _, now := range seen {
+		runs = runs || now.phase == running
+		isTried = isTried || now.phase == starting || now.phase == waiting || now.failed
+	}
+	switch {
+	case runs:
+		return healthOfApps(ctx)
+	case isTried:
+		return nil, checkListingWithin(ctx, statesLimit)
+	default:
+		return nil, nil //nolint:nilnil // no app runs, so none has a health
+	}
 }
 
 // ForgetFailures makes systemd forget how many times an app failed, once it ran for

@@ -39,7 +39,8 @@ var ofOneContainer = []string{"HOSTNAME", "HOME"}
 const imageOption = "Image"
 
 // inspectContainers returns the options of the containers of some apps, by the ID of the app. One
-// that Podman does not have is not there: it can end at any moment.
+// that Podman does not have is not there: it can end at any moment. Neither is one that Podman
+// cannot describe, so that it is not there proves nothing.
 func inspectContainers(ctx context.Context, ids []string) (map[string][]option, error) {
 	if len(ids) == 0 {
 		return map[string][]option{}, nil
@@ -50,7 +51,8 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 	}
 	output, err := run(ctx, command...)
 	if err != nil {
-		if len(ids) == 1 {
+		// Any other failure says nothing about any of them, and the next question would fail too.
+		if len(ids) == 1 || !strings.Contains(err.Error(), "no such container") {
 			return map[string][]option{}, ctx.Err()
 		}
 		// Podman says nothing of the others then, so each one has a question of its own.

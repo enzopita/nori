@@ -169,13 +169,17 @@ func lastExitCode(before, now string) string {
 
 // healthOfApps returns what Podman found the last times that it checked each app which
 // runs and has a health check, by the ID of the app.
+//
+// It returns a ListingError if Podman cannot say it.
 func healthOfApps(ctx context.Context) (map[string]health, error) {
+	ctx, cancel := context.WithTimeout(ctx, statesLimit)
+	defer cancel()
 	var listed []struct {
 		Labels map[string]string `json:"Labels"`
 		Status string            `json:"Status"` // such as Up 3 seconds (healthy)
 	}
 	if err := list(ctx, &listed, "ps", "--filter", "label="+appLabel, "--format", "json"); err != nil {
-		return nil, fmt.Errorf("cannot list the containers of the apps: %w", err)
+		return nil, ListingError{CauseOf(ctx, err)}
 	}
 	found := map[string]health{}
 	for _, container := range listed {

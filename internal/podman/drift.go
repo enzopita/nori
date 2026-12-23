@@ -12,11 +12,15 @@ import (
 )
 
 // findDrift returns what is not as the server recorded it in each app that has something
-// like that. How systemd sees each of the apps is in seen. It changes nothing.
-func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string][]app.Drift, error) {
-	containers, err := compareContainers(ctx, recorded, seen)
-	if err != nil {
-		return nil, err
+// like that. How systemd sees each of the apps is in seen. It looks at their containers
+// only if withContainers. It changes nothing.
+func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance, withContainers bool) (map[string][]app.Drift, error) {
+	var containers map[string]app.Drift
+	if withContainers {
+		var err error
+		if containers, err = compareContainers(ctx, recorded, seen); err != nil {
+			return nil, err
+		}
 	}
 	drift := map[string][]app.Drift{}
 	stops := false

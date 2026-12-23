@@ -282,6 +282,9 @@ The state comes from each machine at this moment. It is unknown if the machine d
 not answer. An app with a health check is healthy or unhealthy, and one without it is
 running. The machine does not restart an app because it is unhealthy.
 
+If the agent answers but Podman cannot list containers, Nori shows why beside each
+affected state. An app whose current state cannot be checked is unknown.
+
 An app that ended by itself is restarting: the machine starts it again after 1 second,
 then after about twice as long each time, up to 1 minute. The number of times that it
 failed is forgotten once it ran for 10 minutes in a row.
@@ -300,7 +303,7 @@ changed it on its machine. To see how: nori app show <project>/<app>`,
 			rows := [][]string{{"NAME", "MACHINE", "STATE", "IMAGE", "PORTS"}}
 			for i := range list.Apps {
 				a := &list.Apps[i]
-				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), stateText(a), a.Document.Image, shownPorts(a.Ports)})
+				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), stateText(a) + reasonText(a), a.Document.Image, shownPorts(a.Ports)})
 			}
 			return answer(command, list, table(rows))
 		}),
@@ -333,7 +336,7 @@ func newAppShowCommand() *cobra.Command {
 				}
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
-				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
+				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found)+reasonText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
 			text += shownRun(&found) + shownDrift(found.Drift, fullName(found.Project, found.Name)) + shownOutdated(found.Outdated, fullName(found.Project, found.Name))
 			return answer(command, found, text+portLines(found)+shownOptions(found.Document)+shownReadiness(found.Document)+
 				shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables)+shownSecretFiles(found.Document.SecretFiles))
@@ -546,6 +549,19 @@ func stateText(a *api.App) string {
 		text += ", outdated"
 	}
 	return text
+}
+
+// reasonText says why the machine cannot tell or change how an app is, and what to do. It
+// is empty if the machine can.
+func reasonText(a *api.App) string {
+	switch app.StateReason(a.Reason) {
+	case "":
+		return ""
+	case app.PodmanDamaged:
+		return " — Podman reports database damage. See “If Podman reports database damage” in the Nori guide."
+	default:
+		return fmt.Sprintf(" — Podman could not list containers. Run nori doctor on %s as nori.", a.Machine)
+	}
 }
 
 // shownDrift says how an app is not as Nori recorded it, and what a person can do. It is

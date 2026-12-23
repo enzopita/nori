@@ -275,15 +275,22 @@ func (s *machineStates) of(a store.App) app.Status {
 	if _, asked := s.recorded[a.ID]; !asked && len(status.Drift) > 0 {
 		status, isKnown = app.Status{}, false // someone else controls the machine
 	}
+	failed := app.Status{State: app.StateFailed}
+	if isKnown && status.State == app.StateFailed && len(status.Drift) == 0 {
+		// The machine only says it with a reason. Whether someone wanted it is as below.
+		failed.Reason = status.Reason
+		status, isKnown = app.Status{}, false
+	}
 	switch {
 	case a.Document.Job:
-		// The machine says that a job is stopped only if it has drift.
+		// The machine says that a job is stopped only if it has drift. The server knows how a
+		// job ended, so nothing there says why.
 		if !isKnown || status.State == app.StateStopped || status.State == app.StateFailed {
-			status.State = stateOfJob(a)
+			status.State, status.Reason = stateOfJob(a), ""
 		}
 		return status
 	case a.Revision == nil:
-		return app.Status{State: app.StateStarting} // the operation that creates it did not end
+		return app.Status{State: app.StateStarting, Reason: status.Reason} // the operation that creates it did not end
 	case isKnown:
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove, a.Removing:
@@ -291,7 +298,7 @@ func (s *machineStates) of(a store.App) app.Status {
 	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing.Changes() || a.Changing.GivesAgain()) && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
-		return app.Status{State: app.StateFailed}
+		return failed
 	default:
 		return app.Status{State: app.StateStopped}
 	}

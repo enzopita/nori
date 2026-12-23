@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // listingLimit is how long Podman has to list the containers when Nori only checks that it
@@ -45,6 +47,10 @@ func CheckListing(ctx context.Context) error {
 	return checkListingWithin(ctx, limit)
 }
 
+// statesLimit is how long Podman has to list the containers for the states of the apps. The
+// server waits for less than 2 seconds more.
+const statesLimit = 3 * time.Second
+
 func checkListingWithin(ctx context.Context, limit time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -52,6 +58,14 @@ func checkListingWithin(ctx context.Context, limit time.Duration) error {
 		return ListingError{CauseOf(ctx, err)}
 	}
 	return nil
+}
+
+// stateReason is what the server is told of the apps that need the containers.
+func (c ListingCause) stateReason() app.StateReason {
+	if c == Damaged {
+		return app.PodmanDamaged
+	}
+	return app.PodmanUnavailable
 }
 
 // CauseOf returns why a command that only asks the Podman of this machine failed, which
