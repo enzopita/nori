@@ -71,17 +71,33 @@ func TestForgettingAMachineEndsItsImport(t *testing.T) {
 }
 
 // An import has a part for each app, and all of them are the same operation.
-func TestMachineWithAnImportNamesItOnce(t *testing.T) {
+func TestMachineIsNotRemovedDuringAnImport(t *testing.T) {
 	t.Parallel()
-	s := preparesSite(t)
-	s.starts()
-	s.waitForStep("migrate", "running")
+	for name, test := range map[string]struct{ app, step string }{
+		"during the downloads": {"", "downloading"},
+		"during the job":       {"migrate", "running"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := preparesSite(t)
+			release := s.web.holdsDownloads()
+			if test.app != "" {
+				release()
+			}
+			s.starts()
+			s.waitForStep(test.app, test.step)
 
-	r := s.admin.nori("", "machine", "remove", "web")
-	if r.exitCode != exitConflict {
-		t.Errorf("machine remove exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
-	}
-	if named := strings.Count(r.stderr, s.id); named != 1 {
-		t.Errorf("machine remove names the import %d times, want 1: %s", named, r.stderr)
+			r := s.admin.nori("", "machine", "remove", "web")
+			if r.exitCode != exitConflict {
+				t.Errorf("machine remove exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+			}
+			if named := strings.Count(r.stderr, s.id); named != 1 {
+				t.Errorf("machine remove names the import %d times, want 1: %s", named, r.stderr)
+			}
+			release()
+			s.waitForStep("migrate", "running")
+			s.web.endsJob(s.app("migrate").ID, 0)
+			s.checkResults(s.admin.endedImport(s.id), "succeeded", nil)
+		})
 	}
 }

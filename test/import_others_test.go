@@ -107,36 +107,6 @@ func TestImportNeedsAdminOverTheInstallation(t *testing.T) {
 	}
 }
 
-func TestRemovingAMachineEndsItsImport(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		app, step string
-		created   bool // whether the machine can have something of the project
-	}{
-		"during the downloads": {"", "downloading", false},
-		"during the job":       {"migrate", "running", true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := preparesSite(t)
-			if test.app == "" {
-				defer s.web.holdsDownloads()()
-			}
-			s.starts()
-			s.waitForStep(test.app, test.step)
-			s.admin.removeMachine("web")
-
-			if o := s.admin.importNow(s.id); o.Result != "abandoned" || o.EndedAt == "" {
-				t.Errorf("the import is %+v, want it to have ended as abandoned", o)
-			}
-			isThere := slices.ContainsFunc(s.admin.projects(), func(p project) bool { return p.Name == "umami" })
-			if isThere != test.created {
-				t.Errorf("that the project exists is %t, want %t", isThere, test.created)
-			}
-		})
-	}
-}
-
 func TestAppsOfAnImportShareAVolume(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
