@@ -98,8 +98,6 @@ type Made struct {
 	DataFolders []string `json:"data_folders,omitempty"`
 	// ImageHasCheck says whether that image has a health check.
 	ImageHasCheck bool `json:"image_has_check,omitempty"`
-	// Waited says that the apps for which this one waits were ready.
-	Waited bool `json:"waited,omitempty"`
 	// Unmet is why an app of an import is created without being started, or empty.
 	Unmet string `json:"unmet,omitempty"`
 	// Unit is the one that the app had before a change, and Next is the one that the
@@ -108,7 +106,8 @@ type Made struct {
 	Unit string `json:"unit,omitempty"`
 	Next string `json:"next,omitempty"`
 	// CanStart says that Podman could do what a start, a restart or a run needs, before the
-	// operation changed anything. From then on, it goes on without another check.
+	// operation changed anything. From then on, it goes on without another check, and without
+	// waiting for other apps.
 	CanStart bool `json:"can_start,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
