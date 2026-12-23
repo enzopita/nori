@@ -130,6 +130,11 @@ func TestHealthCheckReachesPodmanAsItIsWritten(t *testing.T) {
 		t.Errorf("app show printed\n%s\nwant it to have %q", shown, want)
 	}
 
+	// The app does not do without a health check, so there is nothing to end.
+	admin.changed("change", "blog/web", "--no-healthcheck=false")
+	checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--health-cmd=[\"/bin/sh\",\"-c\",\"true\"]"`,
+		"HealthInterval=10s", "HealthTimeout=5s", "HealthStartPeriod=2m0s", "HealthRetries=5")
+
 	admin.changed("change", "blog/web", "--no-healthcheck")
 	unit := web.unitOfApp(created.ID)
 	checkUnitHas(t, unit, "HealthCmd=none")
