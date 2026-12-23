@@ -180,7 +180,7 @@ func (s systemd) failsToRun(unit string) bool {
 	if err != nil {
 		return false
 	}
-	service, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	service, err := s.loadedUnit(unit)
 	return err == nil && bytes.Contains(service, text)
 }
 
@@ -197,7 +197,7 @@ func (s systemd) countContainer(unit string) error {
 // createContainer gives Podman the container of an app, from the service that systemd has
 // in memory.
 func (s systemd) createContainer(unit string) error {
-	service, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	service, err := s.loadedUnit(unit)
 	if err != nil {
 		return err
 	}
