@@ -66,6 +66,61 @@ func TestCreationThatFailsAfterAnInterruptionLeavesNoVolume(t *testing.T) {
 	}
 }
 
+// The folders of the image are known only to the agent until the operation ends.
+func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		step   string
+		hold   func(*computer) (release func())
+		fails  bool
+		result string
+		want   []string // the volumes of the app
+	}{
+		"while downloading":             {"downloading", (*computer).holdsDownloads, false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
+		"while checking":                {"checking", (*computer).holdsChecks, false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
+		"while checking, and goes back": {"checking", (*computer).holdsChecks, true, "undone", []string{"/data web-data"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.keepsDataIn("/data")
+			before := i.admin.createdApp("blog/web")
+			i.web.keepsDataIn("/config", "/data")
+			if test.fails {
+				i.web.failsToRunAppsWith("BAD=1")
+			}
+			release := test.hold(i.web)
+			started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--volume", "files:/files", "--variable", "BAD=1", "--no-wait")
+			i.admin.waitForStep(started.ID, test.step)
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.web.startAgent("agent")
+
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			if o := i.admin.operation(started.ID); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			now := i.admin.appNow()
+			if got := placed(now.Volumes); !slices.Equal(got, test.want) {
+				t.Errorf("the app has the volumes %q, want %q", got, test.want)
+			}
+			if i := slices.Index(test.want, "/data web-data"); i >= len(now.Volumes) || now.Volumes[i].ID != before.Volumes[0].ID {
+				t.Errorf("the app has %+v, want the volume for /data from before, %+v", now.Volumes, before.Volumes)
+			}
+			i.web.checkMounts(now)
+			var known []string
+			for _, v := range i.admin.volumes() {
+				known = append(known, volumePrefix+v.ID)
+			}
+			slices.Sort(known)
+			if kept := i.web.keptVolumes(); len(kept) != 3 || !slices.Equal(kept, known) {
+				t.Errorf("the machine has the volumes %v, and the server %v, want the same three", kept, known)
+			}
+		})
+	}
+}
+
 func TestDeletingAVolumeGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
 	for name, script := range map[string]string{

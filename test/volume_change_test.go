@@ -262,3 +262,23 @@ func TestAppThatStaysAtARevisionThatFailedHasItsVolumes(t *testing.T) {
 	}
 	web.checkMounts(now)
 }
+
+func TestChangeWaitsForNoVolumeThatIsBeingDeleted(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data")
+	admin.createdApp("blog/web")
+	admin.changed("change", "blog/web", "--volume", "mine:/data")
+	web.deletesVolumesWith(waitsToGoOn)
+	deleting := readJSON[appOperation](admin, "volume", "delete", "blog/web-data", "--yes", "--no-wait")
+
+	// The app would get the volume again, because its image keeps data in the folder.
+	r := admin.change("change", "blog/web", "--remove-volume", "/data", "--json")
+	if refused := parseFailure(t, r.stderr); r.exitCode != exitConflict || refused.Code != "operation-running" || refused.Operation != deleting.ID {
+		t.Errorf("app change exited with %d and printed %q, want %d and operation-running with %s", r.exitCode, r.stderr, exitConflict, deleting.ID)
+	}
+	web.goesOn()
+	if r := admin.nori("", "operation", "watch", deleting.ID); r.exitCode != 0 {
+		t.Errorf("operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+}

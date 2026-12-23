@@ -75,6 +75,22 @@ func TestVolumeThatAnAppUsesIsNotDeleted(t *testing.T) {
 			},
 			"the app web uses the volume, so it cannot be deleted",
 		},
+		"because a change gives it to an app": {
+			func(admin, web *computer) {
+				admin.createdApp("blog/web")
+				web.holdsDownloads()
+				readJSON[appOperation](admin, "app", "change", "blog/web", "--volume", "data:/data", "--no-wait")
+			},
+			"the app web uses the volume, so it cannot be deleted",
+		},
+		"because a change that takes it from an app did not end": { // the app can go back to it
+			func(admin, web *computer) {
+				admin.createdApp("blog/web", "--volume", "data:/data")
+				web.holdsDownloads()
+				readJSON[appOperation](admin, "app", "change", "blog/web", "--remove-volume", "/data", "--no-wait")
+			},
+			"the app web uses the volume, so it cannot be deleted",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -231,6 +247,7 @@ func TestVolumeThatIsBeingDeletedIsRefused(t *testing.T) {
 	deleting := readJSON[appOperation](admin, "volume", "delete", "blog/data", "--yes", "--no-wait")
 	for name, args := range map[string][]string{
 		"to an app":         {"app", "create", "blog/other", "--image", "nginx", "--volume", "data:/data", "--json"},
+		"to a change":       {"app", "change", "blog/web", "--volume", "data:/data", "--json"},
 		"to another delete": {"volume", "delete", "blog/data", "--yes", "--json"},
 	} {
 		r := admin.nori("", args...)
@@ -316,32 +333,51 @@ func TestVolumeOfAnOfflineMachineIsNotDeleted(t *testing.T) {
 // that is gone.
 func TestVolumeIsEitherDeletedOrUsed(t *testing.T) {
 	t.Parallel()
-	_, admin, web, _ := startServerWithUnusedVolume(t, "one:/one", "two:/two", "three:/three", "four:/four")
-	refusals := regexp.MustCompile(`"code":"(in-use|operation-running)"`)
-	for _, name := range []string{"data", "one", "two", "three", "four"} {
-		old := admin.volumeNamed("blog/" + name)
-		deleting := start(t, admin.command(context.Background(), "volume", "delete", "blog/"+name, "--yes", "--json"))
-		creating := start(t, admin.command(context.Background(), "app", "create", "blog/with-"+name, "--image", "nginx", "--volume", name+":/data", "--json"))
-		deleted, created := deleting.exitCode() == 0, creating.exitCode() == 0
+	for name, use := range map[string]func(volume string) []string{
+		"by a new app": func(volume string) []string {
+			return []string{"app", "create", "blog/with-" + volume, "--image", "nginx", "--volume", volume + ":/data", "--json"}
+		},
+		"by a change": func(volume string) []string {
+			return []string{"app", "change", "blog/web", "--volume", volume + ":/" + volume, "--json"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web, _ := startServerWithUnusedVolume(t, "one:/one", "two:/two", "three:/three", "four:/four")
+			for _, name := range []string{"data", "one", "two", "three", "four"} {
+				admin.in(t).deletesAndUses(web.in(t), name, use(name))
+			}
+		})
+	}
+}
 
-		now, kept := admin.volumeNamed("blog/"+name), web.keptVolumes()
-		if !created && !deleted {
-			t.Errorf("both were refused:\n%s\n%s", deleting.stderr.String(), creating.stderr.String())
-		}
-		if deleted && slices.Contains(kept, volumePrefix+old.ID) {
-			t.Errorf("the machine still has the volume that was deleted: %v", kept)
-		}
-		if created && !slices.Contains(kept, volumePrefix+now.ID) {
-			t.Errorf("the app has the volume %s, and the machine only has %v", now.ID, kept)
-		}
-		if created && deleted == (now.ID == old.ID) {
-			t.Errorf("deleted: %v, and the app has the volume %s, which was %s", deleted, now.ID, old.ID)
-		}
-		if !deleted && !refusals.MatchString(deleting.stderr.String()) {
-			t.Errorf("deleting was refused with %s", deleting.stderr.String())
-		}
-		if !created && !refusals.MatchString(creating.stderr.String()) {
-			t.Errorf("creating was refused with %s", creating.stderr.String())
-		}
+// deletesAndUses deletes a volume of the project blog that no app uses, and at the same
+// time runs a command that gives it to one.
+func (c *computer) deletesAndUses(web *computer, name string, use []string) {
+	c.t.Helper()
+	refusals := regexp.MustCompile(`"code":"(in-use|operation-running)"`)
+	old := c.volumeNamed("blog/" + name)
+	deleting := start(c.t, c.command(context.Background(), "volume", "delete", "blog/"+name, "--yes", "--json"))
+	using := start(c.t, c.command(context.Background(), use...))
+	deleted, used := deleting.exitCode() == 0, using.exitCode() == 0
+
+	now, kept := c.volumeNamed("blog/"+name), web.keptVolumes()
+	if !used && !deleted {
+		c.t.Errorf("both were refused:\n%s\n%s", deleting.stderr.String(), using.stderr.String())
+	}
+	if deleted && slices.Contains(kept, volumePrefix+old.ID) {
+		c.t.Errorf("the machine still has the volume that was deleted: %v", kept)
+	}
+	if used && !slices.Contains(kept, volumePrefix+now.ID) {
+		c.t.Errorf("the app has the volume %s, and the machine only has %v", now.ID, kept)
+	}
+	if used && deleted == (now.ID == old.ID) {
+		c.t.Errorf("deleted: %v, and the app has the volume %s, which was %s", deleted, now.ID, old.ID)
+	}
+	if !deleted && !refusals.MatchString(deleting.stderr.String()) {
+		c.t.Errorf("deleting was refused with %s", deleting.stderr.String())
+	}
+	if !used && !refusals.MatchString(using.stderr.String()) {
+		c.t.Errorf("using it was refused with %s", using.stderr.String())
 	}
 }
