@@ -15,13 +15,17 @@ type commands struct {
 	installClock  string // a program that synchronizes the clock
 }
 
+// installWithAPT waits up to 5 minutes while the daily updates of the system install
+// packages, because apt would give up at once.
+const installWithAPT = "sudo apt-get --option DPkg::Lock::Timeout=300 install --yes "
+
 // families are the systems that Nori knows, by their ID in /etc/os-release.
 var families = map[string]commands{
 	"debian": {
-		installPodman: "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session",
-		updateSystemd: "sudo apt-get update && sudo apt-get install --yes systemd",
-		installBus:    "sudo apt-get install --yes dbus-user-session",
-		installClock:  "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd",
+		installPodman: "sudo apt-get update && " + installWithAPT + "podman uidmap passt dbus-user-session",
+		updateSystemd: "sudo apt-get update && " + installWithAPT + "systemd",
+		installBus:    installWithAPT + "dbus-user-session",
+		installClock:  "sudo apt-get update && " + installWithAPT + "systemd-timesyncd",
 	},
 	"fedora": {
 		installPodman: "sudo dnf install --assumeyes podman shadow-utils passt",
