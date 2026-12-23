@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/compose-spec/compose-go/v2/types"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -31,12 +34,12 @@ func (s *service) portsOf(key string, value any) {
 		if !ok {
 			continue
 		}
+		if slices.ContainsFunc(loaded.Ports, isNotTCP) { // so all of them, because a range has one protocol
+			s.stopAt(key, "an app opens its ports only over TCP")
+			continue
+		}
 		ofApp, ofMachine := s.givenPorts(item, loaded)
 		for _, port := range loaded.Ports {
-			if port.Protocol != "" && port.Protocol != "tcp" {
-				s.stopAt(key, "an app opens its ports only over TCP")
-				continue
-			}
 			first, last, err := portRange(port.Published)
 			if err != nil || port.Target > app.LastPort {
 				s.stopAt(key, notCompose)
@@ -53,6 +56,10 @@ func (s *service) portsOf(key string, value any) {
 	if isOpen {
 		s.differ(s.name, key, "it opens only on 127.0.0.1, and not to the network. An SSH tunnel reaches it")
 	}
+}
+
+func isNotTCP(port types.ServicePortConfig) bool {
+	return port.Protocol != "" && port.Protocol != "tcp"
 }
 
 // givenPorts returns the names of the variables of the .env that give the port of the

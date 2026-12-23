@@ -3,6 +3,7 @@ package compose_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/enzopita/nori/internal/compose"
@@ -13,6 +14,16 @@ import (
 func convertWithPorts(source compose.Source, taken ...int) compose.Plan {
 	source.Folder = "blog"
 	return compose.Convert(source, compose.Choices{}, compose.Machine{FreePort: func(port int) bool { return !slices.Contains(taken, port) }})
+}
+
+// portsOf returns the ports of an app of a plan, each one with the machine's first.
+func portsOf(t *testing.T, plan compose.Plan, name string) string {
+	t.Helper()
+	var ports []string
+	for _, port := range appOf(t, plan, name).Document.Ports {
+		ports = append(ports, fmt.Sprintf("%d:%d", port.Machine.Value, port.Container.Value))
+	}
+	return strings.Join(ports, " ")
 }
 
 func TestPorts(t *testing.T) {
@@ -42,14 +53,7 @@ func TestPorts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			plan := convertWithPorts(compose.Source{File: "services: {web: {image: nginx, ports: [" + test.ports + "]}}", Found: env(test.env)}, test.taken...)
-			var got string
-			for i, port := range appOf(t, plan, "web").Document.Ports {
-				if i > 0 {
-					got += " "
-				}
-				got += fmt.Sprintf("%d:%d", port.Machine.Value, port.Container.Value)
-			}
-			if got != test.want {
+			if got := portsOf(t, plan, "web"); got != test.want {
 				t.Errorf("the ports are %s, want %s", got, test.want)
 			}
 			if want := (finding{"web", "ports", test.choice, ""}); test.choice != "" && !want.isIn(plan.Choices) {
@@ -87,11 +91,49 @@ func TestAPortOfTheEnvIsHidden(t *testing.T) {
 	}
 }
 
+func TestAPortOverUDPStopsTheImport(t *testing.T) {
+	t.Parallel()
+	const overUDP = "an app opens its ports only over TCP"
+	for name, test := range map[string]struct{ ports, want string }{
+		"alone":                   {"'53:53/udp'", ""},
+		"the long way":            {"{target: 53, published: '53', protocol: udp}", ""},
+		"in capital letters":      {"'53:53/UDP'", ""},
+		"without one of the host": {"'53/udp'", ""},
+		"beside the same over TCP": {
+			"'5353:53/tcp', '5353:53/udp'", "5353:53",
+		},
+		"beside the same over TCP, the long way": {
+			"{target: 53, published: '5353', protocol: udp}, {target: 53, published: '5353', protocol: tcp}", "5353:53",
+		},
+		"a range": {"'10000-10100:10000-10100/udp'", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := source("services: {dns: {image: dns, ports: ["+test.ports+"]}, web: {image: nginx, ports: ['8080:80']}}", nil)
+			plan := convert(t, file, compose.Choices{})
+			if len(plan.Stops) != 1 {
+				t.Fatalf("%d things stop the import, want 1: %.500v", len(plan.Stops), plan.Stops)
+			}
+			if stop := plan.Stops[0]; stop.Service != "dns" || stop.Key != "ports" || stop.Text != overUDP {
+				t.Errorf("the import is stopped by %+v, want %q in the ports of dns", stop, overUDP)
+			}
+			if got := portsOf(t, plan, "dns"); got != test.want {
+				t.Errorf("the ports of dns are %q, want only the ones over TCP, %q", got, test.want)
+			}
+			if got, want := portsOf(t, plan, "web"), "8080:80"; got != want {
+				t.Errorf("the ports of web are %q, want %q", got, want)
+			}
+			without := planOf(t, file, compose.Choices{Without: []string{"dns"}})
+			if got, want := portsOf(t, without, "web"), "8080:80"; got != want {
+				t.Errorf("without dns, the ports of web are %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestPortsThatNoAppCanHaveStopTheImport(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ ports, want string }{
-		"over UDP":                  {"'53:53/udp'", "only over TCP"},
-		"over UDP, the long way":    {"{target: 53, published: '53', protocol: udp}", "only over TCP"},
 		"the same one of the app":   {"'8080:80', '8081:80'", "twice"},
 		"more than an app can have": {"'8000-8100:8000-8100'", "at most 100 ports"},
 	} {
