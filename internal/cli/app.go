@@ -41,8 +41,9 @@ The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
 
 With --depends-on, it first waits for other apps of the project on the same machine,
-each one for as long as that one has to become ready. It never starts them. If one of
-them does not get there, the app is not created.
+each one for as long as that one has to become ready, and a job that runs for as long as
+it takes. It never starts them. If one of them does not get there, the app is not
+created.
 
 If the app does not become ready within 2 minutes, or within its --ready-timeout, it
 stays stopped, and the command exits with 7.
@@ -102,7 +103,7 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	f.health.addTo(command)
-	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy (repeat it for each one)")
+	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy, or job that has to end well, as migrate=ended-well (repeat it for each one)")
 	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
 	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
 }

@@ -49,6 +49,9 @@ type Journal interface {
 	// Others returns the steps that the other operations of this machine began, by the ID
 	// of their app. It has the ones that did not end and that can start their app.
 	Others() (map[string][]app.Step, error)
+	// LastRun returns the outcome of the last operation of this machine that ran the job
+	// with an ID and ended, among the ones after a number. It is nil if there is none.
+	LastRun(job string, after int64) (*app.Outcome, error)
 	// Arrived reports whether another operation began on this machine, or ended without
 	// that.
 	Arrived(operation string) (bool, error)

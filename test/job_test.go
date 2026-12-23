@@ -297,18 +297,24 @@ func TestFailedJobIsNeitherRepeatedNorUndone(t *testing.T) {
 	}
 }
 
+// outlastsReadyLimit waits for longer than an app has to become ready, so that anything
+// with that limit would have failed.
+func outlastsReadyLimit(t *testing.T) {
+	t.Helper()
+	limit, err := time.ParseDuration(shortTimes["readyLimit"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(limit + time.Second)
+}
+
 func TestJobHasNoTimeLimit(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.holdsJobs()
 	started := admin.startsJob()
 	admin.waitForStep(started.ID, "running")
-	limit, err := time.ParseDuration(shortTimes["readyLimit"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Any other app would have failed by then.
-	time.Sleep(limit + time.Second)
+	outlastsReadyLimit(t)
 	if o := admin.operation(started.ID); o.Result != "running" {
 		t.Errorf("after the time of an app that has to become ready, the operation has %s (%s), want running", o.Result, o.Reason)
 	}

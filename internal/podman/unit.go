@@ -163,9 +163,11 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("After", sharedNetworkUnit)
 	// When the machine starts, systemd starts the apps in this order. It does not wait
 	// until one is healthy, starts none because of another, and starts this one whatever
-	// happened to the others.
+	// happened to the others. It never starts a job.
 	for _, d := range c.dependencies {
-		u.set("After", service(d.ID))
+		if d.Until != app.UntilEndedWell {
+			u.set("After", service(d.ID))
+		}
 	}
 
 	u.section("Container")

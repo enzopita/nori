@@ -243,6 +243,9 @@ func checkDependencies(order app.Order) error {
 		if err := errors.Join(api.AppName(d.Name).Check(), d.Until.Check()); err != nil {
 			return err
 		}
+		if d.Run < 0 || (d.Run > 0 || d.EndedWell) && d.Until != app.UntilEndedWell {
+			return errors.New("the server sent an order that waits for an app as if it was a job, or for a job that ran a number of times that cannot be")
+		}
 		if _, err := app.ReadyTime(d.ReadyTimeout); err != nil {
 			return fmt.Errorf("the server sent an order that waits for an app with a time to become ready that no app has: %w", err)
 		}
@@ -537,6 +540,21 @@ func (j journal) Others() (map[string][]app.Step, error) {
 		}
 	}
 	return others, nil
+}
+
+func (j journal) LastRun(job string, after int64) (*app.Outcome, error) {
+	records, err := j.operations.all()
+	if err != nil {
+		return nil, err
+	}
+	var last *app.Outcome
+	for _, r := range records {
+		// Until the job began, the operation applied nothing.
+		if r.Order.App.ID == job && r.Order.Run > after && r.Outcome != nil && r.Outcome.Applied {
+			last, after = r.Outcome, r.Order.Run
+		}
+	}
+	return last, nil
 }
 
 func (j journal) Arrived(operation string) (bool, error) {

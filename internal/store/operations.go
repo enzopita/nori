@@ -161,6 +161,21 @@ func (c *ProjectChange) RunJob(ctx context.Context, operation Operation) (Operat
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
+// LastEndedRun returns the number of the last time that the job with an ID ran until its
+// operation ended, and the result of that one. It returns ErrNotFound if there is none.
+func (c *ProjectChange) LastEndedRun(ctx context.Context, appID string) (number int64, result app.Result, err error) {
+	err = c.tx.QueryRowContext(ctx, `SELECT job_runs.id, operations.result FROM job_runs
+		JOIN operations ON operations.id = job_runs.operation_id
+		WHERE job_runs.app_id = ? AND operations.ended_at IS NOT NULL ORDER BY job_runs.id DESC LIMIT 1`, appID).Scan(&number, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrNotFound
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return number, result, nil
+}
+
 // EndAtOnce ends an operation that this change started, because there is nothing to do.
 // The audit log has only the entry of the change, with the result.
 func (c *ProjectChange) EndAtOnce(ctx context.Context, operation Operation) (Operation, error) {
