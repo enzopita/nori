@@ -11,25 +11,26 @@ import (
 func TestAgentAsksTheServerBeforeItGoesOn(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		leaves     func(i *interruption, id string) (operation string) // without an agent and a server
+		leaves     func(i *interruption) appOperation // without an agent and a server
 		result     string
-		containers int // that the operation still gives to the app, once the server is back
+		containers int // that the operation still gives to its app, once the server is back
 	}{
 		"with a restart that did not stop the app before the machine restarted": {(*interruption).leavesARestart, "succeeded", 1},
 		"with a change whose app was removed since":                             {(*interruption).leavesAChangeOfARemovedApp, "succeeded", 0},
 		"with a download that was cancelled":                                    {(*interruption).leavesACancelledDownload, "cancelled", 0},
 		"with a change that ended":                                              {(*interruption).leavesAChangeThatEnded, "succeeded", 0},
+		"with a job that ended":                                                 {(*interruption).leavesAJobThatEnded, "succeeded", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
-			created := i.admin.createdApp("blog/web")
-			operation := test.leaves(i, created.ID)
-			traces, containers, downloads := i.web.traces(), i.web.containersOf(created.ID), i.web.downloads()
+			i.admin.createdApp("blog/web")
+			left := test.leaves(i)
+			traces, containers, downloads := i.web.traces(), i.web.containersOf(left.AppID), i.web.downloads()
 
 			i.web.startAgentOffline().waitForMessage("not connected to the server")
 			time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
-			if got := i.web.containersOf(created.ID); got != containers {
+			if got := i.web.containersOf(left.AppID); got != containers {
 				t.Errorf("without the server, the app had %d containers, want still %d", got, containers)
 			}
 			if got := i.web.traces(); !slices.Equal(got, traces) {
@@ -37,25 +38,25 @@ func TestAgentAsksTheServerBeforeItGoesOn(t *testing.T) {
 			}
 
 			i.admin.startServer("--data", i.data, "--listen", i.server.address)
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(operation).EndedAt != "" })
-			i.web.waitForRecord(operation, `"closed":true`)
-			if o := i.admin.operation(operation); o.Result != test.result {
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(left.ID).EndedAt != "" })
+			i.web.waitForRecord(left.ID, `"closed":true`)
+			if o := i.admin.operation(left.ID); o.Result != test.result {
 				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
 			}
-			if got, want := i.web.containersOf(created.ID), containers+test.containers; got != want {
+			if got, want := i.web.containersOf(left.AppID), containers+test.containers; got != want {
 				t.Errorf("once the server was back, the app had %d containers, want %d", got, want)
 			}
 			if got := i.web.downloads(); got != downloads {
 				t.Errorf("the machine downloaded images %d times, want still %d", got, downloads)
 			}
-			i.checkEndedOnce(operation)
+			i.checkEndedOnce(left.ID)
 		})
 	}
 }
 
 // leavesARestart interrupts a restart between its record, which says that it began to stop
 // the app, and systemd. The app runs again since the machine started.
-func (i *interruption) leavesARestart(id string) (operation string) {
+func (i *interruption) leavesARestart() appOperation {
 	i.t.Helper()
 	release := i.web.makesSystemd("stops-held")
 	started := readJSON[appOperation](i.admin, "app", "restart", "blog/web", "--no-wait")
@@ -63,13 +64,13 @@ func (i *interruption) leavesARestart(id string) (operation string) {
 	i.web.waitForRecord(started.ID, `"stopping"`)
 	i.stopsBothSides()
 	i.web.restartsMachine(release)
-	if state := i.web.systemd().appState(appPrefix + id); state.Active != "active" {
+	if state := i.web.systemd().appState(appPrefix + started.AppID); state.Active != "active" {
 		i.t.Fatalf("after the machine restarted, the app is %+v, want it to run", state)
 	}
-	return started.ID
+	return started
 }
 
-func (i *interruption) leavesAChangeOfARemovedApp(string) (operation string) {
+func (i *interruption) leavesAChangeOfARemovedApp() appOperation {
 	i.t.Helper()
 	started, release := i.changesUntil("starts-held", "--variable", "A=2")
 	backup := i.web.backUpAgent()
@@ -78,10 +79,10 @@ func (i *interruption) leavesAChangeOfARemovedApp(string) (operation string) {
 	i.admin.changed("remove", "blog/web")
 	i.restoresAgent(backup)
 	i.server.stop()
-	return started.ID
+	return started
 }
 
-func (i *interruption) leavesACancelledDownload(string) (operation string) {
+func (i *interruption) leavesACancelledDownload() appOperation {
 	i.t.Helper()
 	release := i.web.holdsDownloads()
 	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--no-wait")
@@ -91,11 +92,11 @@ func (i *interruption) leavesACancelledDownload(string) (operation string) {
 	}
 	i.stopsBothSides()
 	release()
-	return started.ID
+	return started
 }
 
 // leavesAChangeThatEnded leaves its result only on the machine.
-func (i *interruption) leavesAChangeThatEnded(string) (operation string) {
+func (i *interruption) leavesAChangeThatEnded() appOperation {
 	i.t.Helper()
 	started, release := i.changesUntil("checks-held", "--variable", "A=2")
 	i.server.stop()
@@ -103,5 +104,21 @@ func (i *interruption) leavesAChangeThatEnded(string) (operation string) {
 	i.web.waitForRecord(started.ID, `"outcome"`)
 	kill(i.agent.cmd)
 	<-i.agent.exited
-	return started.ID
+	return started
+}
+
+// leavesAJobThatEnded leaves its result only on the machine, which then started again and
+// does not have the container anymore.
+func (i *interruption) leavesAJobThatEnded() appOperation {
+	i.t.Helper()
+	i.web.holdsJobs()
+	started := i.admin.startsJob()
+	i.admin.waitForStep(started.ID, "running")
+	i.server.stop()
+	i.web.endsJob(started.AppID, 0)
+	i.web.waitForRecord(started.ID, `"outcome"`)
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.web.startsAgain(started.AppID)
+	return started
 }
