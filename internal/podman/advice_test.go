@@ -37,6 +37,29 @@ func TestServerRecognizesEveryAdviceAboutAnApp(t *testing.T) {
 	}
 }
 
+// A command with an option right after its name, as nori import has, is about no app and no
+// project. The server has to keep it, also when the project of an import is gone.
+func TestServerKeepsEveryAdviceThatNamesNothing(t *testing.T) {
+	t.Parallel()
+	namesNothing, found := regexp.MustCompile(`\bnori [a-z]+ --`), 0
+	for _, text := range textsOfPackage(t) {
+		if !namesNothing.MatchString(text) {
+			continue
+		}
+		found++
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			reason := "it failed. To solve it: " + text
+			if got := app.WithoutAdvice(reason, func(string) bool { return false }); got != reason {
+				t.Errorf("the reason is %q, want %q", got, reason)
+			}
+		})
+	}
+	if found == 0 {
+		t.Error("the package has no such advice")
+	}
+}
+
 // textsOfPackage returns each text in the code of the package, as it is about an app.
 func textsOfPackage(t *testing.T) []string {
 	t.Helper()

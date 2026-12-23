@@ -9,8 +9,9 @@ import (
 // command of nori, as in: To start it: nori app start blog/db. It has the name of the app, if
 // the command is about one, and otherwise the command is about the project. A period in it,
 // as in the name of a registry, has no space after it. A sentence that begins with This says
-// what the command does.
-var advice = regexp.MustCompile("\\. To [^.]*\\bnori [a-z]+ [a-z-]+ `?" + anyName + "(?:/(" + anyName + "))?(?:[^.]|\\.[^ ])*(?:\\. This (?:[^.]|\\.[^ ])*)?")
+// what the command does. A command that begins with an option, as in nori import --registry,
+// is about neither.
+var advice = regexp.MustCompile("\\. To [^.]*\\bnori [a-z]+ [a-z][a-z-]* `?" + anyName + "(?:/(" + anyName + "))?(?:[^.]|\\.[^ ])*(?:\\. This (?:[^.]|\\.[^ ])*)?")
 
 // anyName is NamePattern inside another pattern. The name of a project is written like that
 // too.
