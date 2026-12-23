@@ -203,13 +203,18 @@ func (c *computer) containersOf(id string) int {
 	return len(counted)
 }
 
-// waitWhile waits as long as a test makes systemd behave in a way.
+// waitWhile waits as long as a test makes systemd behave in a way. If the machine
+// restarts meanwhile, what waited ends with it.
 func (s systemd) waitWhile(behavior string) error {
+	before := s.started()
 	for _, err := os.Stat(s.state(behavior)); err == nil; _, err = os.Stat(s.state(behavior)) {
 		if err := os.WriteFile(s.state(behavior+"-by"), nil, 0o600); err != nil {
 			return err
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if s.started() != before {
+		return errors.New("the machine restarted")
 	}
 	return nil
 }
@@ -370,6 +375,33 @@ func (c *computer) losesApp(id string) {
 	c.t.Helper()
 	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
 		c.t.Fatal(err)
+	}
+}
+
+// restartsMachine does what happens to the apps when the machine restarts, while its
+// agent does not run: they all end, and systemd starts the ones that start with it. What
+// waits until the test calls release ends before that, and does nothing.
+func (c *computer) restartsMachine(release func()) {
+	c.t.Helper()
+	s := c.systemd()
+	c.keepsFile("systemd/started", strconv.FormatInt(runningApp(0).Since, 10))
+	release()
+	if err := s.reload(); err != nil {
+		c.t.Fatal(err)
+	}
+	loaded, err := filepath.Glob(filepath.Join(s.state("loaded"), appPrefix+"*.service"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, service := range loaded {
+		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(service), appPrefix), ".service")
+		c.losesApp(id)
+		if !c.startsWithMachine(id) {
+			continue
+		}
+		if err := s.runForApp("start", appPrefix+id); err != nil {
+			c.t.Fatal(err)
+		}
 	}
 }
 

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/systemd"
 )
 
 // change gives an app another configuration, and waits until it is ready.
@@ -150,21 +152,37 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 	if err != nil {
 		return err
 	}
+	started, err := startOfSystemd(ctx)
+	if err != nil {
+		return err
+	}
 	// If the machine started again since, it was perhaps off for longer than the app has.
 	// Nothing happens to the app if it is not ready in time now, so it can have the time
 	// again. A new revision does not get that, or it could keep a machine from staying on.
-	if started, err := startOfMachine(); err == nil && started.After(since) {
+	if started.After(since) {
 		since = started
 	}
 	return waitUntilReady(ctx, order.App.ID, order.ReadyTimeout, since)
 }
 
-func startOfMachine() (time.Time, error) {
+// startOfSystemd returns when the systemd of the user started, which is after the machine
+// did. No container of an app runs for longer.
+func startOfSystemd(ctx context.Context) (time.Time, error) {
+	output, err := systemd.Control(ctx, "show", "--property=UserspaceTimestampMonotonic", "--value")
+	if err != nil {
+		return time.Time{}, err
+	}
+	started, err := strconv.ParseInt(output, 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("systemd does not say when it started: %w", err)
+	}
+	// The clock that systemd uses stands still while the computer sleeps, and this one does
+	// not. A computer that slept before systemd started gives a time that is too early.
 	var on unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &on); err != nil {
 		return time.Time{}, err
 	}
-	return time.Now().Add(-time.Duration(on.Nano())), nil
+	return time.Now().Add(time.Duration(started)*time.Microsecond - time.Duration(on.Nano())), nil
 }
 
 // startingWithMachine returns a unit that makes the app start with the machine.
