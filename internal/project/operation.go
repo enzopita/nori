@@ -397,11 +397,11 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 	return endWhole(ctx, change)
 }
 
-// settle changes what the server keeps of the app, of the volume or of the project to what an operation
-// left. Each action decides here what its outcomes mean. Nobody knows what an abandoned
-// operation left, so its outcome says that it was applied, without an image. The server
-// then keeps what a person wanted, but it never forgets an app or a volume that a machine
-// can still have.
+// settle changes what the server keeps of the app, of the volume or of the project to what
+// an operation left. Each action decides here what its outcomes mean. Nobody knows what an
+// abandoned operation left, so its outcome says that it was applied, without an image. The
+// server then keeps what a person wanted, but it never forgets an app or a volume that a
+// machine can still have.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
