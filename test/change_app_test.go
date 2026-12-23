@@ -496,24 +496,28 @@ func TestDocumentThatIsNotValidChangesNothing(t *testing.T) { //nolint:tparallel
 	checkEntries(t, admin.auditLog()[start:], nil)
 }
 
-func TestAppKeepsTheExactVersionOfItsImage(t *testing.T) {
+func TestAppKeepsTheExactVersionOfItsImage(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	const moved = "sha256:bb0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 	before := admin.createdApp("blog/web")
 	web.downloadsVersion(moved, runtime.GOARCH)
 
-	for _, arguments := range [][]string{
+	for _, arguments := range [][]string{ //nolint:paralleltest // each step begins where the one before ended
 		{"--variable", "A=1"},
 		{"--variable", "A=2", "--image", "docker.io/library/nginx:1.29"}, // the same image, with its whole name
 	} {
-		admin.changed("change", "blog/web", arguments...)
-		if now := admin.appNow(); now.Image != before.Image {
-			t.Errorf("after %v, the app has %s, want the version from before, %s", arguments, now.Image, before.Image)
-		}
-		if unit := web.unitOfApp(before.ID); !strings.Contains(unit, "\nImage="+before.Image+"\n") {
-			t.Errorf("after %v, the machine has the unit\n%s\nwant the image %s", arguments, unit, before.Image)
-		}
+		t.Run(strings.Join(arguments, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			web := web.in(t)
+			admin.changed("change", "blog/web", arguments...)
+			if now := admin.appNow(); now.Image != before.Image {
+				t.Errorf("the app has %s, want the version from before, %s", now.Image, before.Image)
+			}
+			if unit := web.unitOfApp(before.ID); !strings.Contains(unit, "\nImage="+before.Image+"\n") {
+				t.Errorf("the machine has the unit\n%s\nwant the image %s", unit, before.Image)
+			}
+		})
 	}
 	// The registry says each time whether the project can still have it.
 	if got, want := web.downloaded()[1:], []string{before.Image, before.Image}; !slices.Equal(got, want) {

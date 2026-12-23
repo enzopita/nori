@@ -91,7 +91,7 @@ func TestVolumeThatAnAppDoesNotHaveIsNotTaken(t *testing.T) {
 }
 
 // Nobody mentioned the volume, so nobody can be expected to ask for it again.
-func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
+func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.keepsDataIn("/data")
@@ -100,7 +100,7 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 	if got, want := placed(first), []string{"/data web-data", "/files files"}; !slices.Equal(got, want) {
 		t.Fatalf("the app has the volumes %q, want %q", got, want)
 	}
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		name    string
 		folders []string // where the image keeps data from then on
 		args    []string
@@ -116,21 +116,25 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 		{"a config file in its place", []string{"/data"}, []string{"--file", conf + ":/data"}, []string{"/files files"}},
 		{"no config file anymore", []string{"/data"}, []string{"--remove-file", "/data"}, []string{"/data web-data", "/files files"}},
 	} {
-		web.keepsDataIn(step.folders...)
-		admin.changed("change", "blog/web", step.args...)
-		now := admin.appNow()
-		if got := placed(now.Volumes); !slices.Equal(got, step.want) {
-			t.Errorf("after %s, the app has the volumes %q, want %q", step.name, got, step.want)
-		}
-		if now.Volumes[0].Name == "web-data" {
-			if now.Volumes[0].ID != first[0].ID {
-				t.Errorf("after %s, the app has %+v, want the volume from before, %+v", step.name, now.Volumes[0], first[0])
+		t.Run(step.name, func(t *testing.T) {
+			admin := admin.in(t)
+			web := web.in(t)
+			web.keepsDataIn(step.folders...)
+			admin.changed("change", "blog/web", step.args...)
+			now := admin.appNow()
+			if got := placed(now.Volumes); !slices.Equal(got, step.want) {
+				t.Errorf("the app has the volumes %q, want %q", got, step.want)
 			}
-			if !now.Volumes[0].FromImage {
-				t.Errorf("after %s, the volume %+v is not from the image", step.name, now.Volumes[0])
+			if now.Volumes[0].Name == "web-data" {
+				if now.Volumes[0].ID != first[0].ID {
+					t.Errorf("the app has %+v, want the volume from before, %+v", now.Volumes[0], first[0])
+				}
+				if !now.Volumes[0].FromImage {
+					t.Errorf("the volume %+v is not from the image", now.Volumes[0])
+				}
 			}
-		}
-		web.checkMounts(now)
+			web.checkMounts(now)
+		})
 	}
 	if kept := web.keptVolumes(); len(kept) != 3 {
 		t.Errorf("the machine has the volumes %v, want only web-data, files and mine", kept)

@@ -53,11 +53,11 @@ func (c *computer) appNow() app {
 	return readJSON[app](c, "app", "show", "blog/web")
 }
 
-func TestAppIsStoppedStartedAndRestarted(t *testing.T) {
+func TestAppIsStoppedStartedAndRestarted(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		action, said, progress, state string
 		startsWithMachine             bool
 	}{
@@ -74,32 +74,36 @@ func TestAppIsStoppedStartedAndRestarted(t *testing.T) {
 			"Stopping the container\nStarting the container\nWaiting until the app is ready\n", "running", true,
 		},
 	} {
-		r := admin.change(step.action, "blog/web")
-		if r.exitCode != 0 {
-			t.Fatalf("app %s exited with %d: %s", step.action, r.exitCode, r.stderr)
-		}
-		if r.stdout != step.said {
-			t.Errorf("app %s printed %q, want %q", step.action, r.stdout, step.said)
-		}
-		if r.stderr != step.progress {
-			t.Errorf("app %s showed the progress %q, want %q", step.action, r.stderr, step.progress)
-		}
-		now := admin.appNow()
-		if now.State != step.state {
-			t.Errorf("after app %s, the app is %s, want %s", step.action, now.State, step.state)
-		}
-		if now.ID != created.ID {
-			t.Errorf("after app %s, the app has the ID %s, want %s", step.action, now.ID, created.ID)
-		}
-		if now.Revision == nil {
-			t.Fatalf("after app %s, the app has no revision", step.action)
-		}
-		if *now.Revision != *created.Revision {
-			t.Errorf("after app %s, the app has the revision %+v, want %+v", step.action, *now.Revision, *created.Revision)
-		}
-		if got := web.startsWithMachine(created.ID); got != step.startsWithMachine {
-			t.Errorf("after app %s, that the app starts with the machine is %t, want %t", step.action, got, step.startsWithMachine)
-		}
+		t.Run(step.action, func(t *testing.T) {
+			admin := admin.in(t)
+			web := web.in(t)
+			r := admin.change(step.action, "blog/web")
+			if r.exitCode != 0 {
+				t.Fatalf("it exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if r.stdout != step.said {
+				t.Errorf("it printed %q, want %q", r.stdout, step.said)
+			}
+			if r.stderr != step.progress {
+				t.Errorf("it showed the progress %q, want %q", r.stderr, step.progress)
+			}
+			now := admin.appNow()
+			if now.State != step.state {
+				t.Errorf("the app is %s, want %s", now.State, step.state)
+			}
+			if now.ID != created.ID {
+				t.Errorf("the app has the ID %s, want %s", now.ID, created.ID)
+			}
+			if now.Revision == nil {
+				t.Fatalf("the app has no revision")
+			}
+			if *now.Revision != *created.Revision {
+				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *created.Revision)
+			}
+			if got := web.startsWithMachine(created.ID); got != step.startsWithMachine {
+				t.Errorf("that the app starts with the machine is %t, want %t", got, step.startsWithMachine)
+			}
+		})
 	}
 }
 

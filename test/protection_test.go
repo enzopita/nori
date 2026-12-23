@@ -368,12 +368,12 @@ func TestAppGoesBackByItselfToARevisionThatRelaxesAProtection(t *testing.T) {
 	}
 }
 
-func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) {
+func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/web", "--drop-capability", "CHOWN", "--drop-capability", "KILL", "--add-capability", "NET_ADMIN")
 	tool := newTool(t, s)
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		arguments []string
 		document  string
 	}{
@@ -391,14 +391,17 @@ func TestChangeAddsAndTakesOutCapabilitiesByTheirNames(t *testing.T) {
 		},
 		{[]string{"--remove-capability", "CHOWN", "--remove-capability", "SYS_TIME"}, ""},
 	} {
-		admin.changed("change", "blog/web", step.arguments...)
-		if got, want := tool.document("web"), `{"image":"nginx:1.29"`+step.document+`}`; got != want {
-			t.Errorf("after %q the API shows the document %s, want %s", step.arguments, got, want)
-		}
+		t.Run(strings.Join(step.arguments, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			admin.changed("change", "blog/web", step.arguments...)
+			if got, want := tool.document("web"), `{"image":"nginx:1.29"`+step.document+`}`; got != want {
+				t.Errorf("the API shows the document %s, want %s", got, want)
+			}
+		})
 	}
 }
 
-func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
+func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--add-capability", "NET_ADMIN")
@@ -406,7 +409,7 @@ func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
 	usual, relaxed := []string{"NoNewPrivileges=true"}, []string{"NoNewPrivileges=true", "AddCapability=NET_ADMIN"}
 	web.downloadsVersion(movedDigest, runtime.GOARCH)
-	for _, step := range []struct {
+	for _, step := range []struct { //nolint:paralleltest // each step begins where the one before ended
 		by      *computer
 		action  string
 		args    []string
@@ -417,16 +420,20 @@ func TestAppWithRelaxedProtectionsGoesBackAndGetsItsNewestImage(t *testing.T) {
 		{admin, "update-image", nil, relaxed, relaxesNetAdmin},
 		{client, "go-back", []string{"2"}, usual, ""}, // the protections are there again
 	} {
-		start := len(admin.auditLog())
-		step.by.changed(step.action, "blog/web", step.args...)
-		if got := web.protectionsOf(created.ID); !slices.Equal(got, step.unit) {
-			t.Errorf("after %s, the machine has the unit with %q, want %q", step.action, got, step.unit)
-		}
-		for _, e := range admin.auditLog()[start:] {
-			if e.Relaxed != step.relaxes {
-				t.Errorf("the audit log says that %s relaxed %q, want %q", e.Action, e.Relaxed, step.relaxes)
+		t.Run(step.action+" "+strings.Join(step.args, " "), func(t *testing.T) {
+			admin := admin.in(t)
+			web := web.in(t)
+			start := len(admin.auditLog())
+			step.by.in(t).changed(step.action, "blog/web", step.args...)
+			if got := web.protectionsOf(created.ID); !slices.Equal(got, step.unit) {
+				t.Errorf("the machine has the unit with %q, want %q", got, step.unit)
 			}
-		}
+			for _, e := range admin.auditLog()[start:] {
+				if e.Relaxed != step.relaxes {
+					t.Errorf("the audit log says that %s relaxed %q, want %q", e.Action, e.Relaxed, step.relaxes)
+				}
+			}
+		})
 	}
 	if now := admin.appNow(); now.Revision.Number != 5 {
 		t.Errorf("the app has the revision %d, want 5", now.Revision.Number)
