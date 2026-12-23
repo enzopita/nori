@@ -17,6 +17,8 @@ Crie um app a partir de uma imagem com um comando, na máquina que você escolhe
 
 Altere um app sem medo. O Nori baixa a nova imagem antes de parar qualquer coisa e, se a nova versão não ficar pronta, volta sozinho para a anterior. Um app pode ter uma verificação de saúde, que diz se ele está mesmo funcionando. Quando duas pessoas alteram o mesmo app, uma não sobrescreve o que a outra fez. Se alguém mexer em um app direto na máquina dele, o Nori mostra o que está diferente e só desfaz quando você pedir. Você também lê o que seus apps escrevem sem precisar entrar nas máquinas.
 
+Mostre ao Nori um arquivo do Docker Compose e veja o projeto que ele criaria, antes de qualquer coisa existir: os apps, o que muda em relação ao Docker e tudo o que precisa ser corrigido antes. O Nori ainda não importa o arquivo.
+
 Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
 
 ## O que muda na prática

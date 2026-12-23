@@ -51,7 +51,14 @@ func TestIdleNoriStaysWithinTheMemoryBudget(t *testing.T) {
 		waitAtMost(t, operationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
 	}
 
-	checkMemory(t, "an idle server with one connected agent that has 5 apps", s, agent)
+	// Nothing takes as much memory as a plan of the largest size. The server is idle again
+	// once it gave that memory back.
+	if plan := admin.planOf(admin.writeCompose(largestCompose())); !plan.Importable {
+		t.Fatalf("the stops of the plan are %+v, want none", plan.Stops)
+	}
+	waitAtMost(t, patience, "the server gives back the memory of the plan", func() bool { return s.residentMemory() <= serverBudget })
+
+	checkMemory(t, "an idle server that made a large plan, with one connected agent that has 5 apps", s, agent)
 }
 
 func TestNoriWithSlowFollowersStaysWithinTheMemoryBudget(t *testing.T) {
@@ -114,6 +121,17 @@ func checkMemory(t *testing.T, what string, s *server, agent *process) {
 			}
 		})
 	}
+}
+
+// largestCompose returns a Compose file and what is beside it, with almost as much as
+// nori sends.
+func largestCompose() (text string, beside map[string]string) {
+	text, beside = "services:\n", map[string]string{}
+	for i := range 16 {
+		text += fmt.Sprintf("  app-%d: {image: nginx, volumes: ['./file-%d:/file']}\n", i, i)
+		beside[fmt.Sprintf("file-%d", i)] = strings.Repeat("a line of text\n", 17_000)
+	}
+	return text, beside
 }
 
 func megabytes(bytes int) string { return fmt.Sprintf("%.2f MB", float64(bytes)/1e6) }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -348,6 +349,9 @@ func writeUnit(ctx context.Context, appID string, content []byte) error {
 	if err := keepWritten(appID, string(content)); err != nil {
 		return err
 	}
+	if err := removeUnfinishedUnit(appID); err != nil {
+		return err
+	}
 	if err := replace(path, content); err != nil {
 		return err
 	}
@@ -386,7 +390,7 @@ func removeUnit(ctx context.Context, appID string) error {
 	if err != nil {
 		return err
 	}
-	if err := private.Remove(path); err != nil {
+	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path)); err != nil {
 		return err
 	}
 	if err := dropAdditions(ctx, appID); err != nil {
@@ -397,4 +401,14 @@ func removeUnit(ctx context.Context, appID string) error {
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")
 	return err
+}
+
+// removeUnfinishedUnit removes what is left if something killed the agent while it wrote
+// the unit of an app. An app has one operation at a time, so nobody writes it now.
+func removeUnfinishedUnit(appID string) error {
+	path, err := unitPath(appID)
+	if err != nil {
+		return err
+	}
+	return private.RemoveUnfinished(path)
 }
