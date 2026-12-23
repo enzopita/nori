@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -248,6 +249,22 @@ func TestOneRequestForLogsHasALimitOfBytes(t *testing.T) {
 	}
 	if got := admin.logsOf("blog/web").stdout; got != textOf(long) {
 		t.Errorf("app logs printed %d bytes, want every line", len(got))
+	}
+}
+
+// Anybody with the user of an app on the machine can write to its journal.
+func TestEntryThatNoAppWroteHidesNoLine(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, numbered(1, 5)...)
+	web.appWrites(created.ID, slices.Repeat([]written{{text: "strange", container: "none"}}, 4)...)
+
+	r := admin.logsOf("blog/web", "--lines", "3")
+	if want := textOf(numbered(3, 5)); r.stdout != want {
+		t.Errorf("app logs printed %q, want %q", r.stdout, want)
+	}
+	if r.stderr != saysThatThereAreOlderLines {
+		t.Errorf("app logs said %q, want %q", r.stderr, saysThatThereAreOlderLines)
 	}
 }
 

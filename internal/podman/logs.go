@@ -121,8 +121,7 @@ func endOfLogs(ctx context.Context) (app.LogPosition, error) {
 func readLogs(ctx context.Context, query app.LogQuery) (app.Logs, error) {
 	found := app.Logs{Lines: []app.LogLine{}}
 	size, oldest := 0, ""
-	// One more than the limit tells whether there are more.
-	err := journal.Before(ctx, entriesOf(query.LogSource), string(query.Before), query.Lines+1, func(entry journal.Entry) bool {
+	err := journal.Before(ctx, entriesOf(query.LogSource), string(query.Before), func(entry journal.Entry) bool {
 		if entry.At.Before(query.Since) {
 			return false
 		}

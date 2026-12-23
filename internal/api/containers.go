@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,8 +18,8 @@ import (
 
 // ContainerDescription is what a machine says of one of its containers.
 type ContainerDescription struct {
-	Name      string    `json:"name" doc:"Name of the container, which no other container of the machine has"`
-	Image     string    `json:"image" doc:"Image of the container. Empty if it has none, as when it was created from a directory"`
+	Name      string    `json:"name" doc:"Name of the container, which no other container of the machine has. One of more than 1000 characters is cut, and ends with …"`
+	Image     string    `json:"image" doc:"Image of the container. Empty if it has none, as when it was created from a directory. One of more than 1000 characters is cut, and ends with …"`
 	State     string    `json:"state" doc:"State of the container, as Podman names it, such as running or exited"`
 	CreatedAt time.Time `json:"created_at" doc:"When the container was created, by the clock of the machine"`
 	AppID     string    `json:"app_id,omitempty" doc:"ID of the app that the container belongs to. It is missing if the container is unmanaged"`
@@ -28,7 +29,24 @@ type ContainerDescription struct {
 func (d ContainerDescription) Check() error {
 	// Go reads times that it cannot write, such as one with a time zone of 24 hours.
 	_, err := d.CreatedAt.MarshalText()
-	return errors.Join(containerNameRule.check(d.Name), containerImageRule.check(d.Image), containerStateRule.check(d.State), err, checkAppID(d.AppID))
+	return errors.Join(checkContainerName(d.Name), checkPrintable("the image of a container", d.Image), containerStateRule.check(d.State), err, checkAppID(d.AppID))
+}
+
+func checkContainerName(name string) error {
+	if name == "" {
+		return errors.New("a container has no name")
+	}
+	return checkPrintable("the name of a container", name)
+}
+
+// checkPrintable returns why a text is not as an agent sends what other people chose, if it
+// is not. The agent makes it so, because one text that the server refuses would hide every
+// other container of the machine.
+func checkPrintable(what, text string) error {
+	if text != app.Printable(text) {
+		return fmt.Errorf("it cannot be %s: it needs to be one line that a terminal can show, and not too long", what)
+	}
+	return nil
 }
 
 func checkAppID(id string) error {
