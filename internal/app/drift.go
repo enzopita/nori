@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -20,11 +19,9 @@ type Unit struct {
 	Starts bool `json:"starts"`
 }
 
-var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
-
 // Check returns why no machine can have left the unit like this, if none can.
 func (u Unit) Check() error {
-	if !digestPattern.MatchString(u.Digest) {
+	if len(u.Digest) != 64 || !hexadecimal.MatchString(u.Digest) {
 		return errors.New("the unit of the app has no valid digest")
 	}
 	return nil

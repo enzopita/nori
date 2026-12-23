@@ -16,6 +16,7 @@ import (
 	"github.com/enzopita/nori/internal/background"
 	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/link"
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/podman"
 	"github.com/enzopita/nori/internal/private"
 	"github.com/enzopita/nori/internal/trust"
@@ -47,6 +48,7 @@ type Machine struct {
 // each time that the server accepts the agent, and gives up if connected fails.
 // It opens no port.
 func Run(ctx context.Context, config Config, connected func(Machine) error) error {
+	memory.UseLittle()
 	m, err := prepare(ctx, config)
 	if err != nil {
 		return err

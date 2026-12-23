@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -40,13 +41,22 @@ const (
 type LogPosition string
 
 // LogPositionPattern takes a cursor of the journal of systemd, which is what a
-// position is.
-var LogPositionPattern = regexp.MustCompile("^s=[0-9a-f]{32};i=[0-9a-f]{1,16};b=[0-9a-f]{32};m=[0-9a-f]{1,16};t=[0-9a-f]{1,16};x=[0-9a-f]{1,16}$")
+// position is. Only Check knows how many digits each part has.
+var LogPositionPattern = regexp.MustCompile("^s=[0-9a-f]+;i=[0-9a-f]+;b=[0-9a-f]+;m=[0-9a-f]+;t=[0-9a-f]+;x=[0-9a-f]+$")
+
+var errLogPosition = errors.New("it is not a position in a log, which only the answer to a request for one has")
 
 // Check returns why no machine gives a position like this, if none does.
 func (p LogPosition) Check() error {
 	if !LogPositionPattern.MatchString(string(p)) {
-		return errors.New("it is not a position in a log, which only the answer to a request for one has")
+		return errLogPosition
+	}
+	for part := range strings.SplitSeq(string(p), ";") {
+		name, value, _ := strings.Cut(part, "=")
+		isID := name == "s" || name == "b" // the others are numbers
+		if isID && len(value) != 32 || !isID && len(value) > 16 {
+			return errLogPosition
+		}
 	}
 	return nil
 }
@@ -85,7 +95,11 @@ type Logs struct {
 // ErrLogsUnreadable means that a machine cannot read what its apps wrote.
 var ErrLogsUnreadable = errors.New("the machine cannot read the logs of its apps. To find out how to solve it, run there, as the user of the agent: nori doctor")
 
-var containerIDPattern = regexp.MustCompile("^[0-9a-f]{12,64}$")
+var hexadecimal = regexp.MustCompile("^[0-9a-f]+$")
+
+func isContainerID(text string) bool {
+	return len(text) >= 12 && len(text) <= 64 && hexadecimal.MatchString(text)
+}
 
 // Check returns why the line is not one that an agent sends, if it is not. Someone
 // else can control the machine that sent it. The text can be anything.
@@ -97,7 +111,7 @@ func (l LogLine) Check() error {
 		return errors.New("a line of a log is too long")
 	case !IsID(l.Operation):
 		return errors.New("a line of a log has no operation")
-	case !containerIDPattern.MatchString(l.Container):
+	case !isContainerID(l.Container):
 		return errors.New("a line of a log has no container")
 	case l.At.Year() < 1970 || l.At.Year() > 9999:
 		return errors.New("a line of a log has no time")

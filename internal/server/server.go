@@ -8,13 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"runtime"
-	"runtime/debug"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/background"
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
@@ -53,21 +52,10 @@ type Started struct {
 	Exposed     []string // files with the data, or with its key, that other users can read
 }
 
-// garbagePercent is how much garbage the server lets pile up, compared with the memory
-// that it uses. Go lets it reach 100 by itself, and then the garbage of many callers
-// exceeds the budget of memory. The server has little to do, so it can look more often.
-const garbagePercent = 30
-
-// maxProcessors is how many processors the server uses at the same time. Go keeps free
-// memory for each one, which it does not always give back, so an idle server would need
-// more on a larger machine. The server has little to do, and two are enough for it.
-const maxProcessors = 2
-
 // Run serves until ctx is done. It calls started once, when it is ready to
 // answer, and gives up if started fails.
 func Run(ctx context.Context, config Config, started func(Started) error) (err error) {
-	debug.SetGCPercent(garbagePercent)
-	runtime.GOMAXPROCS(min(runtime.GOMAXPROCS(0), maxProcessors))
+	memory.UseLittle()
 	listener, err := listen(ctx, config.Listen)
 	if err != nil {
 		return err

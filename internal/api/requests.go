@@ -149,7 +149,7 @@ type requestKey struct {
 }
 
 // takesKey makes an operation read the key of its requests, and say that it does.
-func takesKey(api huma.API, operation huma.Operation) huma.Operation {
+func takesKey(api *gatheredAPI, operation huma.Operation) huma.Operation {
 	registry := api.OpenAPI().Components.Schemas
 	operation.Parameters = append(slices.Clone(operation.Parameters), &huma.Param{
 		Name: RequestKeyHeader, In: "header", Schema: huma.SchemaFromType(registry, reflect.TypeFor[RequestKey]()),

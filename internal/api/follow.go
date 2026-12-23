@@ -73,6 +73,9 @@ func (r routes) registerFollowLogs() {
 		if err := request.check(); err != nil {
 			return nil, err
 		}
+		if err := request.After.check("query.after"); err != nil {
+			return nil, err
+		}
 		by := identityFrom(ctx)
 		stream, err := r.projects.FollowLogs(ctx, by, string(request.Project), string(request.App), request.source(), app.LogPosition(request.After))
 		if err != nil {

@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -84,7 +83,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	})
 
 	mux := http.NewServeMux()
-	api := humago.New(mux, config)
+	api := &gatheredAPI{API: humago.New(mux, config)}
 	r := routes{api: api, control: control, projects: projects, agents: agents, authority: authority, listensOn: listensOn}
 	r.registerWhoAmI()
 	r.registerAccessTokens()
@@ -106,19 +105,13 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerContainers()
 	r.registerRequestKeys()
 	r.registerCertificateAuthority()
-	document, err := json.Marshal(api.OpenAPI())
+	api.addOperations()
+	described, err := documentOf(api.OpenAPI())
 	if err != nil {
 		return nil, err
 	}
-	// Only the document needs the description of each answer, and together they would take
-	// almost 1 MB for as long as the server runs.
-	for _, operation := range operations {
-		operation.Responses = nil
-	}
-	mux.HandleFunc("GET "+openAPIPath, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/openapi+json")
-		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
-	})
+	keepWhatRequestsNeed(api.OpenAPI(), operations)
+	mux.Handle("GET "+openAPIPath, described)
 	return authenticate(control, memory.GiveBackAfterLarge(keepDeadlines(withCodes(mux)))), nil
 }
 
@@ -163,7 +156,7 @@ func waitFor(limit time.Duration) func(huma.Context, func(huma.Context)) {
 
 // routes registers the operations of the API.
 type routes struct {
-	api       huma.API
+	api       *gatheredAPI
 	control   *access.Control
 	projects  *project.Manager
 	agents    Agents
@@ -171,27 +164,73 @@ type routes struct {
 	listensOn string // address of the server
 }
 
-// register adds an operation to the API, with the ways in which it can fail
-// besides the ones that every operation shares. An error of another kind is a
+// gatheredAPI is the API while the server gathers its operations, before it has any.
+//
+// Go gives back a page of memory only when nothing in it is in use. What describes a
+// request stays, and what describes an answer goes once the document of the API is there.
+// If each operation made both, holes of 500 KB would stay between what stays. So all that
+// goes is made at once, after the requests, and lies together.
+type gatheredAPI struct {
+	huma.API
+	requests []reflect.Type // the body of each request
+	describe []func()       // describes the answers of an operation
+	add      []func()       // adds an operation
+}
+
+func (a *gatheredAPI) addOperations() {
+	for _, body := range a.requests {
+		a.describeType(body)
+	}
+	for _, describe := range a.describe {
+		describe()
+	}
+	for _, add := range a.add {
+		add()
+	}
+	a.requests, a.describe, a.add = nil, nil, nil // they hold every description
+}
+
+// describeType adds the schema of a type with a name, or of what a list or a map of it
+// has. Huma gives any other type a name that depends on its operation.
+func (a *gatheredAPI) describeType(described reflect.Type) {
+	for described.Kind() == reflect.Slice || described.Kind() == reflect.Map || described.Kind() == reflect.Pointer {
+		described = described.Elem()
+	}
+	if described.Kind() == reflect.Struct && described.Name() != "" {
+		a.OpenAPI().Components.Schemas.Schema(described, true, "")
+	}
+}
+
+// register adds an operation to the API, once addOperations runs, with the ways in which
+// it can fail besides the ones that every operation shares. An error of another kind is a
 // failure of the server. The operation describes an answer that is not in JSON.
-func register[I, O any](api huma.API, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
-	_, takesBody := reflect.TypeFor[I]().FieldByName("Body")
-	if !takesBody {
+func register[I, O any](api *gatheredAPI, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
+	body, takesBody := reflect.TypeFor[I]().FieldByName("Body")
+	if takesBody {
+		api.requests = append(api.requests, body.Type)
+	} else {
 		operation.Middlewares = append(operation.Middlewares, refuseBody)
 	}
 	if operation.Method != http.MethodGet && strings.Contains(operation.Path, "{project}/") {
 		named = append(slices.Clone(named), projectReserved, projectPartlyRemoved) // nothing of such a project changes
 	}
 	failures := failuresOf(named, takesBody)
-	described := describe(failures, api.OpenAPI().Components.Schemas)
-	maps.Copy(described, operation.Responses)
-	operation.Responses = described
-	huma.Register(api, operation, func(ctx context.Context, request *I) (*O, error) {
-		response, err := handler(ctx, request)
-		if err != nil {
-			return nil, answerTo(err, failures)
+	api.describe = append(api.describe, func() {
+		if answer, ok := reflect.TypeFor[O]().FieldByName("Body"); ok {
+			api.describeType(answer.Type)
 		}
-		return response, nil
+		described := describe(failures, api.OpenAPI().Components.Schemas)
+		maps.Copy(described, operation.Responses)
+		operation.Responses = described
+	})
+	api.add = append(api.add, func() {
+		huma.Register(api.API, operation, func(ctx context.Context, request *I) (*O, error) {
+			response, err := handler(ctx, request)
+			if err != nil {
+				return nil, answerTo(err, failures)
+			}
+			return response, nil
+		})
 	})
 }
 

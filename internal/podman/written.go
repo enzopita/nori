@@ -96,13 +96,19 @@ func keep(appID string, w written) error {
 	return replace(path, content)
 }
 
+const (
+	maxOption = 64
+	// maxReceived is how long the name of a variable or the path of a file can be here.
+	maxReceived = 128
+)
+
 var (
 	// optionPattern takes the options of systemd and Quadlet. Another text can be a part
 	// of a value, so nobody sees it.
-	optionPattern   = regexp.MustCompile("^[A-Z][A-Za-z0-9-]{0,63}$")
-	variablePattern = regexp.MustCompile(`^"?([A-Za-z_][A-Za-z0-9_]{0,127})=`)
+	optionPattern   = regexp.MustCompile("^[A-Z][A-Za-z0-9-]*$")
+	variablePattern = regexp.MustCompile(`^"?([A-Za-z_][A-Za-z0-9_]*)=`)
 	// targetPattern takes the name of a variable or the path of a file.
-	targetPattern = regexp.MustCompile("(?:^|,)target=([A-Za-z_][A-Za-z0-9_]{0,127}|/[A-Za-z0-9_./-]{1,127})(?:,|$)")
+	targetPattern = regexp.MustCompile("(?:^|,)target=([A-Za-z_][A-Za-z0-9_]*|/[A-Za-z0-9_./-]+)(?:,|$)")
 )
 
 // linesOf returns the options that a unit sets, in order.
@@ -122,14 +128,14 @@ func linesOf(content string) []option {
 // nameOf returns what a person can read of an option of a unit: its name and, for what
 // the app receives as a variable or as a file with a secret, where it receives it.
 func nameOf(name, value string) string {
-	if !optionPattern.MatchString(name) {
+	if len(name) > maxOption || !optionPattern.MatchString(name) {
 		return ""
 	}
 	pattern := map[string]*regexp.Regexp{"Environment": variablePattern, "Secret": targetPattern}[name]
 	if pattern == nil {
 		return name
 	}
-	if found := pattern.FindStringSubmatch(value); found != nil {
+	if found := pattern.FindStringSubmatch(value); len(found) == 2 && len(found[1]) <= maxReceived {
 		return name + " " + found[1]
 	}
 	return name

@@ -32,6 +32,14 @@ type LogPosition string
 // Schema describes the positions that the API accepts.
 func (LogPosition) Schema(huma.Registry) *huma.Schema { return logPositionRule.schema() }
 
+// check refuses what its rule accepts and no machine gives.
+func (p LogPosition) check(location string) error {
+	if p == "" {
+		return nil
+	}
+	return InvalidField(location, app.LogPosition(p).Check())
+}
+
 // LogLine is a line that an app wrote.
 type LogLine struct {
 	At        time.Time `json:"at" doc:"When the machine received the line"`
@@ -106,6 +114,9 @@ func (r routes) registerLogs() {
 	},
 	) (*response, error) {
 		if err := request.check(); err != nil {
+			return nil, err
+		}
+		if err := request.Before.check("query.before"); err != nil {
 			return nil, err
 		}
 		found, err := r.projects.Logs(ctx, identityFrom(ctx), string(request.Project), string(request.App), project.LogQuery{

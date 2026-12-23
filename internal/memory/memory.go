@@ -5,10 +5,27 @@ import (
 	"net/http"
 	"runtime"
 	"runtime/debug"
-	"strings"
 	"sync/atomic"
 	"time"
 )
+
+const (
+	// garbagePercent is how much garbage piles up, compared with the memory in use. Go lets
+	// it reach 100 by itself, and 4 MB in any case, which is more than an agent uses. Then
+	// the garbage of many callers exceeds the budget of memory.
+	garbagePercent = 20
+	// maxProcessors is how many processors a process uses at the same time. Go keeps free
+	// memory for each one, which it does not always give back, so an idle process would need
+	// more on a larger machine.
+	maxProcessors = 2
+)
+
+// UseLittle makes this process take less memory for more work of the processor. The
+// server and the agent have little to do, and the apps need the memory.
+func UseLittle() {
+	debug.SetGCPercent(garbagePercent)
+	runtime.GOMAXPROCS(min(runtime.GOMAXPROCS(0), maxProcessors))
+}
 
 // pause is how long to wait before giving memory back, because what takes a lot of it
 // often comes several times in a row.
@@ -17,12 +34,7 @@ const pause = 2 * time.Second
 var giveBack = stopped(time.AfterFunc(pause, func() {
 	runtime.GC() // what a sync.Pool keeps, such as the buffer of a request, only goes with the second one
 	debug.FreeOSMemory()
-	for range attempts {
-		if !takeHidden() {
-			break
-		}
-		debug.FreeOSMemory()
-	}
+	giveBackSkipped()
 	if give := outsideGo.Load(); give != nil {
 		(*give)()
 	}
@@ -34,44 +46,6 @@ var outsideGo atomic.Pointer[func()]
 // AlsoGiveBack sets what gives back the memory of a library that does not get it from Go,
 // each time that this package gives memory back.
 func AlsoGiveBack(give func()) { outsideGo.Store(&give) }
-
-const (
-	// worthTaking is how much free memory can stay before takeHidden looks for it.
-	worthTaking = 1 << 20
-	// attempts is how often it does, because Go can hide some again meanwhile.
-	attempts = 3
-	// taken is how much takeHidden asks for at a time. It is more than the 32 KiB from
-	// which on Go gives each request pages of its own.
-	taken = 40 << 10
-)
-
-// takeHidden uses free memory that FreeOSMemory did not give back, and frees it again. It
-// reports whether there was some.
-//
-// Go keeps its memory in pieces of 4 MB, and gives back what is free in them also by
-// itself. That marks a piece as done although something was freed there meanwhile, and
-// FreeOSMemory then skips it until something else in it is freed. A server that rests
-// frees nothing, so it kept up to 8 MB.
-func takeHidden() bool {
-	var now runtime.MemStats
-	runtime.ReadMemStats(&now)
-	hidden := func() bool { return now.HeapIdle-now.HeapReleased >= worthTaking }
-	if !hidden() {
-		return false
-	}
-	// Nothing writes to these, so what was given back already does not come back.
-	free := make([]strings.Builder, now.HeapIdle/taken)
-	for i := range free {
-		free[i].Grow(taken)
-		if i%25 == 0 { // about 1 MB
-			if runtime.ReadMemStats(&now); !hidden() {
-				break
-			}
-		}
-	}
-	runtime.KeepAlive(free)
-	return true
-}
 
 func stopped(timer *time.Timer) *time.Timer {
 	timer.Stop()
@@ -92,7 +66,7 @@ func GiveBackAfterLarge(next http.Handler) http.Handler {
 		counted := &counter{ResponseWriter: w}
 		defer func() {
 			// A request does not always say how large it is.
-			if r.ContentLength < 0 || r.ContentLength > large || counted.written > large {
+			if r.ContentLength < 0 || r.ContentLength > large || counted.isLarge {
 				GiveBackSoon()
 			}
 		}()
@@ -103,12 +77,18 @@ func GiveBackAfterLarge(next http.Handler) http.Handler {
 // counter counts what a handler answers with.
 type counter struct {
 	http.ResponseWriter
-	written int64
+	written int64 // since it last gave memory back
+	isLarge bool
 }
 
 func (c *counter) Write(p []byte) (int, error) {
 	n, err := c.ResponseWriter.Write(p)
 	c.written += int64(n)
+	if c.written > large {
+		// The log of an app that someone follows has no end, but it can pause for hours.
+		c.written, c.isLarge = 0, true
+		GiveBackSoon()
+	}
 	return n, err
 }
 
