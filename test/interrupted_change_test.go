@@ -66,7 +66,8 @@ func (s systemd) hasRead(appID string) bool {
 // hasAppFor creates the app blog/web for a change that a test interrupts.
 func (i *interruption) hasAppFor(action string) app {
 	i.t.Helper()
-	created := i.admin.createdApp("blog/web")
+	// The time counts from the first start, so what the test stops and starts again is in it.
+	created := i.admin.createdApp("blog/web", "--ready-timeout", "1m")
 	switch action {
 	case "start":
 		i.admin.changed("stop", "blog/web")
