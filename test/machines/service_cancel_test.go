@@ -19,11 +19,11 @@ func (m *machine) startStuckRegistry(t *testing.T) {
 	})
 }
 
-// download starts to create an app on the machine, and returns the operation once it
-// downloads the image, which never ends.
-func (m *machine) download(t *testing.T, name string) listedOperation {
+// download runs a command that gives stuckImage to an app of the machine, and returns
+// its operation once the machine downloads that, which never ends.
+func (m *machine) download(t *testing.T, command string) listedOperation {
 	t.Helper()
-	started := answerOf[listedOperation](t, m, strings.TrimPrefix(m.create(name, stuckImage), "nori ")+" --no-wait")
+	started := answerOf[listedOperation](t, m, strings.TrimPrefix(command, "nori ")+" --no-wait")
 	waitUntil(t, m.system+" downloads the image", func() bool {
 		return m.run(t, "pgrep --uid nori --full 'podman pull.*"+stuckImage+"'").exitCode == 0
 	})
@@ -65,7 +65,7 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 
 	step(t, "while it downloads", func(t *testing.T, m *machine) {
 		m.startStuckRegistry(t)
-		started := m.download(t, "web")
+		started := m.download(t, m.create("web", stuckImage))
 		if said := m.must(t, "nori operation cancel "+started.ID); !strings.Contains(said, "Cancelled the operation "+started.ID) {
 			t.Errorf("operation cancel printed %q", said)
 		}
@@ -74,7 +74,7 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 
 	step(t, "while the agent is stopped", func(t *testing.T, m *machine) {
 		m.startStuckRegistry(t)
-		started := m.download(t, "web")
+		started := m.download(t, m.create("web", stuckImage))
 		m.must(t, userSystemctl+"stop nori-agent")
 		i.waitForMachine(t, m, false)
 		if r := m.run(t, "nori operation cancel "+started.ID); r.exitCode != notKnown {
@@ -103,6 +103,23 @@ func TestOperationIsCancelledBetweenMachines(t *testing.T) {
 		}](t, m, "app show blog/"+m.system+"-web").Revision.Operation
 		if r := m.run(t, "nori operation cancel "+created); r.exitCode != tooLate {
 			t.Errorf("canceling an operation that ended exited with %d, want %d: %s", r.exitCode, tooLate, r.stderr)
+		}
+	})
+
+	step(t, "while it downloads for a change", func(t *testing.T, m *machine) {
+		m.startStuckRegistry(t)
+		const container = "sudo -iu nori podman ps --quiet --no-trunc --filter label=nori.app"
+		before, running := m.app(t, "web"), m.must(t, container)
+		started := m.download(t, "nori app change blog/"+m.system+"-web --image "+stuckImage)
+		m.must(t, "nori operation cancel "+started.ID)
+		if o := answerOf[listedOperation](t, m, "operation show "+started.ID); o.Result != "cancelled" {
+			t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+		}
+		if now := m.app(t, "web"); now != before {
+			t.Errorf("the app is %+v, want %+v", now, before)
+		}
+		if now := m.must(t, container); now != running {
+			t.Errorf("%s has the container %q, want still %q", m.system, now, running)
 		}
 	})
 }
