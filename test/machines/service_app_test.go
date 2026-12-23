@@ -90,10 +90,11 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 			return m.property(t, "nori-app-"+app.ID, "ActiveState") == "active"
 		})
 	}
-	waitUntil(t, "the apps of "+m.system+" reach each other by name", func() bool {
+	reachable := func() bool {
 		r := m.run(t, "sudo -iu nori podman exec nori-app-"+apps.web.ID+" wget -q -T 2 -O - http://"+m.system+"-db")
 		return strings.Contains(r.stdout, "Welcome to nginx")
-	})
+	}
+	waitUntil(t, "the apps of "+m.system+" reach each other by name", reachable)
 	for what, app := range map[string]listedApp{"failed when it was created": apps.ended, "someone stopped": apps.stopped} {
 		if state := m.property(t, "nori-app-"+app.ID, "ActiveState"); state != "inactive" {
 			t.Errorf("the app that %s is %s, want inactive", what, state)
@@ -102,6 +103,10 @@ func (m *machine) checkApps(t *testing.T, apps appsOf) {
 	attempts := func() string { return m.property(t, "nori-app-"+apps.failing.ID, "NRestarts") }
 	before := attempts()
 	waitUntil(t, "the app that keeps failing is started again on "+m.system, func() bool { return attempts() != before })
+	waitUntil(t, "the apps of "+m.system+" still reach each other after another one ended", reachable)
+	if state := m.property(t, "nori-shared-network", "ActiveState"); state != "active" {
+		t.Errorf("the service that holds the network of the apps is %s", state)
+	}
 	if now := m.unmanaged(t); now != apps.unmanaged {
 		t.Errorf("the container that Nori does not manage was %s, and is now %s", apps.unmanaged, now)
 	}
