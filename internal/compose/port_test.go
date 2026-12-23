@@ -57,8 +57,8 @@ func TestPorts(t *testing.T) {
 			if want := (finding{"web", "ports", test.choice, ""}); test.choice != "" && !want.isIn(plan.Choices) {
 				t.Errorf("the choices are %+v, want %q", plan.Choices, test.choice)
 			}
-			if test.choice == "" && len(plan.Choices) != 0 {
-				t.Errorf("the choices are %+v, want none", plan.Choices)
+			if choices := aboutKey(plan.Choices, "ports"); test.choice == "" && len(choices) != 0 {
+				t.Errorf("the choices about ports are %+v, want none", choices)
 			}
 		})
 	}

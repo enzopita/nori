@@ -201,6 +201,8 @@ Secrets
   DB_PASSWORD, of db, umami, from the .env or a file of env_file
 
 Nori decided
+  restart: the file does not say whether these end by themselves, so each becomes an app, which runs all the time: db. If one ends, make it a job
+      --job db
   secrets: DB_PASSWORD is a secret, because its name looks like the one of a secret
       --not-secret DB_PASSWORD
   secrets: the other variables are not secrets, so whoever can read the project sees their values
@@ -245,7 +247,7 @@ func TestImportShowsAPlanToATool(t *testing.T) {
 	if len(plan.Volumes) != 1 {
 		t.Errorf("the volumes are %+v, want only data", plan.Volumes)
 	}
-	if got, want := placesOf(plan.Choices), []string{"secrets", "secrets"}; !slices.Equal(got, want) {
+	if got, want := placesOf(plan.Choices), []string{"restart", "secrets", "secrets"}; !slices.Equal(got, want) {
 		t.Errorf("the choices are about %q, want %q", got, want)
 	}
 }

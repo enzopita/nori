@@ -41,6 +41,7 @@ type converter struct {
 	ports       []*wantedPort
 	apps        map[string]*App
 	runsOnce    map[string]string // services that Docker never starts again, with the key that says so
+	runsAlways  map[string]bool   // services that Docker always starts again
 	wanted      map[string]bool   // paths beside the Compose file
 	usedFolders map[string]bool   // of Choices.Folders, by path
 }
@@ -74,7 +75,7 @@ func newConverter(source Source, choices Choices, machine Machine) *converter {
 		services: map[string]map[string]any{}, left: map[string]bool{},
 		own: map[string]string{}, given: map[string]string{}, origins: map[string]Origin{}, promoted: map[string]bool{},
 		missing: map[string]*Missing{}, used: map[string]bool{}, volumes: map[string]*Volume{},
-		apps: map[string]*App{}, runsOnce: map[string]string{}, wanted: map[string]bool{}, usedFolders: map[string]bool{},
+		apps: map[string]*App{}, runsOnce: map[string]string{}, runsAlways: map[string]bool{}, wanted: map[string]bool{}, usedFolders: map[string]bool{},
 	}
 }
 

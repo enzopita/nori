@@ -550,6 +550,9 @@ func (s *service) restart(key, restart string) {
 		s.runsOnce[s.name] = key
 		return
 	}
+	if !strings.HasPrefix(restart, "on-failure") { // which says nothing about one that ends well
+		s.runsAlways[s.name] = true
+	}
 	s.differ(s.name, key, whenItRuns)
 }
 

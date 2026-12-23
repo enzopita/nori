@@ -69,7 +69,29 @@ func (c *converter) findJobs() {
 	}
 	for _, name := range slices.Sorted(maps.Keys(because)) {
 		c.apps[name].Document.Job = true
-		c.choose(name, "", fmt.Sprintf("it becomes a job, which runs once, because %s", because[name]), "--not-job "+name)
+		var options []string
+		if !slices.Contains(c.choices.Jobs, name) { // or it stays one while the person says --job
+			options = append(options, "--not-job "+name)
+		}
+		c.choose(name, "", fmt.Sprintf("it becomes a job, which runs once, because %s", because[name]), options...)
+	}
+	c.nameOtherJobs()
+}
+
+// nameOtherJobs says which services become apps although they could be jobs, for all that
+// the file says.
+func (c *converter) nameOtherJobs() {
+	var names, options []string
+	for _, name := range c.names {
+		if !c.apps[name].Document.Job && !c.runsAlways[name] && !slices.Contains(c.choices.NotJobs, name) {
+			names = append(names, name)
+			options = append(options, "--job "+name)
+		}
+	}
+	if len(names) != 0 {
+		c.choose("", "restart", fmt.Sprintf(
+			"the file does not say whether these end by themselves, so each becomes an app, which runs all the time: %s. If one ends, make it a job",
+			strings.Join(names, ", ")), options...)
 	}
 }
 
