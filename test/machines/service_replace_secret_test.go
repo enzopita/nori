@@ -196,6 +196,25 @@ func TestSecretIsReplacedOnTwoMachines(t *testing.T) {
 		r.checkRepairs(t)
 		value = r.value
 	})
+	t.Run("one of them is forgotten", func(t *testing.T) {
+		i.waitForMachine(t, other, true)
+		service := "nori-app-" + other.app(t, "web").ID
+		r := i.startInTheMiddle(t, value)
+		fails := i.connectionFails()
+		fails.begin(t)
+		i.waitUntilUnknown(t, r.operation)
+		i.forgets(t, "blog/"+other.system+"-web", r.operation.ID)
+		r.waitForEnd(t, "abandoned", "unknown")
+		fails.end(t)
+		waitUntil(t, "its agent is refused and ends", func() bool { return other.property(t, "nori-agent", "ActiveState") == "failed" })
+		waitUntil(t, "its app still runs", func() bool { return other.property(t, service, "ActiveState") == "active" })
+
+		next := i.startReplacement(t, r.value)
+		next.waitForEnd(t, "succeeded", "") // the forgotten one takes no part
+		if found := other.findTexts(t, next.value); found != "" {
+			t.Errorf("%s has the value that came after it was forgotten here:\n%s", other.system, found)
+		}
+	})
 	if now := other.unmanaged(t); now != unmanaged {
 		t.Errorf("the container that Nori does not manage was %s, and is now %s", unmanaged, now)
 	}
