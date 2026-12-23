@@ -40,7 +40,7 @@ func interrupts(t *testing.T, home, on *machine) *interrupted {
 	if r := home.runWith(t, "sudo -iu nori tee "+holdDataFile, strings.NewReader(holdData), nil); r.exitCode != 0 {
 		t.Fatal(r.stderr)
 	}
-	home.cleanUp(t, userSystemctl+"stop 'hold-data-*'; sudo rm "+holdDataFile)
+	home.cleanUp(t, "sudo rm "+holdDataFile)
 	return i
 }
 
@@ -72,6 +72,7 @@ func (i *interrupted) startAccepted(t *testing.T, name string) (started listedOp
 	i.holds++
 	unit := fmt.Sprintf("hold-data-%d", i.holds)
 	i.home.must(t, "sudo systemd-run --quiet --user --machine nori@.host --unit "+unit+" python3 "+holdDataFile+" next")
+	i.home.cleanUp(t, userSystemctl+"stop "+unit) // a test that failed must not hold the ones after it
 	says := func(what string) func() bool {
 		return func() bool { return strings.Contains(i.home.logOf(t, unit), what) }
 	}
@@ -99,6 +100,7 @@ func (i *interrupted) freeze(t *testing.T) (thaw func()) {
 	t.Helper()
 	process := i.on.property(t, "nori-agent", "MainPID")
 	i.on.must(t, "sudo kill -STOP "+process)
+	i.on.cleanUp(t, "sudo kill -CONT "+process)
 	return func() {
 		t.Helper()
 		i.on.run(t, "sudo kill -CONT "+process) // the process can be gone
@@ -283,7 +285,7 @@ func (i *interrupted) survives(t *testing.T, fails failure) {
 		waitUntil(t, "the server tries to record both", func() bool {
 			log := i.home.logOf(t, "nori-server")
 			return slices.IndexFunc([]string{recorded.ID, allowed.ID}, func(id string) bool {
-				return !strings.Contains(log, "could not record how an operation goes\" operation="+id)
+				return !strings.Contains(log, "could not record how an operation goes operation="+id)
 			}) < 0
 		})
 		thaw := i.freeze(t)
