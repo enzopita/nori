@@ -17,10 +17,14 @@ func TestAgentEndsAChangeWithoutTheServerAfterItsMachineRestarted(t *testing.T) 
 		"before the new container started":        "starts-held",
 		"while the new container was checked":     "checks-held",
 	} {
-		for revision, test := range map[string]struct{ variable, result string }{
-			"that works":                {"B=1", "succeeded"},
-			"that ends":                 {"ENDS=1", "undone"},
-			"that runs and is not well": {"UNWELL=1", "undone"},
+		for revision, test := range map[string]struct {
+			variable, result string
+			options          []string
+		}{
+			// The time counts from the first start, so the restart of the machine is in it.
+			"that works":                {"B=1", "succeeded", []string{"--ready-timeout", "1m"}},
+			"that ends":                 {"ENDS=1", "undone", nil},
+			"that runs and is not well": {"UNWELL=1", "undone", nil},
 		} {
 			t.Run(moment+", to a revision "+revision, func(t *testing.T) {
 				t.Parallel()
@@ -30,7 +34,7 @@ func TestAgentEndsAChangeWithoutTheServerAfterItsMachineRestarted(t *testing.T) 
 				before := i.web.unitOfApp(created.ID)
 				i.web.failsToRunAppsWith("ENDS=1")
 				i.web.checksAppsWith(`! grep -q UNWELL "$HOME/.config/containers/systemd/$3.container"`)
-				started, release := i.changesUntil(held, "--variable", test.variable)
+				started, release := i.changesUntil(held, append([]string{"--variable", test.variable}, test.options...)...)
 				i.stopsBothSides()
 
 				i.web.restartsMachine(release)
