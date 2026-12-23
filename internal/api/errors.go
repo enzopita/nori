@@ -17,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 )
 
@@ -92,6 +93,7 @@ var (
 	operationNotFound    = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired      = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
 	machineOffline       = failure{status: http.StatusServiceUnavailable, code: "machine-offline", cause: project.ErrMachineOffline}
+	logsUnreadable       = failure{status: http.StatusServiceUnavailable, code: "logs-unreadable", cause: app.ErrLogsUnreadable}
 	machineNameTaken     = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}
 )
 

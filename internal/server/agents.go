@@ -208,6 +208,30 @@ func (a *connectedAgents) States(ctx context.Context, machine trust.Fingerprint)
 	return states, briefly(err)
 }
 
+// Logs asks the agent of a machine for lines of the log of an app.
+func (a *connectedAgents) Logs(ctx context.Context, machine trust.Fingerprint, query app.LogQuery) (app.Logs, error) {
+	agent, err := a.of(machine)
+	if err != nil {
+		return app.Logs{}, err
+	}
+	logs, err := agent.Logs(ctx, query)
+	return logs, logsFailure(agent, err)
+}
+
+// logsFailure is why the agent of a machine did not give a log. It keeps what a
+// person can do something about.
+func logsFailure(agent *connectedAgent, err error) error {
+	if errors.Is(err, app.ErrLogsUnreadable) {
+		return err
+	}
+	select {
+	case <-agent.Disconnected():
+		return project.ErrMachineOffline
+	default:
+		return briefly(err)
+	}
+}
+
 // briefly returns an error that says of another one what brief does, for whoever
 // writes it to the log later.
 func briefly(err error) error {

@@ -24,6 +24,7 @@ const (
 	ActionReadProject   = "read-project"
 	ActionCreateApp     = "create-app"
 	ActionReadApp       = "read-app"
+	ActionReadLogs      = "read-logs"
 	ActionReadOperation = "read-operation"
 
 	actionListenOnPublicAddress = "listen-on-public-address"

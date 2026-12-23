@@ -340,7 +340,12 @@ func (a *Agent) Containers(ctx context.Context) ([]api.ContainerDescription, err
 
 // ask calls an operation of the agent and returns its answer, or only an error.
 func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	return askWithin[T](ctx, a, callTimeout, path)
+}
+
+// askWithin does what ask does, for an answer that can take longer.
+func askWithin[T any](ctx context.Context, a *Agent, limit time.Duration, path string) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	response, err := a.call(ctx, http.MethodGet, path, http.NoBody)
 	if err != nil {
@@ -350,9 +355,16 @@ func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		var nothing T
-		return nothing, fmt.Errorf("the agent answered %s", response.Status)
+		return nothing, answeredError{response.StatusCode}
 	}
 	return read[T](response.Body)
+}
+
+// answeredError means that the agent did not do what the server asked.
+type answeredError struct{ status int }
+
+func (e answeredError) Error() string {
+	return fmt.Sprintf("the agent answered %d %s", e.status, http.StatusText(e.status))
 }
 
 // tell gives something to the agent, and returns once the agent has it.

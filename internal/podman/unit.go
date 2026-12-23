@@ -69,9 +69,10 @@ func (u *unit) content() ([]byte, error) {
 	return []byte(u.text.String()), nil
 }
 
-// appUnit returns the unit of an app that runs the exact version of an image. If it
-// starts with the machine, systemd starts it without the help of Nori (ADR 0003).
-func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
+// appUnit returns the unit of an app that runs the exact version of an image, as an
+// operation wants it. If it starts with the machine, systemd starts it without the
+// help of Nori (ADR 0003).
+func appUnit(of app.App, operation, image string, startsWithMachine bool) ([]byte, error) {
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
@@ -92,6 +93,10 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
+	// What the app writes goes to the journal of the machine, with the name of the
+	// container and this mark in each line. Podman may have another default.
+	u.set("LogDriver", "journald")
+	u.set("LogOpt", "tag="+operation)
 
 	u.section("Service")
 	// The first start copies the files of the image for the user IDs of the project,

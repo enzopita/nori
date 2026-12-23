@@ -35,6 +35,12 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == systemctlName {
 		os.Exit(standInForSystemctl(os.Args[1:]))
 	}
+	if filepath.Base(os.Args[0]) == journalctlName {
+		os.Exit(standInForJournalctl(os.Args[1:]))
+	}
+	if filepath.Base(os.Args[0]) == systemdCatName {
+		os.Exit(standInForSystemdCat())
+	}
 	if filepath.Base(os.Args[0]) == appProgram {
 		os.Exit(runAsApp(os.Args[1:]))
 	}
@@ -98,8 +104,10 @@ func createStandIns(dir string) (string, error) {
 	if err := os.Mkdir(standIns, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.Symlink(self, filepath.Join(standIns, systemctlName)); err != nil {
-		return "", err
+	for _, name := range []string{systemctlName, journalctlName, systemdCatName} {
+		if err := os.Symlink(self, filepath.Join(standIns, name)); err != nil {
+			return "", err
+		}
 	}
 	return standIns, nil
 }

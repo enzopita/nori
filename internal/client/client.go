@@ -218,14 +218,55 @@ func (c *Client) Apps(ctx context.Context) (api.Apps, error) {
 
 // App returns the app with a name of a project.
 func (c *Client) App(ctx context.Context, project, name string) (api.App, error) {
-	path, err := appsOf(project)
+	path, err := appOf(project, name)
 	if err != nil {
 		return api.App{}, err
 	}
-	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
-		return api.App{}, err
+	return fetch[api.App](ctx, c, http.MethodGet, path, nil)
+}
+
+// Logs returns the newest lines that the app with a name of a project wrote, among
+// those that the query allows. It asks the server for as many parts as it needs.
+func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery) (api.Logs, error) {
+	path, err := appOf(project, name)
+	if err != nil {
+		return api.Logs{}, err
 	}
-	return fetch[api.App](ctx, c, http.MethodGet, path+"/"+url.PathEscape(name), nil)
+	parameters := query.parameters()
+	left := query.Lines
+	var parts [][]api.LogLine // newest first
+	var newest api.LogPosition
+	for {
+		parameters.Set("lines", strconv.Itoa(min(left, api.LogMaxLines)))
+		part, err := fetch[api.Logs](ctx, c, http.MethodGet, path+"/logs?"+parameters.Encode(), nil)
+		if err != nil {
+			return api.Logs{}, err
+		}
+		if len(parts) == 0 {
+			newest = part.Newest
+		}
+		parts = append(parts, part.Lines)
+		left -= len(part.Lines)
+		if left <= 0 || part.Older == "" {
+			slices.Reverse(parts)
+			return api.Logs{Lines: slices.Concat(parts...), Older: part.Older, Newest: newest}, nil
+		}
+		parameters.Set("before", string(part.Older))
+	}
+}
+
+// LogQuery says which lines of the log of an app to read.
+type LogQuery struct {
+	Lines int       // at least 1
+	Since time.Time // none that is older, unless this is zero
+}
+
+func (q LogQuery) parameters() url.Values {
+	parameters := url.Values{}
+	if !q.Since.IsZero() {
+		parameters.Set("since", q.Since.UTC().Format(time.RFC3339Nano))
+	}
+	return parameters
 }
 
 // CreateApp starts the operation that creates an app in a project.
@@ -243,6 +284,18 @@ func appsOf(project string) (string, error) {
 		return "", err
 	}
 	return api.ProjectsPath + "/" + url.PathEscape(project) + "/apps", nil
+}
+
+// appOf returns the path of the app with a name of a project.
+func appOf(project, name string) (string, error) {
+	path, err := appsOf(project)
+	if err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(name), nil
 }
 
 // Operation returns the operation with an ID, as it is now.

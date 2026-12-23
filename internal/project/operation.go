@@ -34,6 +34,9 @@ type Agents interface {
 	Confirm(ctx context.Context, machine trust.Fingerprint, operation string) error
 	// States returns the state of each app of the machine that did not end.
 	States(ctx context.Context, machine trust.Fingerprint) (app.States, error)
+	// Logs returns lines of the log of an app of the machine. It returns
+	// app.ErrLogsUnreadable if the machine cannot read them.
+	Logs(ctx context.Context, machine trust.Fingerprint, query app.LogQuery) (app.Logs, error)
 }
 
 // Operation describes the operation with an ID. It returns ErrOperationNotFound if

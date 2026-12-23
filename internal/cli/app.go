@@ -14,7 +14,7 @@ import (
 )
 
 func newAppCommand() *cobra.Command {
-	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand())
+	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {

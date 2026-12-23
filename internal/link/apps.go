@@ -29,6 +29,8 @@ type Apps interface {
 	Confirm(operation string) error
 	// States returns the state of each app that did not end.
 	States(ctx context.Context) (app.States, error)
+	// Logs returns the newest lines that a query allows, or app.ErrLogsUnreadable.
+	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
 }
 
 // ErrUnknownOperation means that an agent has no record of an operation. That never
@@ -83,6 +85,7 @@ func offerApps(mux *http.ServeMux, apps Apps) {
 		answer(w, r, func(context.Context) (app.Progress, error) { return progress, nil })
 	})
 	mux.HandleFunc("GET "+appsPath, func(w http.ResponseWriter, r *http.Request) { answer(w, r, apps.States) })
+	offerLogs(mux, apps)
 }
 
 func answerOperationFailure(w http.ResponseWriter, err error) {
