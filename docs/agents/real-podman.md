@@ -15,6 +15,8 @@ Everything that creates or changes an app is tested with the real Podman and the
 
 Choose tests with `-run`, as in `mise run test:podman:machine -run TestPodmanContainerGoesOn`. The name of a system comes before it. The machine is new each time.
 
+CI changes in Ubuntu only what `nori doctor` asks for, and Ubuntu lets no ordinary user create namespaces. A test that calls `needNamespaces` runs in a step of its own, after the others, which allows it: add its name to `NEEDS_NAMESPACES` in the job `podman`.
+
 ## Writing a test
 
 - **Start its name with `TestPodman`** and the test with `newPodmanMachine(t)`, which skips it in `mise run test`. It returns the computer that runs the tests, as it is: the home directory, the Podman and the systemd are those of the user.
