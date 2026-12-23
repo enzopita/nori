@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"github.com/enzopita/nori/internal/app"
 )
 
 // wantedPort is a port of the plan that has no place on the machine yet.
@@ -14,8 +16,6 @@ type wantedPort struct {
 	index       int // in Document.Ports
 	first, last int // what the file asks for, or 0
 }
-
-const maxPort = 65535
 
 func (s *service) portsOf(key string, value any) {
 	items, isList := value.([]any)
@@ -31,16 +31,12 @@ func (s *service) portsOf(key string, value any) {
 		}
 		ofApp, ofMachine := s.givenPorts(item, loaded)
 		for _, port := range loaded.Ports {
-			protocol := port.Protocol
-			if protocol == "" {
-				protocol = "tcp"
-			}
-			if protocol != "tcp" && protocol != "udp" {
-				s.stopAt(key, "a port of an app is of TCP or of UDP")
+			if port.Protocol != "" && port.Protocol != "tcp" {
+				s.stopAt(key, "an app opens its ports only over TCP")
 				continue
 			}
 			first, last, err := portRange(port.Published)
-			if err != nil || port.Target > maxPort {
+			if err != nil || port.Target > app.LastPort {
 				s.stopAt(key, notCompose)
 				continue
 			}
@@ -48,7 +44,7 @@ func (s *service) portsOf(key string, value any) {
 			isOpen = isOpen || err != nil || !address.IsLoopback()
 			s.ports = append(s.ports, &wantedPort{s.name, len(s.document.Ports), first, last})
 			s.document.Ports = append(s.document.Ports, Port{
-				App: Number[int]{int(port.Target), ofApp}, Machine: Number[int]{Given: ofMachine}, Protocol: protocol,
+				Container: Number[int]{int(port.Target), ofApp}, Machine: Number[int]{Given: ofMachine},
 			})
 		}
 	}
@@ -95,7 +91,7 @@ func portRange(text string) (first, last int, err error) {
 			return 0, 0, err
 		}
 	}
-	if first < 0 || last > maxPort || first > last {
+	if first < 0 || last > app.LastPort || first > last {
 		return 0, 0, errors.New("it is not a range of ports")
 	}
 	return first, last, nil
@@ -104,13 +100,12 @@ func portRange(text string) (first, last int, err error) {
 // choosePorts gives each port of an app one of the machine. The ones that the file asks
 // for come first, so that no other takes their place.
 func (c *converter) choosePorts() {
-	taken := map[string]bool{}
-	take := func(port int, protocol string) bool {
-		at := fmt.Sprintf("%d/%s", port, protocol)
-		if taken[at] || c.machine.FreePort != nil && !c.machine.FreePort(port, protocol) {
+	taken := map[int]bool{}
+	take := func(port int) bool {
+		if port < app.FirstPort || taken[port] || c.machine.FreePort != nil && !c.machine.FreePort(port) {
 			return false
 		}
-		taken[at] = true
+		taken[port] = true
 		return true
 	}
 	var others []*wantedPort
@@ -118,7 +113,7 @@ func (c *converter) choosePorts() {
 		port := &c.apps[wanted.service].Document.Ports[wanted.index]
 		isFound := false
 		for number := wanted.first; number != 0 && number <= wanted.last && !isFound; number++ {
-			if take(number, port.Protocol) {
+			if take(number) {
 				port.Machine.Value, isFound = number, true
 			}
 		}
@@ -139,8 +134,8 @@ func (c *converter) choosePorts() {
 			}
 		}
 		chosen := 0
-		for number := start; number <= maxPort && chosen == 0; number++ {
-			if take(number, port.Protocol) {
+		for number := start; number <= app.LastPort && chosen == 0; number++ {
+			if take(number) {
 				chosen = number
 			}
 		}
@@ -156,6 +151,20 @@ func (c *converter) choosePorts() {
 			c.choose(wanted.service, "ports", fmt.Sprintf("the port that %s gives is not free on 127.0.0.1, so it is %d", given, chosen))
 		default:
 			c.choose(wanted.service, "ports", fmt.Sprintf("%d is not free on 127.0.0.1, so it is %d", wanted.first, chosen))
+		}
+	}
+}
+
+// checkPorts refuses the ports that no app can have. The rules are the ones of the
+// document of an app.
+func (c *converter) checkPorts() {
+	for _, name := range c.names {
+		var ports []app.Port
+		for _, port := range c.apps[name].Document.Ports {
+			ports = append(ports, app.Port{Container: port.Container.Value, Machine: port.Machine.Value})
+		}
+		if err := whyInvalid(app.Document{Ports: ports}.CheckPorts()); err != nil {
+			c.stop(name, "ports", err.Error())
 		}
 	}
 }

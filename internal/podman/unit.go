@@ -149,6 +149,8 @@ type configuration struct {
 	// dataFolders are the ones whose mounts are there only because of the image.
 	dataFolders []string
 	document    app.Document // for the options that need nothing else
+	// dependencies are the apps for which this one waits.
+	dependencies []app.Awaited
 }
 
 // configurationOf is what an order gives to an app, with the version of the image and
@@ -160,8 +162,14 @@ func configurationOf(order app.Order, of image, dataFolders []string, variables 
 	}
 	return configuration{
 		app: order.App, operation: order.Operation, image: of, variables: variables,
-		mounts: mounts, dataFolders: dataFolders, document: *order.Document,
+		mounts: mounts, dataFolders: dataFolders, document: *order.Document, dependencies: order.Dependencies,
 	}
+}
+
+// keepIn writes down what the operation that gives the app this configuration made.
+func (c configuration) keepIn(made *Made) {
+	made.Image, made.ImageID, made.ImageHasCheck = c.image.exact, c.image.id, c.image.hasCheck
+	made.DataFolders = c.dataFolders
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -175,6 +183,12 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("StartLimitIntervalSec", "0")                              // systemd would give up on an app that keeps failing
 	u.set("Wants", sharedNetworkUnit)
 	u.set("After", sharedNetworkUnit)
+	// When the machine starts, systemd starts the apps in this order. It does not wait
+	// until one is healthy, starts none because of another, and starts this one whatever
+	// happened to the others.
+	for _, d := range c.dependencies {
+		u.set("After", service(d.ID))
+	}
 
 	u.section("Container")
 	u.set("ContainerName", name)
@@ -203,6 +217,9 @@ func (c configuration) unit() ([]byte, error) {
 			continue
 		}
 		u.setText("Environment", v.name+"="+v.value)
+	}
+	for _, port := range c.document.Ports {
+		u.set("PublishPort", fmt.Sprintf("%s:%d", port.Address(), port.Container))
 	}
 	if err := c.writeHealthCheck(&u); err != nil {
 		return nil, err

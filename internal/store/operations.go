@@ -28,7 +28,11 @@ type Operation struct {
 	Result   app.Result
 	Reason   string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
-	Allowed   bool
+	Allowed bool
+	// Awaited are the apps for which the machine waits before it starts this one. They
+	// are here only until the operation is given to the machine, right after it was
+	// accepted, because the machine has them from then on.
+	Awaited   []app.Awaited
 	CreatedAt time.Time
 	EndedAt   time.Time // zero while it runs
 }
@@ -256,6 +260,14 @@ func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, 
 	return err
 }
 
+// SetImageHasCheck records whether the image of the current revision of the app has a
+// health check.
+func (c *OperationChange) SetImageHasCheck(ctx context.Context, has bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET image_has_check = ?2
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID, has)
+	return err
+}
+
 // SetShouldRun records whether a person wants the app to run.
 func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ? WHERE id = ?`, shouldRun, c.Operation.App.ID)
@@ -270,8 +282,11 @@ func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
 	return err
 }
 
-// RemoveApp removes the app, whose name another one can then have.
+// RemoveApp removes the app, whose name and ports others can then have.
 func (c *OperationChange) RemoveApp(ctx context.Context) error {
+	if _, err := c.tx.ExecContext(ctx, `DELETE FROM ports WHERE app_id = ?`, c.Operation.App.ID); err != nil {
+		return err
+	}
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, c.Operation.App.ID)
 	return err
 }
