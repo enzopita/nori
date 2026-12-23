@@ -248,6 +248,7 @@ func (r routes) registerApps() {
 		Path:        ProjectsPath + "/{project}/apps/{app}/go-back",
 		Summary:     "Start the operation that gives an app again what an older revision had",
 		Description: "The app gets the document and the exact version of the image of that revision, as a new revision. Its data stays as it is. " +
+			"It cannot if a volume of that revision was deleted, if something else has one of its ports, or if the app cannot wait for the apps that it depended on. " +
 			"Everything else is as when an app changes, with the ID and the revision that the caller knows.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {

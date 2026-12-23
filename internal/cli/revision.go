@@ -229,8 +229,10 @@ an older revision, and wait until it is ready. This makes a new revision, so you
 come back from it in the same way.
 
 Going back restores the configuration and the image, never data. What a newer
-version of the app wrote or converted stays as it is. If one of the volumes was
-deleted, nothing changes.
+version of the app wrote or converted stays as it is.
+
+Nothing changes if one of the volumes was deleted, if something else has one of the
+ports, or if the app cannot wait anymore for the apps that it depended on.
 
 The machine still has the image of the revision before the current one, so going back
 to that one does not need the registry. An older one can need it, and nothing changes

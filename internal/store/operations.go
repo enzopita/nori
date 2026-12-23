@@ -41,6 +41,8 @@ type Operation struct {
 type OldRevision struct {
 	Number int64
 	Image  string // exact version
+	// ImageLacksCheck is the one of Revision.
+	ImageLacksCheck bool
 }
 
 // BegunStep is a step that an operation began.
@@ -53,14 +55,14 @@ const (
 	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
 		operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
-		coalesce(deleted.id, ''), coalesce(deleted.name, ''), operations.back_to,
-		(SELECT older.image FROM revisions AS older WHERE older.app_id = apps.id AND older.number = operations.back_to)`
+		coalesce(deleted.id, ''), coalesce(deleted.name, ''), operations.back_to, older.image, older.image_has_check IS FALSE`
 	operationTables = `operations
 		LEFT JOIN apps ON apps.id = operations.app_id
 		LEFT JOIN volumes AS deleted ON deleted.id = operations.volume_id
 		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id)
 		JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id)
-		` + currentRevision
+		` + currentRevision + `
+		LEFT JOIN revisions AS older ON older.app_id = operations.app_id AND older.number = operations.back_to`
 )
 
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
@@ -77,8 +79,9 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		var createdAt int64
 		var endedAt, backTo sql.NullInt64
 		var oldImage sql.NullString
+		var oldLacksCheck bool
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Deletes.ID, &o.Deletes.Name, &backTo, &oldImage)
+			&o.Deletes.ID, &o.Deletes.Name, &backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +94,7 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 			o.EndedAt = time.Unix(endedAt.Int64, 0).UTC()
 		}
 		if backTo.Valid {
-			o.BackTo = &OldRevision{backTo.Int64, oldImage.String}
+			o.BackTo = &OldRevision{backTo.Int64, oldImage.String, oldLacksCheck}
 		}
 		found = append(found, o)
 	}

@@ -286,7 +286,7 @@ func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	i.admin.waitForMachine("web", true)
 
-	for _, action := range []string{"start", "restart"} {
+	for _, action := range []string{"start", "restart", "update-image"} {
 		refused := parseFailure(t, i.admin.change(action, "blog/web", "--json").stderr)
 		if want := "dependency-gone"; refused.Code != want {
 			t.Errorf("%s: the code is %q, want %q", action, refused.Code, want)

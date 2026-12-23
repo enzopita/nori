@@ -121,11 +121,22 @@ func (e CannotGoBackError) Error() string {
 
 func (CannotGoBackError) Unwrap() error { return ErrCannotGoBack }
 
+// cannotGoBack refuses to make an app like a revision again, for a reason that the audit
+// log has too.
+func cannotGoBack(revision int64, reason error) error {
+	return access.RefusedError{Reason: CannotGoBackError{revision, reason}}
+}
+
 // GoBack starts the operation that gives an app again what one of its older revisions
 // had, with the exact version of its image, as ChangeApp does. It makes a new revision.
 // It returns ErrRevisionNotFound if the app never had that one, and a CannotGoBackError
 // if the app cannot be like it again.
 func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name string, from Seen, to int64) (Operation, error) {
+	// As in CreateApp, the caller learns what this found only if they can change the app.
+	ports, unusable := m.portsForChange(ctx, by, project, name, func(found store.App) (app.Document, error) {
+		old, err := m.control.View(by).Revision(ctx, found.ID, to)
+		return old.Document, err
+	})
 	return m.changeApp(ctx, by, access.PermissionAdmin, access.ActionGoBack, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
@@ -142,8 +153,28 @@ func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name 
 			if old.Document.Is(found.Document) && old.Image == found.Revision.Image && hasVolumes(found, old.Volumes) {
 				return change.EndAtOnce(ctx, started)
 			}
-			return change.PlaceVolumesOf(ctx, started, old)
+			if unusable != nil {
+				return Operation{}, unusable
+			}
+			if started, err = change.PlaceVolumesOf(ctx, started, old); err != nil {
+				return Operation{}, err
+			}
+			started, refusal, err := ports.reserve(ctx, change, by, started)
+			if refusal != nil {
+				return Operation{}, cannotGoBack(to, whyNotItsPorts(refusal))
+			}
+			return started, err
 		})
+}
+
+// whyNotItsPorts says why an app cannot have the ports of an older revision, which nobody
+// sees in the answer.
+func whyNotItsPorts(refusal error) error {
+	inUse, ok := errors.AsType[PortInUseError](refusal)
+	if !ok || inUse.Port == 0 {
+		return refusal
+	}
+	return fmt.Errorf("it had the port %d of the machine, and %w", inUse.Port, inUse.Reason)
 }
 
 // UpdateImage starts the operation that gives an app the version that the name of its
@@ -175,8 +206,10 @@ func hasVolumes(a store.App, volumes []store.RevisionVolume) bool {
 // Everything that keeps an app from being like an old revision is checked here, before
 // the operation starts. What a revision names can be gone since, and something else can
 // have its name now, so whatever has an ID is looked for by the ID that the revision
-// recorded, which is of the operation that made it. A reason becomes a
-// CannotGoBackError, inside of an access.RefusedError for the audit log.
+// recorded, which is of the operation that made it. Each reason goes with cannotGoBack.
+//
+// Two reasons come later, because an operation has to have what it gives to an app: GoBack
+// finds that a port is not free, and awaitedBy that the app cannot depend on another one.
 func revisionToGoBackTo(ctx context.Context, change *store.ProjectChange, of store.App, number int64) (store.WholeRevision, error) {
 	old, err := change.Revision(ctx, of.ID, number)
 	if errors.Is(err, store.ErrNotFound) {
@@ -187,12 +220,12 @@ func revisionToGoBackTo(ctx context.Context, change *store.ProjectChange, of sto
 	}
 	// An older version of Nori can have accepted what this one does not.
 	if err := old.Document.Check(); err != nil {
-		return store.WholeRevision{}, access.RefusedError{Reason: CannotGoBackError{number, err}}
+		return store.WholeRevision{}, cannotGoBack(number, err)
 	}
 	for _, volume := range old.Volumes {
 		if volume.Deleted {
 			gone := fmt.Errorf("the volume %s, which it had in %s, was deleted with its data", volume.Name, volume.Folder)
-			return store.WholeRevision{}, access.RefusedError{Reason: CannotGoBackError{number, gone}}
+			return store.WholeRevision{}, cannotGoBack(number, gone)
 		}
 	}
 	return old, nil

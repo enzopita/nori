@@ -14,6 +14,7 @@ import (
 // document asks for, because an app has it.
 type PortTakenError struct {
 	Index int    // of the port in the document
+	Port  int    // of the machine
 	App   string // full name of the app that has it, or empty if the access token does not cover it
 	// ChosenFor is another port of the container, if Nori chose the port of the machine
 	// for that one, and the document of the same app still has it. Otherwise it is 0.
@@ -97,7 +98,7 @@ func (c *ProjectChange) whoHasPort(ctx context.Context, started Operation, index
 	for container, chosen := range started.App.ChosenPorts {
 		leavesItToNori := func(p app.Port) bool { return p.Container == container && p.Machine == 0 }
 		if chosen == port && slices.ContainsFunc(started.Document.Ports, leavesItToNori) {
-			return PortTakenError{Index: index, App: started.App.FullName(), ChosenFor: container}
+			return PortTakenError{Index: index, Port: port, App: started.App.FullName(), ChosenFor: container}
 		}
 	}
 	var id, project, name string
@@ -112,9 +113,9 @@ func (c *ProjectChange) whoHasPort(ctx context.Context, started Operation, index
 	case id == started.App.ID:
 		return nil
 	case !covered:
-		return PortTakenError{Index: index}
+		return PortTakenError{Index: index, Port: port}
 	default:
-		return PortTakenError{Index: index, App: app.FullName(project, name)}
+		return PortTakenError{Index: index, Port: port, App: app.FullName(project, name)}
 	}
 }
 
