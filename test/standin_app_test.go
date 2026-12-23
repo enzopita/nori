@@ -51,7 +51,8 @@ const podmanForApps = `"volume ls --format json")
 	done ;;
 "secret rm --ignore "*)
 	shift 3
-	for name; do rm -f "$HOME/secret-$name"; done ;;
+	for name; do rm -f "$HOME/secret-$name"; done
+	while [ -e "$HOME/rm-secret-held" ]; do touch "$HOME/rm-secret-waits"; sleep 0.02; done ;;
 "info --format json")
 	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
 "info --format {{.Store.VolumePath}}") echo "$HOME/volumes" ;;

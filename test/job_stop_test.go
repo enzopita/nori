@@ -225,6 +225,21 @@ func TestJobHasTheTimeToStopThatItAsksFor(t *testing.T) {
 	}
 }
 
+// replacesSecretOfRunningJob gives the secret blog/PASSWORD another value while the job
+// blog/migrate runs, which has an ID. The job receives it the next time that it runs.
+func (i *interruption) replacesSecretOfRunningJob(jobID string) {
+	i.t.Helper()
+	release := i.web.holdsJobs()
+	running := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+	i.admin.waitForStep(running.ID, "running")
+	if r := i.admin.replaceSecret("PASSWORD", newSecretValue); r.exitCode != 0 {
+		i.t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.web.endsJob(jobID, 0)
+	i.admin.ended(running.ID)
+	release()
+}
+
 // The agent is killed after it gave the job its unit for this run, and before the job
 // starts. Whoever cancelled the run since expects that it never happens.
 func TestRunThatIsCancelledBeforeItsJobStartsNeverRuns(t *testing.T) {
@@ -235,14 +250,8 @@ func TestRunThatIsCancelledBeforeItsJobStartsNeverRuns(t *testing.T) {
 			i := startsInterruption(t)
 			i.admin.createSecret("blog/PASSWORD", secretValue)
 			job := i.admin.createdApp("blog/migrate", "--job", "-e", "A="+asSecret("PASSWORD"))
-			if replaced { // the job receives it the next time that it runs
-				release := i.web.holdsJobs()
-				running := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
-				i.admin.waitForStep(running.ID, "running")
-				i.admin.replaceSecret("PASSWORD", "another value")
-				i.web.endsJob(job.ID, 0)
-				i.admin.ended(running.ID)
-				release()
+			if replaced {
+				i.replacesSecretOfRunningJob(job.ID)
 			}
 			before, containers := i.admin.jobNow().LastRun, i.web.containersOf(job.ID)
 			release := i.web.makesSystemd("reloads-held")

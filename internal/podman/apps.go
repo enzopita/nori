@@ -117,6 +117,10 @@ type Made struct {
 	CanStart bool `json:"can_start,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
+	// Stays says that the app keeps what the operation gave it: it became ready with that, or
+	// nothing had to run. The operation writes this down before it deletes what the app had
+	// before. From then on, it neither judges the app again nor goes back.
+	Stays bool `json:"stays,omitempty"`
 	// Failure is why a change goes back, or why a job did not end well. It is empty if
 	// that is not so.
 	Failure string `json:"failure,omitempty"`
@@ -765,15 +769,29 @@ func startOnce(ctx context.Context, appID string, journal Journal, of func(*Made
 	return keptTime(journal, of)
 }
 
+// checkUntilReady waits until an app is ready, unless it became so before the operation was
+// interrupted, and writes that down.
 func checkUntilReady(ctx context.Context, appID, timeout string, journal Journal) error {
 	if err := journal.Begin(app.Checking); err != nil {
+		return err
+	}
+	made, err := journal.Made()
+	if err != nil || made.Stays {
 		return err
 	}
 	since, err := keptTime(journal, tried)
 	if err != nil {
 		return err
 	}
-	return waitUntilReady(ctx, appID, timeout, since)
+	if err := waitUntilReady(ctx, appID, timeout, since); err != nil {
+		return err
+	}
+	return staysFromNowOn(journal)
+}
+
+// staysFromNowOn writes Made.Stays down.
+func staysFromNowOn(journal Journal) error {
+	return journal.Keep(func(m *Made) { m.Stays = true })
 }
 
 // keptTime returns a time of an operation, which is now if the operation has none yet.

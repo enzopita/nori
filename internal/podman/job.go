@@ -67,7 +67,7 @@ func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.C
 	if err != nil {
 		return false, err
 	}
-	if made.Began.IsZero() {
+	if made.Began.IsZero() && !made.Stays {
 		if order.GivesAgain() {
 			err = a.prepareRunAnew(ctx, order, confidential, journal)
 			if err != nil && !interrupted(ctx) {
@@ -79,6 +79,9 @@ func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.C
 		if err != nil {
 			return false, err
 		}
+	}
+	if made.Began.IsZero() && order.GivesAgain() {
+		cleanBefore(ctx, order)
 	}
 	err = runJob(ctx, order.App.ID, journal)
 	return !errors.Is(err, ErrNeverStarted), err
@@ -128,7 +131,7 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 	if err := journal.Commit(); err != nil {
 		return err
 	}
-	before, err := readUnit(order.App.ID)
+	before, err := unitBefore(order.App.ID, journal)
 	if err != nil {
 		return err
 	}
@@ -142,17 +145,33 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 		}
 		return err
 	}
-	cleanBefore(ctx, order)
-	return nil
+	return staysFromNowOn(journal)
+}
+
+// unitBefore returns the unit that an app had before its operation wrote one, also if an
+// interruption came after that.
+func unitBefore(appID string, journal Journal) (string, error) {
+	made, err := journal.Made()
+	if err != nil || made.Unit != "" {
+		return made.Unit, err
+	}
+	unit, err := readUnit(appID)
+	if err != nil {
+		return "", err
+	}
+	return unit, journal.Keep(func(m *Made) { m.Unit = unit })
 }
 
 // changeJob gives a job that is prepared its new unit, and runs it if the order says so.
 // Whatever the job then does, the change stays.
 func changeJob(ctx context.Context, order app.Order, made Made, journal Journal) (app.Outcome, error) {
-	if made.Began.IsZero() {
+	if !made.Stays {
 		if err := configureJob(ctx, order, made, journal); err != nil {
 			return outcomeOf(ctx, false, err)
 		}
+	}
+	if made.Began.IsZero() {
+		cleanBefore(ctx, order)
 	}
 	var err error
 	if !order.Stopped {
@@ -178,8 +197,7 @@ func configureJob(ctx context.Context, order app.Order, made Made, journal Journ
 		}
 		return err
 	}
-	cleanBefore(ctx, order)
-	return nil
+	return staysFromNowOn(journal)
 }
 
 // startJob starts the container of a job, unless the operation did that before. If something
