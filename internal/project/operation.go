@@ -32,8 +32,8 @@ type Agents interface {
 	Progress(ctx context.Context, machine trust.Fingerprint, operation string, seen int) (app.Progress, error)
 	// Confirm tells the agent that the server has the result.
 	Confirm(ctx context.Context, machine trust.Fingerprint, operation string) error
-	// States returns the state of each app of the machine that did not end.
-	States(ctx context.Context, machine trust.Fingerprint) (app.States, error)
+	// States returns the status of each app of the machine that did not end for good.
+	States(ctx context.Context, machine trust.Fingerprint) (app.Statuses, error)
 }
 
 // Operation describes the operation with an ID. It returns ErrOperationNotFound if
@@ -176,7 +176,28 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
+		if outcome.Image == "" {
+			return errors.New("the machine does not say which version of the image the app has")
+		}
 		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
+	case app.Start, app.Restart:
+		if !outcome.Applied {
+			return nil
+		}
+		if err := change.SetShouldRun(ctx, true); err != nil || outcome.Result != app.Succeeded {
+			return err
+		}
+		return change.MarkReady(ctx)
+	case app.Stop:
+		if !outcome.Applied {
+			return nil
+		}
+		return change.SetShouldRun(ctx, false)
+	case app.Remove:
+		if !outcome.Applied {
+			return nil // what is left of it can be removed again
+		}
+		return change.RemoveApp(ctx)
 	default:
 		return errors.New("nobody knows what the action of the operation leaves")
 	}

@@ -15,6 +15,7 @@ first_port=80
 port_setting=/etc/sysctl.d/90-nori.conf
 delegate_setting=/etc/systemd/system/user@.service.d/90-nori.conf
 needed_podman=5.4
+needed_systemd=254
 
 stop() {
   echo "Nothing was changed: $1" >&2
@@ -46,6 +47,8 @@ To prepare it yourself, create a user for Nori, run nori doctor as that user, an
     ;;
 esac
 [ -d /run/systemd/system ] || stop 'Nori needs systemd, and it does not run on this system'
+systemd=$(systemctl --version | awk 'NR == 1 { print $2 }') # such as 257, or 258~rc1
+[ "${systemd%%[!0-9]*}" -ge "$needed_systemd" ] || stop "this system has systemd $systemd, and Nori needs $needed_systemd or later, which a newer release of the system has"
 
 [ "$(id -u)" = 0 ] || stop 'preparing a machine needs root. Run: sudo sh prepare-machine.sh'
 

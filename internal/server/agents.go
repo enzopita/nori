@@ -198,14 +198,15 @@ func (a *connectedAgents) Confirm(ctx context.Context, machine trust.Fingerprint
 	return briefly(agent.Confirm(ctx, operation))
 }
 
-// States asks the agent of a machine for the states of its apps.
-func (a *connectedAgents) States(ctx context.Context, machine trust.Fingerprint) (app.States, error) {
+// States asks the agent of a machine for the status of each app that did not end for
+// good.
+func (a *connectedAgents) States(ctx context.Context, machine trust.Fingerprint) (app.Statuses, error) {
 	agent, err := a.of(machine)
 	if err != nil {
 		return nil, err
 	}
-	states, err := agent.States(ctx)
-	return states, briefly(err)
+	statuses, err := agent.States(ctx)
+	return statuses, briefly(err)
 }
 
 // briefly returns an error that says of another one what brief does, for whoever

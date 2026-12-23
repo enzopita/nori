@@ -27,8 +27,8 @@ type Apps interface {
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	// Confirm says that the server has the result of an operation.
 	Confirm(operation string) error
-	// States returns the state of each app that did not end.
-	States(ctx context.Context) (app.States, error)
+	// States returns the status of each app that did not end for good.
+	States(ctx context.Context) (app.Statuses, error)
 }
 
 // ErrUnknownOperation means that an agent has no record of an operation. That never
@@ -129,17 +129,17 @@ func (a *Agent) Confirm(ctx context.Context, operation string) error {
 	return a.tell(ctx, http.MethodDelete, pathOf(operation), struct{}{})
 }
 
-// States asks the agent for the state of each app that did not end. The answer is
-// safe to show, even if someone else controls the machine.
-func (a *Agent) States(ctx context.Context) (app.States, error) {
-	states, err := ask[app.States](ctx, a, appsPath)
+// States asks the agent for the status of each app that did not end for good. The
+// answer is safe to show, even if someone else controls the machine.
+func (a *Agent) States(ctx context.Context) (app.Statuses, error) {
+	statuses, err := ask[app.Statuses](ctx, a, appsPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := states.Check(); err != nil {
+	if err := statuses.Check(); err != nil {
 		return nil, err
 	}
-	return states, nil
+	return statuses, nil
 }
 
 func pathOf(operation string) string { return operationsPath + "/" + url.PathEscape(operation) }

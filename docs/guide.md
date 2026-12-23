@@ -4,7 +4,7 @@ How to set up Nori on your machines, use it, and keep it running.
 
 ## Set it up
 
-You need one or more Linux machines with systemd, whose system offers Podman 5.4 or later. Nori is tested on Debian 13, Ubuntu 26.04 and Fedora 45. The script and the commands below also know openSUSE, Arch Linux, and the systems that derive from any of these, such as AlmaLinux and Linux Mint.
+You need one or more Linux machines whose system has systemd 254 or later, and offers Podman 5.4 or later. Nori is tested on Debian 13, Ubuntu 26.04 and Fedora 45. The script and the commands below also know openSUSE, Arch Linux, and the systems that derive from any of these, such as AlmaLinux and Linux Mint.
 
 To reach each other, the machines need a network. A private one, such as Tailscale or WireGuard, is safer than the internet, and the address below is of such a network.
 
@@ -101,7 +101,7 @@ nori app create blog/web --image nginx:1.29
 
 If you have more than one machine, choose one with `--machine`. The name of the image works as in Docker, and `nori app show blog/web` has the exact version that the app runs. An image that does not exist, or that has no version for the architecture of the machine, is refused, and so is one that keeps data in a volume, because Nori has no volumes yet. Private images do not work yet either.
 
-The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
+The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready. If it does not, it is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
 
 ```sh
 journalctl --user --unit nori-app-<id>
@@ -118,7 +118,24 @@ The name of an app follows the rule of the names of projects, but it cannot be `
 
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
 
-An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container or its network by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+Starting, stopping and restarting an app need `operate` over its project, and removing one needs `admin`:
+
+```sh
+nori app stop blog/web
+nori app start blog/web
+nori app restart blog/web
+nori app remove blog/web
+```
+
+An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready within 2 minutes, they fail, and the machine goes on starting the app until it works or you stop it.
+
+Removing an app removes its container and what Nori created for it. The image stays on the machine, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If another app got the name since you were asked, nothing is removed, and it asks again. Another app can then have the name.
+
+An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
+
+An app that ends by itself is `restarting`, and `nori app list` says how many times it failed. The machine starts it again after 1 second, then after about twice as long each time, up to 1 minute. It never gives up, so an app comes back by itself after a database that it needs does. Once the app ran for 10 minutes in a row, the count and the wait start over. `nori app start` tries again at once, and `nori app stop` ends the attempts.
+
+An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 

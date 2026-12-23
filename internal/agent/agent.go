@@ -57,6 +57,14 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	if err != nil {
 		return err
 	}
+	forget := func(ctx context.Context) {
+		if err := podman.ForgetFailures(ctx); err != nil {
+			slog.Error("the apps that fail keep their longest wait", "error", err)
+		}
+	}
+	if err := work.Go(forget); err != nil {
+		return err
+	}
 	return stayConnected(ctx, m.Server, func() error { return m.connect(ctx, apps, connected) })
 }
 

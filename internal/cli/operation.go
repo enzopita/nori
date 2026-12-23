@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/client"
 )
 
@@ -143,7 +144,12 @@ func report(command *cobra.Command, text string) {
 func stepText(o api.Operation, step api.OperationStep) string {
 	switch step {
 	case api.StepDownloading:
+		if o.Document == nil {
+			return "Downloading the image on " + string(o.Machine)
+		}
 		return fmt.Sprintf("Downloading %s on %s", o.Document.Image, o.Machine)
+	case api.StepStopping:
+		return "Stopping the container"
 	case api.StepStarting:
 		return "Starting the container"
 	case api.StepChecking:
@@ -156,13 +162,42 @@ func stepText(o api.Operation, step api.OperationStep) string {
 // doneText and failedText say how an operation ended. A new action has words of its
 // own in both.
 func doneText(o api.Operation) string {
-	return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine)
+	where := fmt.Sprintf("the app %s on %s", fullName(o.Project, o.App), o.Machine)
+	switch app.Action(o.Action) {
+	case app.Create:
+		return "Created " + where + ", and it is running\n"
+	case app.Start:
+		return "Started " + where + ", and it is running\n"
+	case app.Stop:
+		return "Stopped " + where + ". It stays stopped until someone starts it\n"
+	case app.Restart:
+		return "Restarted " + where + ", and it is running\n"
+	case app.Remove:
+		return fmt.Sprintf("Removed the app %s from %s\n", fullName(o.Project, o.App), o.Machine)
+	default:
+		return "Did what was asked of " + where + "\n" // only a newer server knows what
+	}
 }
 
 func failedText(o api.Operation) string {
 	name := fullName(o.Project, o.App)
-	if slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting }) {
+	tried := slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting || s.Step == api.StepChecking })
+	switch action := app.Action(o.Action); {
+	case action == app.Create && tried:
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
+	case action == app.Create:
+		return fmt.Sprintf("the app %s was not created", name)
+	case action == app.Stop:
+		return fmt.Sprintf("the app %s was not stopped", name)
+	case action == app.Remove:
+		return fmt.Sprintf("the app %s was not removed", name)
+	case (action == app.Start || action == app.Restart) && tried:
+		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Start:
+		return fmt.Sprintf("the app %s was not started", name)
+	case action == app.Restart:
+		return fmt.Sprintf("the app %s was not restarted", name)
+	default:
+		return fmt.Sprintf("the operation on the app %s failed", name)
 	}
-	return fmt.Sprintf("the app %s was not created", name)
 }

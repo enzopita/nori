@@ -155,6 +155,10 @@ var migrations = []string{
 		repeats            INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
+
+	// An app has at most one operation that did not end.
+	`DROP INDEX unfinished_operations;
+	CREATE UNIQUE INDEX unfinished_operations ON operations (app_id) WHERE ended_at IS NULL;`,
 }
 
 // Store is an open database.

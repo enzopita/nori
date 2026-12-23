@@ -16,7 +16,9 @@ import (
 type OperationAction string
 
 // Schema lists the actions.
-func (OperationAction) Schema(huma.Registry) *huma.Schema { return enumOf(app.Create) }
+func (OperationAction) Schema(huma.Registry) *huma.Schema {
+	return enumOf(app.Create, app.Start, app.Stop, app.Restart, app.Remove)
+}
 
 // OperationResult is how an operation ended, or that it did not.
 type OperationResult string
@@ -39,19 +41,20 @@ type OperationStep string
 // The steps.
 const (
 	StepDownloading OperationStep = OperationStep(app.Downloading)
+	StepStopping    OperationStep = OperationStep(app.Stopping)
 	StepStarting    OperationStep = OperationStep(app.Starting)
 	StepChecking    OperationStep = OperationStep(app.Checking)
 )
 
 // Schema lists the steps.
 func (OperationStep) Schema(huma.Registry) *huma.Schema {
-	return enumOf(StepDownloading, StepStarting, StepChecking)
+	return enumOf(StepDownloading, StepStopping, StepStarting, StepChecking)
 }
 
 // BegunStep is a step that an operation began. It ends when the next one begins, or
 // with the operation.
 type BegunStep struct {
-	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With starting, it starts the container. With checking, it waits until the app is ready"`
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready"`
 	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
 }
 
@@ -63,7 +66,7 @@ type Operation struct {
 	App       AppName         `json:"app" doc:"Name of the app"`
 	AppID     string          `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine   MachineName     `json:"machine" doc:"Name of the machine where the app is"`
-	Document  app.Document    `json:"document" doc:"What the operation gives to the app"`
+	Document  *app.Document   `json:"document,omitempty" doc:"What the operation gives to the app. It is missing if the operation does not change what the app is"`
 	Result    OperationResult `json:"result" doc:"How the operation ended, or running while it did not"`
 	Reason    string          `json:"reason,omitempty" doc:"Why the operation failed, for a person"`
 	Steps     []BegunStep     `json:"steps" doc:"Steps that the operation began, in order"`
