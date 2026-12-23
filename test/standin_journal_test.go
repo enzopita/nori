@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,27 +60,32 @@ func (s systemd) addToJournal(entries ...journalEntry) error {
 	return err
 }
 
-// readJournal returns the entries after the first ones that were seen already.
-func (s systemd) readJournal(seen int) ([]journalEntry, error) {
+// readJournal returns the entries that begin at a place of the file, and the place
+// where the next ones will.
+func (s systemd) readJournal(from int64) (entries []journalEntry, next int64, err error) {
 	if _, err := os.Stat(s.journalLost()); err == nil {
-		return nil, nil
+		return nil, from, nil
 	}
-	content, err := os.ReadFile(s.entries())
+	file, err := os.Open(s.entries())
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, from, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	var entries []journalEntry
+	defer file.Close()
+	content, err := io.ReadAll(io.NewSectionReader(file, from, math.MaxInt64-from))
+	if err != nil {
+		return nil, 0, err
+	}
 	for line := range strings.Lines(string(content)) {
 		var entry journalEntry
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		entries = append(entries, entry)
 	}
-	return entries[min(seen, len(entries)):], nil
+	return entries, from + int64(len(content)), nil
 }
 
 // standInForSystemdCat writes each line of its input to the journal.
@@ -167,7 +173,7 @@ func numberOf(cursor string) (int, error) {
 }
 
 func (q *journalQuery) answer() error {
-	entries, err := q.systemd.readJournal(0)
+	entries, next, err := q.systemd.readJournal(0)
 	if err != nil {
 		return err
 	}
@@ -201,8 +207,8 @@ func (q *journalQuery) answer() error {
 		return err
 	}
 	for seen := len(entries); ; time.Sleep(10 * time.Millisecond) {
-		added, err := q.systemd.readJournal(seen)
-		if err != nil {
+		var added []journalEntry
+		if added, next, err = q.systemd.readJournal(next); err != nil {
 			return err
 		}
 		for _, entry := range added {

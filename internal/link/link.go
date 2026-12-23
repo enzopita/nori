@@ -43,7 +43,7 @@ const (
 	// maxUnread is how much of an answer the server keeps in memory until it reads it.
 	// The agent waits with the rest. Many people can follow logs at the same time, and
 	// some of them slowly.
-	maxUnread = 128 << 10
+	maxUnread = 64 << 10
 	// refusalTimeout is how long an agent that is refused can take to hear it.
 	refusalTimeout = 2 * time.Second
 	// silence is how long one side lets the other be silent before it asks for a

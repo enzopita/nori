@@ -211,16 +211,18 @@ func TestServerHangsUpOnAFollowerThatReadsNothing(t *testing.T) {
 	}
 }
 
+// maxFollowers is how many logs a server follows at the same time.
+const maxFollowers = 20
+
 func TestServerFollowsALimitedNumberOfLogs(t *testing.T) {
 	t.Parallel()
-	const limit = 50
 	s, admin := machineThatNeverStopsWriting(t)
 	tool := newTool(t, s)
 	tool.http.Transport = newHTTP2Transport()
 	tool.http.Timeout = 0
 	t.Cleanup(tool.http.CloseIdleConnections)
 	var followed []*http.Response
-	for range limit {
+	for range maxFollowers {
 		response := tool.call(http.MethodGet, followPath, "Bearer "+s.token())
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("after %d logs, the server answered %s", len(followed), response.Status)

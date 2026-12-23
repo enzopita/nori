@@ -139,9 +139,10 @@ func (a *Agent) Logs(ctx context.Context, query app.LogQuery) (app.Logs, error) 
 
 // LogStream gives the lines of a log as the agent sends them.
 type LogStream struct {
-	body io.ReadCloser
-	read *bufio.Reader
-	stop context.CancelFunc
+	body   io.ReadCloser
+	read   *bufio.Reader
+	record []byte // the last one, whose memory the next one uses
+	stop   context.CancelFunc
 }
 
 // maxRecord is more than a line takes on its way from the agent: a third more than its
@@ -160,7 +161,7 @@ func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.
 		stop()
 		return nil, err
 	}
-	stream := &LogStream{body: response.Body, read: bufio.NewReaderSize(response.Body, maxRecord), stop: stop}
+	stream := &LogStream{body: response.Body, read: bufio.NewReader(response.Body), stop: stop}
 	if response.StatusCode != http.StatusOK {
 		stream.Close()
 		return nil, logsFailure(answeredError{response.StatusCode})
@@ -176,17 +177,32 @@ func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.
 // The text of the line can be anything. The rest is safe to show, even if someone else
 // controls the machine. It fails once the stream ends, because the agent never ends it.
 func (s *LogStream) Next() (line app.LogLine, more bool, err error) {
-	record, err := s.read.ReadSlice('\n')
-	if err != nil {
+	if err := s.readRecord(); err != nil {
 		return app.LogLine{}, false, fmt.Errorf("the agent does not go on with a log: %w", err)
 	}
-	if err := json.Unmarshal(record, &line); err != nil {
+	if err := json.Unmarshal(s.record, &line); err != nil {
 		return app.LogLine{}, false, err
 	}
 	if err := line.Check(); err != nil {
 		return app.LogLine{}, false, err
 	}
 	return line, s.read.Buffered() > 0, nil
+}
+
+// readRecord reads the next record. Most are short, so only a long one takes more
+// memory than the buffer.
+func (s *LogStream) readRecord() error {
+	s.record = s.record[:0]
+	for {
+		part, err := s.read.ReadSlice('\n')
+		if len(s.record)+len(part) > maxRecord {
+			return errors.New("it sent a line that is too long")
+		}
+		s.record = append(s.record, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return err
+		}
+	}
 }
 
 // Close tells the agent to stop.

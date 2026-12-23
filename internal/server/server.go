@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
@@ -51,9 +52,15 @@ type Started struct {
 	Exposed     []string // files with the data, or with its key, that other users can read
 }
 
+// garbagePercent is how much garbage the server lets pile up, compared with the memory
+// that it uses. That is half of what Go does by itself: the server has little to do and
+// a budget of memory, which the garbage of many callers would exceed.
+const garbagePercent = 50
+
 // Run serves until ctx is done. It calls started once, when it is ready to
 // answer, and gives up if started fails.
 func Run(ctx context.Context, config Config, started func(Started) error) (err error) {
+	debug.SetGCPercent(garbagePercent)
 	listener, err := listen(ctx, config.Listen)
 	if err != nil {
 		return err
