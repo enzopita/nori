@@ -9,7 +9,7 @@
 
 Nori is being built as one place to run and look after your apps across one or more Linux machines. When apps are spread around, you end up connecting to each machine just to find what is running. Existing platforms can demand root access everywhere, use a large share of a small machine's memory, and leave little record of who changed what.
 
-Nori creates apps from images, and changes, starts, stops, and removes them, but does not give them storage, open their ports, or keep their secrets yet, and there is no web interface. Today it gives you a command line view of your machines, their apps and containers, access, and activity.
+Nori creates apps from images, opens their ports on the machine itself, and changes, starts, stops, and removes them, but does not give them storage or keep their secrets yet, and there is no web interface. Today it gives you a command line view of your machines, their apps and containers, access, and activity.
 
 ## What works today
 
@@ -29,7 +29,7 @@ Nori is designed to leave the memory for your apps, and its tests fail when it u
 
 ## What's next
 
-The next work is storage, ports, and secrets for apps, first from the command line and then through a web interface. After that come publishing apps on your own domain with automatic HTTPS and updates that keep them online, deploying straight from a Git repository, backups, and letting AI assistants work with Nori within the access you grant.
+The next work is storage and secrets for apps, first from the command line and then through a web interface. After that come publishing apps on your own domain with automatic HTTPS and updates that keep them online, deploying straight from a Git repository, backups, and letting AI assistants work with Nori within the access you grant.
 
 ## Learn more
 
