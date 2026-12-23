@@ -87,7 +87,8 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 		})
 		t.Run("while Podman downloads it", func(t *testing.T) {
 			layers := func() []string {
-				return strings.Fields(m.must(t, "sudo ls /home/nori/.local/share/containers/storage/overlay"))
+				// Podman makes the folder in the first download.
+				return strings.Fields(m.run(t, "sudo ls /home/nori/.local/share/containers/storage/overlay").stdout)
 			}
 			before := layers() // some of which Nori can still delete, with the image that no app has
 			halfway, step := start(t, m.create("halfway", otherLargeImage)+password)
