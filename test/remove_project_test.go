@@ -709,3 +709,18 @@ func TestProjectIsEitherRemovedOrChanged(t *testing.T) {
 		})
 	}
 }
+
+func TestImagesThatOnlyARemovedProjectNeedsAreDeleted(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	web.updatesTo(admin, version2)
+	admin.createProject("shop")
+	admin.createdApp("shop/web") // with the version that the tag has now
+	web.waitForImages(version1, version2)
+
+	if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	web.waitForImages(version2)
+}
