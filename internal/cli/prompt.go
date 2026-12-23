@@ -64,16 +64,16 @@ func readInput(command *cobra.Command) ([]byte, error) {
 	if !ok || !term.IsTerminal(int(file.Fd())) {
 		return waitFor(command.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, maxInput)) })
 	}
-	input, err := readHidden(command, file, "Access token: ")
+	input, err := readHiddenLine(command, file, "Access token: ")
 	if errors.Is(err, io.EOF) {
 		return nil, errNoToken // Ctrl+C or Ctrl+D
 	}
 	return input, err
 }
 
-// readHidden asks the person at a terminal for a line, without showing it. It returns
+// readHiddenLine asks the person at a terminal for a line, without showing it. It returns
 // io.EOF if they gave up, with Ctrl+C or Ctrl+D.
-func readHidden(command *cobra.Command, file *os.File, question string) ([]byte, error) {
+func readHiddenLine(command *cobra.Command, file *os.File, question string) ([]byte, error) {
 	// The terminal stops showing what is typed before it asks, and shows it
 	// again however the reading ends.
 	terminal := int(file.Fd())

@@ -600,6 +600,18 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 			term.checkGivenBack()
 		})
 	}
+	t.Run("and refuses one that the terminal cut", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path)
+		term.waitFor("ADMIN_PASSWORD")
+		term.typeKeys(strings.Repeat("a", 5000) + "\r")
+		if code := term.exitCode(); code != exitFailure {
+			t.Errorf("import exited with %d, want %d", code, exitFailure)
+		}
+		if screen, want := term.screen.String(), "too long to type"; !strings.Contains(screen, want) {
+			t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)
+		}
+	})
 	t.Run("but not before the person solves what stops the import", func(t *testing.T) {
 		t.Parallel()
 		other := filepath.Join(t.TempDir(), "compose.yaml")
@@ -696,6 +708,7 @@ func TestImportSendsOnlyFilesOfTheFolderOfTheComposeFile(t *testing.T) {
 		"a folder, without what it has":      {writes("conf/a.conf", "a"), "./conf", nil, []sentFile{{"conf", "folder", "", false}}},
 		"a folder that becomes a volume":     {writes("conf/a.conf", "a"), "./conf", []string{"--folder", "conf=volume"}, []sentFile{{"conf", "folder", "", false}}},
 		"the files of a folder, when wanted": {writes("conf/sub/a.conf", "a"), "./conf", []string{"--folder", "conf=files"}, []sentFile{{"conf", "folder", "", false}, {"conf/sub/a.conf", "file", "a", false}}},
+		"a name that is not text":            {writes("conf/\xff.conf", "a"), "./conf", []string{"--folder", "conf=files"}, []sentFile{{"conf", "folder", "", false}, {"conf/\ufffd.conf", "not-text", "", false}}},
 		"no link that leaves a folder": {func(t *testing.T, folder string) {
 			t.Helper()
 			writes("conf/a.conf", "a")(t, folder)

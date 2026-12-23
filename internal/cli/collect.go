@@ -200,7 +200,12 @@ func (c *collector) addFilesOf(folder string) {
 		if entry.IsDir() {
 			return nil
 		}
-		c.add(path.Join(folder, filepath.ToSlash(inside)))
+		name := path.Join(folder, filepath.ToSlash(inside))
+		if utf8.ValidString(name) {
+			c.add(name)
+		} else { // JSON would give it another name
+			c.found = append(c.found, api.BesideFile{Path: strings.ToValidUTF8(name, "\ufffd"), Kind: api.FoundKind(compose.FoundNotText)})
+		}
 		if len(c.found) > compose.MaxFiles {
 			return fs.SkipAll // the last one says that they are too many
 		}
