@@ -1,0 +1,156 @@
+package test
+
+import (
+	"strings"
+	"testing"
+)
+
+// jobActions are the ones that run the job blog/migrate, with what each command needs.
+var jobActions = map[string][]string{
+	"create": {"--image", "nginx:1.29", "--job"},
+	"run":    nil,
+	"change": {"--variable", "TO=2", "--run"},
+}
+
+func TestJobNeverRunsTwiceForOneOperation(t *testing.T) {
+	t.Parallel()
+	ends := func(exitCode int) func(*computer, string) {
+		return func(web *computer, id string) { web.endsJob(id, exitCode) }
+	}
+	goesOn := func(*computer, string) {}
+	for moment, test := range map[string]struct {
+		step           string
+		meanwhile      func(web *computer, jobID string) // until the agent is back
+		after          func(web *computer, jobID string)
+		result, reason string
+	}{
+		"while it starts":                   {"starting", goesOn, ends(0), "succeeded", ""},
+		"while it runs":                     {"running", goesOn, ends(0), "succeeded", ""},
+		"before it ended well":              {"running", ends(0), goesOn, "succeeded", ""},
+		"before it failed":                  {"running", ends(3), goesOn, "failed", "it ended with the exit code 3"},
+		"before its machine started again":  {"running", (*computer).losesApp, goesOn, "failed", "it was interrupted, because something stopped it on the machine, so nobody knows how far it got"},
+		"while it starts, with its machine": {"starting", (*computer).losesApp, goesOn, "failed", "it was interrupted"},
+	} {
+		for action, args := range jobActions {
+			t.Run(action+" "+moment, func(t *testing.T) {
+				t.Parallel()
+				i, before := startsInterruption(t), 0
+				if action != "create" {
+					before = i.web.containersOf(i.admin.createdApp("blog/migrate", "--job").ID)
+				}
+				i.web.holdsJobs()
+				release := i.web.holdsStarts()
+				started := readJSON[appOperation](i.admin, append([]string{"app", action, "blog/migrate", "--no-wait"}, args...)...)
+				waitUntil(t, "systemd is asked for the job", func() bool { return i.web.systemd().makesWait("starts-held") })
+				if test.step == "running" {
+					release()
+					i.admin.waitForStep(started.ID, "running")
+				}
+
+				kill(i.agent.cmd)
+				<-i.agent.exited
+				if test.step == "starting" {
+					release()
+				}
+				waitUntil(t, "systemd has the container", func() bool {
+					return i.web.systemd().appState(appPrefix+started.AppID).Active == "active"
+				})
+				test.meanwhile(i.web, started.AppID)
+				i.web.startAgent("agent")
+				i.admin.waitForMachine("web", true)
+				test.after(i.web, started.AppID)
+
+				if o := i.admin.ended(started.ID); o.Result != test.result || !strings.Contains(o.Reason, test.reason) {
+					t.Errorf("the operation has %s (%s), want %s (%s)", o.Result, o.Reason, test.result, test.reason)
+				}
+				state := "finished"
+				if test.result == "failed" {
+					state = "failed"
+				}
+				if now := i.admin.jobNow().State; now != state {
+					t.Errorf("the job is %s, want %s", now, state)
+				}
+				if got := i.web.containersOf(started.AppID) - before; got != 1 {
+					t.Errorf("the operation started %d containers, want 1", got)
+				}
+			})
+		}
+	}
+}
+
+// The machine forgets how the job ended when it starts again, so the agent finds it out
+// also while the server is stopped.
+func TestAgentKeepsHowAJobEndedWithoutTheServer(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.web.holdsJobs()
+	started := i.admin.startsJob()
+	i.admin.waitForStep(started.ID, "running")
+
+	i.server.stop()
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.web.endsJob(started.AppID, 0)
+	agent := i.web.startAgentOffline()
+	i.web.waitForRecord(started.ID, `"result":"succeeded"`)
+	agent.stop()
+	i.web.losesApp(started.AppID)
+
+	i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.web.startAgent("agent")
+	if o := i.admin.ended(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}
+
+func TestJobStaysAsItEndedAfterEverythingStartsAgain(t *testing.T) {
+	t.Parallel()
+	for name, state := range map[string]string{"well": "finished", "with an error": "failed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			if state == "failed" {
+				i.web.failsToRunApps()
+			}
+			i.admin.createApp("blog/migrate", "--image", "nginx:1.29", "--job")
+			job := i.admin.jobNow()
+
+			i.agent.stop()
+			i.server.stop()
+			i.web.losesApp(job.ID)
+			i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			i.web.startAgent("agent")
+			i.admin.waitForMachine("web", true)
+			// Another app that the machine creates shows that it had the time.
+			i.admin.createApp("blog/later", "--image", "nginx:1.29")
+			if now := i.admin.jobNow(); now.State != state || *now.LastRun != *job.LastRun {
+				t.Errorf("the job is %s with the last run %+v, want %s with %+v", now.State, now.LastRun, state, job.LastRun)
+			}
+			if got := i.web.containersOf(job.ID); got != 1 {
+				t.Errorf("the job had %d containers, want 1", got)
+			}
+		})
+	}
+}
+
+func TestLongJobDoesNotHoldTheOtherApps(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	web.holdsJobs()
+	started := admin.startsJob()
+	admin.waitForStep(started.ID, "running")
+
+	for _, action := range []string{"change", "stop", "start", "restart"} {
+		admin.changed(action, "blog/web", argumentsOf[action]...)
+	}
+	admin.createdApp("blog/db")
+	admin.changed("remove", "blog/db")
+	if o := admin.operation(started.ID); o.Result != "running" {
+		t.Errorf("the operation of the job has %s (%s), want running", o.Result, o.Reason)
+	}
+	web.endsJob(started.AppID, 0)
+	if o := admin.ended(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation of the job has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}

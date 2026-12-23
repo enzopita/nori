@@ -10,9 +10,9 @@ import (
 
 // startsJob starts the operation that creates the job blog/migrate, and does not wait for
 // it.
-func (c *computer) startsJob(args ...string) appOperation {
+func (c *computer) startsJob() appOperation {
 	c.t.Helper()
-	return readJSON[appOperation](c, append([]string{"app", "create", "blog/migrate", "--image", "nginx:1.29", "--job", "--no-wait"}, args...)...)
+	return readJSON[appOperation](c, "app", "create", "blog/migrate", "--image", "nginx:1.29", "--job", "--no-wait")
 }
 
 // jobNow returns the job blog/migrate as it is now.

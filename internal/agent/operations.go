@@ -259,8 +259,10 @@ func checkDependencies(order app.Order) error {
 
 // resume goes on with the operations that stopped the container of an app when the agent
 // ended, without waiting for the server: the app comes back only once they end, and it
-// does not depend on the server (ADR 0003). They have all that they need on the machine.
-// The other operations wait for Allow, because the server can have ended them since.
+// does not depend on the server (ADR 0003). It does the same with the ones whose job
+// began, because the machine forgets how the job ended when it starts again. They have all
+// that they need on the machine. The other operations wait for Allow, because the server
+// can have ended them since.
 func (o *operations) resume() error {
 	records, err := o.all()
 	if err != nil {
@@ -268,10 +270,12 @@ func (o *operations) resume() error {
 	}
 	for id, kept := range records {
 		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
-		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
+		stopped := replaces && slices.Contains(kept.Steps, app.Stopping)
+		jobBegan := kept.Order.Run != 0 && !kept.Made.Tried.IsZero()
+		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !stopped && !jobBegan {
 			continue
 		}
-		slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
+		slog.Info("going on with an operation that had stopped an app or started a job", "operation", id, "app", kept.Order.App.FullName())
 		if err := o.Allow(id, app.Confidential{}); err != nil {
 			slog.Error("could not go on with an operation before the server asks for it", "operation", id, "error", err)
 		}
