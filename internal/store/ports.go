@@ -127,10 +127,15 @@ func (c *OperationChange) ReturnPorts(ctx context.Context) error {
 }
 
 // KeepPorts frees the ports of the app that a person chose, except the ones of the
-// document of the operation. It is for one that gave the app that document.
+// document that the operation gave it, which is the one that it had if the operation has
+// none.
 func (c *OperationChange) KeepPorts(ctx context.Context) error {
+	document := c.Operation.Document
+	if document == nil {
+		document = &c.Operation.App.Document
+	}
 	kept := []int{}
-	for _, port := range c.Operation.Document.Ports {
+	for _, port := range document.Ports {
 		if port.Machine != 0 {
 			kept = append(kept, port.Machine)
 		}

@@ -57,15 +57,28 @@ const podmanForApps = `"volume ls --format json")
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
 "network rm nori-project-"*) rm "$HOME/network-$3" ;;
 "container inspect nori-app-"*)
-	[ -e "$HOME/container-is-gone" ] && { echo "Error: no such container \"$3\"" >&2; exit 125; }
-	unit="$HOME/.config/containers/systemd/$3.container" check=null
-	image="$HOME/images/$(sed -n 's/^Label=nori.image=//p' "$unit")/version"
-	if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
-		check='{"Test":["CMD","/of-the-app"]}'
-	elif grep -q '"Healthcheck"' "$image" && ! grep -qx 'HealthCmd=none' "$unit"; then
-		check='{"Test":["CMD-SHELL","/of-the-image"]}'
-	fi
-	echo "[{\"Config\":{\"Healthcheck\":$check}}]" ;;
+	shift 2
+	list= missing=
+	for name; do
+		unit="$HOME/unit-in-container-$name" check=null
+		if [ ! -e "$unit" ] || [ -e "$HOME/container-is-gone" ]; then
+			missing=$name
+			continue
+		fi
+		if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
+			check='{"Test":["CMD","/of-the-app"]}'
+		elif [ -e "$HOME/image-check-in-$name" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
+			check='{"Test":["CMD-SHELL","/of-the-image"]}'
+		fi
+		memory=$(cat "$HOME/memory-of-$name" 2>/dev/null || echo 0)
+		image=$(sed -n 's/^Label=nori.image=//p' "$unit")
+		list="$list,{\"Name\":\"$name\",\"Image\":\"$image\",\"HostConfig\":{\"Memory\":$memory},\"Config\":{\"Healthcheck\":$check,$(cat "$HOME/config-of-$name")}}"
+	done
+	printf '%s\n' "[${list#,}]" # the echo of some shells would change a backslash
+	if [ -n "$missing" ]; then
+		echo "Error: no such container $missing" >&2
+		exit 125
+	fi ;;
 "healthcheck run nori-app-"*)
 	if ! (. "$HOME/check.sh"); then
 		echo unhealthy
@@ -181,6 +194,60 @@ func (s systemd) countContainer(unit string) error {
 	return errors.Join(err, file.Close())
 }
 
+// createContainer gives Podman the container of an app, from the service that systemd has
+// in memory.
+func (s systemd) createContainer(unit string) error {
+	service, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	if err != nil {
+		return err
+	}
+	var variables, command []string
+	started, _, _ := strings.Cut(string(service), "\n[Install]\n") // which is for systemd, and not for Podman
+	for line := range strings.Lines(started) {
+		command = append(command, line)
+		if quoted, isVariable := strings.CutPrefix(strings.TrimSpace(line), `Environment="`); isVariable {
+			variables = append(variables, strings.TrimSuffix(quoted, `"`))
+		}
+	}
+	config, err := json.Marshal(map[string]any{
+		"Env": variables, "CreateCommand": command, "Labels": map[string]string{"nori.app": strings.TrimPrefix(unit, appPrefix)},
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.removeContainer(unit); err != nil {
+		return err
+	}
+	// The container keeps the check of the image from which it was created.
+	if s.imageOfHasCheck(service) {
+		if err := os.WriteFile(filepath.Join(s.home, "image-check-in-"+unit), nil, 0o600); err != nil {
+			return err
+		}
+	}
+	return errors.Join(
+		os.WriteFile(filepath.Join(s.home, "config-of-"+unit), bytes.TrimSuffix(bytes.TrimPrefix(config, []byte("{")), []byte("}")), 0o600),
+		os.WriteFile(filepath.Join(s.home, "unit-in-container-"+unit), service, 0o600),
+	)
+}
+
+// imageOfHasCheck reports whether the image that a unit names has a health check.
+func (s systemd) imageOfHasCheck(unit []byte) bool {
+	_, label, _ := strings.Cut(string(unit), "\nLabel=nori.image=")
+	id, _, _ := strings.Cut(label, "\n")
+	version, err := os.ReadFile(filepath.Join(s.home, "images", id, "version"))
+	return err == nil && bytes.Contains(version, []byte(`"Healthcheck"`))
+}
+
+// removeContainer removes the container of an app, with what podman update changed in it.
+func (s systemd) removeContainer(unit string) error {
+	return errors.Join(
+		os.RemoveAll(filepath.Join(s.home, "unit-in-container-"+unit)),
+		os.RemoveAll(filepath.Join(s.home, "config-of-"+unit)),
+		os.RemoveAll(filepath.Join(s.home, "image-check-in-"+unit)),
+		os.RemoveAll(filepath.Join(s.home, "memory-of-"+unit)),
+	)
+}
+
 // containersOf returns how many containers the app with an ID had since it was created,
 // without the ones that systemd started again by itself.
 func (c *computer) containersOf(id string) int {
@@ -192,13 +259,18 @@ func (c *computer) containersOf(id string) int {
 	return len(counted)
 }
 
-// waitWhile waits as long as a test makes systemd behave in a way.
+// waitWhile waits as long as a test makes systemd behave in a way. If the machine
+// restarts meanwhile, what waited ends with it.
 func (s systemd) waitWhile(behavior string) error {
+	before := s.started()
 	for _, err := os.Stat(s.state(behavior)); err == nil; _, err = os.Stat(s.state(behavior)) {
 		if err := os.WriteFile(s.state(behavior+"-by"), nil, 0o600); err != nil {
 			return err
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if s.started() != before {
+		return errors.New("the machine restarted")
 	}
 	return nil
 }
@@ -210,10 +282,15 @@ func (s systemd) makesWait(behavior string) bool {
 }
 
 func (s systemd) runForApp(command, unit string) error {
-	if properties, found := strings.CutPrefix(command, "show --property="); found {
-		return s.showApps(strings.Split(properties, ","), unit)
+	if about, found := strings.CutPrefix(command, "show --property="); found {
+		properties, others, _ := strings.Cut(about, " ")
+		return s.showApps(strings.Split(properties, ","), append(strings.Fields(others), unit)...)
 	}
-	if _, err := s.loadedUnit(unit); err != nil {
+	if command == "revert" { // which does nothing for a unit that nobody changed
+		return errors.Join(os.RemoveAll(filepath.Join(s.units(), unit+".service")), os.RemoveAll(filepath.Join(s.units(), unit+".service.d")), s.reload())
+	}
+	// The real one also knows a unit that is gone, for as long as it runs.
+	if _, err := s.loadedUnit(unit); err != nil && s.appState(unit).Active == "inactive" {
 		return fmt.Errorf("Failed to %s %s.service: Unit %[2]s.service not loaded", command, unit)
 	}
 	switch command {
@@ -224,7 +301,7 @@ func (s systemd) runForApp(command, unit string) error {
 		if s.appState(unit).Active == "active" {
 			return nil
 		}
-		if err := s.countContainer(unit); err != nil {
+		if err := errors.Join(s.countContainer(unit), s.createContainer(unit)); err != nil {
 			return err
 		}
 		if s.failsToRun(unit) || !s.hasImageOf(unit) {
@@ -232,7 +309,10 @@ func (s systemd) runForApp(command, unit string) error {
 		}
 		return s.keepAppState(unit, runningApp(0))
 	case "stop":
-		return s.keepAppState(unit, stoppedApp)
+		if err := s.waitWhile("stops-held"); err != nil {
+			return err
+		}
+		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, stoppedApp))
 	case "reset-failed":
 		state := s.appState(unit)
 		state.Restarts = 0
@@ -241,42 +321,73 @@ func (s systemd) runForApp(command, unit string) error {
 	return fmt.Errorf("the stand-in for systemctl does not know %q for an app", command)
 }
 
-// showApps prints what the person asks of a unit, or of every one that systemd has
+// showApps prints what the person asks of some units, or of every one that systemd has
 // in memory and that a pattern matches.
-func (s systemd) showApps(properties []string, unit string) error {
-	files, err := filepath.Glob(s.state(unit))
-	if err != nil {
-		return err
-	}
-	isPattern := strings.Contains(unit, "*")
-	if !isPattern {
-		if err := s.waitWhile("checks-held"); err != nil {
+func (s systemd) showApps(properties []string, units ...string) error {
+	var shown []string
+	for _, unit := range units {
+		unit = strings.TrimSuffix(unit, ".service")
+		files, err := filepath.Glob(s.state(unit))
+		if err != nil {
 			return err
 		}
-		files = []string{s.state(unit)}
-	}
-	var shown []string
-	for _, file := range files {
-		state := s.appState(filepath.Base(file))
-		if isPattern && state.Active == "inactive" && state.Job == "" {
-			continue
-		}
-		var text strings.Builder
-		for _, property := range properties {
-			value, known := map[string]string{
-				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
-				"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
-				"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
-			}[property]
-			if !known {
-				return fmt.Errorf("the stand-in for systemctl does not know the property %s of an app", property)
+		isPattern := strings.Contains(unit, "*")
+		if !isPattern {
+			if len(units) == 1 {
+				if err := s.waitWhile("checks-held"); err != nil {
+					return err
+				}
+				if s.appState(unit).Active == "inactive" {
+					if err := s.waitWhile("checks-of-stopped-held"); err != nil {
+						return err
+					}
+				}
 			}
-			fmt.Fprintf(&text, "%s=%s\n", property, value)
+			files = []string{s.state(unit)}
 		}
-		shown = append(shown, text.String())
+		for _, file := range files {
+			state := s.appState(filepath.Base(file))
+			if isPattern && state.Active == "inactive" && state.Job == "" {
+				continue
+			}
+			text, err := s.propertiesOf(filepath.Base(file), state, properties)
+			if err != nil {
+				return err
+			}
+			shown = append(shown, text)
+		}
 	}
 	fmt.Print(strings.Join(shown, "\n"))
 	return nil
+}
+
+func (s systemd) propertiesOf(unit string, state appState, properties []string) (string, error) {
+	fragment := "/run/user/1000/systemd/generator/" + unit + ".service"
+	if _, err := os.Lstat(filepath.Join(s.units(), unit+".service")); err == nil {
+		fragment = filepath.Join(s.units(), unit+".service")
+	} else if _, err := s.loadedUnit(unit); err != nil {
+		fragment = ""
+	}
+	// Fedora has this one, for every service.
+	additions := []string{"/usr/lib/systemd/user/service.d/10-timeout-abort.conf"}
+	found, err := filepath.Glob(filepath.Join(s.units(), unit+".service.d", "*.conf"))
+	if err != nil {
+		return "", err
+	}
+	var text strings.Builder
+	for _, property := range properties {
+		value, known := map[string]string{
+			"Id": unit + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
+			"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
+			"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
+			"FragmentPath":                  fragment, "DropInPaths": strings.Join(append(additions, found...), " "),
+		}[property]
+		if !known {
+			return "", fmt.Errorf("the stand-in for systemctl does not know the property %s of an app", property)
+		}
+		fmt.Fprintf(&text, "%s=%s\n", property, value)
+	}
+	return text.String(), nil
 }
 
 // makesSystemd changes how the stand-in for systemd behaves, until the test calls
@@ -359,6 +470,33 @@ func (c *computer) losesApp(id string) {
 	c.t.Helper()
 	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
 		c.t.Fatal(err)
+	}
+}
+
+// restartsMachine does what happens to the apps when the machine restarts, while its
+// agent does not run: they all end, and systemd starts the ones that start with it. What
+// waits until the test calls release ends before that, and does nothing.
+func (c *computer) restartsMachine(release func()) {
+	c.t.Helper()
+	s := c.systemd()
+	c.keepsFile("systemd/started", strconv.FormatInt(runningApp(0).Since, 10))
+	release()
+	if err := s.reload(); err != nil {
+		c.t.Fatal(err)
+	}
+	loaded, err := filepath.Glob(filepath.Join(s.state("loaded"), appPrefix+"*.service"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, service := range loaded {
+		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(service), appPrefix), ".service")
+		c.losesApp(id)
+		if !c.startsWithMachine(id) {
+			continue
+		}
+		if err := s.runForApp("start", appPrefix+id); err != nil {
+			c.t.Fatal(err)
+		}
 	}
 }
 

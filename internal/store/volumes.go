@@ -56,8 +56,10 @@ const placedVolumes = `SELECT json_group_array(json_object('id', volumes.id, 'na
 // volumeUses are the times that an app used a volume, until a moment that is NULL if
 // it still does. An app uses the volumes of its current revision, and an operation
 // that did not end uses the ones that it gives to its app. A change that did not stay
-// made no revision, and its app had the volumes only until it ended.
-const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.name AS app, CASE
+// made no revision, and its app had the volumes only until it ended. That is so if it
+// began to go back, whether that worked or not, and perhaps if it was abandoned. Any
+// other one ended before the app had them.
+const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.name AS app, operations.created_at AS since, CASE
 			WHEN operations.ended_at IS NULL THEN NULL
 			WHEN revisions.number IS NULL THEN operations.ended_at
 			ELSE coalesce((SELECT min(later.created_at) FROM revisions AS later WHERE later.app_id = apps.id AND later.number > revisions.number), apps.removed_at)
@@ -66,7 +68,8 @@ const volumeUses = `SELECT operation_volumes.volume_id, apps.id AS app_id, apps.
 	JOIN operations ON operations.id = operation_volumes.operation_id
 	JOIN apps ON apps.id = operations.app_id
 	LEFT JOIN revisions ON revisions.operation_id = operations.id
-	WHERE operations.ended_at IS NULL OR revisions.number IS NOT NULL OR operations.result = 'undone' OR operation_volumes.created`
+	WHERE operations.ended_at IS NULL OR revisions.number IS NOT NULL OR operations.result = '` + string(app.Abandoned) + `'
+		OR EXISTS (SELECT 1 FROM json_each(operations.steps) WHERE value ->> 'step' = '` + string(app.GoingBack) + `')`
 
 const (
 	volumeColumns = `volumes.id, volumes.name, projects.id, projects.name, projects.id_range,
@@ -74,7 +77,7 @@ const (
 		(SELECT json_group_array(DISTINCT uses.app ORDER BY uses.app) FROM (` + volumeUses + `) AS uses
 			WHERE uses.volume_id = volumes.id AND uses.until IS NULL),
 		(SELECT json_object('app', uses.app, 'app_id', uses.app_id, 'until', uses.until) FROM (` + volumeUses + `) AS uses
-			WHERE uses.volume_id = volumes.id ORDER BY uses.until DESC NULLS FIRST LIMIT 1)`
+			WHERE uses.volume_id = volumes.id ORDER BY uses.until DESC NULLS FIRST, uses.since DESC LIMIT 1)`
 	volumeTables = `volumes JOIN projects ON projects.id = volumes.project_id JOIN machines ON machines.id = volumes.machine_id`
 )
 
@@ -349,15 +352,19 @@ func (c *OperationChange) RemoveCreatedVolumes(ctx context.Context) error {
 }
 
 // AddDataVolumes records the volumes that the machine created because the image keeps
-// data in these folders. A folder where the operation already has a volume is not one
-// of them.
+// data in these folders. A folder where the app already has a volume is not one of them.
+// They are of the operation that made the revision, which for one that applies it again is
+// an older one.
 func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) error {
-	of := c.Operation.App
+	of, made, placed := c.Operation.App, c.Operation.ID, c.Operation.Volumes
+	if c.Operation.Action == app.Apply {
+		made, placed = of.Revision.Operation, of.Volumes
+	}
 	for _, folder := range folders {
-		if slices.ContainsFunc(c.Operation.Volumes, func(v PlacedVolume) bool { return v.Folder == folder }) {
+		if slices.ContainsFunc(placed, func(v PlacedVolume) bool { return v.Folder == folder }) {
 			continue
 		}
-		volume := PlacedVolume{ID: app.DataVolume(c.Operation.ID, folder), Folder: folder, Created: true, FromImage: true}
+		volume := PlacedVolume{ID: app.DataVolume(made, folder), Folder: folder, Created: true, FromImage: true}
 		var err error
 		if volume.Name, err = c.freeVolumeName(ctx, of.Name+"-"+path.Base(folder)); err != nil {
 			return err
@@ -365,7 +372,7 @@ func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) 
 		if err := addVolume(ctx, c.tx, volume, of); err != nil {
 			return err
 		}
-		if err := useVolume(ctx, c.tx, c.Operation.ID, volume); err != nil {
+		if err := useVolume(ctx, c.tx, made, volume); err != nil {
 			return err
 		}
 	}

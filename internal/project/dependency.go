@@ -17,7 +17,7 @@ var (
 	ErrAppInUse = errors.New("other apps depend on the app, and nothing changed")
 	// ErrDependencyGone means that an app depends on one that its project does not have
 	// anymore. That can only be so after an operation was abandoned.
-	ErrDependencyGone = errors.New("the app depends on one that the project does not have anymore, and nothing changed. Change what it depends on first")
+	ErrDependencyGone = errors.New("the app depends on one that the project does not have anymore, and nothing changed. Create an app with that name, or change what this one depends on")
 
 	errDependsOnItself  = errors.New("an app cannot depend on itself")
 	errNoSuchDependency = errors.New("the project has no app with this name")
@@ -52,6 +52,8 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 		starts = operation.App.ShouldRun
 	case app.Start, app.Restart:
 		document = &operation.App.Document
+	case app.Apply:
+		document, starts = &operation.App.Document, operation.App.ShouldRun
 	case app.Stop, app.Remove, app.DeleteVolume:
 		return nil, nil
 	}

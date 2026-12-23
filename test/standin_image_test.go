@@ -133,6 +133,14 @@ func (c *computer) hasImage(digest string) bool {
 	return err == nil
 }
 
+// losesImages removes every image of Podman, as a person can.
+func (c *computer) losesImages() {
+	c.t.Helper()
+	if err := os.RemoveAll(filepath.Join(c.home, "images")); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // runsWithoutNori creates a container of a person with the version of an image that has
 // a digest.
 func (c *computer) runsWithoutNori(digest string) {

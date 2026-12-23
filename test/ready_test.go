@@ -99,8 +99,9 @@ func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
 	web.keepsFile("container-is-gone", "")
-	asked := len(web.askedOfPodman())
 	started := readJSON[appOperation](admin, "app", "restart", "blog/web", "--no-wait")
+	admin.waitForStep(started.ID, "checking") // before that, nori inspects it to look for drift
+	asked := len(web.askedOfPodman())
 	waitUntil(t, "nori inspects the container", func() bool {
 		return slices.Contains(web.askedOfPodman()[asked:], "container inspect "+appPrefix+created.ID)
 	})

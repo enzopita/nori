@@ -49,6 +49,37 @@ func TestPodmanVolumeKeepsTheDataOfAnApp(t *testing.T) {
 	}
 }
 
+// The container has what the person put there, and Podman adds nothing for the image.
+func TestPodmanPlaceThatAPersonFilledGetsNoVolumeForTheImage(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	inMemory := admin.createdApp("blog/in-memory", "--tmpfs", "/data",
+		"--image", registry.push("1", appImage{command: []string{"count", "/data"}, volume: "/data"}))
+	file := admin.createdApp("blog/file", "--file", admin.personFile("app.conf", "of the person", 0o600)+":/app.conf",
+		"--image", registry.push("2", appImage{command: []string{"serve", "hello"}, volume: "/app.conf"}))
+
+	for _, created := range []app{inMemory, file} {
+		if len(created.Volumes) != 0 {
+			t.Errorf("the app %s has the volumes %+v, want none", created.Name, created.Volumes)
+		}
+		m.checkVolumes(created)
+	}
+	if got := m.counted(inMemory); got != "1" {
+		t.Errorf("the app in-memory started %s times, want 1", got)
+	}
+	if mounts := m.read(inMemory, "/proc/mounts"); !strings.Contains(mounts, "\ntmpfs /data tmpfs rw,") {
+		t.Errorf("the app in-memory has %s, want /data in memory", mounts)
+	}
+	if got, want := m.read(file, "/app.conf"), "of the person"; got != want {
+		t.Errorf("the app file reads %q in its config file, want %q", got, want)
+	}
+	if left := m.volumesOf(m.projects[0]); len(left) != 0 {
+		t.Errorf("the machine has the volumes %v, want none", left)
+	}
+}
+
 // checkVolumes checks that the container of an app has the volumes that the server says,
 // and no others. Podman gives one without a name to a folder of the image that has none.
 func (m *podmanMachine) checkVolumes(of app) {
@@ -57,7 +88,10 @@ func (m *podmanMachine) checkVolumes(of app) {
 	for _, volume := range of.Volumes {
 		want = append(want, volumePrefix+volume.ID+" "+volume.Folder)
 	}
-	mounts := strings.Split(m.inspect(of, `{{range .Mounts}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}`), "\n")
+	var mounts []string
+	for line := range strings.Lines(m.inspect(of, `{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}`)) {
+		mounts = append(mounts, strings.TrimSpace(line))
+	}
 	slices.Sort(want)
 	slices.Sort(mounts)
 	if !slices.Equal(mounts, want) {
@@ -132,6 +166,26 @@ func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) {
 			t.Errorf("after app %s, the app started %s times with its data, want %s", step.args[0], got, step.starts)
 		}
 		m.checkVolumes(now)
+	}
+}
+
+func TestPodmanApplyingAgainKeepsTheDataOfAnApp(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}, volume: "/data"})
+	created := admin.createdApp("blog/web", "--image", image, "--volume", "files:/files")
+	unit := m.unitOf(created.ID)
+
+	admin.changed("apply", "blog/web")
+	now := admin.appNow()
+	if got := m.counted(now); got != "2" {
+		t.Errorf("the app started %s times, want 2", got)
+	}
+	m.checkVolumes(now)
+	m.checkDrift(admin)
+	if got := m.unitOf(created.ID); got != unit {
+		t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
 	}
 }
 

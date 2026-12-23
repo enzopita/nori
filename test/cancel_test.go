@@ -462,6 +462,79 @@ func TestChangeIsTooLateToCancelOnceItChangesTheApp(t *testing.T) {
 	}
 }
 
+// Until Nori begins to replace the container, applying an app again repairs nothing.
+func TestApplyingAgainIsCancelled(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		holds func(web *computer) (release func())
+		held  func(web *computer) bool
+	}{
+		"while it downloads an image that is gone": {
+			func(web *computer) func() {
+				web.losesImages()
+				return web.holdsDownloads()
+			},
+			func(web *computer) bool { return web.downloads() == 2 },
+		},
+		"while Podman keeps its variables": {
+			func(web *computer) func() {
+				web.keepsSecretsWith(`case "${10}" in *-2) while [ -e "$HOME/secret.sh" ]; do sleep 0.02; done; exit 1 ;; esac`)
+				return func() { web.keepsSecretsWith("") }
+			},
+			func(web *computer) bool { return len(web.secretsOfPodman()) == 3 },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--variable", "A=x\uffff", "--variable", "B=x\uffff")
+			web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+			traces, unit := web.traces(), web.unitOfApp(created.ID)
+			release := test.holds(web)
+			started := readJSON[appOperation](admin, "app", "apply", "blog/web", "--no-wait")
+			waitUntil(t, "the operation waits", func() bool { return test.held(web) })
+
+			r := admin.cancel(started.ID)
+			if want := "Cancelled the operation " + started.ID + ", and the app blog/web was not applied again\n"; r.exitCode != 0 || r.stdout != want {
+				t.Errorf("operation cancel exited with %d and printed %q (%s), want %q", r.exitCode, r.stdout, r.stderr, want)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if got := web.unitOfApp(created.ID); got != unit || web.containersOf(created.ID) != 1 {
+				t.Errorf("the app got another container, or its unit is\n%s\nwant nothing to change:\n%s", got, unit)
+			}
+			if got, want := kindsOf(admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+				t.Errorf("the app has the drift %v, want still %v", got, want)
+			}
+			release()
+			admin.changed("apply", "blog/web")
+		})
+	}
+}
+
+// A stopped app has no container to replace, but its unit changes too.
+func TestApplyingAStoppedAppAgainIsTooLateToCancelOnceItBegan(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+	release := web.makesSystemd("reloads-held")
+	started := readJSON[appOperation](admin, "app", "apply", "blog/web", "--no-wait")
+	admin.waitForStep(started.ID, "stopping")
+
+	r := admin.cancel(started.ID, "--json")
+	if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	release()
+	admin.waitForResult(started.ID, "succeeded")
+	if now := admin.appNow(); now.State != "stopped" || len(now.Drift) != 0 {
+		t.Errorf("the app is %s with the drift %+v, want stopped without any", now.State, now.Drift)
+	}
+}
+
 // A start changes nothing until its first step, so a person can still take it back.
 func TestChangeOfAnAppThatIsCancelledInTimeChangesNothing(t *testing.T) {
 	t.Parallel()
@@ -558,7 +631,8 @@ func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
 func TestCancelNeedsWhatStartingTheActionNeeds(t *testing.T) {
 	t.Parallel()
 	for action, wantExitCode := range map[string]int{
-		"change": exitDenied, "go-back": exitDenied, "update-image": exitDenied, "stop": exitConflict, "restart": exitConflict, "remove": exitDenied,
+		"change": exitDenied, "go-back": exitDenied, "update-image": exitDenied, "stop": exitConflict, "restart": exitConflict,
+		"apply": exitConflict, "remove": exitDenied,
 	} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()

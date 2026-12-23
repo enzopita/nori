@@ -265,7 +265,8 @@ func doneText(o api.Operation) string {
 		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.Change:
 		if o.Revision == 0 {
-			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", subject(o))
+			name := subject(o)
+			return fmt.Sprintf("The app %s is like that already, so nothing changed\n", name) + shownDrift(o.Drift, name)
 		}
 		if !began(o, api.StepStarting) {
 			return fmt.Sprintf("Changed %s to the revision %d. It is stopped, so nobody tried that revision yet\n", where, o.Revision) + createdVolumesText(o)
@@ -273,7 +274,8 @@ func doneText(o api.Operation) string {
 		return fmt.Sprintf("Changed %s to the revision %d, and it is running\n", where, o.Revision) + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
 	case app.GoBack:
 		if o.Revision == 0 {
-			return fmt.Sprintf("The app %s is as its revision %d already, so nothing changed\n", subject(o), o.BackTo)
+			name := subject(o)
+			return fmt.Sprintf("The app %s is as its revision %d already, so nothing changed\n", name, o.BackTo) + shownDrift(o.Drift, name)
 		}
 		went := fmt.Sprintf("The app %s on %s went back to its revision %d, which is now also its revision %d", subject(o), o.Machine, o.BackTo, o.Revision)
 		if !began(o, api.StepStarting) {
@@ -299,6 +301,11 @@ func doneText(o api.Operation) string {
 		return "Stopped " + where + ". It stays stopped until someone starts it\n"
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
+	case app.Apply:
+		if !began(o, api.StepStarting) {
+			return "Applied again what Nori recorded of " + where + ". It stays stopped until someone starts it\n"
+		}
+		return "Applied again what Nori recorded of " + where + ", and it is running\n"
 	case app.Remove:
 		return fmt.Sprintf("Removed the app %s from %s\n", subject(o), o.Machine)
 	case app.DeleteVolume:
@@ -350,6 +357,10 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the volume %s was not deleted", name)
 	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Apply && ranApp(o):
+		return fmt.Sprintf("the app %s is as Nori recorded it again, but did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Apply:
+		return fmt.Sprintf("the app %s was not applied again", name)
 	case action == app.Start:
 		return fmt.Sprintf("the app %s was not started", name)
 	case action == app.Restart:

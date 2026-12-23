@@ -21,7 +21,9 @@ import (
 type thing struct {
 	kind, name string
 	labels     map[string]string
-	isolated   bool // for a network
+	isolated   bool     // for a network
+	app        string   // for a unit, the name of its app
+	volumes    []string // for a unit, the names of the ones that its app has
 }
 
 func (t thing) String() string { return "the " + t.kind + " " + t.name }
@@ -44,7 +46,7 @@ func networks(ctx context.Context) ([]thing, error) {
 	}
 	found := make([]thing, 0, len(listed))
 	for _, n := range listed {
-		found = append(found, thing{"network", n.Name, n.Labels, n.Options["isolate"] == "strict"})
+		found = append(found, thing{kind: "network", name: n.Name, labels: n.Labels, isolated: n.Options["isolate"] == "strict"})
 	}
 	return found, nil
 }
@@ -82,7 +84,17 @@ func units() ([]thing, error) {
 		if err != nil {
 			return nil, err
 		}
-		found = append(found, thing{kind: "unit", name: filepath.Base(file), labels: labelsIn(string(content))})
+		unit := thing{kind: "unit", name: filepath.Base(file), labels: labelsIn(string(content))}
+		for line := range strings.Lines(string(content)) {
+			switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
+			case "NetworkAlias":
+				unit.app = value
+			case "Volume":
+				name, _, _ := strings.Cut(value, ":")
+				unit.volumes = append(unit.volumes, name)
+			}
+		}
+		found = append(found, unit)
 	}
 	return found, nil
 }
@@ -129,11 +141,15 @@ func workloads(ctx context.Context) ([]thing, error) {
 
 // reserve makes sure that a new app has its name and its range of user IDs for
 // itself on a machine with these volumes, and that its project has its network. What
-// an interrupted attempt left of the same app is not in the way.
-func reserve(ctx context.Context, a app.App) error {
+// an interrupted attempt left of the same app is not in the way. If the app gets another
+// unit, whatever the one that it has says is not in the way either.
+func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 	working, err := workloads(ctx)
 	if err != nil {
 		return err
+	}
+	if replacesUnit {
+		working = slices.DeleteFunc(working, func(t thing) bool { return t.kind == "unit" && t.name == containerName(a.ID)+".container" })
 	}
 	connected, err := networks(ctx)
 	if err != nil {

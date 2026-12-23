@@ -252,7 +252,7 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app         app.App
-	operation   string // ID of the one that gives the app this configuration
+	operation   string // ID of the one that first gave the app this configuration
 	document    app.Document
 	image       image
 	previous    string       // ID of the image that the app had before, or empty if it is new
@@ -330,6 +330,11 @@ func (c configuration) unit() ([]byte, error) {
 	}
 	u.setOptions(c.document)
 	for i, file := range c.document.Files {
+		left, err := leftOn(c.files[i], file).comment()
+		if err != nil {
+			return nil, err
+		}
+		u.text.WriteString(left)
 		u.setText("PodmanArgs", bindFile(c.files[i], file.Path))
 	}
 	stopTime, err := c.document.StopTime()
@@ -393,13 +398,18 @@ func (c configuration) writeHealthCheck(u *unit) error {
 		u.set("HealthCmd", "none")
 		return nil
 	}
-	// Podman reads a list in JSON as a program with its arguments, and gives any other
-	// text to a shell. Quadlet does not take a text with quotes in HealthCmd.
+	// Podman reads a list in JSON as a program with its arguments. It gives a list with
+	// only a program to a shell, as any other text that does not start with CMD.
 	list, err := json.Marshal(c.check)
 	if err != nil {
 		return err
 	}
-	u.setText("PodmanArgs", "--health-cmd="+escapeForUnit(list))
+	test := escapeForUnit(list)
+	if len(c.check) == 1 {
+		test = "CMD " + string(c.check[0])
+	}
+	// Quadlet does not take a text with quotes in HealthCmd.
+	u.setText("PodmanArgs", "--health-cmd="+test)
 	times, err := check.Times()
 	if err != nil {
 		return err
@@ -501,6 +511,11 @@ func readUnit(appID string) (string, error) {
 	return string(content), nil
 }
 
+// isOfOperation reports whether an operation gave an app the configuration in its unit.
+func isOfOperation(unit, operation string) bool {
+	return strings.Contains(unit, "\nLogOpt=tag="+operation+"\n")
+}
+
 // unitPath returns where Quadlet looks for the unit of an app.
 func unitPath(appID string) (string, error) {
 	directory, err := unitDirectory()
@@ -520,7 +535,13 @@ func unitDirectory() (string, error) {
 
 // writeUnit replaces the unit of an app as a whole, with the settings and the service
 // that it needs, and makes systemd read them. A container that runs goes on as it is.
+//
+// It refuses a unit without a container, with which the app would be gone the next time
+// that it stops. Whatever led to one, the unit that the app has is better.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
+	if !strings.Contains("\n"+string(content), "\n[Container]\n") {
+		return errors.New("the unit that Nori would write has no container, so the app keeps the one that it has")
+	}
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return err
@@ -534,6 +555,9 @@ func writeUnit(ctx context.Context, appID string, content []byte) error {
 	}
 	settings := filepath.Join(filepath.Dir(filepath.Dir(path)), firewallFile)
 	if err := replace(settings, []byte(firewallSettings)); err != nil {
+		return err
+	}
+	if err := keepWritten(appID, string(content)); err != nil {
 		return err
 	}
 	if err := removeUnfinishedUnit(appID); err != nil {
@@ -555,14 +579,36 @@ func replace(path string, content []byte) error {
 	return file.Replace(content)
 }
 
-// removeUnit undoes writeUnit, whether it worked or not. The container has to be
-// stopped already. The settings and the service stay, because the other apps need them.
+// dropAdditions removes the files that change how systemd runs an app and that Nori did
+// not write, which are the ones that make drift besides its unit. systemd has to read
+// the units after that.
+func dropAdditions(ctx context.Context, appID string) error {
+	path, err := unitPath(appID)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(path + ".d"); err != nil {
+		return err
+	}
+	_, err = systemd.Control(ctx, "revert", service(appID)) // it does nothing if there are none
+	return err
+}
+
+// removeUnit undoes writeUnit, whether it worked or not, and what someone else added to
+// the unit. The container has to be stopped already. The settings and the service stay,
+// because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
 	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path)); err != nil {
+		return err
+	}
+	if err := dropAdditions(ctx, appID); err != nil {
+		return err
+	}
+	if err := removeFiles(appID); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")
