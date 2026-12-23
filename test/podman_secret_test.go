@@ -324,3 +324,65 @@ func TestPodmanJournalSaysWhyAnAppWithASecretInItsHealthCheckDoesNotStart(t *tes
 	}
 	waitUntilForgotten(t, m.data)
 }
+
+// If a program cannot run, Podman and what it uses write its name to the journal, and to
+// the log of the app, which everyone with read sees.
+func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{noEntrypoint: true, command: []string{"/" + appProgram, "serve", "hello"}})
+	mark := rand.Text()
+	admin.createSecret("blog/PASSWORD", mark)
+	named := []string{"--image", image, "--ready-timeout", "10s", "--", asSecret("PASSWORD"), "x"}
+
+	r := admin.createApp(append([]string{"blog/web"}, named...)...)
+	if want := "command[0]: the name of the program cannot have a secret"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
+		t.Errorf("app create exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	}
+	if found := m.traces(m.projects[0]); found != "" {
+		t.Errorf("the machine has this, want nothing:\n%s", found)
+	}
+	created := admin.createdApp("blog/web", "--image", image)
+	container := m.container(created)
+	if r := admin.change("change", "blog/web", named[2:]...); r.exitCode == 0 {
+		t.Error("app change put the secret in the name of the program")
+	}
+	if now := m.container(created); now != container {
+		t.Errorf("the app has the container %q, want the one that it had: %q", now, container)
+	}
+	if strings.Contains(m.journalWith(created), mark) {
+		t.Error("the journal has the secret")
+	}
+	waitUntilForgotten(t, m.data)
+}
+
+func TestPodmanLogsHaveNoSecretThatAProgramWouldReceiveIfItRan(t *testing.T) {
+	t.Parallel()
+	for name, program := range map[string]string{"a program that does not exist": "/missing", "a file that is no program": "/run/broken"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			created := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}))
+			exposesSecrets(t, created.ID)
+			mark := rand.Text()
+			admin.createSecret("blog/PASSWORD", mark)
+			admin.createSecret("blog/BROKEN", "not a program")
+
+			r := admin.change("change", "blog/web", "--ready-timeout", "10s", "--secret-file", "BROKEN:/run/broken:mode=0555",
+				"--entrypoint", program, "--", "--password", asSecret("PASSWORD"))
+			if r.exitCode != exitNotDone {
+				t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+			}
+			if strings.Contains(r.stderr, mark) {
+				t.Errorf("app change printed the secret: %s", r.stderr)
+			}
+			waitUntil(t, "the journal names the program", func() bool { return strings.Contains(m.journalWith(created), program) })
+			if strings.Contains(m.journalWith(created), mark) {
+				t.Error("the journal has the secret")
+			}
+			waitUntilForgotten(t, m.data)
+		})
+	}
+}
