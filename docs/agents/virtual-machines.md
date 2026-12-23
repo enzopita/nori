@@ -10,16 +10,38 @@ Run it where Multipass is installed. It works from Windows and from WSL, which h
 - **No run uses `zone1`, unless `NORI_TEST_ZONES` names it**, as in `NORI_TEST_ZONES=zone1,zone2,zone3`. Multipass creates the machines of people there, such as `primary`, and each run would cut their network. Ask those people before you set the variable. Three runs also need more memory: they take 9 GB.
 - **Each machine takes an address for 7 days**, even if it lives for a minute, and a zone has 253 of them. The run says how many are free, and stops before it creates anything if they are too few.
 - For the same reason, a run prefers a zone without machines of people.
+- **One machine at a time asks for its address**, among all the runs. A run waits until no other one creates machines, and creates the next of its own once the one before has an address.
 
 ## When no machine gets an address
 
-On Windows, a run gives up on a machine that has no address after 2 minutes, and creates it again once. If the second one has none either, the service of Windows that gives the addresses, `SharedAccess`, probably stopped working, as it did on 2026-12-23 after many runs at the same time. Nothing but starting it again helps, and that needs an administrator, so ask the person, and create no machines until then:
+On Windows, a run gives up on a machine that has no address after 2 minutes, and creates it again. If the second one has none either, the service of Windows that gives the addresses, `SharedAccess`, probably stopped working, as it did twice on 2026-12-23. Only starting it again helps.
+
+**The run does that by itself if the task `Restart SharedAccess` exists.** Every machine loses its network for some seconds then, the ones of people too, so the run first waits until no other run uses its machines. It does it once at most, and then creates the machine for the last time.
+
+If the run still ends with `no address from Windows`, create no machines and ask the person, who may have to restart Windows.
+
+### Making the task
+
+An administrator makes it once, in a PowerShell of the user who runs the tests, opened as an administrator. That user can then start the task, which does nothing but start the service again, and cannot change it:
 
 ```powershell
-Restart-Service SharedAccess -Force
+$program = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$action = New-ScheduledTaskAction -Execute $program -Argument '-NoProfile -NonInteractive -Command "Restart-Service SharedAccess -Force; Start-Service SharedAccess"'
+Register-ScheduledTask -TaskName 'Restart SharedAccess' -Action $action -User 'SYSTEM' -RunLevel Highest -Force
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$tasks = New-Object -ComObject Schedule.Service
+$tasks.Connect()
+$tasks.GetFolder('\').GetTask('Restart SharedAccess').SetSecurityDescriptor("D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;$user)", 0)
 ```
 
-The machines that run lose their network for some seconds. PowerShell can say that the service did not stop although it did, so judge only by whether a new machine gets an address: `mise run test:podman:machine -run TestNothing` creates one and deletes it, in about a minute.
+To remove it, also as an administrator: `Unregister-ScheduledTask 'Restart SharedAccess'`.
+
+### By hand
+
+- With the task: `schtasks.exe /run /tn 'Restart SharedAccess'`, also from WSL. It returns before the service runs again, which takes about 4 seconds.
+- Without it: ask the person to run `Restart-Service SharedAccess -Force` as an administrator. PowerShell can say that the service did not stop although it did.
+
+Do it only when new machines get no address, never to be safe. Then judge only by whether a new machine gets one: `mise run test:podman:machine -run TestNoSuchTest` creates one and deletes it, in about a minute.
 
 ## Steps
 

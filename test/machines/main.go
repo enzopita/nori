@@ -17,11 +17,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +31,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/enzopita/nori/test/machines/addresses"
 )
 
 // images are what Multipass calls the systems that Nori is tested on.
@@ -61,7 +65,7 @@ func run() int {
 	}
 	if err := test(ctx, flags); err != nil {
 		fmt.Fprintln(os.Stderr, "machines:", err)
-		if errors.Is(err, errNoAddress) {
+		if errors.Is(err, addresses.ErrNone) {
 			fmt.Fprintln(os.Stderr, `machines: see "When no machine gets an address" in docs/agents/virtual-machines.md`)
 		}
 		return 1
@@ -80,14 +84,15 @@ func testOnNewMachines(ctx context.Context, testFlags []string) (err error) {
 		return err
 	}
 
-	zone, err := chooseZone(ctx, len(images))
+	run, err := beginRun(ctx, len(images))
 	if err != nil {
 		return err
 	}
+	defer run.End()
 	id := newRun()
 	built := make(chan error, 1)
 	go func() { built <- buildNori(ctx, filepath.Join(files, noriFile)) }()
-	created, err := createMachines(ctx, id, zone, publicKey)
+	created, err := createMachines(ctx, run, id, publicKey)
 	defer func() { err = errors.Join(err, deleteMachines(ctx, created)) }()
 	if err := errors.Join(err, <-built); err != nil {
 		return err
@@ -163,30 +168,29 @@ func machineName(id, system string) string {
 	return machinePrefix + id + "-" + system
 }
 
-// createMachines creates a machine of each system, all at the same time. It
-// returns the ones that this run has to delete, also after a failure.
-func createMachines(ctx context.Context, id, zone, publicKey string) ([]string, error) {
-	type creation struct {
-		name    string
-		created bool
-		err     error
-	}
-	creations := make(chan creation)
-	for system, image := range images {
-		go func() {
-			name := machineName(id, system)
-			created, err := createMachine(ctx, blueprint{name, image, zone, publicKey, 1})
-			creations <- creation{name, created, err}
-		}()
-	}
+// createMachines creates a machine of each system, the next one as soon as the one before has
+// its address. It returns the ones that this run has to delete, also after a failure.
+func createMachines(ctx context.Context, run *addresses.Run, id, publicKey string) ([]string, error) {
 	var created []string
 	var errs []error
-	for range images {
-		c := <-creations
-		if c.created {
-			created = append(created, c.name)
+	var creations []*creation
+	for _, system := range slices.Sorted(maps.Keys(images)) {
+		b := blueprint{machineName(id, system), images[system], run.Zone(), publicKey, 1}
+		c, err := createMachine(ctx, run, b)
+		if c != nil {
+			created = append(created, b.name)
 		}
-		errs = append(errs, c.err)
+		if err != nil {
+			errs = append(errs, err)
+			break
+		}
+		creations = append(creations, c)
+	}
+	if len(errs) == 0 {
+		errs = append(errs, run.Use(ctx))
+	}
+	for _, c := range creations {
+		errs = append(errs, c.wait())
 	}
 	return created, errors.Join(errs...)
 }
@@ -200,27 +204,46 @@ type blueprint struct {
 	size      int    // how many processors it has, and how many GB of memory
 }
 
-// createMachine reports whether Multipass may have created the machine, which
-// it also does before it fails.
-//
-// A machine that gets no address is created again, because the kernel can panic
-// in the first start too, as surviveKernelPanics says. It hardly does so twice,
-// so after that the fault is of the service that gives the addresses.
-func createMachine(ctx context.Context, b blueprint) (bool, error) {
+// creation is a machine that Multipass creates.
+type creation struct {
+	name   string
+	ended  chan struct{} // closed once Multipass says how it went
+	output []byte
+	err    error
+}
+
+// wait waits until the machine is ready.
+func (c *creation) wait() error {
+	<-c.ended
+	if c.err != nil {
+		return fmt.Errorf("cannot create %s: %w\n%s", c.name, c.err, c.output)
+	}
+	return nil
+}
+
+// createMachine starts to create a machine, and returns once it has an address. It returns no
+// creation if Multipass has none to delete.
+func createMachine(ctx context.Context, run *addresses.Run, b blueprint) (*creation, error) {
 	fmt.Printf("Creating %s. If this run is killed, delete it with: multipass delete --purge %[1]s\n", b.name)
-	output, err := launch(ctx, b)
-	if errors.Is(err, errNoAddress) {
-		fmt.Println(b.name, "got no address, so it is created again")
-		if err := deleteMachine(ctx, b.name); err != nil {
-			return true, err
+	var c *creation
+	err := run.Create(ctx, func() error {
+		if c != nil {
+			fmt.Println(b.name, "got no address, so it is created again")
+			if err := deleteMachine(ctx, b.name); err != nil {
+				return err
+			}
 		}
-		output, err = launch(ctx, b)
+		var err error
+		c, err = launch(ctx, b)
+		return err
+	})
+	if errors.Is(err, addresses.ErrNone) {
+		return c, fmt.Errorf("cannot create %s: %w", b.name, err)
 	}
-	if err != nil {
-		taken := strings.Contains(string(output), "already exists")
-		return !taken, fmt.Errorf("cannot create %s: %w\n%s", b.name, err, output)
+	if err != nil && strings.Contains(string(c.output), "already exists") {
+		return nil, err
 	}
-	return true, nil
+	return c, err
 }
 
 // cloudConfig is how a machine starts for the first time. The key of who can sign
@@ -236,9 +259,9 @@ write_files:
 ssh_authorized_keys:
   - `
 
-// launch creates a machine, waits until it is ready, and returns what Multipass
-// said.
-func launch(ctx context.Context, b blueprint) ([]byte, error) {
+// launch starts to create a machine. On Windows, it returns once the machine has an address, or
+// addresses.ErrNone if that takes too long.
+func launch(ctx context.Context, b blueprint) (*creation, error) {
 	size := strconv.Itoa(b.size)
 	args := []string{
 		"launch", b.image, "--name", b.name, "--cpus", size, "--memory", size + "G", "--disk", "8G",
@@ -247,22 +270,29 @@ func launch(ctx context.Context, b blueprint) ([]byte, error) {
 	if b.zone != "" {
 		args = append(args, "--zone", b.zone)
 	}
-	ctx, giveUp := context.WithCancelCause(ctx)
-	defer giveUp(nil)
-	if onHyperV() {
-		go func() {
-			if err := awaitAddress(ctx, b.name); err != nil {
-				giveUp(err)
-			}
-		}()
-	}
-	command := multipass(ctx, args...)
+	launching, giveUp := context.WithCancel(ctx)
+	command := multipass(launching, args...)
 	command.Stdin = strings.NewReader(cloudConfig + b.publicKey)
-	output, err := command.CombinedOutput()
-	if err != nil && errors.Is(context.Cause(ctx), errNoAddress) {
-		return output, errNoAddress
+	c := &creation{name: b.name, ended: make(chan struct{})}
+	go func() {
+		defer giveUp()
+		defer close(c.ended)
+		c.output, c.err = command.CombinedOutput()
+	}()
+	if !onHyperV() {
+		return c, nil
 	}
-	return output, err
+	err := awaitAddress(launching, b.name)
+	if err == nil {
+		return c, nil
+	}
+	giveUp()
+	<-c.ended
+	if errors.Is(err, addresses.ErrNone) {
+		return c, err
+	}
+	err = c.wait() // Multipass ended before the machine had an address
+	return c, err
 }
 
 // deleteMachines deletes machines that this run created, even if the run was

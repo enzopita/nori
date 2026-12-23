@@ -35,10 +35,11 @@ func testPodman(ctx context.Context, testFlags []string) (err error) {
 	if len(testFlags) > 0 && images[testFlags[0]] != "" {
 		system, testFlags = testFlags[0], testFlags[1:]
 	}
-	zone, err := chooseZone(ctx, 1)
+	run, err := beginRun(ctx, 1)
 	if err != nil {
 		return err
 	}
+	defer run.End()
 	m := &machine{system: system, name: machineName(newRun(), system), files: files}
 	built := make(chan error, 1)
 	go func() {
@@ -50,9 +51,12 @@ func testPodman(ctx context.Context, testFlags []string) (err error) {
 			build(ctx, "linux", "test", "-c", "-o", filepath.Join(files, "tests"), "github.com/enzopita/nori/test"),
 		)
 	}()
-	created, err := createMachine(ctx, blueprint{m.name, images[system], zone, publicKey, 2})
-	if created {
+	created, err := createMachine(ctx, run, blueprint{m.name, images[system], run.Zone(), publicKey, 2})
+	if created != nil {
 		defer func() { err = errors.Join(err, deleteMachine(ctx, m.name)) }()
+	}
+	if err == nil {
+		err = errors.Join(run.Use(ctx), created.wait())
 	}
 	if err := errors.Join(err, <-built); err != nil {
 		return err
