@@ -346,7 +346,7 @@ func doneText(o api.Operation) string {
 		if began(o, api.StepRunning) {
 			return "Created " + where + ", and it ended well\n" + createdVolumesText(o)
 		}
-		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
+		return "Created " + where + ", and it is running\n" + createdVolumesText(o) + howToOpenAppOf(o)
 	case app.Change:
 		if o.Revision == 0 {
 			name := subject(o)
@@ -359,7 +359,7 @@ func doneText(o api.Operation) string {
 		case began(o, api.StepRunning):
 			return changed + ", and it ended well\n" + createdVolumesText(o)
 		default:
-			return changed + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
+			return changed + ", and it is running\n" + createdVolumesText(o) + howToOpenAppOf(o)
 		}
 	case app.GoBack:
 		if o.Revision == 0 {
@@ -370,7 +370,7 @@ func doneText(o api.Operation) string {
 		if !began(o, api.StepStarting) {
 			return went + untriedText(o) + createdVolumesText(o)
 		}
-		return went + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
+		return went + ", and it is running\n" + createdVolumesText(o) + howToOpenAppOf(o)
 	case app.UpdateImage:
 		image := "its image"
 		if o.Document != nil {
@@ -383,7 +383,7 @@ func doneText(o api.Operation) string {
 		if !began(o, api.StepStarting) {
 			return has + untriedText(o) + createdVolumesText(o)
 		}
-		return has + ", and it is running\n" + createdVolumesText(o) + howToOpen(o.Machine, o.Ports)
+		return has + ", and it is running\n" + createdVolumesText(o) + howToOpenAppOf(o)
 	case app.Start:
 		return "Started " + where + ", and it is running\n"
 	case app.Stop:
@@ -428,10 +428,31 @@ func doneText(o api.Operation) string {
 
 // untriedText says that an app or a job got another revision and did not run with it.
 func untriedText(o api.Operation) string {
-	if o.Job {
+	switch {
+	case o.Job && o.Gone:
+		return ". It did not run with it\n"
+	case o.Job:
 		return ". It did not run with it. To run it: nori app run " + subject(o) + "\n"
+	default:
+		return ". It is stopped, so nobody tried that revision yet\n"
 	}
-	return ". It is stopped, so nobody tried that revision yet\n"
+}
+
+// howToOpenAppOf is howToOpen for the app of an operation, if there still is one.
+func howToOpenAppOf(o api.Operation) string {
+	if o.Gone {
+		return ""
+	}
+	return howToOpen(o.Machine, o.Ports)
+}
+
+// goesOnText says what the machine of an app that is not ready does, if the app still
+// exists.
+func goesOnText(o api.Operation) string {
+	if o.Gone {
+		return ""
+	}
+	return fmt.Sprintf(". Its machine goes on starting it, which nori app stop %s ends", subject(o))
 }
 
 // subject is the full name of what an operation is about.
@@ -468,12 +489,11 @@ func failedText(o api.Operation) string {
 			"That restored its configuration and its image, but no data", name)
 	case action.Changes() && began(o, api.StepGoingBack):
 		return fmt.Sprintf("the app %s did not become ready, and the revision that it had did not either after Nori went back to it. "+
-			"That restored its configuration and its image, but no data. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+			"That restored its configuration and its image, but no data%s", name, goesOnText(o))
 	case action.Changes() && began(o, api.StepRunning):
 		return fmt.Sprintf("the job %s was changed to the revision %d, but it did not end well with it, and nothing runs it again or undoes it by itself", name, o.Revision)
 	case action.Changes() && o.Revision != 0:
-		return fmt.Sprintf("the app %s did not become ready with the revision %d, and stays at it, because it has the option stay_after_failure. "+
-			"Its machine goes on starting it, which nori app stop %[1]s ends", name, o.Revision)
+		return fmt.Sprintf("the app %s did not become ready with the revision %d, and stays at it, because it has the option stay_after_failure%s", name, o.Revision, goesOnText(o))
 	case action.Changes():
 		return fmt.Sprintf("the app %s was not changed, and is as it was", name)
 	case action == app.Stop:
@@ -493,9 +513,9 @@ func failedText(o api.Operation) string {
 	case action == app.ReplaceSecret:
 		return fmt.Sprintf("the secret %s was replaced, and not every app that uses it works with the new value", name)
 	case (action == app.Start || action == app.Restart) && ranApp(o):
-		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+		return fmt.Sprintf("the app %s did not become ready%s", name, goesOnText(o))
 	case action == app.Apply && ranApp(o):
-		return fmt.Sprintf("the app %s is as Nori recorded it again, but did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+		return fmt.Sprintf("the app %s is as Nori recorded it again, but did not become ready%s", name, goesOnText(o))
 	case action == app.Apply:
 		return fmt.Sprintf("the app %s was not applied again", name)
 	case action == app.Start:
@@ -516,19 +536,28 @@ func failedText(o api.Operation) string {
 // afterAbandonedText says what a person can do after an operation that nobody knows the
 // end of.
 func afterAbandonedText(o api.Operation) string {
-	switch app.Action(o.Action) {
-	case app.DeleteVolume:
+	switch action := app.Action(o.Action); {
+	case action == app.DeleteVolume && o.Gone:
+		return fmt.Sprintf("Its data may still be on %s. The project does not have the volume anymore", o.Machine)
+	case action == app.DeleteVolume:
 		return "The volume may still have its data. To delete it again: nori volume delete " + subject(o)
-	case app.RemoveProject:
+	case action == app.Import && !createdProject(o):
+		return "The project was not created"
+	case (action == app.RemoveProject || action == app.Import) && o.Gone:
+		return projectIsGone
+	case action == app.RemoveProject:
 		return "Something of the project may be left. To go on with the rest: nori project remove " + subject(o)
-	case app.Import:
-		if !createdProject(o) {
-			return "The project was not created"
-		}
+	case action == app.Import && !slices.ContainsFunc(partsOfApps(o), func(part *api.OperationPart) bool { return !part.Gone }):
+		return "The project does not have its apps anymore. To remove it: nori project remove " + subject(o)
+	case action == app.Import:
 		return "To see what became of its apps: nori app list"
-	case app.ReplaceSecret:
+	case action == app.ReplaceSecret:
 		return applyUnknownText(o)
+	case o.Gone:
+		return "The project does not have the app anymore"
 	default:
 		return "To see what the app is now: nori app show " + subject(o)
 	}
 }
+
+const projectIsGone = "The project does not exist anymore"

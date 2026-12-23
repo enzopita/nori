@@ -187,18 +187,20 @@ func replacedText(o api.Operation) string {
 	var text strings.Builder
 	for _, a := range o.Apps {
 		happened := string(a.Result) // of which only a newer server knows more
-		switch a.Result {
-		case api.SecretReplacing:
+		switch {
+		case a.Gone:
+			happened = strings.ReplaceAll(happened, "-", " ") + ", and the project does not have it anymore"
+		case a.Result == api.SecretReplacing:
 			happened = "being replaced"
-		case api.SecretUpdated:
+		case a.Result == api.SecretUpdated:
 			happened = "updated, and running with the new value"
-		case api.SecretNotReady:
+		case a.Result == api.SecretNotReady:
 			happened = "not ready. It has the new value, and its machine goes on starting it"
-		case api.SecretPrepared:
+		case a.Result == api.SecretPrepared:
 			happened = "prepared: " + a.Reason
-		case api.SecretOutdated:
+		case a.Result == api.SecretOutdated:
 			happened = "outdated. It has the value from before until someone applies it again: " + applyCommand(o, a)
-		case api.SecretUnknown:
+		case a.Result == api.SecretUnknown:
 			happened = "unknown. Nobody knows which value it has"
 		}
 		fmt.Fprintf(&text, "  %s on %s: %s\n", a.App, a.Machine, happened)
@@ -215,9 +217,12 @@ func applyCommand(o api.Operation, a api.ReplacedApp) string {
 func applyUnknownText(o api.Operation) string {
 	var commands []string
 	for _, a := range o.Apps {
-		if a.Result == api.SecretUnknown {
+		if a.Result == api.SecretUnknown && !a.Gone {
 			commands = append(commands, applyCommand(o, a))
 		}
+	}
+	if len(commands) == 0 {
+		return "The project does not have the apps that may lack the new value anymore"
 	}
 	return "To give the new value to the apps that may not have it: " + strings.Join(commands, " and ")
 }

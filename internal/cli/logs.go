@@ -206,11 +206,11 @@ func (w *waitingWriter) Write(text []byte) (int, error) {
 }
 
 // logCommand is how a person reads what an app wrote with the configuration of an
-// operation. It is empty if the operation did not run the app. An operation without a
-// configuration, such as one that starts an app again, has no lines of its own, so it
-// leads to all of them. One that runs a job does.
+// operation. It is empty if the operation did not run the app, or if the app is gone. An
+// operation without a configuration, such as one that starts an app again, has no lines of
+// its own, so it leads to all of them. One that runs a job does.
 func logCommand(o api.Operation) string {
-	if !ranApp(o) {
+	if !ranApp(o) || o.Gone {
 		return ""
 	}
 	name := fullName(o.Project, o.App)
