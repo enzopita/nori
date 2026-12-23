@@ -175,6 +175,10 @@ func (a *connectedAgent) Cancel(ctx context.Context, operation string) error {
 	return briefly(a.Agent.Cancel(ctx, operation))
 }
 
+func (a *connectedAgent) StopJob(ctx context.Context, operation string) error {
+	return briefly(a.Agent.StopJob(ctx, operation))
+}
+
 func (a *connectedAgent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
 	return briefly(a.Agent.Allow(ctx, operation, confidential))
 }
