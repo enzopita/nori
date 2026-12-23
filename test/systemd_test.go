@@ -91,8 +91,7 @@ func (s systemd) run(args []string) error {
 		return os.Remove(s.state(unit))
 	case "":
 		if unit == "daemon-reload" {
-			s.waitWhile("reloads-held")
-			return s.reload()
+			return errors.Join(s.waitWhile("reloads-held"), s.reload())
 		}
 	}
 	return fmt.Errorf("the stand-in for systemctl does not know %v", args)
