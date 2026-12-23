@@ -28,11 +28,17 @@ const (
 	pointer = 8
 )
 
-// maxVariables is far more than any app needs. Each one can take a call of Podman.
-const maxVariables = 1000
+const (
+	// maxVariables is far more than any app needs. Each one can take a call of Podman.
+	maxVariables = 1000
+	// maxVariableName is not in the pattern, and neither are the other lengths that a long
+	// text can have. A pattern that counts keeps a copy of itself for each character: this
+	// one took 100 KB in every server and agent.
+	maxVariableName = 255
+)
 
 var (
-	variablePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,254}$`)
+	variablePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
 	errVariableName = errors.New("the name of a variable has up to 255 letters, digits, _, . and -, and starts with a letter or _")
 	errTooMany      = errors.New("an app can have at most 1000 variables")
 	errTooLarge     = errors.New("it has more than 128 KiB with its name, and Linux starts no program with that. A larger value has to be a file")
@@ -71,7 +77,7 @@ func (d Document) parseVariables() (map[string]template, error) {
 	variables := make(map[string]template, len(d.Variables))
 	for _, name := range slices.Sorted(maps.Keys(d.Variables)) {
 		option := "variables." + shortened(name)
-		if !variablePattern.MatchString(name) {
+		if len(name) > maxVariableName || !variablePattern.MatchString(name) {
 			return nil, InvalidError{option, errVariableName}
 		}
 		written, err := parse(d.Variables[name])

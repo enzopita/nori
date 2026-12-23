@@ -52,6 +52,8 @@ const (
 	// maxProcesses is the most that Linux can have.
 	maxProcesses = 4194304
 
+	// maxUserName is for a user and for a group.
+	maxUserName = 64
 	// lastID is the last user ID that an app has. Each project has this many (ADR 0013).
 	lastID = 65535
 
@@ -63,7 +65,7 @@ const (
 )
 
 var (
-	userPattern   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63})?$`)
+	userPattern   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`)
 	hostPattern   = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*$`)
 	modePattern   = regexp.MustCompile("^[0-7]?[0-7]{3}$")
 	signalPattern = regexp.MustCompile(`^SIGRT(MIN(\+([1-9]|1[0-5]))?|MAX(-([1-9]|1[0-4]))?)$`)
@@ -139,6 +141,9 @@ func isUser(text string) bool {
 		return false
 	}
 	for name := range strings.SplitSeq(text, ":") {
+		if len(name) > maxUserName {
+			return false
+		}
 		if strings.Trim(name, "0123456789") != "" {
 			continue
 		}
