@@ -170,7 +170,7 @@ func terminalOf(command *cobra.Command) (*os.File, bool) {
 // run shows the plan, and starts the import of exactly that plan if the person says so.
 func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client.Change, args []string, source api.ImportSource) (imported, error) {
 	if f.plan != "" {
-		return startImport(command, with, source, f.plan)
+		return startImport(command, with, args, source, f.plan)
 	}
 	_, canAsk := terminalOf(command)
 	asks := canAsk && !f.yes && !answersInJSON(command)
@@ -185,7 +185,7 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 		}
 		if f.yes {
 			report(command, shownPlan(plan))
-			return startImport(command, with, source, plan.Mark)
+			return startImport(command, with, args, source, plan.Mark)
 		}
 		confirmed, err := confirm(command, shownPlan(plan)+"\nCreate this project?")
 		if err != nil {
@@ -198,7 +198,7 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 		if source, err = collectSource(args, source); err != nil {
 			return imported{}, err
 		}
-		started, err := startImport(command, with, source, plan.Mark)
+		started, err := startImport(command, with, args, source, plan.Mark)
 		if refused, ok := errors.AsType[*api.Error](err); !ok || refused.Code != "plan-changed" {
 			return started, err
 		}
@@ -206,9 +206,28 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 	}
 }
 
-func startImport(command *cobra.Command, with *client.Change, source api.ImportSource, plan string) (imported, error) {
-	started, err := with.Import(command.Context(), api.NewImport{ImportSource: source, Plan: plan})
-	return imported{Operation: started}, err
+// startImport starts the import of a source. The request key becomes the one of that
+// source, because the files can be others than the command began with. Whoever repeats the
+// command with them finds what it did, also before typing the values again.
+func startImport(command *cobra.Command, with *client.Change, args []string, source api.ImportSource, plan string) (imported, error) {
+	repeated := source
+	if len(source.Values) != 0 {
+		repeated.Values = nil
+		var err error
+		// The values can be in the paths of the other files.
+		if repeated, err = collectSource(args, repeated); err != nil {
+			return imported{}, err
+		}
+	}
+	intent, err := intentOf(command, args, repeated)
+	if err != nil {
+		return imported{}, err
+	}
+	started, err := with.For(intent).Import(command.Context(), api.NewImport{ImportSource: source, Plan: plan})
+	if err != nil {
+		return imported{}, err
+	}
+	return imported{Operation: started}, nil
 }
 
 // collectSource returns a source with the files as they are now.

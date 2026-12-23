@@ -34,6 +34,10 @@ func (c *Client) Change(key string, intent []byte) *Change {
 	return &Change{c, key, hex.EncodeToString(mac.Sum(nil))}
 }
 
+// For returns the same change, with the same key, of a person or a tool that now wants
+// something else.
+func (c *Change) For(intent []byte) *Change { return c.client.Change(c.key, intent) }
+
 // Did returns what a request with the key did. It fails with the code
 // request-key-not-found if it changed nothing, and with request-key-reused if it was
 // made with another intent.
