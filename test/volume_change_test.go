@@ -99,6 +99,8 @@ func TestVolumeForTheImageStaysThroughEveryChange(t *testing.T) {
 		{"an image that keeps no data", nil, []string{"--image", "caddy"}, []string{"/data web-data", "/files files"}},
 		{"a volume in its place", nil, []string{"--volume", "mine:/data"}, []string{"/data mine", "/files files"}},
 		{"nothing in its place anymore", nil, []string{"--remove-volume", "/data"}, []string{"/data web-data", "/files files"}},
+		{"a folder in memory in its place", []string{"/data"}, []string{"--tmpfs", "/data"}, []string{"/files files"}},
+		{"nothing in memory anymore", []string{"/data"}, []string{"--remove-tmpfs", "/data"}, []string{"/data web-data", "/files files"}},
 	} {
 		web.keepsDataIn(step.folders...)
 		admin.changed("change", "blog/web", step.args...)

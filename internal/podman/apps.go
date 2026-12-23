@@ -56,8 +56,10 @@ type Made struct {
 	Image string `json:"image,omitempty"`
 	// DataFolders are the ones of app.Outcome.
 	DataFolders []string `json:"data_folders,omitempty"`
-	// Unit is the one that the app had before a change.
+	// Unit is the one that the app had before a change, and Next is the one that the
+	// change gives it. They stay here only until the operation is closed.
 	Unit string `json:"unit,omitempty"`
+	Next string `json:"next,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Failure is why a change goes back, or empty if it does not.
@@ -192,28 +194,47 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 
 // obtain downloads the image of an order, and gives Podman what the unit of the app
 // needs besides it. It changes nothing that runs, and can run again after an
-// interruption. If it fails, what is left are the image, secrets and volumes of the
-// operation.
+// interruption. If it fails, what is left are the image, and the config files, secrets
+// and volumes of the operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
 		return configuration{}, err
 	}
+	if err := checkLimits(ctx, *order.Document); err != nil {
+		return configuration{}, err
+	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return configuration{}, err
 	}
-	image, err := download(ctx, order, confidential.Registry)
+	got, err := download(ctx, order, confidential.Registry)
+	if err != nil {
+		return configuration{}, err
+	}
+	arguments, err := order.Document.Arguments(got.program)
+	if err != nil {
+		return configuration{}, err
+	}
+	files, err := writeFiles(order)
 	if err != nil {
 		return configuration{}, err
 	}
 	// The app would lose what it keeps in a folder of the image each time that it
-	// starts, so each one of them has a volume.
-	dataFolders := slices.DeleteFunc(image.folders, func(folder string) bool {
-		return slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+	// starts, so each one of them has a volume, unless a person put something else there.
+	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
+		return order.Document.Fills(folder) || slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
 	})
-	// The registry was asked whether the project can still have the version that the
-	// app keeps, which can have two digests.
-	c := configurationOf(order, cmp.Or(order.Image, image.exact), dataFolders, variables)
+	mounts := slices.Clone(order.Volumes)
+	for _, folder := range dataFolders {
+		mounts = append(mounts, app.Mount{Volume: app.DataVolume(order.Operation, folder), Folder: folder, New: true})
+	}
+	c := configuration{
+		app: order.App, operation: order.Operation, document: *order.Document,
+		// The registry was asked whether the project can still have the version that the
+		// app keeps, which can have two digests.
+		image: cmp.Or(order.Image, got.exact), arguments: arguments,
+		variables: variables, mounts: mounts, dataFolders: dataFolders, files: files,
+	}
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
@@ -237,7 +258,8 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
-	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeVolumesOf(ctx, order.Operation), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID), removeVolumesOf(ctx, order.Operation),
+		removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -353,7 +375,7 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := removeUnit(ctx, of.ID); err != nil {
 		return false, err
 	}
-	if err := removeSecrets(ctx, ofApp(of.ID)); err != nil {
+	if err := errors.Join(removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID)); err != nil {
 		return false, err
 	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {

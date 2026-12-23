@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -21,8 +22,8 @@ const (
 	// limit everywhere.
 	maxText = 128 << 10
 	// maxTexts is what Nori takes for all of them together, each one with the pointer
-	// that Linux also counts. Linux takes a quarter of the limit of the stack, which is
-	// 2 MiB by default. The other half is for what the image has.
+	// that Linux also counts, unless the app has a smaller stack. Linux takes 2 MiB with
+	// the stack that systems give, and the other half is for what the image has.
 	maxTexts = 1 << 20
 	// pointer is how many bytes one has on every architecture that Nori runs on.
 	pointer = 8
@@ -38,7 +39,7 @@ var (
 	errNUL          = errors.New("it has the character NUL, which no program can receive")
 	errKept         = errors.New("it has ${, which is kept for secrets, and Nori has none yet. Write $${ where the app has to receive ${")
 	errTooLarge     = errors.New("it has more than 128 KiB with its name, and Linux starts no program with that. A larger value has to be a file")
-	errTooLargeAll  = errors.New("the variables have more than 1 MiB together, and Linux may start no program with that. Larger values have to be files")
+	errTooLargeAll  = errors.New("the variables have more than 1 MiB together, with the entrypoint and the command, and Linux may start no program with that. Larger values have to be files")
 )
 
 // ErrNotUnicode means that a text has bytes that JSON cannot say. Whoever puts a text
@@ -63,27 +64,62 @@ func (d Document) Environment() (map[string]string, error) {
 		}
 		received[name] = value
 	}
-	if err := checkSizes(received); err != nil {
-		return nil, err
-	}
 	return received, nil
 }
 
+// roomForTexts returns how many bytes the variables and the arguments can have together.
+// Linux gives them a quarter of the limit of the stack, or 128 KiB if that is more, and
+// half of it is for what the image has.
+func (d Document) roomForTexts() int64 {
+	const least = 128 << 10
+	for _, limit := range d.Ulimits {
+		if limit.Name == "stack" && limit.Soft != Unlimited {
+			return min(maxTexts, max(limit.Soft/4, least)/2)
+		}
+	}
+	return maxTexts
+}
+
 // checkSizes returns an InvalidError if Linux could refuse to start a program with
-// these variables, as the program receives them.
-func checkSizes(received map[string]string) error {
-	all := 0
-	for _, name := range slices.Sorted(maps.Keys(received)) {
-		size := len(name) + len("=") + len(received[name]) + 1
+// these variables and arguments, as the program receives them.
+func (d Document) checkSizes(variables map[string]string, program Program) error {
+	arguments, all := 0, 0
+	blamed := "entrypoint"
+	for _, part := range []struct {
+		option string
+		texts  []string
+	}{{"entrypoint", program.Entrypoint}, {"command", program.Command}} {
+		for i, text := range part.texts {
+			size := len(text) + 1
+			if size > maxText {
+				return InvalidError{fmt.Sprintf("%s[%d]", part.option, i), errLargeArgument}
+			}
+			arguments += size
+			all += size + pointer
+			blamed = part.option
+		}
+	}
+	// The unit has them in one line, where a character can take four times as much, and
+	// systemd reads no line of 1 MiB.
+	if arguments > maxText {
+		return InvalidError{blamed, errLargeArguments}
+	}
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		size := len(name) + len("=") + len(variables[name]) + 1
 		if size > maxText {
 			return InvalidError{"variables." + name, errTooLarge}
 		}
 		all += size + pointer
 	}
-	if all > maxTexts {
+	switch room := d.roomForTexts(); {
+	case int64(all) <= room:
+		return nil
+	case room < maxTexts:
+		return InvalidError{"variables", fmt.Errorf("the variables have more than %d KiB together, with the entrypoint and the command, "+
+			"which is what the limit of the stack in ulimits leaves for them. Larger values have to be files", room>>10)}
+	default:
 		return InvalidError{"variables", errTooLargeAll}
 	}
-	return nil
 }
 
 // unescape returns the text that a person wrote in a document for a program: $${ is

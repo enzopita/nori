@@ -8,15 +8,18 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/memory"
 	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -70,6 +73,10 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 		"joinToken":   {Type: "http", Scheme: "bearer"},
 	}
 	config.Security = []map[string][]string{{"accessToken": {}}}
+	var operations []*huma.Operation
+	config.OnAddOperation = append(config.OnAddOperation, func(_ *huma.OpenAPI, added *huma.Operation) {
+		operations = append(operations, added)
+	})
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
@@ -92,11 +99,16 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	if err != nil {
 		return nil, err
 	}
+	// Only the document needs the description of each answer, and together they would take
+	// almost 1 MB for as long as the server runs.
+	for _, operation := range operations {
+		operation.Responses = nil
+	}
 	mux.HandleFunc("GET "+openAPIPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/openapi+json")
 		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 	})
-	return authenticate(control, keepDeadlines(withCodes(mux))), nil
+	return authenticate(control, memory.GiveBackAfterLarge(keepDeadlines(withCodes(mux)))), nil
 }
 
 // exactJSON is JSON that can only mean one thing. The package json changes a text that
@@ -122,6 +134,21 @@ func keepDeadlines(next http.Handler) http.Handler {
 
 // deadlinesKept is an answer whose deadlines only this package can change.
 type deadlinesKept struct{ http.ResponseWriter }
+
+// waitFor gives the request of an operation this long to arrive, instead of what the
+// server gives to every request.
+func waitFor(limit time.Duration) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		_, w := humago.Unwrap(ctx)
+		if hidden, ok := w.(deadlinesKept); ok {
+			w = hidden.ResponseWriter
+		}
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(limit)); err != nil {
+			slog.Error("a large request has only as long as any other to arrive", "error", err)
+		}
+		next(ctx)
+	}
+}
 
 // routes registers the operations of the API.
 type routes struct {

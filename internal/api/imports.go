@@ -226,8 +226,9 @@ type PlannedDependency struct {
 
 // PlannedTmpfs is a folder in memory.
 type PlannedTmpfs struct {
-	Folder  string   `json:"folder" doc:"Folder in the container"`
-	Options []string `json:"options,omitempty" doc:"Options, such as size=64m"`
+	Folder string `json:"folder" doc:"Folder in the container"`
+	Size   int64  `json:"size,omitempty" doc:"How many bytes it can have"`
+	Mode   string `json:"mode,omitempty" doc:"Who can use it, as chmod takes it"`
 }
 
 // PlannedUlimit is a limit of the kernel.
@@ -423,8 +424,10 @@ func plannedAppOf(a *compose.App) PlannedApp {
 	for _, dependency := range d.Dependencies {
 		planned.Dependencies = append(planned.Dependencies, PlannedDependency{App: dependency.App, Until: WaitCondition(dependency.Until)})
 	}
-	for _, t := range d.Tmpfs {
-		planned.Tmpfs = append(planned.Tmpfs, PlannedTmpfs{Folder: t.Folder.Shown(), Options: shownTexts(t.Options)})
+	for i, t := range d.Tmpfs {
+		planned.Tmpfs = append(planned.Tmpfs, PlannedTmpfs{
+			Folder: t.Folder.Shown(), Size: shownNumber(&hidden, "tmpfs."+strconv.Itoa(i)+".size", t.Size), Mode: t.Mode.Shown(),
+		})
 	}
 	for i, u := range d.Ulimits {
 		at := "ulimits." + strconv.Itoa(i)

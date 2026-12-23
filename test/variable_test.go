@@ -56,16 +56,23 @@ func (tool *tool) document(app string) string {
 // documentOf returns the document of an app with an image and some variables.
 func documentOf(t *testing.T, image string, variables map[string]string) string {
 	t.Helper()
-	document, err := json.Marshal(map[string]any{"image": image, "variables": variables})
+	return encode(t, map[string]any{"image": image, "variables": variables})
+}
+
+// encode returns the JSON of a value.
+func encode(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(document)
+	return string(encoded)
 }
 
 // createWith asks the API for the app blog/<name> with a document.
 func (tool *tool) createWith(name, document string) *http.Response {
 	tool.t.Helper()
+	tool.http.Timeout = answerLimit // a large document is slow if nori looks for data races
 	return tool.send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+tool.server.token(),
 		strings.NewReader(`{"name":"`+name+`","document":`+document+`}`))
 }
@@ -320,16 +327,13 @@ func variableOf(name, character string, size int) string {
 	return strings.Repeat(character, size-len(name)-len("=")-1)
 }
 
-// largeVariables returns as many variables of the largest size as fit together, and
-// one that takes the bytes that are left. It adds extra bytes to the last one.
-func largeVariables(character string, extra int) map[string]string {
-	variables, left := map[string]string{}, largestVariables
-	for i := 0; left > 0; i++ {
-		name, size := fmt.Sprintf("LARGE_%d", i), min(largestVariable, left-pointerSize)
-		left -= size + pointerSize
-		if left == 0 {
-			size += extra
-		}
+// largeVariables returns variables that take a number of bytes together, with as many of
+// the largest size as fit. They repeat a character.
+func largeVariables(character string, together int) map[string]string {
+	variables := map[string]string{}
+	for i := 0; together > 0; i++ {
+		name, size := fmt.Sprintf("LARGE_%d", i), min(largestVariable, together-pointerSize)
+		together -= size + pointerSize
 		variables[name] = variableOf(name, character, size)
 	}
 	return variables
@@ -351,29 +355,19 @@ func TestSizeOfVariablesHasALimit(t *testing.T) {
 	}{
 		"the largest one":               {map[string]string{"LARGE": variableOf("LARGE", growsInJSON, largestVariable)}, "", ""},
 		"one byte more in one":          {map[string]string{"LARGE": variableOf("LARGE", growsInJSON, largestVariable+1)}, "body.document.variables.LARGE", "128 KiB"},
-		"the largest ones together":     {largeVariables("x", 0), "", ""},
-		"one byte more together":        {largeVariables(growsInJSON, 1), "body.document.variables", "1 MiB"},
+		"the largest ones together":     {largeVariables("x", largestVariables), "", ""},
+		"one byte more together":        {largeVariables(growsInJSON, largestVariables+1), "body.document.variables", "1 MiB"},
 		"as many as an app can have":    {many(1000), "", ""},
 		"one more than an app can have": {many(1001), "body.document.variables", "1000"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			tool := newTool(t, s)
-			tool.http.Timeout = answerLimit // a large document is slow if nori looks for data races
-			response := tool.createWith(strings.ReplaceAll(name, " ", "-"), documentOf(t, "nginx:1.29", test.variables))
-			answered := readAll(t, response)
+			called, document := strings.ReplaceAll(name, " ", "-"), documentOf(t, "nginx:1.29", test.variables)
 			if test.reason == "" {
-				if response.StatusCode != http.StatusAccepted {
-					t.Fatalf("the server answered %s: %s", response.Status, answered)
-				}
-				var started appOperation
-				if err := json.Unmarshal([]byte(answered), &started); err != nil {
-					t.Fatal(err)
-				}
-				// Each answer about the operation would have the whole document.
-				waitAtMost(t, answerLimit, "the app is ready", func() bool { return web.in(t).hasReady(started.AppID) })
+				newTool(t, s).createLarge(web.in(t), called, document)
 				return
 			}
+			answered := readAll(t, newTool(t, s).createWith(called, document))
 			refused := parseFailure(t, answered)
 			if want := "invalid-request"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)

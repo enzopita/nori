@@ -17,6 +17,8 @@ updates:
     groups:
       golang-x: # they need each other, so they change together
         patterns: ["golang.org/x/*"]
+    ignore:
+      - dependency-name: modernc.org/libc # SQLite needs one version of it, and brings it with its own updates
 
   - package-ecosystem: github-actions
     directory: /

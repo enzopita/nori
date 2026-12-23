@@ -208,6 +208,26 @@ Nothing was created.
 	}
 }
 
+func TestImportShowsTheFoldersInMemory(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  web:
+    image: nginx
+    tmpfs: ["/cache:size=64m,mode=0700", "/hidden:size=${SIZE}", /run]
+`, map[string]string{".env": "SIZE=32m\n"})
+
+	want := `
+  In memory:     /cache, up to 64 MiB, with the mode 0700
+                 /hidden, up to ${SIZE}
+                 /run
+`
+	if r := admin.nori("", "import", path); !strings.Contains(r.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have:\n%s", r.stdout, want)
+	}
+}
+
 func TestImportShowsAPlanToATool(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
@@ -824,7 +844,7 @@ func TestImportSendsAtMost4MiB(t *testing.T) {
 		if len(plan.Stops) == 0 {
 			t.Fatal("nothing stops the import")
 		}
-		if want := "/large has more than 256 KiB"; !strings.HasPrefix(plan.Stops[0].Text, want) {
+		if want := "/large: a config file can have at most 256 KiB"; !strings.HasPrefix(plan.Stops[0].Text, want) {
 			t.Errorf("the plan says %q, want %q", plan.Stops[0].Text, want)
 		}
 	})
@@ -961,6 +981,7 @@ services:
     working_dir: /${TRACKER}
     ports: ["${PORT}:${PORT}"]
     mem_limit: ${PORT}m
+    tmpfs: ["/cache:size=${PORT}k", "/run:mode=${PORT}"]
     extra_hosts: ["host:${ADDRESS}"]
     network_mode: ${TRACKER}
     pid: ${TRACKER}

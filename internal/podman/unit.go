@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +87,100 @@ func (u *unit) setText(option, text string) {
 	fmt.Fprintf(&u.text, "%s=%s\n", option, quote(text))
 }
 
+// unwritable gives systemd the two arguments that Quadlet or systemd lose when a command
+// has them as they are. The app does not receive these variables.
+const unwritable = "Environment=NORI_EMPTY= NORI_SEMICOLON=;\n"
+
+// setArguments makes the container run a program with arguments, instead of what its
+// image says, unless there is none.
+func (u *unit) setArguments(arguments []string) error {
+	if len(arguments) == 0 {
+		return nil
+	}
+	// Podman reads the entrypoint as JSON, and puts the command after it.
+	program, err := json.Marshal(arguments[:1])
+	if err != nil {
+		return err
+	}
+	u.setText("PodmanArgs", "--entrypoint="+string(program))
+	if len(arguments) == 1 {
+		return nil
+	}
+	words := make([]string, 0, len(arguments)-1)
+	for _, argument := range arguments[1:] {
+		switch {
+		case argument == "": // Quadlet would lose it, with all the ones after it
+			words = append(words, `"${NORI_EMPTY}"`)
+		case argument == ";": // it would end the command
+			words = append(words, `"${NORI_SEMICOLON}"`)
+		case holds(argument):
+			words = append(words, quote(argument))
+		default:
+			return errors.New("a unit cannot have one of the arguments of the app")
+		}
+	}
+	fmt.Fprintf(&u.text, "Exec=%s\n", strings.Join(words, " "))
+	return nil
+}
+
+// setOptions writes the options about how an app runs, which were checked. Podman has a
+// value of its own for each one that the document does not have.
+func (u *unit) setOptions(d app.Document) {
+	if d.User != "" {
+		u.set("User", d.User)
+	}
+	if d.WorkingDirectory != "" {
+		u.set("WorkingDir", d.WorkingDirectory)
+	}
+	// Quadlet has an option for the memory only since Podman 5.5, and none for the CPUs.
+	if d.Memory != 0 {
+		u.set("PodmanArgs", fmt.Sprintf("--memory=%d", d.Memory))
+	}
+	if d.CPUs != 0 {
+		// --cpus would cut a part of a CPU: 0.29 becomes 0.28999.
+		const period = 100000
+		u.set("PodmanArgs", fmt.Sprintf("--cpu-period=%d", period))
+		u.set("PodmanArgs", fmt.Sprintf("--cpu-quota=%.0f", d.CPUs*period))
+	}
+	if d.Processes != 0 {
+		u.set("PidsLimit", strconv.FormatInt(d.Processes, 10))
+	}
+	if d.ShmSize != 0 {
+		u.set("ShmSize", strconv.FormatInt(d.ShmSize, 10))
+	}
+	for _, folder := range d.Tmpfs {
+		options := []string{}
+		if folder.Size != 0 {
+			options = append(options, fmt.Sprintf("size=%d", folder.Size))
+		}
+		if folder.Mode != "" {
+			options = append(options, "mode="+folder.Mode)
+		}
+		value := folder.Folder
+		if len(options) > 0 {
+			value += ":" + strings.Join(options, ",")
+		}
+		u.set("Tmpfs", value)
+	}
+	for _, limit := range d.Ulimits {
+		u.set("Ulimit", fmt.Sprintf("%s=%d:%d", limit.Name, limit.Soft, limit.Hard))
+	}
+	if d.Init {
+		u.set("RunInit", "true")
+	}
+	if d.ReadOnly {
+		u.set("ReadOnly", "true")
+	}
+	for _, host := range d.ExtraHosts {
+		u.set("AddHost", host.Name+":"+host.Address)
+	}
+	if d.StopSignal != "" {
+		u.set("StopSignal", d.StopSignal)
+	}
+}
+
+func seconds(d time.Duration) string { return strconv.FormatInt(int64(d/time.Second), 10) }
+
 // holds reports whether a unit can have a text exactly. It cannot have NUL, which
 // ends a text for Linux. Quadlet writes U+0080 as a byte that is not UTF-8, and
 // systemd ignores a line that has one, or that has a noncharacter of Unicode.
@@ -123,10 +216,17 @@ func quote(text string) string {
 	return quoted.String()
 }
 
+// maxUnit is how large a unit can be. Quadlet writes almost all of it in one line, where
+// a space takes four characters, and systemd ignores a unit with a line of 1 MiB.
+const maxUnit = 1<<20 - 16<<10
+
 // content returns the file, unless a value cannot be in it.
 func (u *unit) content() ([]byte, error) {
 	if u.err != nil {
 		return nil, u.err
+	}
+	if u.text.Len()+3*strings.Count(u.text.String(), " ") > maxUnit {
+		return nil, errors.New("the options of the app are too large together for systemd. A shorter command, or fewer variables and files, solve this")
 	}
 	return []byte(u.text.String()), nil
 }
@@ -136,25 +236,14 @@ func (u *unit) content() ([]byte, error) {
 type configuration struct {
 	app       app.App
 	operation string // ID of the one that gives the app this configuration
-	image     string // exact version
+	document  app.Document
+	image     string   // exact version
+	arguments []string // of the container, with its program first, or none for the ones of the image
 	variables []variable
+	files     []string // where the machine has each one of the document
 	mounts    []app.Mount
 	// dataFolders are the ones whose mounts are there only because of the image.
 	dataFolders []string
-	document    app.Document // for the options that need nothing else
-}
-
-// configurationOf is what an order gives to an app, with the version of the image and
-// the folders where it keeps data and the order has no volume.
-func configurationOf(order app.Order, image string, dataFolders []string, variables []variable) configuration {
-	mounts := slices.Clone(order.Volumes)
-	for _, folder := range dataFolders {
-		mounts = append(mounts, app.Mount{Volume: app.DataVolume(order.Operation, folder), Folder: folder, New: true})
-	}
-	return configuration{
-		app: order.App, operation: order.Operation, image: image, variables: variables,
-		mounts: mounts, dataFolders: dataFolders, document: *order.Document,
-	}
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -193,6 +282,20 @@ func (c configuration) unit() ([]byte, error) {
 		}
 		u.setText("Environment", v.name+"="+v.value)
 	}
+	if err := u.setArguments(c.arguments); err != nil {
+		return nil, err
+	}
+	u.setOptions(c.document)
+	for i, file := range c.document.Files {
+		u.setText("PodmanArgs", bindFile(c.files[i], file.Path))
+	}
+	stopTime, err := c.document.StopTime()
+	if err != nil {
+		return nil, err
+	}
+	if stopTime != 0 {
+		u.set("StopTimeout", seconds(stopTime))
+	}
 	if err := c.writeHealthCheck(&u); err != nil {
 		return nil, err
 	}
@@ -204,6 +307,9 @@ func (c configuration) unit() ([]byte, error) {
 	u.section("Service")
 	// %E is the folder of the configuration of the user.
 	u.text.WriteString("Environment=CONTAINERS_CONF_OVERRIDE=%E/containers/" + firewallFile + "\n")
+	if len(c.arguments) > 0 {
+		u.text.WriteString(unwritable)
+	}
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
@@ -214,6 +320,11 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("RestartSec", "1")
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
+	if stopTime != 0 {
+		// systemd would end the container after a time of its own, which can be shorter.
+		// Podman needs a while after the app ended.
+		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
+	}
 	return u.content()
 }
 

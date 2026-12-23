@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -29,11 +28,15 @@ func newAppCreateCommand() *cobra.Command {
 	var options documentFlags
 	var following followFlags
 	command := &cobra.Command{
-		Use:   "create <project>/<app>",
+		Use:   "create <project>/<app> [-- <command>...]",
 		Short: "Create an app from an image, and wait until it is ready",
 		Long: `Create an app from an image, and wait until it is ready, which is when its health
 check passes. An app without a health check is ready once it ran for 10 seconds in a
 row.
+
+What follows -- is the command of the app, with one argument in each word, and
+no shell reads it. With nothing after it, the app does not even have the command
+of the image.
 
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
@@ -42,7 +45,7 @@ If the app does not become ready within 2 minutes, or within its --ready-timeout
 stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
-		Args:    cobra.ExactArgs(1),
+		Args:    nameAndCommand,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
 			project, name, err := splitFullName(args[0])
 			if err != nil {
@@ -55,7 +58,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				}
 			}
 			var document app.Document
-			if err := options.change(&document); err != nil {
+			if err := options.change(&document, args[1:]); err != nil {
 				return err
 			}
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
@@ -81,6 +84,7 @@ type documentFlags struct {
 	image     string
 	variables []string
 	volumes   []string
+	run       optionFlags
 	health    healthFlags
 	timeout   string
 	stays     bool
@@ -91,12 +95,17 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	f.flags.StringArrayVar(&f.volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data (repeat it for each one)")
+	f.run.addTo(command)
 	f.health.addTo(command)
 	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
 	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
 }
 
-func (f *documentFlags) change(document *app.Document) error {
+// change makes in a document what the flags and the words after -- say. It fails as the
+// API does, with the first thing that is wrong in the document that comes out. The
+// server would say the same, but only after it received everything, in JSON, which cannot
+// say a text that is not Unicode.
+func (f *documentFlags) change(document *app.Document, words []string) error {
 	if f.flags.Changed("image") {
 		document.Image = f.image
 	}
@@ -119,18 +128,31 @@ func (f *documentFlags) change(document *app.Document) error {
 	if f.flags.Changed("stay-after-failure") {
 		document.StayAfterFailure = f.stays
 	}
-	return f.health.apply(f.flags, document)
+	if err := f.run.apply(f.flags, document, words); err != nil {
+		return err
+	}
+	if err := f.health.apply(f.flags, document); err != nil {
+		return err
+	}
+	return api.InvalidDocument(document.Check())
 }
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
 	var removed, emptied []string
+	var removals removalFlags
 	var following followFlags
 	command := &cobra.Command{
-		Use:   "change <project>/<app>",
+		Use:   "change <project>/<app> [-- <command>...]",
 		Short: "Change an app, and go back if it does not become ready",
 		Long: `Change the options of an app that you name, all at once, and wait until the app is
 ready. The others stay as they are.
+
+An empty value takes an option out, as in --memory "", and --init=false turns one off.
+An option that you can repeat, such as --file or --tmpfs, changes only what has the same
+name in the app, and --remove-file, --remove-tmpfs and so on take one out. What follows
+-- is the new command of the app. The app has its config files as they were when you
+gave them, until you give them again.
 
 The machine downloads the image before it stops anything. If that fails, the app goes
 on as it was. If the app does not become ready, Nori goes back to the revision that it
@@ -142,7 +164,7 @@ If someone else changes the app at the same time, nothing changes, and the comma
 exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app change blog/web --image nginx:1.30 --variable LEVEL=debug",
-		Args:    cobra.ExactArgs(1),
+		Args:    nameAndCommand,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
 			project, name, err := splitFullName(args[0])
 			if err != nil {
@@ -162,7 +184,10 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
 				return err
 			}
-			if err := options.change(&change.Document); err != nil {
+			if err := removals.apply(&change.Document); err != nil {
+				return err
+			}
+			if err := options.change(&change.Document, args[1:]); err != nil {
 				return err
 			}
 			started, err := c.ChangeApp(command.Context(), project, name, change)
@@ -175,6 +200,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
 	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
+	removals.addTo(command)
 	following.addTo(command)
 	return command
 }
@@ -235,7 +261,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownReadiness(found.Document)+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownOptions(found.Document)+shownReadiness(found.Document)+shownVariables(found.Document.Variables))
 		}),
 	}
 }
@@ -384,9 +410,6 @@ func readVariables(texts []string) (map[string]string, error) {
 		}
 		if _, repeated := variables[name]; repeated {
 			return nil, usageError{fmt.Errorf("the variable %q is there twice, and an app can have only one with each name", name)}
-		}
-		if !utf8.ValidString(text) {
-			return nil, api.InvalidField("body.document.variables."+name, app.ErrNotUnicode)
 		}
 		variables[name] = value
 	}

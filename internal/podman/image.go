@@ -20,12 +20,13 @@ import (
 
 // downloaded is an image that the machine has.
 type downloaded struct {
-	exact   string   // the version that the machine got
+	exact   string // the version that the machine got
+	program app.Program
 	folders []string // where it keeps data, in order
 }
 
-// download downloads the image of an order. It fails if an app cannot run it here. If
-// the app keeps the version that it has, it downloads that one.
+// download downloads the image of an order, which has to be one that an app can run here.
+// If the app keeps the version that it has, it downloads that one.
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
@@ -47,7 +48,9 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 		OS           string `json:"Os"`
 		Architecture string `json:"Architecture"`
 		Config       struct {
-			Volumes map[string]struct{} `json:"Volumes"`
+			Entrypoint []string            `json:"Entrypoint"`
+			Command    []string            `json:"Cmd"`
+			Volumes    map[string]struct{} `json:"Volumes"`
 		} `json:"Config"`
 	}
 	if err := json.Unmarshal(output, &found); err != nil {
@@ -76,7 +79,8 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 	if err != nil {
 		return downloaded{}, err
 	}
-	return downloaded{exact: exact, folders: slices.Compact(folders)}, nil
+	config := found[0].Config
+	return downloaded{exact: exact, program: app.Program{Entrypoint: config.Entrypoint, Command: config.Command}, folders: slices.Compact(folders)}, nil
 }
 
 // pull downloads an image, and returns its ID.

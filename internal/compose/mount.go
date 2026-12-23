@@ -2,13 +2,11 @@ package compose
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"maps"
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -126,12 +124,12 @@ func (s *service) mount(key string, loaded option, mount types.ServiceVolumeConf
 		if !s.claim(key, mount.Target) {
 			return
 		}
-		made := Tmpfs{Folder: loaded.text(mount.Target)}
+		made := Tmpfs{Folder: loaded.cleaned(mount.Target)}
 		if mount.Tmpfs != nil && mount.Tmpfs.Size != 0 {
-			made.Options = append(made.Options, loaded.changed(fmt.Sprintf("size=%d", mount.Tmpfs.Size)))
+			made.Size = number(loaded, int64(mount.Tmpfs.Size))
 		}
 		if mount.Tmpfs != nil && mount.Tmpfs.Mode != 0 {
-			made.Options = append(made.Options, loaded.changed("mode="+strconv.FormatUint(uint64(mount.Tmpfs.Mode), 8)))
+			made.Mode = loaded.changed(fmt.Sprintf("%03o", mount.Tmpfs.Mode))
 		}
 		s.document.Tmpfs = append(s.document.Tmpfs, made)
 	default:
@@ -216,36 +214,6 @@ func (s *service) addVolume(key, source, wanted string, loaded option, mount typ
 	s.document.Volumes = append(s.document.Volumes, Mount{Volume: volume.Name, Folder: loaded.text(mount.Target)})
 }
 
-// checkVolumes refuses the volumes that no app can have, by the rules of the document of
-// an app.
-func (c *converter) checkVolumes() {
-	for _, name := range c.names {
-		var used []app.UsedVolume
-		areFine := true
-		for _, mount := range c.apps[name].Document.Volumes {
-			volume := app.UsedVolume{Name: mount.Volume, Folder: path.Clean(mount.Folder.Value())}
-			used = append(used, volume)
-			// One at a time, because the document only says what is wrong with the first one.
-			if err := cannotUse(volume); err != nil {
-				c.stop(name, "volumes", fmt.Sprintf("%s: %s", mount.Folder, err))
-				areFine = false
-			}
-		}
-		if err := cannotUse(used...); areFine && err != nil {
-			c.stop(name, "volumes", err.Error())
-		}
-	}
-}
-
-// cannotUse returns why no app can have these volumes, if that is so.
-func cannotUse(volumes ...app.UsedVolume) error {
-	err := app.CheckVolumes(volumes)
-	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-		return invalid.Reason
-	}
-	return err
-}
-
 func (c *converter) hasVolume(name string) bool {
 	for _, volume := range c.volumes {
 		if volume.Name == name {
@@ -257,7 +225,7 @@ func (c *converter) hasVolume(name string) bool {
 
 // pathMount converts a file or a folder that Docker takes from the machine.
 func (s *service) pathMount(key string, loaded option, mount types.ServiceVolumeConfig) {
-	from, target := loaded.text(mount.Source), loaded.text(mount.Target)
+	from, target := loaded.text(mount.Source), loaded.cleaned(mount.Target)
 	found, ok := s.beside(key, from)
 	if !ok {
 		return
@@ -333,20 +301,6 @@ func (s *service) folderFiles(key, folder string, from Text, target string) {
 func (s *service) addFile(key string, file File) {
 	if s.claim(key, file.Path.Value()) {
 		s.document.Files = append(s.document.Files, file)
-	}
-}
-
-// checkFiles stops the import if the configuration files of the app are too large.
-func (s *service) checkFiles() {
-	total := 0
-	for _, file := range s.document.Files {
-		total += len(file.Content)
-		if len(file.Content) > maxFile {
-			s.stopAt("", fmt.Sprintf("%s has more than %d KiB, which is the limit of a configuration file", file.Path, maxFile>>10))
-		}
-	}
-	if total > maxFilesOfApp {
-		s.stopAt("", fmt.Sprintf("its configuration files have more than %d MiB together", maxFilesOfApp>>20))
 	}
 }
 
@@ -464,7 +418,7 @@ func (s *service) configs(key string, value any) {
 		if one.Mode != nil {
 			isRun = *one.Mode&0o111 != 0
 		}
-		s.addFile(key, File{Path: one.loaded.text(target), Content: one.text.Value(), From: one.from, Executable: isRun})
+		s.addFile(key, File{Path: one.loaded.cleaned(target), Content: one.text.Value(), From: one.from, Executable: isRun})
 	}
 }
 
