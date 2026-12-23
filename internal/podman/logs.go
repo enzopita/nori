@@ -18,7 +18,7 @@ const (
 	textField       = "MESSAGE"
 	priorityField   = "PRIORITY"
 	nameField       = "CONTAINER_NAME"
-	markField       = "CONTAINER_TAG" // the ID of the operation, as the unit asks for
+	markField       = "CONTAINER_TAG" // the ID of the operation, as logMark asks for
 	containerField  = "CONTAINER_ID"
 	unfinishedField = "CONTAINER_PARTIAL_MESSAGE"
 )
@@ -31,8 +31,8 @@ func entriesOf(source app.LogSource) journal.Query {
 		Matches: []string{nameField + "=" + containerName(source.App)},
 		Fields:  []string{textField, priorityField, markField, containerField, unfinishedField},
 	}
-	if source.Operation != "" {
-		query.Matches = append(query.Matches, markField+"="+source.Operation)
+	for _, operation := range source.Operations {
+		query.Matches = append(query.Matches, markField+"="+operation)
 	}
 	return query
 }

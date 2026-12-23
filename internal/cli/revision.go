@@ -293,6 +293,9 @@ The machine still has the image of the revision before the current one, so going
 to that one does not need the registry. An older one can need it, and nothing changes
 if the registry does not have the image anymore.
 
+If the revision had a capability that other apps do not have, or
+--gain-new-privileges, going back needs admin permission over the whole installation.
+
 If the app does not become ready, it ends as nori app change does. If someone else
 changes the app at the same time, nothing changes, and the command exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,

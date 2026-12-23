@@ -9,10 +9,13 @@ import (
 // LogSource says whose log it is.
 type LogSource struct {
 	App string // ID
-	// Operation is the ID of the one that gave the app its configuration, or empty for
-	// what the app wrote with any configuration.
-	Operation string
+	// Operations are the IDs of the ones whose mark the lines have: each one gave the app
+	// its configuration, or ran the job. There are none for everything that the app wrote.
+	Operations []string
 }
+
+// MaxLogOperations is of how many operations a request can ask for the lines at once.
+const MaxLogOperations = 1000
 
 // LogQuery says which lines of a log to read: the newest ones of those that it
 // allows.
@@ -65,7 +68,7 @@ type LogLine struct {
 	// Continues says that the line did not end there. The next part, if there is one,
 	// has the same stream and the same container.
 	Continues bool   `json:"continues,omitempty"`
-	Operation string `json:"operation"` // ID of the one that gave the app its configuration
+	Operation string `json:"operation"` // ID of the one that gave the app its configuration, or that ran the job
 	Container string `json:"container"` // ID, which is another one each time that the app starts
 }
 

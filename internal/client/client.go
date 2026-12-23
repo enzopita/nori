@@ -171,6 +171,14 @@ func (c *Client) Project(ctx context.Context, name string) (api.Project, error) 
 	return fetch[api.Project](ctx, c, api.ProjectsPath+"/"+url.PathEscape(name))
 }
 
+// ProjectContents returns what removing the project with a name deletes.
+func (c *Client) ProjectContents(ctx context.Context, name string) (api.ProjectContents, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
+		return api.ProjectContents{}, err
+	}
+	return fetch[api.ProjectContents](ctx, c, api.ProjectsPath+"/"+url.PathEscape(name)+"/contents")
+}
+
 // Projects lists the projects that the access token covers.
 func (c *Client) Projects(ctx context.Context) (api.Projects, error) {
 	return fetch[api.Projects](ctx, c, api.ProjectsPath)

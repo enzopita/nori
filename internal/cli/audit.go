@@ -31,7 +31,8 @@ COVERS says what the access token covered at that moment: the installation, or
 only some projects.
 
 An action that starts an operation has two lines with the same operation: one when
-it was accepted, and one with its result.`,
+it was accepted, and one with its result. If it gives an app more than others have,
+TARGET says which protections it relaxes.`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			log, err := c.AuditLog(command.Context(), limit)
@@ -50,6 +51,9 @@ it was accepted, and one with its result.`,
 				}
 				if e.GrantedScope != nil {
 					target += " (covers " + scopeText(*e.GrantedScope) + ")"
+				}
+				if e.Relaxed != nil {
+					target += " (relaxes " + e.Relaxed.String() + ")"
 				}
 				if e.Operation != "" {
 					target += " (operation " + e.Operation + ")"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 )
 
@@ -20,6 +21,25 @@ func (e RefusedError) Error() string { return e.Reason.Error() }
 // ErrProjectNotFound means that no project has the name that was given, or that
 // the access token does not cover it. The caller never learns which.
 var ErrProjectNotFound = errors.New("there is no project with this name, or the access token does not cover it")
+
+// BeingRemovedError means that an operation is removing a project, so that nothing else
+// can change it.
+type BeingRemovedError struct{ Operation string } // its ID
+
+func (BeingRemovedError) Error() string {
+	return "the project is being removed, and nothing else can change it"
+}
+
+// Is reports whether target is ErrBeingRemoved.
+func (BeingRemovedError) Is(target error) bool { return target == ErrBeingRemoved }
+
+var (
+	// ErrBeingRemoved is a BeingRemovedError without the operation.
+	ErrBeingRemoved = errors.New("the project is being removed")
+	// ErrPartlyRemoved means that a machine removed something of a project, or nobody
+	// knows whether it did, and that no operation is removing the rest.
+	ErrPartlyRemoved = errors.New("the project was removed in part, so nothing can change it. Remove it again to go on with the rest")
+)
 
 // View returns what an access token covers. Every permission can read it.
 func (c *Control) View(by Identity) store.View { return c.store.View(by.accessTokenID) }
@@ -74,8 +94,12 @@ func (c *Control) NotFound(ctx context.Context, by Identity, action, target stri
 // returns is what the caller of the API receives, so whatever is shown only once
 // comes later.
 //
+// A change that relaxes a protection of an app needs admin permission over the whole
+// installation too.
+//
 // It returns ErrProjectNotFound if there is no such project that the access token
-// covers, a DeniedError if the permission is not enough, and ErrUnauthenticated if
+// covers, a DeniedError if the permission is not enough, a BeingRemovedError or
+// ErrPartlyRemoved if the project can only be removed, and ErrUnauthenticated if
 // the access token was revoked since it was authenticated. It records these in the
 // audit log, and also a RefusedError that change returns, of which it returns the
 // reason. It does not record ErrProjectNotFound for an access token that covers the
@@ -86,8 +110,18 @@ func (c *Control) ChangeProject[T any](ctx context.Context, by Identity, needs P
 		if !by.Permission.includes(needs) {
 			return RefusedError{by.deniedOverProject(needs)}
 		}
-		result, err = once(ctx, by, open, func() (T, error) { return change(open) })
-		return err
+		if result, err = once(ctx, by, open, func() (T, error) {
+			if open.Project.Remover != "" {
+				return nothing, RefusedError{BeingRemovedError{open.Project.Remover}}
+			}
+			if open.Project.PartlyRemoved {
+				return nothing, RefusedError{ErrPartlyRemoved}
+			}
+			return change(open)
+		}); err != nil {
+			return err
+		}
+		return by.mayRelax(open.Relaxed())
 	})
 	if errors.Is(err, store.ErrProjectNotFound) {
 		return nothing, c.NotFound(ctx, by, action, target, ErrProjectNotFound)
@@ -96,6 +130,31 @@ func (c *Control) ChangeProject[T any](ctx context.Context, by Identity, needs P
 		return nothing, err
 	}
 	return result, nil
+}
+
+// mayRelax returns a RefusedError if a change to an app relaxes protections, and the
+// access token does not allow that: an escape puts every project of the machine at risk
+// (ADR 0007). ChangeProject asks it after any change, whatever started it, and only then
+// is the change kept. So nothing that gives an app a document can forget to ask.
+func (i Identity) mayRelax(relaxed app.Relaxed) error {
+	if !relaxed.Any() || i.managesInstallation() {
+		return nil
+	}
+	denied := i.deniedOverInstallation()
+	denied.Relaxes = relaxed
+	return RefusedError{denied}
+}
+
+// MayCancel returns a RefusedError if an operation gives an app a document that relaxes
+// protections, and the access token does not allow that: canceling an operation needs
+// what starting it needs. The document is nil if the operation gives none.
+func (i Identity) MayCancel(document *app.Document) error {
+	if document == nil || !document.Relaxed().Any() || i.managesInstallation() {
+		return nil
+	}
+	denied := i.deniedOverInstallation()
+	denied.Cancels = document.Relaxed()
+	return RefusedError{denied}
 }
 
 // deniedOverProject says that the permission over a project is not enough.

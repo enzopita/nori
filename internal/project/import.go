@@ -7,6 +7,7 @@ import (
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/compose"
+	"github.com/enzopita/nori/internal/store"
 )
 
 // ImportPlan is what importing a Compose file would create on a machine.
@@ -50,7 +51,7 @@ func (m *Manager) PlanImport(ctx context.Context, by access.Identity, machine st
 	if free.failed != nil {
 		return ImportPlan{}, free.failed
 	}
-	if slices.ContainsFunc(projects, func(p Project) bool { return p.Name == plan.Project }) {
+	if slices.ContainsFunc(projects, func(p store.Project) bool { return p.Name == plan.Project }) {
 		plan.Stops = append(plan.Stops, compose.Finding{
 			Key: "name", Text: "another project already has the name " + plan.Project, Options: []string{"--project <name>"},
 		})

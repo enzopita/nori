@@ -201,3 +201,62 @@ func TestClosedOperationGivesAnAppBackWhatItHad(t *testing.T) {
 		t.Errorf("the agent still has what the person wrote in the change:\n%s", record)
 	}
 }
+
+// The backup says that the agent looks at a job which ended long ago. The job runs again now,
+// and the agent knows nothing of that.
+func TestRestoredAgentLeavesALaterRunOfAJob(t *testing.T) {
+	t.Parallel()
+	for server, isAway := range map[string]bool{"with the server": false, "without the server": true} {
+		t.Run(server, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			release := i.web.holdsJobs()
+			first := i.admin.startsJob()
+			i.admin.waitForStep(first.ID, "running")
+			backup := i.web.backUpAgent()
+			i.web.endsJob(first.AppID, 0)
+			i.admin.ended(first.ID)
+			second := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+			i.admin.waitForStep(second.ID, "running")
+			unit := i.web.unitOfApp(first.AppID)
+
+			i.restoresAgent(backup)
+			if isAway {
+				i.server.stop()
+				i.web.startAgentOffline().waitForMessage("not connected to the server")
+				time.Sleep(500 * time.Millisecond) // time to stop the job, if it did not wait
+			} else {
+				i.web.startAgentOffline().waitForMessage("it has no record of an operation")
+				if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+					t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+				}
+				i.admin.waitForMachine("web", true)
+				i.web.waitForRecord(first.ID, `"closed":true`)
+			}
+			if state := i.web.systemd().appState(appPrefix + first.AppID); state.Sub != "running" {
+				t.Errorf("the service of the job is %s, want the later run to go on", state.Sub)
+			}
+			if got := i.web.unitOfApp(first.AppID); got != unit {
+				t.Errorf("the unit of the job is\n%s\nwant the one of the later run:\n%s", got, unit)
+			}
+			if isAway {
+				return
+			}
+
+			// The job goes on, but nobody will know how it ends.
+			if o := i.admin.ended(second.ID); o.Result != "abandoned" {
+				t.Errorf("the later run has %s (%s), want abandoned", o.Result, o.Reason)
+			}
+			checkFailureSays(t, i.admin.change("run", "blog/migrate", "--json"), "drift", "nori app apply blog/migrate")
+			i.admin.changed("apply", "blog/migrate")
+			if now := i.admin.jobNow(); now.State != "unknown" || len(now.Drift) != 0 {
+				t.Errorf("after it was applied again, the job is %s with the drift %+v, want unknown without drift", now.State, now.Drift)
+			}
+			release()
+			i.admin.changed("run", "blog/migrate")
+			if now := i.admin.jobNow(); now.State != "finished" {
+				t.Errorf("after it ran again, the job is %s, want finished", now.State)
+			}
+		})
+	}
+}

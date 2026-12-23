@@ -472,6 +472,7 @@ func (c *converter) rank(s *secret) int {
 func (c *converter) checkArguments() {
 	for _, name := range c.names {
 		document := &c.apps[name].Document
+		c.checkProgram(name, document)
 		for _, place := range []struct {
 			key   string
 			texts []Text
@@ -491,6 +492,25 @@ func (c *converter) checkArguments() {
 				c.warn(name, place.key, fmt.Sprintf(
 					"every user of the machine who can list its processes can read %s here, as with Docker", strings.Join(secrets, ", ")))
 			}
+		}
+	}
+}
+
+// checkProgram refuses a secret in the name of the program of a service, as the document
+// does. If the command begins with the program because the image has no entrypoint, only
+// the machine finds out.
+func (c *converter) checkProgram(service string, document *Document) {
+	key, words := "entrypoint", document.Entrypoint
+	if words != nil && len(words) == 0 {
+		key, words = "command", document.Command
+	}
+	if len(words) == 0 {
+		return
+	}
+	for _, p := range words[0].parts {
+		if p.kind == secretPart {
+			c.stop(service, key, refusesIt+", in the name of the program, and "+p.use.variable+" is one", c.notSecret(p.use.variable)...)
+			return
 		}
 	}
 }

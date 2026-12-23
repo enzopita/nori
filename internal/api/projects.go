@@ -24,14 +24,23 @@ func (n ProjectName) Check() error { return projectNameRule.check(string(n)) }
 type Project struct {
 	ID       string        `json:"id" doc:"Text that no other project ever has, not even one that gets the name of this one once it is removed"`
 	Name     ProjectName   `json:"name" doc:"Name that tells the project apart from the others"`
-	IDRange  int           `json:"id_range" minimum:"0" maximum:"255" doc:"Number of the range of user IDs of the project, the same on every machine. A range has 65,536 IDs, and starts 65,536 times this number after the first ID that the system of the machine gives to the user nori. The group IDs are the same"`
+	IDRange  *int          `json:"id_range,omitempty" minimum:"0" maximum:"255" doc:"Number of the range of user IDs of the project, the same on every machine. A range has 65,536 IDs, and starts 65,536 times this number after the first ID that the system of the machine gives to the user nori. The group IDs are the same. It is missing if the access token covers only some projects"`
+	State    ProjectState  `json:"state" doc:"Whether the project is active or not. While it is removing, an operation is removing it. It is partly-removed if some of its machines removed what they had, and the rest needs a machine to come back or someone to remove the project again. Nothing else can change a project that is not active"`
 	Apps     []AppName     `json:"apps" doc:"Names of the apps of the project"`
 	Machines []MachineName `json:"machines" doc:"Names of the machines where the project has apps"`
 }
 
+// ProjectState says whether a project is there to stay.
+type ProjectState string
+
+// Schema lists the states.
+func (ProjectState) Schema(huma.Registry) *huma.Schema {
+	return enumOf(project.Active, project.Removing, project.PartlyRemoved)
+}
+
 func projectOf(p project.Project) Project {
 	return Project{
-		ID: p.ID, Name: ProjectName(p.Name), IDRange: p.IDRange,
+		ID: p.ID, Name: ProjectName(p.Name), IDRange: p.IDRange, State: ProjectState(p.State),
 		Apps:     each(p.Apps, func(name string) AppName { return AppName(name) }),
 		Machines: each(p.Machines, func(name string) MachineName { return MachineName(name) }),
 	}

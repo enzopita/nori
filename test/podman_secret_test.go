@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -154,42 +156,50 @@ func TestPodmanAppReceivesAsManySecretsAsItCanHave(t *testing.T) {
 	}
 }
 
+// createChecking creates the app blog/web, whose health check and a variable have a
+// secret with this value.
+func (m *podmanMachine) createChecking(s *server, admin *computer, value string) app {
+	m.t.Helper()
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	tool, token := newTool(m.t, s), admin.createToken("tool", "admin")
+	tool.createSecretExactly(token, "CHECKED", value)
+	document, err := json.Marshal(map[string]any{
+		"image": image, "variables": map[string]string{"EXPECTED": asSecret("CHECKED")},
+		"health_check": map[string]any{"test": []string{"CMD", "/" + appProgram, "same", asSecret("CHECKED")}, "interval": "1s"},
+	})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+
+	response := tool.send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+token,
+		strings.NewReader(`{"name":"web","document":`+string(document)+`}`))
+	answered := readAll(m.t, response)
+	if response.StatusCode != http.StatusAccepted {
+		m.t.Fatalf("the server answered %s: %s", response.Status, answered)
+	}
+	var started appOperation
+	if err := json.Unmarshal([]byte(answered), &started); err != nil {
+		m.t.Fatal(err)
+	}
+	exposesSecrets(m.t, started.AppID)
+	waitAtMost(m.t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		m.t.Fatalf("the operation has %s: %s", o.Result, o.Reason)
+	}
+	return admin.appNow()
+}
+
 func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
 	s, admin, _ := m.joinWithProjects("blog")
-	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
 	mark := rand.Text()
 	hostile := mark
 	for _, name := range slices.Sorted(maps.Keys(hostileValues)) {
 		hostile += " " + hostileValues[name]
 	}
-	tool, token := newTool(t, s), admin.createToken("tool", "admin")
-	tool.createSecretExactly(token, "HOSTILE", hostile)
-	document, err := json.Marshal(map[string]any{
-		"image": image, "variables": map[string]string{"EXPECTED": asSecret("HOSTILE")},
-		"health_check": map[string]any{"test": []string{"CMD", "/" + appProgram, "same", asSecret("HOSTILE")}, "interval": "1s"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	response := tool.send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+token,
-		strings.NewReader(`{"name":"web","document":`+string(document)+`}`))
-	answered := readAll(t, response)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("the server answered %s: %s", response.Status, answered)
-	}
-	var started appOperation
-	if err := json.Unmarshal([]byte(answered), &started); err != nil {
-		t.Fatal(err)
-	}
-	exposesSecrets(t, started.AppID)
-	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "succeeded" {
-		t.Fatalf("the operation has %s: %s", o.Result, o.Reason)
-	}
-	created := admin.appNow()
+	created := m.createChecking(s, admin, hostile)
 	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
 	admin.changed("change", "blog/web", "-e", "LEVEL=debug")
 	admin.changed("apply", "blog/web")
@@ -287,4 +297,92 @@ func TestPodmanAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
 		t.Errorf("the app has the file %q, want %q", got, secretValue)
 	}
 	m.checkShowsNoSecret(web)
+}
+
+// The journal keeps the arguments of a program that writes to it, and the ones of Podman
+// have the secret. A person still has to find there why the app does not start.
+func TestPodmanJournalSaysWhyAnAppWithASecretInItsHealthCheckDoesNotStart(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	s, admin, _ := m.joinWithProjects("blog")
+	mark := rand.Text()
+	created := m.createChecking(s, admin, mark)
+	name := appPrefix + created.ID
+	m.run("systemctl", "--user", "stop", name)
+	m.run("podman", append([]string{"secret", "rm"}, m.secretsOf(m.projects[0])...)...)
+
+	if _, err := m.try("systemctl", "--user", "start", name); err == nil {
+		t.Error("the app starts without its secret")
+	}
+	waitUntil(t, "the journal says why", func() bool { return strings.Contains(m.journal(name), "no such secret") })
+	if strings.Contains(m.journalWith(created), mark) {
+		t.Error("the journal has the secret")
+	}
+	admin.changed("remove", "blog/web", "--yes")
+	if left, err := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), name+"*")); err != nil || len(left) != 0 {
+		t.Errorf("without the app, the machine has %q (%v), want nothing", left, err)
+	}
+	waitUntilForgotten(t, m.data)
+}
+
+// If a program cannot run, Podman and what it uses write its name to the journal, and to
+// the log of the app, which everyone with read sees.
+func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{noEntrypoint: true, command: []string{"/" + appProgram, "serve", "hello"}})
+	mark := rand.Text()
+	admin.createSecret("blog/PASSWORD", mark)
+	named := []string{"--image", image, "--ready-timeout", "10s", "--", asSecret("PASSWORD"), "x"}
+
+	r := admin.createApp(append([]string{"blog/web"}, named...)...)
+	if want := "command[0]: the name of the program cannot have a secret"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
+		t.Errorf("app create exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
+	}
+	if found := m.traces(m.projects[0]); found != "" {
+		t.Errorf("the machine has this, want nothing:\n%s", found)
+	}
+	created := admin.createdApp("blog/web", "--image", image)
+	container := m.container(created)
+	if r := admin.change("change", "blog/web", named[2:]...); r.exitCode == 0 {
+		t.Error("app change put the secret in the name of the program")
+	}
+	if now := m.container(created); now != container {
+		t.Errorf("the app has the container %q, want the one that it had: %q", now, container)
+	}
+	if strings.Contains(m.journalWith(created), mark) {
+		t.Error("the journal has the secret")
+	}
+	waitUntilForgotten(t, m.data)
+}
+
+func TestPodmanLogsHaveNoSecretThatAProgramWouldReceiveIfItRan(t *testing.T) {
+	t.Parallel()
+	for name, program := range map[string]string{"a program that does not exist": "/missing", "a file that is no program": "/run/broken"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newPodmanMachine(t)
+			_, admin, _ := m.joinWithProjects("blog")
+			created := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}))
+			exposesSecrets(t, created.ID)
+			mark := rand.Text()
+			admin.createSecret("blog/PASSWORD", mark)
+			admin.createSecret("blog/BROKEN", "not a program")
+
+			r := admin.change("change", "blog/web", "--ready-timeout", "10s", "--secret-file", "BROKEN:/run/broken:mode=0555",
+				"--entrypoint", program, "--", "--password", asSecret("PASSWORD"))
+			if r.exitCode != exitNotDone {
+				t.Errorf("app change exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+			}
+			if strings.Contains(r.stderr, mark) {
+				t.Errorf("app change printed the secret: %s", r.stderr)
+			}
+			waitUntil(t, "the journal names the program", func() bool { return strings.Contains(m.journalWith(created), program) })
+			if strings.Contains(m.journalWith(created), mark) {
+				t.Error("the journal has the secret")
+			}
+			waitUntilForgotten(t, m.data)
+		})
+	}
 }

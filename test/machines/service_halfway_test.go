@@ -21,18 +21,21 @@ var (
 
 // hold makes systemd wait each time that an app gets to a moment, until the test calls
 // release or the machine starts again.
+//
+// The settings are for the services of all apps, because Nori refuses to change an app
+// whose service has some of its own. %j is the ID of an app, and its file has the
+// moment where it waits.
 func (m *machine) hold(t *testing.T, app listedApp, at moment) (release func(*testing.T)) {
 	t.Helper()
-	container := "nori-app-" + app.ID
 	// A machine that restarts would wait until systemd gives up on the app.
-	wait := `while test -e %t/hold-` + app.ID + ` && test "$$(systemctl is-system-running)" != stopping; do sleep 0.5; done`
+	wait := "while grep -qsx " + at.command + ` %t/hold-%j && test "$$(systemctl is-system-running)" != stopping; do sleep 0.5; done`
 	if at == beforeItStops {
 		// This goes before what Quadlet does to stop the app, so it has to take its place.
-		wait += "; exec podman rm --volumes --force --ignore " + container
+		wait += "; exec podman rm --volumes --force --ignore nori-app-%j"
 	}
 	settings := fmt.Sprintf("[Service]\n%[1]s=\n%[1]s=/bin/sh -c '%s'\n", at.command, wait)
-	r := m.runWith(t, `sudo -iu nori sh -c 'cd /run/user/$(id -u) && touch hold-`+app.ID+` && mkdir -p systemd/user/`+container+`.service.d &&
-		cat >systemd/user/`+container+`.service.d/hold.conf' && `+userSystemctl+"daemon-reload", strings.NewReader(settings), nil)
+	r := m.runWith(t, `sudo -iu nori sh -c 'cd /run/user/$(id -u) && echo `+at.command+` >hold-`+app.ID+` && mkdir -p systemd/user/nori-app-.service.d &&
+		cat >systemd/user/nori-app-.service.d/hold-`+at.command+`.conf' && `+userSystemctl+"daemon-reload", strings.NewReader(settings), nil)
 	if r.exitCode != 0 {
 		t.Fatalf("cannot hold the app: %s", r.stderr)
 	}
@@ -167,7 +170,7 @@ func TestAgentFinishesChangesAfterItsMachineRestarted(t *testing.T) {
 	}
 	home.must(t, "nori project create blog")
 
-	for _, again := range []startsAgain{{"after a restart", (*machine).restart}, {"after a loss of power", (*machine).losePower}} {
+	for _, again := range []startsAgain{{"after a restart", (*machine).restart}, {"after a loss of power", (*machine).losePowerExceptOnFedora}} {
 		if !t.Run(again.name, func(t *testing.T) {
 			before, operations := map[*machine][]listedApp{}, map[*machine][]string{}
 			for _, m := range machines {

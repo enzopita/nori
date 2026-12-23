@@ -26,6 +26,10 @@ func containerName(appID string) string { return containerPrefix + appID }
 
 func networkName(projectID string) string { return "nori-project-" + projectID }
 
+// errorsFile is where Podman writes why it cannot start an app that has a secret in the
+// arguments of Podman.
+func errorsFile(appID string) string { return containerName(appID) + ".errors" }
+
 const containerPrefix = "nori-app-"
 
 // The labels of what Nori creates.
@@ -134,6 +138,15 @@ func (u *unit) setArguments(arguments []app.Hidden) error {
 // setOptions writes the options about how an app runs, which were checked. Podman has a
 // value of its own for each one that the document does not have.
 func (u *unit) setOptions(d app.Document) {
+	if !d.GainNewPrivileges {
+		u.set("NoNewPrivileges", "true")
+	}
+	for _, name := range d.DropCapabilities {
+		u.set("DropCapability", name)
+	}
+	for _, name := range d.AddCapabilities {
+		u.set("AddCapability", name)
+	}
 	if d.User != "" {
 		u.set("User", d.User)
 	}
@@ -278,9 +291,11 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("After", sharedNetworkUnit)
 	// When the machine starts, systemd starts the apps in this order. It does not wait
 	// until one is healthy, starts none because of another, and starts this one whatever
-	// happened to the others.
+	// happened to the others. It never starts a job.
 	for _, d := range c.dependencies {
-		u.set("After", service(d.ID))
+		if d.Until != app.UntilEndedWell {
+			u.set("After", service(d.ID))
+		}
 	}
 
 	u.section("Container")
@@ -300,7 +315,6 @@ func (c configuration) unit() ([]byte, error) {
 	mapping := fmt.Sprintf("0:%d:%d", 1+of.Project.IDRange*idsPerRange, idsPerRange)
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
-	u.set("NoNewPrivileges", "true")
 	for _, mount := range c.mounts {
 		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
 	}
@@ -340,8 +354,8 @@ func (c configuration) unit() ([]byte, error) {
 		return nil, err
 	}
 	// The journal keeps the arguments of every program that writes to it, for longer
-	// than the app has the secret. So Podman writes nothing there while it starts an app
-	// with a secret in its arguments, except for why it cannot.
+	// than the app has the secret. So Podman writes nothing there about an app with a
+	// secret in its arguments. Another program copies there what Podman says.
 	exposes := len(c.document.ExposedSecrets()) > 0
 	if exposes {
 		u.set("GlobalArgs", "--events-backend=none")
@@ -349,11 +363,16 @@ func (c configuration) unit() ([]byte, error) {
 	// What the app writes goes to the journal of the machine, with the name of the
 	// container and this mark in each line. Podman may have another default.
 	u.set("LogDriver", "journald")
-	u.set("LogOpt", "tag="+c.operation)
+	u.set(logMark, c.operation)
+	if c.document.Job {
+		// Quadlet asks Podman to remove the container once it ends, and the last word counts.
+		// Nori removes the one of a job after it read there how the job ended.
+		u.set("PodmanArgs", "--rm=false")
+	}
 
 	u.section("Service")
 	if exposes {
-		u.set("StandardOutput", "null") // where Podman writes the ID of the container
+		u.text.WriteString(copiedErrors(errorsFile(of.ID)))
 	}
 	// %E is the folder of the configuration of the user.
 	u.text.WriteString("Environment=CONTAINERS_CONF_OVERRIDE=%E/containers/" + firewallFile + "\n")
@@ -363,6 +382,18 @@ func (c configuration) unit() ([]byte, error) {
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
+	if stopTime != 0 {
+		// systemd would end the container after a time of its own, which can be shorter.
+		// Podman needs a while after the app ended.
+		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
+	}
+	if c.document.Job {
+		// Nothing starts a job again, and it can run for as long as it wants. With the
+		// second line, systemd remembers that the job ended well until Nori knows it.
+		u.set("Restart", "no")
+		u.set("RemainAfterExit", "yes")
+		return u.content()
+	}
 	// An app that ends by itself starts again after 1 second, and then after about
 	// twice as long each time: 2, 4, 8, 15, 30 and 60 seconds, which is the longest.
 	// This needs systemd 254, which nori doctor checks.
@@ -370,18 +401,47 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("RestartSec", "1")
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
-	if stopTime != 0 {
-		// systemd would end the container after a time of its own, which can be shorter.
-		// Podman needs a while after the app ended.
-		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
-	}
 	return u.content()
+}
+
+// logMark is how the line of a unit begins that says which mark the log has.
+const logMark = "LogOpt=tag"
+
+// marked returns the unit of an app with another mark for its log, and all the rest as it
+// is.
+func marked(unit, operation string) ([]byte, error) {
+	lines, found := strings.SplitAfter(unit, "\n"), 0
+	for i, line := range lines {
+		// No text that a person wrote begins a line, because a unit has it between quotes.
+		if strings.HasPrefix(line, logMark+"=") {
+			lines[i], found = logMark+"="+operation+"\n", found+1
+		}
+	}
+	if found != 1 {
+		return nil, errors.New("someone changed how its log is marked in the unit of the app, which Nori does not replace")
+	}
+	return []byte(strings.Join(lines, "")), nil
+}
+
+// copiedErrors makes the service of an app send what Podman says to a file, except for
+// the ID of the container, and copy it to the journal when the app stops. systemd does
+// that also when the app does not start. %t is the folder for files of the user until the
+// machine turns off.
+func copiedErrors(file string) string {
+	return "StandardOutput=null\n" +
+		"StandardError=append:%t/" + file + "\n" +
+		"ExecStopPost=-systemd-cat --identifier=podman cat %t/" + file + "\n" +
+		"ExecStopPost=-truncate --size=0 %t/" + file + "\n"
 }
 
 // writeHealthCheck gives the unit the health check that a person chose, if they did.
 // Podman never does more than say what it found, because nobody asks it to do
 // something if the check fails.
 func (c configuration) writeHealthCheck(u *unit) error {
+	if c.document.Job {
+		u.set("HealthCmd", "none") // the one of the image is for an app that goes on
+		return nil
+	}
 	check := c.document.HealthCheck
 	if check == nil {
 		return nil
@@ -594,7 +654,8 @@ func removeUnit(ctx context.Context, appID string) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path)); err != nil {
+	said := filepath.Join(systemd.RuntimeFolder(), errorsFile(appID))
+	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path), private.Remove(said)); err != nil {
 		return err
 	}
 	if err := dropAdditions(ctx, appID); err != nil {

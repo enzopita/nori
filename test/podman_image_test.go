@@ -126,7 +126,7 @@ func TestPodmanImageOfSomeoneElseStays(t *testing.T) {
 	for _, name := range []string{"before", "named", "used", "web"} {
 		images[name] = registry.push(name, serving(name))
 	}
-	m.run("podman", "pull", "--quiet", images["before"])
+	m.run("podman", "pull", "--quiet", "docker.io/"+images["before"]) // Debian searches no registry for a short name
 	started := map[string]appOperation{}
 	for name, image := range images {
 		started[name] = readJSON[appOperation](admin, "app", "create", "blog/"+name, "--image", image, "--no-wait")
