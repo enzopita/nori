@@ -154,7 +154,8 @@ func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(hostileValues)) {
 		hostile += " " + hostileValues[name]
 	}
-	newTool(t, s).createSecretExactly(admin.createToken("tool", "admin"), "HOSTILE", hostile)
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
+	tool.createSecretExactly(token, "HOSTILE", hostile)
 	document, err := json.Marshal(map[string]any{
 		"image": image, "variables": map[string]string{"EXPECTED": asSecret("HOSTILE")},
 		"health_check": map[string]any{"test": []string{"CMD", "/" + appProgram, "same", asSecret("HOSTILE")}, "interval": "1s"},
@@ -163,7 +164,8 @@ func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	response := newTool(t, s).createWith("web", string(document))
+	response := tool.send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+token,
+		strings.NewReader(`{"name":"web","document":`+string(document)+`}`))
 	answered := readAll(t, response)
 	if response.StatusCode != http.StatusAccepted {
 		t.Fatalf("the server answered %s: %s", response.Status, answered)
