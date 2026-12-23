@@ -30,6 +30,7 @@ func TestOptionThatNoAppCanHaveStopsTheImport(t *testing.T) {
 		"a limit that Linux has not":      {"ulimits: {files: 1}", finding{"web", "ulimits.files", "not a limit that Linux has", ""}},
 		"a limit above the other":         {"ulimits: {nofile: {soft: 2, hard: 1}}", finding{"web", "ulimits.nofile", "more than the hard limit", ""}},
 		"the address of a host":           {"extra_hosts: ['db:web']", finding{"web", "extra_hosts", "not an IP address", ""}},
+		"the folder of a volume":          {"volumes: ['data:/proc/x']", finding{"web", "volumes", "belong to Linux", ""}},
 		"a folder in memory":              {"tmpfs: /proc/x", finding{"web", "tmpfs", "belong to Linux", ""}},
 		"an option in memory":             {"tmpfs: '/x:uid=1000'", finding{"web", "tmpfs", "only size and mode", ""}},
 		"a size in memory":                {"tmpfs: '/x:size=50%'", finding{"web", "tmpfs", "not a size", ""}},
@@ -40,7 +41,7 @@ func TestOptionThatNoAppCanHaveStopsTheImport(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			plan := convert(t, source("{services: {web: {image: nginx, "+test.service+"}}, configs: {a: {content: a}}}", nil), compose.Choices{})
+			plan := convert(t, source("{services: {web: {image: nginx, "+test.service+"}}, configs: {a: {content: a}}, volumes: {data: }}", nil), compose.Choices{})
 			if len(plan.Stops) != 1 || !test.want.isIn(plan.Stops) {
 				t.Errorf("the import is stopped by %.300s, want only %+v", fmt.Sprintf("%+v", plan.Stops), test.want)
 			}

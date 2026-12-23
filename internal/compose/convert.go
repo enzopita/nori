@@ -94,7 +94,6 @@ func (c *converter) convert() {
 	c.choosePorts()
 	c.protectCopies()
 	c.nameSecrets()
-	c.checkVolumes()
 	c.finish()
 }
 

@@ -220,9 +220,9 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 		return configuration{}, err
 	}
 	// The app would lose what it keeps in a folder of the image each time that it
-	// starts, so each one of them has a volume.
+	// starts, so each one of them has a volume, unless a person put something else there.
 	dataFolders := slices.DeleteFunc(got.folders, func(folder string) bool {
-		return slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+		return order.Document.Fills(folder) || slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
 	})
 	mounts := slices.Clone(order.Volumes)
 	for _, folder := range dataFolders {

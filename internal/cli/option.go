@@ -129,8 +129,12 @@ func (r *removalFlags) apply(document *app.Document) error {
 			*whole.option = nil
 		}
 	}
+	folders := make([]string, 0, len(r.tmpfs))
+	for _, folder := range r.tmpfs {
+		folders = append(folders, cleanFolder(folder))
+	}
 	return cmp.Or(
-		removeFrom(&document.Tmpfs, r.tmpfs, "tmpfs", folderOf),
+		removeFrom(&document.Tmpfs, folders, "tmpfs", folderOf),
 		removeFrom(&document.Files, r.files, "config file", pathOf),
 		removeFrom(&document.Ulimits, r.ulimits, "ulimit", limitOf),
 		removeFrom(&document.ExtraHosts, r.extraHosts, "extra host", hostOf),
@@ -225,7 +229,7 @@ func readCPUs(text string) (float64, error) {
 func readTmpfs(text string) (app.Tmpfs, error) {
 	errTmpfs := errors.New("it is not a folder with its options, as in /tmp:size=64m,mode=1777")
 	folder, options, found := strings.Cut(text, ":")
-	tmpfs := app.Tmpfs{Folder: folder}
+	tmpfs := app.Tmpfs{Folder: cleanFolder(folder)}
 	if !found {
 		return tmpfs, nil
 	}

@@ -104,7 +104,7 @@ func TestChangeGivesTheOptionsThatItNames(t *testing.T) {
 		"--entrypoint", "/program", "--", "one", "two")
 
 	admin.changed("change", "blog/web", "--memory", "1g", "--init=false", "--user", "1000",
-		"--tmpfs", "/tmp:size=1m", "--tmpfs", "/new", "--ulimit", "nofile=1:2", "--extra-host", "db:10.0.0.2",
+		"--tmpfs", "/tmp/:size=1m", "--tmpfs", "/new", "--ulimit", "nofile=1:2", "--extra-host", "db:10.0.0.2",
 		"--file", admin.personFile("new", "c", 0o700)+":/etc/a", "--", "three")
 	want := `{"image":"nginx:1.29","entrypoint":["/program"],"command":["three"],"user":"1000","memory":1073741824,"cpus":1.5,` +
 		`"tmpfs":[{"folder":"/tmp","size":1048576},{"folder":"/cache"},{"folder":"/new"}],` +
@@ -141,7 +141,7 @@ func TestChangeTakesOptionsOut(t *testing.T) {
 
 	admin.changed("change", "blog/web", "--user", "", "--working-directory", "", "--memory", "", "--cpus", "", "--processes", "", "--shm-size", "",
 		"--stop-signal", "", "--stop-timeout", "", "--init=false", "--read-only=false", "--remove-entrypoint", "--remove-command",
-		"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/cache", "--remove-ulimit", "nofile", "--remove-ulimit", "core", "--remove-file", "/etc/a",
+		"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/cache/", "--remove-ulimit", "nofile", "--remove-ulimit", "core", "--remove-file", "/etc/a",
 		"--remove-extra-host", "db.example", "--remove-extra-host", "six", "--remove-extra-host", "host.docker.internal")
 	if got, want := newTool(t, s).document("web"), `{"image":"nginx:1.29"}`; got != want {
 		t.Errorf("the API shows the document %s, want %s", got, want)
@@ -163,7 +163,7 @@ func TestOptionThatAnAppDoesNotHaveCannotBeTakenOut(t *testing.T) {
 		"memory":          {[]string{"--memory", ""}, "invalid-request", "has none to take out"},
 		"an entrypoint":   {[]string{"--remove-entrypoint"}, "invalid-command", "no entrypoint of its own"},
 		"a command":       {[]string{"--remove-command"}, "invalid-command", "no command of its own"},
-		"a tmpfs":         {[]string{"--remove-tmpfs", "/tmp/"}, "invalid-command", `no tmpfs "/tmp/"`},
+		"a tmpfs":         {[]string{"--remove-tmpfs", "/other"}, "invalid-command", `no tmpfs "/other"`},
 		"a tmpfs twice":   {[]string{"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/tmp"}, "invalid-command", `no tmpfs "/tmp"`},
 		"a config file":   {[]string{"--remove-file", "/x"}, "invalid-command", `no config file "/x"`},
 		"a limit":         {[]string{"--remove-ulimit", "core"}, "invalid-command", `no ulimit "core"`},
