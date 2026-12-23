@@ -92,6 +92,31 @@ A command waits until the app is ready, which can take minutes. If your shell ha
 nori operation watch <id> --json
 ```
 
+## Replace a secret
+
+The value from before is gone for good, every running app that uses the secret gets a new container, and nothing goes back if one does not work with the new value. So tell the person which apps `nori secret list blog --json` names, and wait for their yes.
+
+- If something else checks the value, such as a database that already has its password, both have to change. Ask the person to do it, with `nori secret replace blog/DB_PASSWORD`.
+- If only the apps use it, such as a key that signs sessions, nobody has to see it:
+
+  ```sh
+  nori secret replace blog/SESSION_KEY --generate --yes --json
+  ```
+
+The `apps` of the operation say what happened to each one. An app that is `outdated` runs with the value from before, and `nori app apply blog/web` gives it the new one.
+
+## Import a Compose file
+
+1. Ask for the plan, which creates nothing: `nori import compose.yaml --project shop --json`.
+2. Show the person its apps, `choices`, `differences`, `warnings` and `stops`. `fixes` has the options that change something. With the code `import-stopped`, change what `stops` names, and ask for the plan again. With `missing-values`, ask the person to write the values in the `.env` beside the Compose file.
+3. After their yes, repeat the command with the same options and the `mark` of that plan:
+
+   ```sh
+   nori import compose.yaml --project shop --plan <mark> --json
+   ```
+
+The volumes start empty, without the data of Docker. If an app fails, the others stay, and the ones that need it are created but not started. The `parts` of the operation say which ones.
+
 ## Find out why it did not work
 
 1. Take `operation` from the error, and read its `reason` and its `steps`: `nori operation show <id> --json`.
@@ -104,14 +129,14 @@ A job that failed can have done a part of its work. Find out what it left before
 ## Delete something
 
 1. Read what is there: `nori app show blog/web --json`, `nori project show blog --json` or `nori volume list --json`.
-2. Tell the person what goes and what stays, and wait for their yes to exactly that. `nori app remove` keeps the volumes. `nori volume delete`, and `nori project remove` with `--delete-volumes`, delete data that nothing brings back, so name each volume when you ask.
+2. Tell the person what goes and what stays, and wait for their yes to exactly that. `nori app remove` keeps the volumes. `nori volume delete`, and `nori project remove` with `--delete-volumes`, delete data that nothing brings back, so name each volume when you ask. `nori machine forget` is for a machine that never comes back: Nori stops managing what it has, and nothing is deleted there.
 3. Add `--yes` only then:
 
    ```sh
    nori app remove blog/web --yes --json
    ```
 
-Ask in the same way before `nori secret delete`, `nori registry remove`, `nori token revoke`, `nori machine remove` and `nori machine accept`. The code `confirmation-needed` means that you have to ask the person, not that you have to add `--yes`.
+Ask in the same way before `nori secret delete`, `nori registry remove`, `nori token revoke`, `nori machine remove`, `nori machine forget` and `nori machine accept`. The code `confirmation-needed` means that you have to ask the person, not that you have to add `--yes`.
 
 ## When a command fails
 
@@ -124,7 +149,7 @@ Ask in the same way before `nori secret delete`, `nori registry remove`, `nori t
 | `revision-changed` | 8 | Someone else changed it, and you changed nothing. Read it again, and decide again. |
 | `operation-running` | 8 | Something else is being done to it. Follow the `operation` of the error, and then look again. |
 | `drift` | 8 | The app is not as Nori recorded it. Show the person the `drift` of `nori app show blog/web --json`. `nori app apply blog/web` repairs it and loses what was changed by hand, so they decide. |
-| `plan-changed` | 8 | What the import would create is not the same anymore. Ask for a new plan, and show it to the person. |
+| `plan-changed` | 8 | What the import would create is not the same anymore, and nothing was created. Ask for a new plan, and show it to the person. |
 | `in-use` | 8 | The error names what uses it. Read that, and tell the person. |
 | `machine-offline` | 9 | Nothing changed, and nothing happens later. Tell the person, and try again once `nori machine list --json` shows the machine online. |
 | `unknown`, `running` | 10 | It can still end well. Follow it with `nori operation watch <id> --json`, and do not repeat it. |

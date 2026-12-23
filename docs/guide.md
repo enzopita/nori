@@ -748,7 +748,7 @@ mkdir -p ~/.claude/skills/nori
 nori skill > ~/.claude/skills/nori/SKILL.md
 ```
 
-They say to look before changing something, to ask you before deleting, to never repeat the value of a secret, and what to do for each error. Print them again after you update `nori`, because each version has its own.
+They say to look before changing something, to ask you before deleting something or replacing a secret, to never repeat the value of one, and what to do for each error. Print them again after you update `nori`, because each version has its own.
 
 What protects your apps is the permission of the access token. The instructions only guide the AI agent, and nothing makes it follow them: one with `admin` can remove an app without asking. Even with `read`, it sees the [logs](#apps), where an app can write anything, a secret too.
 
