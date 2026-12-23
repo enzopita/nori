@@ -79,8 +79,9 @@ func (m *Manager) sourceOf(ctx context.Context, by access.Identity, project, nam
 }
 
 // maxFollowers is how many logs the server follows at the same time. Each one takes
-// memory of the server, which has a budget, and a program that runs on the machine.
-const maxFollowers = 20
+// memory of the server, about 350 KB if its caller is slow, and a program that runs on
+// the machine.
+const maxFollowers = 10
 
 // ErrTooManyFollowers means that the server follows as many logs as it can.
 var ErrTooManyFollowers = fmt.Errorf("the server follows %d logs already, which is its limit. Stop following another one, or read the log without following it", maxFollowers)

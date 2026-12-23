@@ -212,7 +212,7 @@ func TestServerHangsUpOnAFollowerThatReadsNothing(t *testing.T) {
 }
 
 // maxFollowers is how many logs a server follows at the same time.
-const maxFollowers = 20
+const maxFollowers = 10
 
 func TestServerFollowsALimitedNumberOfLogs(t *testing.T) {
 	t.Parallel()
