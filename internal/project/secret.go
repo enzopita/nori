@@ -14,11 +14,30 @@ import (
 // Secret is what the server shows of a secret, which is all but its value.
 type Secret = store.Secret
 
-// ErrSecretNameTaken means that another secret of the project has the same name.
-var ErrSecretNameTaken = errors.New("another secret of the project already has this name, and nothing changed")
+var (
+	// ErrSecretNotFound means that a project has no secret with a name.
+	ErrSecretNotFound = errors.New("the project has no secret with this name")
+	// ErrSecretNameTaken means that another secret of the project has the same name.
+	ErrSecretNameTaken = errors.New("another secret of the project already has this name, and nothing changed")
+)
 
 // secretTarget is what the audit log says that an action on a secret is about.
 func secretTarget(project, name string) string { return project + "/" + name }
+
+// useSecrets records which secrets an operation uses, as the document that it gives to
+// its app says. It returns an app.InvalidError if the project does not have one of them,
+// or if their values are too large for where they go.
+func useSecrets(ctx context.Context, change *store.ProjectChange, operation Operation) error {
+	names, err := operation.Document.Secrets()
+	if err != nil {
+		return err
+	}
+	sizes, err := change.UseSecrets(ctx, operation.ID, names)
+	if err != nil {
+		return err
+	}
+	return operation.Document.CheckSecrets(sizes)
+}
 
 // NewSecretValue returns a value that nobody can guess, of 32 letters and digits. Every
 // program and every address takes these characters as they are.

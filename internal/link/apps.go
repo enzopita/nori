@@ -156,7 +156,7 @@ func (a *Agent) Accept(ctx context.Context, order app.Order) error {
 // it what is confidential for it. After app.ErrUnknownOperation, the agent does nothing.
 // After another error, it may.
 func (a *Agent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, orderTimeout) // it can have megabytes of secrets
 	defer cancel()
 	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/permission", confidential)
 }

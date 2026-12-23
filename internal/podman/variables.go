@@ -16,6 +16,7 @@ import (
 // that the container starts, and passes on every byte of it.
 type variable struct {
 	name, value string
+	hidden      bool   // whether the value has a secret of the project
 	secret      string // empty if the unit has the value
 }
 
@@ -24,16 +25,18 @@ type variable struct {
 // repeats that line in every answer about the app.
 const maxInUnit = 64 << 10
 
-// deliver decides how each variable of an order reaches the app. The smallest ones
-// have the unit first, so that as few as possible need a secret.
-func deliver(order app.Order) ([]variable, error) {
-	received, err := order.Document.Environment()
+// deliver decides how each variable of an order reaches the app, with the values of the
+// secrets of the project that the order uses. No unit has one of these, because it would
+// also be in what podman inspect shows. The smallest of the others have the unit first,
+// so that as few as possible need a secret of Podman.
+func deliver(order app.Order, secrets map[string]app.Hidden) ([]variable, error) {
+	received, err := order.Document.Environment(secrets)
 	if err != nil {
 		return nil, err
 	}
 	variables := make([]variable, 0, len(received))
 	for name, value := range received {
-		variables = append(variables, variable{name: name, value: value})
+		variables = append(variables, variable{name: name, value: string(value.Text), hidden: value.HasSecret})
 	}
 	slices.SortFunc(variables, func(a, b variable) int {
 		return cmp.Or(cmp.Compare(a.sizeInUnit(), b.sizeInUnit()), strings.Compare(a.name, b.name))
@@ -44,7 +47,7 @@ func deliver(order app.Order) ([]variable, error) {
 		size := v.sizeInUnit()
 		switch {
 		case v.value == "": // Podman has no empty secret, and all of these fit
-		case holds(v.value) && envKeeps(v.value) && size <= left:
+		case !v.hidden && holds(v.value) && envKeeps(v.value) && size <= left:
 			left -= size
 		default:
 			// Nobody uses the ID of the operation again, so the secrets of a new

@@ -33,8 +33,6 @@ const (
 	registryMaxLength = 259
 	// userMaxLength is more than the names that registries give to users and robots.
 	userMaxLength = 255
-	// secretMaxLength is as long as the name of a variable can be.
-	secretMaxLength = 255
 )
 
 func (r textRule) schema() *huma.Schema {
@@ -83,7 +81,7 @@ var (
 	}
 	secretNameRule = textRule{
 		"the name of a secret",
-		app.SecretNamePattern, "made of letters, digits and underscores, and to start with a letter or an underscore", secretMaxLength,
+		app.SecretNamePattern, "made of letters, digits and underscores, and to start with a letter or an underscore", app.SecretNameMaxLength,
 	}
 	registryUserRule = textRule{
 		"the user of a registry",

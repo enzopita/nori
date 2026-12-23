@@ -21,7 +21,7 @@ import (
 type Document struct {
 	Image string `json:"image" maxLength:"1024" doc:"Image of the app, written as for Docker, such as nginx:1.29 or ghcr.io/owner/site:2. Without a registry it is of Docker Hub, and without a tag it is latest"`
 	// Variables are as a person wrote them. Environment says what the app receives.
-	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that $${ becomes ${. Any other ${ is refused, because it is kept for secrets. A variable has at most 128 KiB, with its name, and all of them have at most 1 MiB together"`
+	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that ${NAME} becomes the value of the secret NAME of the project, and $${ becomes ${. Any other ${ is refused. A variable has at most 128 KiB, with its name and the values of its secrets, and all of them have at most 1 MiB together"`
 }
 
 // InvalidError says what is wrong with an option of a document. It never has the
@@ -35,15 +35,19 @@ func (e InvalidError) Error() string { return fmt.Sprintf("%s: %s", e.Option, e.
 
 func (e InvalidError) Unwrap() error { return e.Reason }
 
-// Check returns an InvalidError if the document has an option that no app can have.
-// The server checks a document before it keeps it, and the agent checks it again,
-// because it trusts nothing that the server says.
+// Check returns an InvalidError if the document has an option that no app can have,
+// whatever the values of its secrets are. The server checks a document before it keeps
+// it, and the agent checks it again, because it trusts nothing that the server says.
 func (d Document) Check() error {
 	if _, err := FullImage(d.Image); err != nil {
 		return InvalidError{"image", err}
 	}
-	_, err := d.Environment()
-	return err
+	variables, err := d.parseVariables()
+	if err != nil {
+		return err
+	}
+	// Without the values of the secrets, only what the person wrote counts.
+	return checkVariables(variables, func(string) (int, bool) { return 0, true })
 }
 
 var errNotImage = errors.New("it is not the name of an image, such as nginx:1.29 or ghcr.io/owner/site:2, in lowercase except for the tag")

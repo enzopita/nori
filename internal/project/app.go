@@ -180,8 +180,9 @@ func (s *machineStates) of(a store.App) app.Status {
 // such project that the access token covers, ErrAppNameTaken if the project has
 // another app with the name, access.ErrMachineNotFound if no machine has the one
 // that was chosen, ErrMachineRequired if none was chosen and the server has not
-// exactly one, and ErrMachineOffline if the machine is not connected. It records in
-// the audit log what it accepted or denied.
+// exactly one, ErrMachineOffline if the machine is not connected, and an
+// app.InvalidError if the document uses a secret that the project does not have, or that
+// is too large for it. It records in the audit log what it accepted or denied.
 func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project string, wanted NewApp) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
@@ -203,8 +204,10 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 				return access.RefusedError{Reason: ErrAppNameTaken}
 			case errors.Is(err, store.ErrNotFound):
 				return access.ErrMachineNotFound
-			default:
+			case err != nil:
 				return err
+			default:
+				return useSecrets(ctx, change, started)
 			}
 		})
 	if err != nil {

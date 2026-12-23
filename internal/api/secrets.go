@@ -28,10 +28,14 @@ type Secret struct {
 	Project   ProjectName `json:"project" doc:"Name of the project of the secret"`
 	Name      SecretName  `json:"name" doc:"Name of the secret, which no other secret of the project has"`
 	ChangedAt time.Time   `json:"changed_at" doc:"When the secret got the value that it has"`
+	Apps      []AppName   `json:"apps" doc:"Names of the apps that use the secret, in their current revision or in an operation that did not end"`
 }
 
 func secretOf(project ProjectName, s project.Secret) Secret {
-	return Secret{ID: s.ID, Project: project, Name: SecretName(s.Name), ChangedAt: s.ChangedAt}
+	return Secret{
+		ID: s.ID, Project: project, Name: SecretName(s.Name), ChangedAt: s.ChangedAt,
+		Apps: each(s.Apps, func(name string) AppName { return AppName(name) }),
+	}
 }
 
 // NewSecret is what a caller chooses when creating a secret.

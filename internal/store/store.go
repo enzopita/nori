@@ -184,7 +184,17 @@ var migrations = []string{
 		changed_at   INTEGER NOT NULL,
 		removed_at   INTEGER
 	) STRICT;
-	CREATE UNIQUE INDEX secret_names ON secrets (project_id, name) WHERE removed_at IS NULL;`,
+	CREATE UNIQUE INDEX secret_names ON secrets (project_id, name) WHERE removed_at IS NULL;
+
+	-- The secrets that the document of an operation uses, and which version of each one.
+	-- They belong to the revision that the operation makes, if it makes one.
+	CREATE TABLE operation_secrets (
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		secret_id    TEXT NOT NULL REFERENCES secrets (id),
+		version      INTEGER NOT NULL,
+		PRIMARY KEY (operation_id, secret_id)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
 }
 
 // Store is an open database.

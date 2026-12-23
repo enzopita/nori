@@ -102,11 +102,20 @@ func newSecretListCommand() *cobra.Command {
 			}
 			rows := [][]string{{"NAME", "USED BY", "CHANGED"}}
 			for _, secret := range list.Secrets {
-				rows = append(rows, []string{string(secret.Name), "-", secret.ChangedAt.Format(time.RFC3339)})
+				rows = append(rows, []string{string(secret.Name), cmp.Or(appNames(secret.Apps), "-"), secret.ChangedAt.Format(time.RFC3339)})
 			}
 			return answer(command, list, table(rows))
 		}),
 	}
+}
+
+// appNames lists the names of apps, for a person.
+func appNames(apps []api.AppName) string {
+	names := make([]string, 0, len(apps))
+	for _, name := range apps {
+		names = append(names, string(name))
+	}
+	return strings.Join(names, ", ")
 }
 
 // splitSecretName splits the name of a secret, such as blog/DB_PASSWORD, into the one

@@ -191,8 +191,13 @@ func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (con
 // confidentialFor returns what the machine of an operation needs for it, and nobody may
 // see. It is what the project has at this moment.
 func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
+	secrets, err := change.Secrets(ctx)
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	confidential := app.Confidential{Secrets: secrets}
 	if !change.Operation.Action.Downloads() {
-		return app.Confidential{}, nil
+		return confidential, nil
 	}
 	registry, err := app.RegistryOf(change.Operation.Document.Image)
 	if err != nil {
@@ -200,12 +205,13 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 	}
 	credential, err := change.RegistryCredential(ctx, registry)
 	if errors.Is(err, store.ErrNotFound) {
-		return app.Confidential{}, nil // the image can be public
+		return confidential, nil // the image can be public
 	}
 	if err != nil {
 		return app.Confidential{}, err
 	}
-	return app.Confidential{Registry: &credential}, nil
+	confidential.Registry = &credential
+	return confidential, nil
 }
 
 const (
