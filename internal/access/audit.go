@@ -28,6 +28,7 @@ const (
 	ActionStopApp       = "stop-app"
 	ActionRestartApp    = "restart-app"
 	ActionRemoveApp     = "remove-app"
+	ActionReadLogs      = "read-logs"
 	ActionReadOperation = "read-operation"
 	ActionReadVolume    = "read-volume"
 	ActionDeleteVolume  = "delete-volume"

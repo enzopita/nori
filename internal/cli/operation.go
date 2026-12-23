@@ -40,9 +40,9 @@ func newOperationShowCommand() *cobra.Command {
 			if o.App == "" {
 				kind = "Volume:"
 			}
-			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s  %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\n",
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s  %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
 				o.ID, o.Action, kind, subject(o), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
-				o.CreatedAt.UTC().Format(time.RFC3339), ended))
+				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
 		}),
 	}
 }
@@ -103,10 +103,14 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		case api.OperationSucceeded:
 			return answer(command, o, doneText(o))
 		case api.OperationFailed:
-			if wasTried(o) {
+			if ranApp(o) {
 				report(command, strings.TrimSuffix(createdVolumesText(o), "\n"))
 			}
-			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
+			text := fmt.Sprintf("%s: %s", failedText(o), o.Reason)
+			if log := logCommand(o); log != "" {
+				text += ". To see what the app wrote: " + log
+			}
+			return operationError{api.Code(o.Result), o.ID, text}
 		case api.OperationUnknown:
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
 				"To follow it once the machine is back: %s", o.Machine, watchCommand(o))}
@@ -203,10 +207,16 @@ func subject(o api.Operation) string {
 	return app.FullName(string(o.Project), cmp.Or(string(o.App), string(o.Volume)))
 }
 
+// ranApp reports whether an operation got as far as running the app. The app then
+// exists, with the volumes that the operation created.
+func ranApp(o api.Operation) bool {
+	return slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting || s.Step == api.StepChecking })
+}
+
 func failedText(o api.Operation) string {
 	name := subject(o)
 	switch action := app.Action(o.Action); {
-	case action == app.Create && wasTried(o):
+	case action == app.Create && ranApp(o):
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	case action == app.Create:
 		return fmt.Sprintf("the app %s was not created", name)
@@ -216,7 +226,7 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not removed", name)
 	case action == app.DeleteVolume:
 		return fmt.Sprintf("the volume %s was not deleted", name)
-	case (action == app.Start || action == app.Restart) && wasTried(o):
+	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
 	case action == app.Start:
 		return fmt.Sprintf("the app %s was not started", name)
@@ -234,10 +244,4 @@ func afterAbandonedText(o api.Operation) string {
 		return "The volume may still have its data. To delete it again: nori volume delete " + subject(o)
 	}
 	return "To see what the app is now: nori app show " + subject(o)
-}
-
-// wasTried reports whether the machine tried to run the app in an operation. The app
-// then exists, with the volumes that the operation created.
-func wasTried(o api.Operation) bool {
-	return slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting || s.Step == api.StepChecking })
 }

@@ -225,6 +225,69 @@ func (c *Client) App(ctx context.Context, project, name string) (api.App, error)
 	return fetch[api.App](ctx, c, http.MethodGet, path, nil)
 }
 
+// Logs returns the newest lines that the app with a name of a project wrote, among
+// those that the query allows. It asks the server for as many parts as it needs.
+func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery) (api.Logs, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Logs{}, err
+	}
+	parameters := query.parameters()
+	left := query.Lines
+	var parts [][]api.LogLine // newest first
+	var newest api.LogPosition
+	for {
+		parameters.Set("lines", strconv.Itoa(min(left, api.LogMaxLines)))
+		part, err := fetch[api.Logs](ctx, c, http.MethodGet, path+"/logs?"+parameters.Encode(), nil)
+		if err != nil {
+			return api.Logs{}, err
+		}
+		if len(parts) == 0 {
+			newest = part.Newest
+		}
+		parts = append(parts, part.Lines)
+		left -= len(part.Lines)
+		if left <= 0 || part.Older == "" {
+			slices.Reverse(parts)
+			return api.Logs{Lines: slices.Concat(parts...), Older: part.Older, Newest: newest}, nil
+		}
+		parameters.Set("before", string(part.Older))
+	}
+}
+
+// LogQuery says which lines of the log of an app to read.
+type LogQuery struct {
+	Lines int       // at least 1
+	Since time.Time // none that is older, unless this is zero
+	LogSource
+}
+
+// LogSource says which part of the log of an app to read. The zero value is for all of
+// it.
+type LogSource struct {
+	Revision  int64  // only what the app wrote with this revision, unless it is 0
+	Operation string // only what it wrote with the configuration of this operation, unless it is empty
+}
+
+func (s LogSource) parameters() url.Values {
+	parameters := url.Values{}
+	if s.Revision != 0 {
+		parameters.Set("revision", strconv.FormatInt(s.Revision, 10))
+	}
+	if s.Operation != "" {
+		parameters.Set("operation", s.Operation)
+	}
+	return parameters
+}
+
+func (q LogQuery) parameters() url.Values {
+	parameters := q.LogSource.parameters()
+	if !q.Since.IsZero() {
+		parameters.Set("since", q.Since.UTC().Format(time.RFC3339Nano))
+	}
+	return parameters
+}
+
 // CreateApp starts the operation that creates an app in a project.
 func (c *Client) CreateApp(ctx context.Context, project string, app api.NewApp) (api.Operation, error) {
 	path, err := appsOf(project)
@@ -445,10 +508,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 	changes := method != http.MethodGet
 	response, err := c.http.Do(request)
 	if err != nil {
-		if e, ok := errors.AsType[*url.Error](err); ok {
-			err = e.Err // without the method and the URL, which mean nothing to a person
-		}
-		return c.disconnected(changes && connected.Load(), err)
+		return c.disconnected(changes && connected.Load(), withoutURL(err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusMultipleChoices {
@@ -468,6 +528,15 @@ func (c *Client) call(ctx context.Context, method, path string, body, answer any
 		return fmt.Errorf("%w: %s sent it", ErrUnexpectedAnswer, c.address)
 	}
 	return nil
+}
+
+// withoutURL returns why a request failed without its method and its URL, which mean
+// nothing to a person.
+func withoutURL(err error) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		return e.Err
+	}
+	return err
 }
 
 // disconnected explains why there is no answer. If the request was a change that
@@ -495,7 +564,12 @@ func (c *Client) refusal(response *http.Response) error {
 	if err := json.NewDecoder(response.Body).Decode(refused); err != nil || refused.Code == "" {
 		return fmt.Errorf("%w: %s answered %s", ErrUnexpectedAnswer, c.address, response.Status)
 	}
-	switch response.StatusCode {
+	return c.explain(refused)
+}
+
+// explain says in the words of a person why the server did not do what it was asked.
+func (c *Client) explain(refused *api.Error) error {
+	switch refused.Status {
 	case http.StatusUnauthorized:
 		return explainedError{fmt.Sprintf("the server refused the access token: %s does not know it, or it was revoked", c.address), refused}
 	case http.StatusForbidden:

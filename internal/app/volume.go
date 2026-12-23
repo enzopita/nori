@@ -78,11 +78,12 @@ func isFolder(text string) bool {
 }
 
 // DataFolder returns a folder where an image keeps data, as the image writes it, in
-// the form of the folder of a volume. It fails if no volume can be there.
+// the form of the folder of a volume. It fails if no volume can be there, without the
+// name of the folder in the error, because a registry wrote it.
 func DataFolder(written string) (string, error) {
 	folder := path.Clean(written)
 	if !isFolder(folder) {
-		return "", fmt.Errorf("the image keeps data in %s, where Nori cannot put a volume", written)
+		return "", errors.New("keeps data in a folder where Nori cannot put a volume")
 	}
 	return folder, nil
 }

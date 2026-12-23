@@ -44,7 +44,7 @@ func TestVolumeIsDeletedWithItsData(t *testing.T) {
 		{User: "admin", AccessTokenName: "first", Action: "delete-volume", Target: "blog/data", Operation: id, Result: "succeeded"},
 	})
 	checkLines(t, admin.nori("", "operation", "show", id).stdout,
-		`^ID: +`+id+`$`, `^Action: +delete-volume$`, `^Volume: +blog/data$`, `^Machine: +web$`, `^Result: +succeeded$`, `^Reason: +-$`, `^Steps: +deleting$`, `^Began: `, `^Ended: `)
+		`^ID: +`+id+`$`, `^Action: +delete-volume$`, `^Volume: +blog/data$`, `^Machine: +web$`, `^Result: +succeeded$`, `^Reason: +-$`, `^Steps: +deleting$`, `^Began: `, `^Ended: `, `^Log: +-$`)
 	o := admin.operation(id)
 	if o.Action != "delete-volume" || o.Project != "blog" || o.Volume != "data" || o.VolumeID != deleted.ID || o.Machine != "web" || o.App != "" || o.AppID != "" {
 		t.Errorf("the operation is %+v, want it to be about the volume and about no app", o)

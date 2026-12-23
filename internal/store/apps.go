@@ -111,6 +111,23 @@ func findApp(ctx context.Context, db querier, condition string, args ...any) (Ap
 	return found[0], nil
 }
 
+// OperationOfRevision returns the ID of the operation that made a revision of the app
+// with an ID. It returns ErrNotFound if the app has no such revision, or if its
+// project is not covered.
+func (v View) OperationOfRevision(ctx context.Context, appID string, number int64) (string, error) {
+	var operation string
+	err := v.db.QueryRowContext(ctx, `SELECT revisions.operation_id FROM revisions
+		JOIN apps ON apps.id = revisions.app_id JOIN projects ON projects.id = apps.project_id
+		WHERE revisions.app_id = ?2 AND revisions.number = ?3 AND `+coveredByToken, v.by, appID, number).Scan(&operation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return operation, nil
+}
+
 func apps(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+appColumns+` FROM `+appTables+` WHERE `+condition+` ORDER BY projects.name, apps.name`, args...)
 	if err != nil {

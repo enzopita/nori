@@ -443,7 +443,7 @@ var refusedImages = map[string]struct {
 	},
 	"from a registry that is not running": {
 		said:          `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": dial tcp 192.0.2.1:443: connect: connection refused`,
-		hasCredential: true, reason: "the registry ghcr.io does not answer", advice: "dial tcp 192.0.2.1:443: connect: connection refused",
+		hasCredential: true, reason: "the registry ghcr.io does not answer", advice: "(connection refused)",
 	},
 	"from a registry whose name does not exist": {
 		said:   `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": dial tcp: lookup ghcr.io: no such host`,
@@ -452,6 +452,22 @@ var refusedImages = map[string]struct {
 	"from a registry that is out of reach": {
 		said:          `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": dial tcp 192.0.2.1:443: i/o timeout`,
 		hasCredential: true, reason: "the registry ghcr.io does not answer", advice: "i/o timeout",
+	},
+	"from a registry that limits how much a machine can download": {
+		said:   "initializing source docker://ghcr.io/owner/site:2: reading manifest 2 in ghcr.io/owner/site: toomanyrequests: You have reached your pull rate limit",
+		reason: "the registry ghcr.io allows no more downloads for now", advice: "try again later",
+	},
+	"from a registry whose certificate the machine does not trust": {
+		said:   `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": tls: failed to verify certificate: x509: certificate signed by unknown authority`,
+		reason: "the machine does not trust the certificate of the registry ghcr.io", advice: "ghcr.io/owner/site:2 was not downloaded",
+	},
+	"from a registry that does not encrypt": {
+		said:   `initializing source docker://ghcr.io/owner/site:2: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": http: server gave HTTP response to HTTPS client`,
+		reason: "the registry ghcr.io does not encrypt the connection", advice: "ghcr.io/owner/site:2 was not downloaded",
+	},
+	"when the disk is full": {
+		said:   "copying system image from manifest list: writing blob: storing blob to file: write /var/tmp/container_images_storage1/1: no space left on device",
+		reason: "the disk of the machine is full", advice: "ghcr.io/owner/site:2 was not downloaded",
 	},
 }
 
@@ -487,37 +503,72 @@ func TestReasonWhyARegistryGivesNoImageSaysWhatToDo(t *testing.T) {
 	}
 }
 
-func TestReasonWhyARegistryGivesNoImageHidesTheCredential(t *testing.T) {
-	t.Parallel()
-	s, admin := startServerAndSignIn(t)
-	admin.createProject("blog")
-	web := newMachine(t, "5.4.2")
-	agent := web.join(admin, "web")
-	const password = `walrus "7" 50%/+`
-	const said = `Error: wrong password walrus "7" 50%/+, "walrus \"7\" 50%/+", walrus%20%227%22%2050%25%2F+ and walrus+%227%22+50%25%2F%2B, ` +
-		"in Basic b2N0b2NhdDp3YWxydXMgIjciIDUwJS8r for https://cdn.example.com/layer?X-Amz-Signature=giraffe"
-	web.pullsWith("cat >&2 <<'END'\n" + said + "\nEND\nexit 125")
-	admin.addRegistryCredential("blog", "ghcr.io", "octocat", password)
+// What the real Podman says of a registry that repeats what it received, such as the
+// credential of octocat, whose password is "walrus and giraffe". Podman cuts some of it.
+var repeatedCredentials = map[string]struct{ said, reason string }{
+	"in an answer that Podman does not expect": {
+		`reading manifest 2 in ghcr.io/owner/site: StatusCode: 400, "the login octocat:walrus and gir..."`,
+		"the registry ghcr.io answered 400 Bad Request",
+	},
+	"as it received it": {
+		`reading manifest 2 in ghcr.io/owner/site: StatusCode: 403, "Authorization: Basic b2N0b2NhdDp3YWxydXMgYW5k..."`,
+		"the registry ghcr.io refused the credential of the project blog",
+	},
+	"in the answer that registries give": {
+		"reading manifest 2 in ghcr.io/owner/site: denied: no login octocat:walrus and giraffe",
+		"the registry ghcr.io refused the credential of the project blog",
+	},
+	"beside a status": {
+		"reading blob: received unexpected HTTP status: 502 walrus and giraffe",
+		"the registry ghcr.io answered 502 Bad Gateway",
+	},
+	"beside a status that does not exist": {
+		`reading manifest 2 in ghcr.io/owner/site: StatusCode: 777, "walrus and giraffe"`,
+		"the image ghcr.io/owner/site:2 was not downloaded, and Nori does not know why",
+	},
+	"beside words that Nori knows": {
+		`reading manifest 2 in ghcr.io/owner/site: unknown: walrus and giraffe: connection refused by walrus`,
+		"the registry ghcr.io does not answer (connection refused)",
+	},
+	"in an address": {
+		`reading blob: Get "https://cdn.example.com/walrus?signature=giraffe": EOF`,
+		"podman pull --creds <user> ghcr.io/owner/site:2",
+	},
+}
 
-	r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2", "--json")
-	failed := parseFailure(t, r.stderr)
-	if want := `wrong password [hidden], "[hidden]", [hidden] and [hidden], in Basic [hidden] for https://cdn.example.com/layer`; !strings.Contains(failed.Error, want) {
-		t.Errorf("printed %q, want it to say %q", failed.Error, want)
-	}
-	shown := admin.nori("", "operation", "show", failed.Operation, "--json").stdout
-	agent.stop()
-	s.stop()
-	for where, text := range map[string]string{
-		"app create": r.stderr, "operation show": shown,
-		"the log of the server": s.stderr.String(), "the log of the agent": agent.stderr.String(),
-	} {
-		for _, hidden := range []string{"walrus", "b2N0b2Nhd", "giraffe"} {
-			if strings.Contains(text, hidden) {
-				t.Errorf("%s has %s: %s", where, hidden, text)
+func TestReasonWhyARegistryGivesNoImageHasNothingThatTheRegistryWrote(t *testing.T) {
+	t.Parallel()
+	for name, test := range repeatedCredentials {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			admin.createProject("blog")
+			web := newMachine(t, "5.4.2")
+			agent := web.join(admin, "web")
+			web.pullsWith("cat >&2 <<'END'\nError: " + test.said + "\nEND\nexit 125")
+			admin.addRegistryCredential("blog", "ghcr.io", "octocat", "walrus and giraffe")
+
+			r := admin.createApp("blog/web", "--image", "ghcr.io/owner/site:2", "--json")
+			failed := parseFailure(t, r.stderr)
+			if !strings.Contains(failed.Error, test.reason) {
+				t.Errorf("printed %q, want it to say %q", failed.Error, test.reason)
 			}
-		}
+			shown := admin.nori("", "operation", "show", failed.Operation, "--json").stdout
+			agent.stop()
+			s.stop()
+			for where, text := range map[string]string{
+				"app create": r.stderr, "operation show": shown,
+				"the log of the server": s.stderr.String(), "the log of the agent": agent.stderr.String(),
+			} {
+				for _, written := range []string{"walrus", "gir", "b2N0b2Nhd"} {
+					if strings.Contains(text, written) {
+						t.Errorf("%s has %s, which the registry wrote: %s", where, written, text)
+					}
+				}
+			}
+			checkFilesHide(t, filepath.Join(web.home, ".local"), "walrus")
+		})
 	}
-	checkFilesHide(t, filepath.Join(web.home, ".local"), password)
 }
 
 func TestCredentialOfAProjectGivesNothingToAnother(t *testing.T) {
@@ -569,7 +620,7 @@ func TestDownloadUsesTheCredentialThatTheProjectHasAtThatMoment(t *testing.T) {
 }
 
 // downloads reports whether what Podman was asked is to download an image.
-func downloads(asked string) bool { return strings.HasPrefix(asked, "pull ") }
+func downloads(asked string) bool { return strings.HasPrefix(asked, askToDownload) }
 
 func TestMachineKeepsNothingOfTheCredential(t *testing.T) {
 	t.Parallel()

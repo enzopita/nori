@@ -418,16 +418,20 @@ func TestVolumeForTheImageGetsANameThatIsFree(t *testing.T) {
 	}
 }
 
-func TestImageWithAFolderThatNoVolumeCanHaveIsRefused(t *testing.T) {
+// The registry wrote the name of the folder, so it can have the credential in it.
+func TestImageWithAFolderThatNoVolumeCanHaveIsRefusedWithoutItsName(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
-	web.keepsDataIn("/data", "/my data")
+	web.keepsDataIn("/data", "/wal rus")
 	r := admin.createApp("blog/db", "--image", "redis:8")
 	if r.exitCode != exitNotDone {
 		t.Errorf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
 	}
-	if want := "keeps data in /my data, where nori cannot put a volume"; !strings.Contains(strings.ToLower(r.stderr), want) {
+	if want := "the image docker.io/library/redis:8 keeps data in a folder where Nori cannot put a volume"; !strings.Contains(r.stderr, want) {
 		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	if strings.Contains(r.stderr, "rus") {
+		t.Errorf("printed %q, which has the name that the image gives to the folder", r.stderr)
 	}
 	if kept := web.keptVolumes(); len(kept) != 0 {
 		t.Errorf("the machine has the volumes %v, want none", kept)

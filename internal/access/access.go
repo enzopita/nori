@@ -88,12 +88,13 @@ type Control struct {
 	authority *trust.Authority
 	agents    Agents
 	refusals  *refusals
+	lasting   *lasting
 }
 
 // New returns the access control of the server with this authority and these
 // agents.
 func New(s *store.Store, authority *trust.Authority, agents Agents) *Control {
-	return &Control{store: s, authority: authority, agents: agents, refusals: newRefusals(s)}
+	return &Control{store: s, authority: authority, agents: agents, refusals: newRefusals(s), lasting: newLasting()}
 }
 
 // Names of what the first start creates.

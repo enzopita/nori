@@ -94,6 +94,12 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 			[]string{"app", "create", "blog/web", "--image", "nginx"},
 			"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx"}}`, exitFailure,
 		},
+		"the log of an unknown app": {
+			admin, []string{"app", "logs", "blog/nothing"}, "GET", "/api/v1/projects/blog/apps/nothing/logs", "", exitFailure,
+		},
+		"the log of an unknown app, followed": {
+			admin, []string{"app", "logs", "blog/nothing", "--follow", "--lines", "0"}, "GET", "/api/v1/projects/blog/apps/nothing/logs/follow", "", exitFailure,
+		},
 		"an unknown registry credential": {
 			admin, []string{"registry", "remove", "blog", "ghcr.io"}, "DELETE", "/api/v1/projects/blog/registry-credentials/ghcr.io", "", exitFailure,
 		},
@@ -315,6 +321,9 @@ func TestCommandDoesNotRepeatAValueThatItRefuses(t *testing.T) {
 		"in the name of a machine":          {"machine", "remove", secret},
 		"in the machine of containers":      {"container", "list", "--machine", secret},
 		"in a number":                       {"audit", "list", "--limit", secret},
+		"in the age of a log":               {"app", "logs", "blog/web", "--since", secret},
+		"in the operation of a log":         {"app", "logs", "blog/web", "--operation", secret},
+		"in the app of a log":               {"app", "logs", secret, "--follow"},
 		"in a choice between yes and no":    {"whoami", "--json=" + secret},
 		"in a command":                      {secret},
 		"in a command of a group":           {"token", secret},
