@@ -28,7 +28,7 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	if made.Image == "" {
+	if !made.isPrepared() {
 		err := a.prepareChange(ctx, order, confidential, notes)
 		if errors.Is(err, errNoNewerImage) {
 			return app.Outcome{Result: app.Succeeded, Applied: true, Image: order.Image}, nil

@@ -157,7 +157,7 @@ func (a *Apps) contentOfRunAnew(ctx context.Context, order app.Order, confidenti
 	if err != nil {
 		return nil, err
 	}
-	if made.Image == "" {
+	if !made.isPrepared() {
 		if err := a.prepareAgain(ctx, order, confidential, notes); err != nil {
 			return nil, err
 		}

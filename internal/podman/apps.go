@@ -250,7 +250,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	if made.Image == "" {
+	if !made.isPrepared() {
 		if err := a.prepare(ctx, order, confidential, notes); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted

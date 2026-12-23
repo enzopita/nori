@@ -101,6 +101,10 @@ type Made struct {
 	Doomed []string `json:"doomed,omitempty"`
 }
 
+// isPrepared reports whether all that the container needs is ready, so that the operation goes
+// on with the image that it has.
+func (m Made) isPrepared() bool { return m.Image != "" }
+
 // ErrNeverStarted means that someone stopped a job, or cancelled the import that an app is
 // a part of, before its container started.
 var ErrNeverStarted = errors.New("someone stopped it before it began")

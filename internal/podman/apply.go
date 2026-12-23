@@ -23,7 +23,7 @@ func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Conf
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	if made.Image == "" {
+	if !made.isPrepared() {
 		if err := a.prepareAgain(ctx, order, confidential, notes); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
