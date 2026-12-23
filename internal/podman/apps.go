@@ -778,8 +778,8 @@ func wait(ctx context.Context, interval time.Duration) error {
 
 // States returns the status of each app of this machine that did not end for good, or
 // that is not as the server recorded it. systemd forgets the others, or says that they
-// failed. While Podman cannot list the containers, the ones that failed are there too, and
-// each one has the reason.
+// failed. While Podman cannot list the containers, the ones that failed and the jobs that
+// ended are there too, and each one has the reason.
 //
 // It asks Podman for the containers once at most, and not at all if no app needs one.
 func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
@@ -800,7 +800,7 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	for id, now := range seen {
 		goesOn := now.phase != ended && now.phase != endedWell
 		switch {
-		case isUnlisted && (goesOn || now.failed):
+		case isUnlisted && (goesOn || now.failed || now.phase == endedWell):
 			statuses[id] = now.statusBecause(unlisted.Cause.stateReason())
 		case goesOn:
 			statuses[id] = now.status(ready, found[id])
@@ -828,12 +828,13 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 
 // healthOf is healthOfApps for the apps of a machine as systemd sees them. If none runs, it
 // only finds out whether Podman can list the containers, for the ones that systemd starts
-// or gave up on: that can be why they do not run.
+// or gave up on: that can be why they do not run. A job that ended needs it too, because
+// Podman has to say how.
 func healthOf(ctx context.Context, seen map[string]appearance) (map[string]health, error) {
 	runs, isTried := false, false
 	for _, now := range seen {
 		runs = runs || now.phase == running
-		isTried = isTried || now.phase == starting || now.phase == waiting || now.failed
+		isTried = isTried || now.phase != ended || now.failed
 	}
 	switch {
 	case runs:

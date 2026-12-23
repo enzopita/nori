@@ -283,10 +283,14 @@ func (s *machineStates) of(a store.App) app.Status {
 	}
 	switch {
 	case a.Document.Job:
-		// The machine says that a job is stopped only if it has drift. The server knows how a
-		// job ended, so nothing there says why.
-		if !isKnown || status.State == app.StateStopped || status.State == app.StateFailed {
-			status.State, status.Reason = stateOfJob(a), ""
+		recorded := stateOfJob(a)
+		switch {
+		case status.State == app.StateFinished && recorded == app.StateRunning:
+			status.State = app.StateUnknown // it ended, and the server records how once Podman says it
+		case !isKnown, status.State == app.StateFinished, status.State == app.StateStopped, status.State == app.StateFailed:
+			// The machine says that a job is stopped only if it has drift. The server knows how
+			// the job ended, so nothing there says why.
+			status.State, status.Reason = recorded, ""
 		}
 		return status
 	case a.Revision == nil:

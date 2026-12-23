@@ -165,6 +165,67 @@ func TestAppThatPodmanCannotStartSaysWhy(t *testing.T) {
 	}
 }
 
+// Podman has to say how a job ended of which systemd says that it ended well.
+func TestJobThatEndedWhilePodmanCannotSayHowIsUnknown(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ said, reason string }{
+		"because its database is damaged": {saysDamaged, reasonDamaged},
+		"because of something else":       {saysPrivate, reasonUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			started, _ := admin.startsJobWith(web, "run")
+			repair := web.breaksPodmanFor(`ps\ *`, failsWith(test.said, 125))
+			web.endsJob(started.AppID, 0)
+
+			if now := admin.jobNow(); now.State != "unknown" || now.Reason != test.reason {
+				t.Errorf("the job is %s because of %q, want unknown because of %s", now.State, now.Reason, test.reason)
+			}
+			if o := admin.operation(started.ID); o.Result != "running" {
+				t.Errorf("the operation has %s (%s), want it to go on until Podman answers", o.Result, o.Reason)
+			}
+			repair()
+			if o := admin.ended(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if now := admin.jobNow(); now.State != "finished" || now.Reason != "" {
+				t.Errorf("once Podman answers, the job is %s because of %q, want finished and no reason", now.State, now.Reason)
+			}
+		})
+	}
+}
+
+func TestJobThatEndedWhilePodmanCannotSayHowIsStopped(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	started, _ := admin.startsJobWith(web, "run")
+	web.damagesPodman()
+	web.endsJob(started.AppID, 0)
+
+	admin.changed("stop", "blog/migrate")
+	if o := admin.operation(started.ID); o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if now := admin.jobNow(); now.State != "failed" || now.Reason != "" {
+		t.Errorf("the job is %s because of %q, want failed and no reason", now.State, now.Reason)
+	}
+}
+
+// The server knows how the last time ended that it asked for, whatever ran the job since.
+func TestJobThatSystemdRanHasNoReason(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	job := admin.createdApp("blog/migrate", "--job")
+	web.asksSystemd("start", job.ID)
+	web.damagesPodman()
+
+	now := admin.jobNow()
+	if got := kindsOf(now.Drift); now.State != "finished" || now.Reason != "" || !slices.Equal(got, []string{"started"}) {
+		t.Errorf("the job is %s because of %q with the drift %v, want finished with started and no reason", now.State, now.Reason, got)
+	}
+}
+
 func TestDriftIsBesideWhyPodmanCannotListContainers(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

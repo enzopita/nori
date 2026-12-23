@@ -354,7 +354,8 @@ const (
 // Status is what a machine says of an app: StateStarting, StateRunning, StateHealthy,
 // StateUnhealthy or StateRestarting. It is StateStopped only for an app with drift,
 // StateFailed only for one with drift or with a reason, and StateUnknown only for one with
-// a reason.
+// a reason. StateFinished, also only with a reason, is a job of which nobody can tell yet
+// how it ended.
 type Status struct {
 	State State `json:"state"`
 	// Reason is empty if Podman on the machine can list the containers, or if that says
@@ -387,7 +388,7 @@ func (s Statuses) Check() error {
 			if hasReason {
 				return errors.New("the machine says how an app is, and also why it cannot know that")
 			}
-		case StateUnknown:
+		case StateUnknown, StateFinished:
 			if !hasReason {
 				return errors.New("the machine does not say why it cannot know how an app is")
 			}
