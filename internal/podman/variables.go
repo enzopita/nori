@@ -45,7 +45,7 @@ func deliver(order app.Order) ([]variable, error) {
 		size := v.sizeInUnit()
 		switch {
 		case v.value == "": // Podman has no empty secret, and all of these fit
-		case holds(v.value) && optionKeeps(v.value) && size <= left:
+		case holds(v.value) && envKeeps(v.value) && size <= left:
 			left -= size
 		default:
 			// Nobody uses the ID of the operation again, so the secrets of a new
@@ -57,10 +57,9 @@ func deliver(order app.Order) ([]variable, error) {
 	return variables, nil
 }
 
-// optionKeeps reports whether an option of Podman that can be repeated, such as --env,
-// passes on a text exactly. Podman writes those as CSV and reads them again, which
-// takes out each carriage return before a new line.
-func optionKeeps(text string) bool { return !strings.Contains(text, "\r\n") }
+// envKeeps reports whether Podman passes on a value of --env exactly. It takes out
+// each carriage return before a new line, and changes no other option like that.
+func envKeeps(value string) bool { return !strings.Contains(value, "\r\n") }
 
 // sizeInUnit is how much the variable takes in the line that Quadlet writes, which
 // turns each space into four characters.
