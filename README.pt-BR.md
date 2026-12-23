@@ -9,11 +9,11 @@
 
 O Nori está sendo feito para você rodar e cuidar dos seus apps em um lugar só, tenha uma ou várias máquinas Linux. Quando cada app fica em uma máquina diferente, você acaba entrando em cada uma só para descobrir o que está rodando. As plataformas que resolvem isso podem exigir acesso root em todas as máquinas, consumir boa parte da memória das menores e não deixar claro quem fez cada mudança.
 
-O Nori já cria apps a partir de imagens, mas ainda não altera, atualiza nem remove esses apps, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os apps e containers delas, os acessos e as ações.
+O Nori já cria apps a partir de imagens e também inicia, para e remove esses apps, mas ainda não configura nem atualiza nenhum deles, e não tem interface web. Por enquanto, pela linha de comando, você acompanha as máquinas, os apps e containers delas, os acessos e as ações.
 
 ## O que já funciona
 
-Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando uma máquina reinicia, mesmo com o Nori parado. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
+Crie um app a partir de uma imagem com um comando, na máquina que você escolher. O Nori baixa a imagem, inicia o app e avisa se ele continua rodando. Você vê o estado dos seus apps em todas as máquinas. Eles voltam sozinhos quando falham ou quando uma máquina reinicia, mesmo com o Nori parado. Os que você parou continuam parados até você iniciar de novo. Os apps de um mesmo projeto se encontram pelo nome, e os de outro projeto não conseguem acessá-los.
 
 Veja todas as máquinas, quais estão online e quando as outras foram vistas pela última vez. O Nori mostra os containers que rodam no usuário dele em todas elas, inclusive os que estão parados. Os que rodam como root ou em outros usuários não aparecem. Cada pessoa ou ferramenta pode ter um acesso próprio, só com as permissões necessárias, e você pode revogar esse acesso quando quiser. O log de auditoria mostra quem fez o quê e quando, inclusive ações que o Nori barrou. Não dá para editar nem apagar esse log pelo Nori.
 
@@ -27,7 +27,7 @@ O Nori foi pensado para deixar a memória livre para os apps, e os testes do pro
 
 ## O que vem pela frente
 
-O próximo passo é configurar, atualizar e controlar apps, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
+O próximo passo é configurar e atualizar apps, e ler os logs deles, primeiro pela linha de comando e depois numa interface web. Depois vem publicar apps no seu domínio, com HTTPS automático e atualizações sem derrubar o que está no ar, fazer deploy direto de um repositório Git, criar backups e permitir que assistentes de IA usem o Nori dentro das permissões que você der.
 
 ## Saiba mais
 

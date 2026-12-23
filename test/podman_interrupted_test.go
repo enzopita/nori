@@ -40,7 +40,7 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 
 			m.restartAgent(agent)
 			release()
-			waitAtMost(t, creationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 			if o := admin.operation(started.ID); o.Result != "succeeded" {
 				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 			}
@@ -80,7 +80,7 @@ func TestPodmanOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) 
 	m.restartAgent(agent)
 	release()
 
-	waitAtMost(t, creationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
 	if o := admin.operation(started.ID); o.Result != "failed" {
 		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
 	}

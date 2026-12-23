@@ -34,11 +34,11 @@ type Agents interface {
 // an operation goes, and what the agent does at each call.
 type Agent interface {
 	Accept(ctx context.Context, order app.Order) error
-	Allow(ctx context.Context, operation string) error
+	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Cancel(ctx context.Context, operation string) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
-	States(ctx context.Context) (app.States, error)
+	States(ctx context.Context) (app.Statuses, error)
 	// CheckAgain ends the connection, for a reason that the log says. When the agent
 	// connects again, the server finds out whether it still has everything.
 	CheckAgain(why error)
@@ -134,7 +134,11 @@ func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
 // permissions are the ones over its project that starting each action needs, and so does
 // canceling it. Nobody can cancel an action that is missing here.
 var permissions = map[app.Action]access.Permission{
-	app.Create: access.PermissionAdmin,
+	app.Create:  access.PermissionAdmin,
+	app.Start:   access.PermissionOperate,
+	app.Stop:    access.PermissionOperate,
+	app.Restart: access.PermissionOperate,
+	app.Remove:  access.PermissionAdmin,
 }
 
 // Resume ends the operations that no machine was let begin before the server stopped.
@@ -204,6 +208,13 @@ func (m *Manager) carryOut(ctx context.Context, operation Operation) {
 		if refused == "" && !m.isConnected(machine, agent) {
 			refused = wentOffline
 		}
+		if refused == "" {
+			// Without this, the machine could begin what it can never finish.
+			if _, err := confidentialFor(ctx, change); err != nil {
+				slog.Error("could not read what an operation needs", "operation", operation.ID, "error", err)
+				refused = "the server could not let the machine begin, and nothing changed. The log of the server says why"
+			}
+		}
 		if refused != "" {
 			return end(ctx, change, notBegun(refused))
 		}
@@ -245,6 +256,39 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 	return nil, "the machine did not accept the operation, and nothing changed. The logs of the server and of the agent say why"
 }
 
+// confidentialFor returns what the machine of an operation needs for it at this moment.
+// It returns store.ErrNotFound if the operation ended.
+func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (confidential app.Confidential, err error) {
+	err = m.control.ChangeOperation(ctx, operation.ID, func(change *store.OperationChange) (err error) {
+		confidential, err = confidentialFor(ctx, change)
+		return err
+	})
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	return confidential, nil
+}
+
+// confidentialFor returns what the machine of an operation needs for it, and nobody may
+// see. It is what the project has at this moment.
+func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
+	if !change.Operation.Action.Downloads() {
+		return app.Confidential{}, nil
+	}
+	registry, err := app.RegistryOf(change.Operation.Document.Image)
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	credential, err := change.RegistryCredential(ctx, registry)
+	if errors.Is(err, store.ErrNotFound) {
+		return app.Confidential{}, nil // the image can be public
+	}
+	if err != nil {
+		return app.Confidential{}, err
+	}
+	return app.Confidential{Registry: &credential}, nil
+}
+
 const (
 	// retryInterval is how long the server waits before it does again what did not
 	// work.
@@ -262,7 +306,22 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	if operation.CancelRequested && !m.insist(ctx, agent, operation, func() error { return agent.Cancel(ctx, operation.ID) }) {
 		return
 	}
-	if !m.insist(ctx, agent, operation, func() error { return agent.Allow(ctx, operation.ID) }) {
+	ended := false
+	allowed := m.insist(ctx, agent, operation, func() error {
+		confidential, err := m.confidentialFor(ctx, operation)
+		if errors.Is(err, store.ErrNotFound) {
+			ended = true // for the server, while the agent did not hear it
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("could not read what the operation needs: %w", err)
+		}
+		return agent.Allow(ctx, operation.ID, confidential)
+	})
+	if ended {
+		m.close(ctx, agent, operation)
+	}
+	if ended || !allowed {
 		return
 	}
 	for seen := len(operation.Steps); ; {
@@ -376,7 +435,28 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
+		if outcome.Image == "" && outcome.Result != app.Abandoned {
+			return errors.New("the machine does not say which version of the image the app has")
+		}
 		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
+	case app.Start, app.Restart:
+		if !outcome.Applied {
+			return nil
+		}
+		if err := change.SetShouldRun(ctx, true); err != nil || outcome.Result != app.Succeeded {
+			return err
+		}
+		return change.MarkReady(ctx)
+	case app.Stop:
+		if !outcome.Applied {
+			return nil
+		}
+		return change.SetShouldRun(ctx, false)
+	case app.Remove:
+		if !outcome.Applied {
+			return nil // what is left of it can be removed again
+		}
+		return change.RemoveApp(ctx)
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}

@@ -29,6 +29,10 @@ const (
 	// podmanMaxLength is far more than the name or the image of a container takes.
 	// Podman itself does not limit the name.
 	podmanMaxLength = 1024
+	// registryMaxLength is for the longest host name, with a port.
+	registryMaxLength = 259
+	// userMaxLength is more than the names that registries give to users and robots.
+	userMaxLength = 255
 )
 
 func (r textRule) schema() *huma.Schema {
@@ -59,15 +63,29 @@ var projectPattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$")
 
 const projectDescription = "made of lowercase letters, digits, hyphens and underscores, and to start with a letter or a digit"
 
+var idPattern = regexp.MustCompile("^[a-z0-9]+$")
+
+const idDescription = "made of lowercase letters and digits"
+
 var (
 	accessTokenNameRule = textRule{"the name of an access token", namePattern, nameDescription, shortMaxLength}
 	machineNameRule     = textRule{"the name of a machine", namePattern, nameDescription, shortMaxLength}
 	projectNameRule     = textRule{"the name of a project", projectPattern, projectDescription, projectMaxLength}
 	appNameRule         = textRule{"the name of an app", projectPattern, projectDescription, projectMaxLength}
-	operationIDRule     = textRule{"the ID of an operation", regexp.MustCompile("^[a-z0-9]+$"), "made of lowercase letters and digits", shortMaxLength}
-	requestKeyRule      = textRule{"the key of a request", namePattern, nameDescription, shortMaxLength}
-	requestIntentRule   = textRule{"what stands for what a caller wanted", namePattern, nameDescription, intentMaxLength}
-	podmanVersionRule   = textRule{
+	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
+	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
+	registryNameRule    = textRule{
+		"a registry",
+		regexp.MustCompile(`^[a-z0-9.\[][a-z0-9.:\]-]*$`), // app.CheckRegistry knows the rest
+		"a host name in lowercase or an IP address, with a port if it needs one", registryMaxLength,
+	}
+	registryUserRule = textRule{
+		"the user of a registry",
+		regexp.MustCompile(`^[\x21-\x39\x3b-\x7e]+$`), "made of ASCII characters that can be printed, without spaces and colons", userMaxLength,
+	}
+	requestKeyRule    = textRule{"the key of a request", namePattern, nameDescription, shortMaxLength}
+	requestIntentRule = textRule{"what stands for what a caller wanted", namePattern, nameDescription, intentMaxLength}
+	podmanVersionRule = textRule{
 		"a version of Podman",
 		regexp.MustCompile("^[0-9][A-Za-z0-9.+~-]*$"),
 		"made of letters, digits, dots, hyphens, + and ~, and to start with a digit",

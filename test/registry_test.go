@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -51,21 +50,32 @@ func runAsApp(args []string) int {
 		case <-time.After(after):
 		}
 		return code
+	case "need": // runs while an address answers, and says when it starts and ends
+		fmt.Println("started")
+		for answered := time.Now(); time.Since(answered) < time.Second; {
+			if stop.Err() != nil {
+				return 0
+			}
+			if fetch(stop, args[1], io.Discard) == nil {
+				answered = time.Now()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		fmt.Println("ended")
+		return 3
+	case "environment": // prints the variables that the first program of the container received
+		content, err := os.ReadFile("/proc/1/environ")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if _, err := os.Stdout.Write(content); err != nil {
+			return 1
+		}
+		return 0
 	case "fetch": // prints what an address answers
-		ctx, cancel := context.WithTimeout(stop, 3*time.Second)
-		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, args[1], http.NoBody)
-		if err != nil {
+		if err := fetch(stop, args[1], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		defer response.Body.Close()
-		if _, err := io.Copy(os.Stdout, response.Body); err != nil {
 			return 1
 		}
 		return 0
@@ -73,6 +83,23 @@ func runAsApp(args []string) int {
 		fmt.Fprintln(os.Stderr, "the app of the tests does not know", args)
 		return 1
 	}
+}
+
+// fetch copies what an address answers, unless that takes more than 3 seconds.
+func fetch(ctx context.Context, address string, into io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, http.NoBody)
+	if err != nil {
+		return err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	_, err = io.Copy(into, response.Body)
+	return err
 }
 
 // appLayer is the layer that every image of the tests has.
@@ -99,14 +126,64 @@ var appLayer = sync.OnceValues(func() ([]byte, error) {
 // registry is a registry of images, which answers for docker.io to a machine that
 // asks it for the images whose names begin with the one of the machine.
 type registry struct {
-	m *podmanMachine
+	m      *podmanMachine
+	server *httptest.Server
+	login  *login // what it asks for, or nil if everything is public
 
 	mu        sync.Mutex
 	manifests map[string][]byte // by tag, and by digest
 	types     map[string]string // of each manifest
 	blobs     map[string][]byte // by digest
 	held      chan struct{}     // while it is open, nobody receives a blob
-	waiting   atomic.Int32      // how many times someone waited for a blob
+	waiting   bool              // whether somebody waited for one
+}
+
+// login is how a private registry knows who may have its images.
+type login struct {
+	password string // of the user octocat
+	token    string // what the registry gives for the password and then asks for, or empty if it asks for the password
+}
+
+// host is how the name of an image says that it is in the registry.
+func (r *registry) host() string { return r.server.Listener.Addr().String() }
+
+// allows reports whether a request can have an image, and otherwise answers it as
+// registries do.
+func (r *registry) allows(w http.ResponseWriter, request *http.Request) bool {
+	if r.login == nil {
+		return true
+	}
+	user, password, given := request.BasicAuth()
+	knows := user == "octocat" && password == r.login.password
+	refuse := func(challenge, code, message string) bool {
+		w.Header().Set("WWW-Authenticate", challenge)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprintf(w, `{"errors":[{"code":%q,"message":%q}]}`, code, message)
+		return false
+	}
+	if r.login.token == "" {
+		return knows || refuse(`Basic realm="tests"`, "UNAUTHORIZED", "authentication required")
+	}
+	challenge := `Bearer realm="` + r.server.URL + `/token",service="tests"`
+	switch authorization := request.Header.Get("Authorization"); {
+	case request.URL.Path == "/token" && given && !knows:
+		http.Error(w, `{"details":"incorrect username or password"}`, http.StatusUnauthorized)
+		return false
+	case request.URL.Path == "/token": // anyone gets a token, which can be good for nothing
+		token := "anonymous"
+		if knows {
+			token = r.login.token
+		}
+		fmt.Fprintf(w, `{"token":%q}`, token)
+		return false
+	case authorization == "Bearer "+r.login.token:
+		return true
+	case authorization == "":
+		return refuse(challenge, "UNAUTHORIZED", "authentication required")
+	default:
+		return refuse(challenge+`,error="insufficient_scope"`, "DENIED", "requested access to the resource is denied")
+	}
 }
 
 // appImage is what the config of an image says.
@@ -115,7 +192,8 @@ type appImage struct {
 	command      []string
 	entrypoint   string // appProgram, if it is empty
 	volume       string
-	inIndex      bool // whether an index lists the image, with its architecture
+	variables    []string // each one as name=value
+	inIndex      bool     // whether an index lists the image, with its architecture
 }
 
 const (
@@ -126,18 +204,38 @@ const (
 // startRegistry starts a registry for the images of one test.
 func (m *podmanMachine) startRegistry() *registry {
 	m.t.Helper()
-	r := &registry{m: m, manifests: map[string][]byte{}, types: map[string]string{}, blobs: map[string][]byte{}}
-	server := httptest.NewServer(r)
-	m.t.Cleanup(server.Close)
-	settings := fmt.Sprintf("[[registry]]\nprefix = \"docker.io/%s\"\nlocation = \"%s/%[1]s\"\ninsecure = true\n",
-		m.name, strings.TrimPrefix(server.URL, "http://"))
+	r := m.newRegistry(nil)
+	m.useRegistry(fmt.Sprintf("[[registry]]\nprefix = \"docker.io/%s\"\nlocation = \"%s/%[1]s\"\ninsecure = true\n", m.name, r.host()))
+	return r
+}
+
+// startPrivateRegistry starts a registry that gives its images only to who logs in.
+// It does not answer for docker.io, because Podman looks for the credential of the
+// registry that it really asks.
+func (m *podmanMachine) startPrivateRegistry(asks login) *registry {
+	m.t.Helper()
+	r := m.newRegistry(&asks)
+	m.useRegistry(fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = true\n", r.host()))
+	return r
+}
+
+func (m *podmanMachine) newRegistry(asks *login) *registry {
+	m.t.Helper()
+	r := &registry{m: m, login: asks, manifests: map[string][]byte{}, types: map[string]string{}, blobs: map[string][]byte{}}
+	r.server = httptest.NewServer(r)
+	m.t.Cleanup(r.server.Close)
+	return r
+}
+
+// useRegistry gives Podman the settings of the registry of the test.
+func (m *podmanMachine) useRegistry(settings string) {
+	m.t.Helper()
 	if err := os.MkdirAll(filepath.Dir(m.registrySettings()), 0o700); err != nil {
 		m.t.Fatal(err)
 	}
 	if err := os.WriteFile(m.registrySettings(), []byte(settings), 0o600); err != nil {
 		m.t.Fatal(err)
 	}
-	return r
 }
 
 // registrySettings is the file that sends Podman to the registry of the test.
@@ -167,6 +265,13 @@ func (r *registry) withdraw() {
 	clear(r.manifests)
 }
 
+// makesWait reports whether hold made a download wait.
+func (r *registry) makesWait() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.waiting
+}
+
 // published reports whether the registry has a version of an image with a digest.
 func (r *registry) published(digest string) bool {
 	r.mu.Lock()
@@ -190,6 +295,9 @@ func (r *registry) push(tag string, image appImage) string {
 	config := map[string]any{
 		// The label gives each test an image of its own, which it can remove.
 		"Entrypoint": []string{"/" + image.entrypoint}, "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
+	}
+	if image.variables != nil {
+		config["Env"] = image.variables
 	}
 	if image.volume != "" {
 		config["Volumes"] = map[string]any{image.volume: map[string]any{}}
@@ -222,6 +330,9 @@ func (r *registry) push(tag string, image appImage) string {
 	}
 	manifest := encode(map[string]any{"schemaVersion": 2, "mediaType": manifestType, "config": configEntry, "layers": []any{layerEntry}})
 	name := r.m.name + "/app:" + tag
+	if r.login != nil {
+		name = r.host() + "/" + name
+	}
 	if !image.inIndex {
 		publish(manifestType, manifest, tag)
 		return name
@@ -235,6 +346,9 @@ func (r *registry) push(tag string, image appImage) string {
 }
 
 func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	if !r.allows(w, request) {
+		return
+	}
 	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/v2/"), "/")
 	kind, name := "", parts[len(parts)-1]
 	if len(parts) > 2 {
@@ -247,17 +361,17 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Content-Type", r.types[name])
 	}
 	held := r.held
+	r.waiting = r.waiting || held != nil && kind == "blobs"
 	r.mu.Unlock()
 	switch {
 	case request.URL.Path == "/v2/":
-		return // it needs no credential
+		return // it only says that this is a registry
 	case content == nil:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		io.WriteString(w, `{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}`) //nolint:errcheck // Podman hung up
 		return
 	case kind == "blobs" && held != nil:
-		r.waiting.Add(1)
 		select {
 		case <-held:
 		case <-request.Context().Done():

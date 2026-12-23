@@ -18,7 +18,7 @@ import (
 // App is what the server knows of an app.
 type App struct {
 	store.App
-	State app.State // at this moment
+	app.Status // at this moment
 }
 
 // NewApp is what a caller chooses when creating an app.
@@ -35,10 +35,23 @@ var (
 	ErrAppNameTaken = errors.New("another app of the project already has this name")
 	// ErrMachineRequired means that the server cannot choose the machine of an app.
 	ErrMachineRequired = errors.New("the app needs a machine")
+	// ErrOtherApp means that the app that was confirmed is not the one that has the
+	// name now.
+	ErrOtherApp = errors.New("another app has this name now, and nothing was removed")
+	// ErrBusy means that an app has an operation that did not end. A BusyError says
+	// which one.
+	ErrBusy = errors.New("the app has another operation that did not end yet, and nothing changed")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
 )
+
+// BusyError is ErrBusy with the ID of the operation that did not end.
+type BusyError struct{ Operation string }
+
+func (BusyError) Error() string { return ErrBusy.Error() }
+
+func (BusyError) Unwrap() error { return ErrBusy }
 
 // Apps describes every app that the access token covers.
 func (m *Manager) Apps(ctx context.Context, by access.Identity) ([]App, error) {
@@ -114,7 +127,7 @@ func (m *Manager) withStates(ctx context.Context, stored []store.App) []App {
 	asking.Wait()
 	described := make([]App, 0, len(stored))
 	for i := range stored {
-		described = append(described, App{App: stored[i], State: machines[stored[i].Machine.Fingerprint].of(stored[i])})
+		described = append(described, App{stored[i], machines[stored[i].Machine.Fingerprint].of(stored[i])})
 	}
 	return described
 }
@@ -122,7 +135,7 @@ func (m *Manager) withStates(ctx context.Context, stored []store.App) []App {
 // machineStates are what a machine says of its apps, if it answers.
 type machineStates struct {
 	machine  store.Machine
-	states   app.States
+	statuses app.Statuses
 	answered bool
 }
 
@@ -131,30 +144,34 @@ func (s *machineStates) ask(ctx context.Context, agents Agents) {
 	if err != nil {
 		return // it is offline
 	}
-	states, err := agent.States(ctx)
+	statuses, err := agent.States(ctx)
 	if err != nil {
 		if ctx.Err() == nil { // otherwise, whoever asked hung up
 			slog.Error("could not ask a machine for the states of its apps", "machine", s.machine.Name, "error", err)
 		}
 		return
 	}
-	s.states, s.answered = states, true
+	s.statuses, s.answered = statuses, true
 }
 
-func (s *machineStates) of(a store.App) app.State {
+func (s *machineStates) of(a store.App) app.Status {
 	if !s.answered {
-		return app.StateUnknown
+		return app.Status{State: app.StateUnknown}
 	}
-	state, runs := s.states[a.ID]
+	status, goesOn := s.statuses[a.ID]
 	switch {
 	case a.Revision == nil:
-		return app.StateStarting // the operation that creates it did not end
-	case runs:
-		return state
+		return app.Status{State: app.StateStarting} // the operation that creates it did not end
+	case goesOn:
+		return status
+	case a.Changing == app.Stop, a.Changing == app.Remove:
+		return app.Status{State: app.StateStopped} // the server did not record it yet
+	case a.Changing == app.Start, a.Changing == app.Restart:
+		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
-		return app.StateFailed
+		return app.Status{State: app.StateFailed}
 	default:
-		return app.StateStopped
+		return app.Status{State: app.StateStopped}
 	}
 }
 
@@ -170,7 +187,7 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 	if err != nil {
 		return Operation{}, err
 	}
-	started, err := m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionCreateApp, project, app.FullName(project, wanted.Name),
+	started, err := m.control.ChangeProject(ctx, by, permissions[app.Create], access.ActionCreateApp, project, app.FullName(project, wanted.Name),
 		func(change *store.ProjectChange) (Operation, error) {
 			machine, err := choose(machines, wanted.Machine)
 			if err != nil {
@@ -192,8 +209,79 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 	if err != nil {
 		return Operation{}, err
 	}
-	// If the server is stopping, it ends the operation when it starts again.
+	m.begin(started)
+	return started, nil
+}
+
+// begin makes the machine of an operation that was accepted carry it out. If the
+// server is stopping, it ends the operation when it starts again.
+func (m *Manager) begin(started Operation) {
 	_ = m.work.Go(func(ctx context.Context) { m.carryOut(ctx, started) }) //nolint:errcheck // see above
+}
+
+// StartApp starts the operation that makes an app run from now on, and returns it.
+// It needs operate permission over the project. It returns
+// access.ErrProjectNotFound if there is no such project that the access token
+// covers, ErrAppNotFound if the project has no such app, a BusyError if the app has
+// an operation that did not end, and ErrMachineOffline if the machine is not
+// connected. It records in the audit log what it accepted or denied.
+func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.ActionStartApp, app.Start, project, name, "")
+}
+
+// StopApp starts the operation that makes an app stay stopped until someone starts
+// it, as StartApp does.
+func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.ActionStopApp, app.Stop, project, name, "")
+}
+
+// RestartApp starts the operation that stops an app, if it runs, and starts it
+// again, as StartApp does.
+func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.ActionRestartApp, app.Restart, project, name, "")
+}
+
+// RemoveApp starts the operation that removes an app, as StartApp does. It needs
+// admin permission over the project. The ID is of the app that a person confirmed. If
+// another app has the name since then, it returns ErrOtherApp.
+func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, name, id string) (Operation, error) {
+	return m.changeApp(ctx, by, access.ActionRemoveApp, app.Remove, project, name, id)
+}
+
+// changeApp starts an operation on an app that exists, which needs to have the ID
+// confirmed, unless that is empty. The audit log has it under the name audited.
+func (m *Manager) changeApp(ctx context.Context, by access.Identity, audited string, action app.Action, project, name, confirmed string) (Operation, error) {
+	machines, err := m.control.Machines(ctx)
+	if err != nil {
+		return Operation{}, err
+	}
+	started, err := m.control.ChangeProject(ctx, by, permissions[action], audited, project, app.FullName(project, name), func(change *store.ProjectChange) (Operation, error) {
+		found, err := change.App(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return Operation{}, ErrAppNotFound
+		}
+		if err != nil {
+			return Operation{}, err
+		}
+		if confirmed != "" && confirmed != found.ID {
+			return Operation{}, access.RefusedError{Reason: ErrOtherApp}
+		}
+		started, err := change.StartOperation(ctx, found.ID, action, nil)
+		if busy, ok := errors.AsType[store.BusyError](err); ok {
+			return Operation{}, access.RefusedError{Reason: BusyError{busy.Operation}}
+		}
+		if err != nil {
+			return Operation{}, err
+		}
+		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
+			return Operation{}, access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
+		}
+		return started, nil
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	m.begin(started)
 	return started, nil
 }
 

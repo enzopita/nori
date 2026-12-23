@@ -1,6 +1,7 @@
 package test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,8 +10,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The stand-ins for Podman and systemd know apps as far as the tests without the
@@ -20,20 +24,33 @@ import (
 // digestOfImage is of every image that the stand-in for Podman downloads.
 const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
-// podmanForApps is the part of the stand-in for Podman that creates apps. A test
-// changes what a download does with pull.sh.
-const podmanForApps = `"pull --quiet "*)
+// podmanForApps is the part of the stand-in for Podman that creates and removes apps. A test
+// changes what a download does with pull.sh, which has the file with the credentials
+// in $4 and the image in $5.
+const podmanForApps = `"pull --quiet --authfile "*)
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
 	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":null}}]' ;;
+"secret create --replace --label "*)
+	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
+	shift 9
+	cat >"$HOME/secret-$1" ;;
+"secret ls --format {{.Name}}")
+	for secret in "$HOME"/secret-*; do
+		[ ! -e "$secret" ] || echo "${secret##*/secret-}"
+	done ;;
+"secret rm --ignore "*)
+	shift 3
+	for name; do rm -f "$HOME/secret-$name"; done ;;
 "volume ls --format json") echo "[]" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
 "network create --opt isolate=strict --label "*)
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;
-"network rm "*) rm "$HOME/network-$3" ;;`
+"network rm nori-project-"*) rm "$HOME/network-$3" ;;
+"rm --force --ignore --volumes nori-app-"*) ;;`
 
 // appPrefix is how the names of what Nori creates for an app begin.
 const appPrefix = "nori-app-"
@@ -46,6 +63,15 @@ func (s systemd) reloadApps() error {
 	units, err := filepath.Glob(filepath.Join(s.quadlets(), appPrefix+"*.container"))
 	if err != nil {
 		return err
+	}
+	loaded, err := filepath.Glob(filepath.Join(s.state("loaded"), appPrefix+"*.service"))
+	if err != nil {
+		return err
+	}
+	for _, service := range loaded {
+		if err := os.Remove(service); err != nil {
+			return err
+		}
 	}
 	for _, unit := range units {
 		content, err := os.ReadFile(unit)
@@ -60,14 +86,37 @@ func (s systemd) reloadApps() error {
 	return nil
 }
 
-// appState is what the stand-in for systemd keeps of an app.
+// appState is what the stand-in for systemd keeps of an app, with the values that
+// the real one gives. It never starts an app again by itself: a test says when.
 type appState struct {
 	Active   string `json:"active"`
+	Sub      string `json:"sub"`
+	Restarts int    `json:"restarts"`
+	Since    int64  `json:"since"` // when it became active, in microseconds of the monotonic clock
 	ExitCode int    `json:"exit_code"`
 }
 
+var stoppedApp = appState{Active: "inactive", Sub: "dead"}
+
+// runningApp is an app that systemd started now, after it did so this many times.
+func runningApp(restarts int) appState {
+	var now unix.Timespec
+	unix.ClockGettime(unix.CLOCK_MONOTONIC, &now) //nolint:errcheck // Linux always has this clock
+	return appState{Active: "active", Sub: "running", Restarts: restarts, Since: now.Nano() / 1000}
+}
+
+// endedApp is an app that ended by itself this many times, whose service says what
+// to do then.
+func (s systemd) endedApp(unit string, times, exitCode int) appState {
+	content, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	if err != nil || !strings.Contains(string(content), "\nRestart=always\n") {
+		return appState{Active: "failed", Sub: "failed", ExitCode: exitCode}
+	}
+	return appState{Active: "activating", Sub: "auto-restart", Restarts: times - 1, ExitCode: exitCode}
+}
+
 func (s systemd) appState(unit string) appState {
-	state := appState{Active: "inactive"}
+	state := stoppedApp
 	if content, err := os.ReadFile(s.state(unit)); err == nil {
 		json.Unmarshal(content, &state) //nolint:errcheck // only the function below writes it
 	}
@@ -90,42 +139,66 @@ func (s systemd) waitWhile(behavior string) {
 }
 
 func (s systemd) runForApp(command, unit string) error {
+	if properties, found := strings.CutPrefix(command, "show --property="); found {
+		return s.showApps(strings.Split(properties, ","), unit)
+	}
+	if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
+		return fmt.Errorf("Failed to %s %s.service: Unit %[2]s.service not loaded", command, unit)
+	}
 	switch command {
 	case "start":
-		if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
-			return fmt.Errorf("Failed to start %s.service: Unit %[1]s.service not found", unit)
-		}
 		s.waitWhile("starts-held")
-		state := appState{Active: "active"}
-		if _, err := os.Stat(s.state("apps-fail")); err == nil {
-			state = appState{Active: "failed", ExitCode: 3}
-		}
-		return s.keepAppState(unit, state)
-	case "stop":
-		if s.appState(unit).Active != "active" {
+		if s.appState(unit).Active == "active" {
 			return nil
 		}
-		return s.keepAppState(unit, appState{Active: "inactive"})
-	case "show --property=ActiveState,InvocationID,ExecMainStatus":
-		s.waitWhile("checks-held")
+		if _, err := os.Stat(s.state("apps-fail")); err == nil {
+			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
+		}
+		return s.keepAppState(unit, runningApp(0))
+	case "stop":
+		return s.keepAppState(unit, stoppedApp)
+	case "reset-failed":
 		state := s.appState(unit)
-		fmt.Printf("ExecMainStatus=%d\nActiveState=%s\nInvocationID=1\n", state.ExitCode, state.Active)
-		return nil
-	case "show --property=Id,ActiveState":
-		files, err := filepath.Glob(s.state(unit)) // it is a pattern
-		if err != nil {
-			return err
-		}
-		var shown []string
-		for _, file := range files {
-			if state := s.appState(filepath.Base(file)); state.Active != "inactive" {
-				shown = append(shown, fmt.Sprintf("Id=%s.service\nActiveState=%s\n", filepath.Base(file), state.Active))
-			}
-		}
-		fmt.Print(strings.Join(shown, "\n"))
-		return nil
+		state.Restarts = 0
+		return s.keepAppState(unit, state)
 	}
 	return fmt.Errorf("the stand-in for systemctl does not know %q for an app", command)
+}
+
+// showApps prints what the person asks of a unit, or of every one that systemd has
+// in memory and that a pattern matches.
+func (s systemd) showApps(properties []string, unit string) error {
+	files, err := filepath.Glob(s.state(unit))
+	if err != nil {
+		return err
+	}
+	isPattern := strings.Contains(unit, "*")
+	if !isPattern {
+		s.waitWhile("checks-held")
+		files = []string{s.state(unit)}
+	}
+	var shown []string
+	for _, file := range files {
+		state := s.appState(filepath.Base(file))
+		if isPattern && state.Active == "inactive" {
+			continue
+		}
+		var text strings.Builder
+		for _, property := range properties {
+			value, known := map[string]string{
+				"Id": filepath.Base(file) + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": "",
+				"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
+				"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
+			}[property]
+			if !known {
+				return fmt.Errorf("the stand-in for systemctl does not know the property %s of an app", property)
+			}
+			fmt.Fprintf(&text, "%s=%s\n", property, value)
+		}
+		shown = append(shown, text.String())
+	}
+	fmt.Print(strings.Join(shown, "\n"))
+	return nil
 }
 
 // makesSystemd changes how the stand-in for systemd behaves, until the test calls
@@ -176,10 +249,28 @@ func (c *computer) downloads() int {
 	return strings.Count(string(asked), "\npull ")
 }
 
-// endsApp makes the app with an ID end by itself.
-func (c *computer) endsApp(id string) {
+// runsAppsAgain undoes failsToRunApps, for the next time that an app starts.
+func (c *computer) runsAppsAgain() {
 	c.t.Helper()
-	if err := c.systemd().keepAppState(appPrefix+id, appState{Active: "failed", ExitCode: 1}); err != nil {
+	if err := os.Remove(c.systemd().state("apps-fail")); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// endsApp makes the app with an ID end by itself for the nth time.
+func (c *computer) endsApp(id string, times int) {
+	c.t.Helper()
+	s := c.systemd()
+	if err := s.keepAppState(appPrefix+id, s.endedApp(appPrefix+id, times, 1)); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// startsAppAgain is when systemd starts the app with an ID again, after it ended by
+// itself for the nth time.
+func (c *computer) startsAppAgain(id string, times int) {
+	c.t.Helper()
+	if err := c.systemd().keepAppState(appPrefix+id, runningApp(times)); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -192,8 +283,58 @@ func (c *computer) pullsWith(script string) {
 	}
 }
 
-// traces returns what Nori created on the computer for its apps: units and
-// networks.
+// keepsSecretsWith runs a script each time that Podman creates a secret.
+func (c *computer) keepsSecretsWith(script string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "secret.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// secretsOfPodman returns the names of the secrets that Podman has.
+func (c *computer) secretsOfPodman() []string {
+	c.t.Helper()
+	found, err := filepath.Glob(filepath.Join(c.home, "secret-*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return found
+}
+
+// hasReady reports whether an app of the computer became ready, which is when Nori
+// makes its unit start with the machine.
+func (c *computer) hasReady(appID string) bool {
+	c.t.Helper()
+	unit, err := os.ReadFile(filepath.Join(c.systemd().quadlets(), appPrefix+appID+".container"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.t.Fatal(err)
+	}
+	return strings.Contains(string(unit), "\n[Install]\n")
+}
+
+// authFile is what Podman reads the credential of a user of a registry from, as
+// containers-auth.json(5) describes it.
+func authFile(registry, user, password string) string {
+	return `{"auths":{"` + registry + `":{"auth":"` + base64.StdEncoding.EncodeToString([]byte(user+":"+password)) + `"}}}`
+}
+
+// hasPrivateImages makes the images of a registry private: only a user of it can
+// download them. The images of the others are public, and Podman fails if it gets a
+// credential for them.
+func (c *computer) hasPrivateImages(registry, user, password string) {
+	c.t.Helper()
+	c.pullsWith(`case "$5" in
+"` + registry + `"/*)
+	if [ "$(cat "$4")" != '` + authFile(registry, user, password) + `' ]; then
+		echo 'Error: unable to copy from source: reading manifest 1 in site: unauthorized' >&2; exit 125
+	fi ;;
+*)
+	if grep -q '"auth":' "$4"; then echo "Error: a credential was given for another registry" >&2; exit 125; fi ;;
+esac`)
+}
+
+// traces returns what Nori created on the computer for its apps: units, networks
+// and secrets.
 func (c *computer) traces() []string {
 	c.t.Helper()
 	units, err := os.ReadDir(c.systemd().quadlets())
@@ -204,6 +345,7 @@ func (c *computer) traces() []string {
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	found = append(found, c.secretsOfPodman()...)
 	for _, unit := range units {
 		found = append(found, unit.Name())
 	}

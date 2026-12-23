@@ -4,6 +4,7 @@ package test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -108,15 +109,21 @@ func createStandIns(dir string) (string, error) {
 // made for this computer, which is the one that is released.
 func testsRelease() bool { return os.Getenv("NORI_TEST_RELEASE") != "" }
 
-// shortReadyTime is how long an app has to run to be ready in the nori that the
-// tests build. In the released one, which the tests with the real Podman drive, it
-// is 10 seconds.
-const shortReadyTime = 200 * time.Millisecond
+// shortTimes are how long the nori that the tests build waits for an app. The
+// released one, which the tests with the real Podman drive, waits as the guide says.
+var shortTimes = map[string]string{
+	"readyTime":  "200ms", // instead of 10 seconds
+	"readyLimit": "3s",    // instead of 2 minutes
+	"stableTime": "2s",    // instead of 10 minutes
+}
 
 // buildNori builds the binary that the tests drive otherwise.
 func buildNori() error {
-	shorter := fmt.Sprintf("-X github.com/enzopita/nori/internal/podman.readyTime=%s", shortReadyTime)
-	flags, cgo := []string{"build", "-ldflags", shorter}, "CGO_ENABLED=0"
+	var shorter strings.Builder
+	for name, value := range shortTimes {
+		fmt.Fprintf(&shorter, " -X github.com/enzopita/nori/internal/podman.%s=%s", name, value)
+	}
+	flags, cgo := []string{"build", "-ldflags", shorter.String()}, "CGO_ENABLED=0"
 	if os.Getenv("NORI_TEST_RACE") != "" {
 		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
 	}
@@ -133,6 +140,7 @@ type computer struct {
 	t       *testing.T
 	home    string
 	path    string   // where it finds programs
+	binary  string   // the nori that it runs, or empty for the one of the tests
 	network *network // the one that it is in, or nil for the one of the tests
 	openSSL string   // file with the settings of OpenSSL, or empty for the ones of the tests
 	real    bool     // whether it is the one that runs the tests, as it is
@@ -155,7 +163,7 @@ func (c *computer) in(t *testing.T) *computer {
 }
 
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
-	command := append([]string{noriBinary}, args...)
+	command := append([]string{cmp.Or(c.binary, noriBinary)}, args...)
 	if c.network != nil {
 		// Only root can enter the network, and nori does not run as root.
 		command = c.network.inside(append(asOrdinaryUser(), command...)...)
@@ -346,6 +354,16 @@ func (p *process) exitCode() int {
 		p.t.Fatal("nori did not end")
 	}
 	return p.cmd.ProcessState.ExitCode()
+}
+
+// ended reports whether the process ended.
+func (p *process) ended() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 // waitUntil waits for a condition that a command can observe.

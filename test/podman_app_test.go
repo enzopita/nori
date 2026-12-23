@@ -50,6 +50,13 @@ func (m *podmanMachine) unitOf(id string) string {
 	return string(content)
 }
 
+// container returns what tells the container of an app apart from the ones before it,
+// or nothing if the app has none.
+func (m *podmanMachine) container(of app) string {
+	m.t.Helper()
+	return m.run("podman", "ps", "--all", "--no-trunc", "--filter", "name=^"+appPrefix+of.ID+"$", "--format", "{{.ID}} {{.Pid}} {{.StartedAt}}")
+}
+
 // fetch returns what an app receives from an address.
 func (m *podmanMachine) fetch(from app, address string) (string, error) {
 	return m.try("podman", "exec", appPrefix+from.ID, "/"+appProgram, "fetch", address)
@@ -67,7 +74,7 @@ func (m *podmanMachine) createServing(admin *computer, names ...string) map[stri
 	}
 	apps := map[string]app{}
 	for _, name := range names {
-		waitAtMost(m.t, creationPatience, "the app "+name+" is created", func() bool { return admin.operation(started[name].ID).Result != "running" })
+		waitAtMost(m.t, operationPatience, "the app "+name+" is created", func() bool { return admin.operation(started[name].ID).Result != "running" })
 		if o := admin.operation(started[name].ID); o.Result != "succeeded" {
 			m.t.Fatalf("the app %s was not created: %s", name, o.Reason)
 		}
@@ -142,7 +149,7 @@ func TestPodmanDownloadThatIsCancelledLeavesNothing(t *testing.T) {
 	release := registry.hold()
 	defer release()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-	waitUntil(t, "Podman waits for the image", func() bool { return registry.waiting.Load() > 0 })
+	waitUntil(t, "Podman waits for the image", registry.makesWait)
 
 	if r := admin.cancel(started.ID); r.exitCode != 0 {
 		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
@@ -159,6 +166,31 @@ func TestPodmanDownloadThatIsCancelledLeavesNothing(t *testing.T) {
 	release()
 	if created := admin.createdApp("blog/web", "--image", image); created.State != "running" {
 		t.Errorf("the next app with the name is %s, want running", created.State)
+	}
+}
+
+// Podman takes the network from all the containers of a user when the first one that
+// started ends, unless something holds it. This test is not parallel, so that its app is
+// the first one on a machine without other containers.
+func TestPodmanAppThatEndsLeavesTheNetworkOfTheOthers(t *testing.T) { //nolint:paralleltest // the comment says why
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
+	first := admin.createdApp("blog/first", "--image", image)
+	web := admin.createdApp("blog/web", "--image", image)
+
+	for range 2 { // the first container that Podman started, and then one that it started again
+		before := m.container(first)
+		m.run("podman", "kill", appPrefix+first.ID)
+		waitAtMost(t, 30*time.Second, "the app that ended has another container", func() bool {
+			now := m.container(first)
+			return now != "" && now != before
+		})
+		waitAtMost(t, 10*time.Second, "the apps reach each other", func() bool {
+			there, err := m.fetch(web, "http://first:8080")
+			back, backErr := m.fetch(first, "http://web:8080")
+			return err == nil && backErr == nil && there == "hello" && back == "hello"
+		})
 	}
 }
 
@@ -202,7 +234,7 @@ func TestPodmanAppThatEndsBeforeItIsReadyFails(t *testing.T) {
 			if r.exitCode != exitNotDone {
 				t.Errorf("app create exited with %d, want %d", r.exitCode, exitNotDone)
 			}
-			if want := "ended by itself with the exit code " + test.code; !strings.Contains(r.stderr, want) {
+			if want := "with the exit code " + test.code + "."; !strings.Contains(r.stderr, want) {
 				t.Errorf("app create printed %q, want it to say %q", r.stderr, want)
 			}
 			failed := readJSON[app](admin, "app", "show", "blog/web")

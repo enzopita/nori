@@ -35,6 +35,23 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/apps": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx"}}`}
 	},
+	"post /api/v1/projects/{project}/apps/{app}/start":   changeOfApp("start"),
+	"post /api/v1/projects/{project}/apps/{app}/stop":    changeOfApp("stop"),
+	"post /api/v1/projects/{project}/apps/{app}/restart": changeOfApp("restart"),
+	"delete /api/v1/projects/{project}/apps/{app}": func(_ *testing.T, admin, _ *computer) change {
+		return change{"DELETE", "/api/v1/projects/blog/apps/web?id=" + admin.createdApp("blog/web").ID, ""}
+	},
+	"post /api/v1/projects/{project}/registry-credentials": func(*testing.T, *computer, *computer) change {
+		return change{"POST", "/api/v1/projects/blog/registry-credentials", `{"registry":"ghcr.io","user":"octocat","password":"new"}`}
+	},
+	"put /api/v1/projects/{project}/registry-credentials/{registry}": func(_ *testing.T, admin, _ *computer) change {
+		admin.addRegistryCredential("blog", "ghcr.io", "octocat", "old")
+		return change{"PUT", "/api/v1/projects/blog/registry-credentials/ghcr.io", `{"password":"new"}`}
+	},
+	"delete /api/v1/projects/{project}/registry-credentials/{registry}": func(_ *testing.T, admin, _ *computer) change {
+		admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+		return change{"DELETE", "/api/v1/projects/blog/registry-credentials/ghcr.io", ""}
+	},
 	"post /api/v1/operations/{operation}/cancel": func(t *testing.T, admin, web *computer) change {
 		t.Helper()
 		web.holdsDownloads()
@@ -66,6 +83,14 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 		t.Fatal("the server refused no agent")
 		return change{}
 	},
+}
+
+// changeOfApp asks for an operation on the app blog/web.
+func changeOfApp(action string) func(*testing.T, *computer, *computer) change {
+	return func(_ *testing.T, admin, _ *computer) change {
+		admin.createdApp("blog/web")
+		return change{"POST", "/api/v1/projects/blog/apps/web/" + action, ""}
+	}
 }
 
 // changesWithoutKey are the ones that take no key, with the reason.

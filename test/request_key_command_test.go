@@ -18,13 +18,23 @@ import (
 // command needs, and returns the arguments that are only known then.
 var changingCommands = map[string]struct {
 	args    []string
+	stdin   string
 	prepare func(t *testing.T, admin, web *computer) []string
 	// shownOnce says that the server shows once what the command prints.
 	shownOnce bool
 }{
 	"project create": {args: []string{"project", "create", "shop"}},
 	"app create":     {args: []string{"app", "create", "blog/web", "--image", "nginx"}},
-	"token create":   {args: []string{"token", "create", "mine", "--permission", "operate"}, shownOnce: true},
+	"app start":      {args: []string{"app", "start", "blog/web"}, prepare: createsWeb},
+	"app stop":       {args: []string{"app", "stop", "blog/web"}, prepare: createsWeb},
+	"app restart":    {args: []string{"app", "restart", "blog/web"}, prepare: createsWeb},
+	"app remove":     {args: []string{"app", "remove", "blog/web", "--yes"}, prepare: createsWeb},
+	"registry add":   {args: []string{"registry", "add", "blog", "ghcr.io", "--user", "octocat"}, stdin: registryPassword},
+	"registry replace": {
+		args: []string{"registry", "replace", "blog", "ghcr.io"}, stdin: registryPassword, prepare: addsCredential,
+	},
+	"registry remove": {args: []string{"registry", "remove", "blog", "ghcr.io"}, prepare: addsCredential},
+	"token create":    {args: []string{"token", "create", "mine", "--permission", "operate"}, shownOnce: true},
 	"token revoke": {
 		args: []string{"token", "revoke", "mine"},
 		prepare: func(_ *testing.T, admin, _ *computer) []string {
@@ -53,6 +63,16 @@ var changingCommands = map[string]struct {
 	},
 }
 
+func createsWeb(_ *testing.T, admin, _ *computer) []string {
+	admin.createdApp("blog/web")
+	return nil
+}
+
+func addsCredential(_ *testing.T, admin, _ *computer) []string {
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", "old")
+	return nil
+}
+
 // madeChanges returns how many changes the audit log has.
 func (c *computer) madeChanges() int {
 	c.t.Helper()
@@ -74,11 +94,11 @@ func TestCommandRepeatedWithItsKeyAnswersTheSameAndChangesNothing(t *testing.T) 
 			start := admin.madeChanges()
 
 			// Nothing used the key yet, so the command does it now.
-			first := admin.nori("", args...)
+			first := admin.nori(test.stdin, args...)
 			if first.exitCode != 0 {
 				t.Fatalf("exited with %d: %s", first.exitCode, first.stderr)
 			}
-			again := admin.nori("", args...)
+			again := admin.nori(test.stdin, args...)
 			if made := admin.madeChanges() - start; made != 1 {
 				t.Errorf("the audit log has %d changes, want 1", made)
 			}
@@ -110,6 +130,31 @@ func checkTokenLost(t *testing.T, r result) {
 	}
 	if !regexp.MustCompile("nori token revoke mine|expires by itself").MatchString(r.stderr) {
 		t.Errorf("printed %q, want it to say what to do about the one that was lost", r.stderr)
+	}
+}
+
+func TestCommandRepeatedWithAnotherPasswordIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	add := func(password string) result {
+		return admin.nori(password, "registry", "add", "blog", "ghcr.io", "--user", "octocat", "--json", "--request-key", "key-1")
+	}
+	if r := add(registryPassword); r.exitCode != 0 {
+		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	r := add("another-password")
+	if got, want := parseFailure(t, r.stderr).Code, "request-key-reused"; got != want {
+		t.Errorf("the code is %q, want %q: %s", got, want, r.stderr)
+	}
+	for _, password := range []string{registryPassword, "another-password"} {
+		if strings.Contains(r.stdout+r.stderr, password) {
+			t.Errorf("the refusal has a password: %s", r.stdout+r.stderr)
+		}
+	}
+	if again := add(registryPassword); again.exitCode != 0 {
+		t.Errorf("with the password of the first time, it exited with %d: %s", again.exitCode, again.stderr)
 	}
 }
 

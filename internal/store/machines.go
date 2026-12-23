@@ -167,7 +167,7 @@ func (c *InstallationChange) RemoveMachine(ctx context.Context, name string, lea
 		return [sha256.Size]byte{}, err
 	}
 	for i := range unfinished {
-		if err := leave(&OperationChange{c.tx, unfinished[i]}); err != nil {
+		if err := leave(&OperationChange{c.tx, c.sealer, unfinished[i]}); err != nil {
 			return [sha256.Size]byte{}, err
 		}
 	}
@@ -278,7 +278,7 @@ func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID st
 		return "", ErrOtherRefusal
 	}
 	for _, id := range machine.Refusal.Without {
-		if err := changeOperation(ctx, c.tx, id, abandon); err != nil && !errors.Is(err, ErrNotFound) { // it ended
+		if err := changeOperation(ctx, c.tx, c.sealer, id, abandon); err != nil && !errors.Is(err, ErrNotFound) { // it ended
 			return "", err
 		}
 	}

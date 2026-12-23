@@ -3,8 +3,11 @@ package podman
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -168,27 +171,31 @@ func reserve(ctx context.Context, a app.App) error {
 	return err
 }
 
-// removeUnusedNetwork removes the network of a project, unless the machine has an app
-// of the project.
-func removeUnusedNetwork(ctx context.Context, of app.Project) error {
-	working, err := workloads(ctx)
+// removeUnusedNetwork removes the network of a project that has no app on the machine
+// anymore. A network that has a container of someone else stays, because the container
+// would lose it.
+func removeUnusedNetwork(ctx context.Context, project app.Project) error {
+	written, err := units()
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(working, func(t thing) bool { return t.labels[projectLabel] == of.ID }) {
+	ofProject := func(t thing) bool { return t.labels[projectLabel] == project.ID }
+	if slices.ContainsFunc(written, ofProject) {
 		return nil
 	}
 	connected, err := networks(ctx)
 	if err != nil {
 		return err
 	}
-	for _, n := range connected {
-		if n.name != networkName(of.ID) || n.labels[projectLabel] != of.ID {
-			continue
-		}
-		if _, err := run(ctx, "network", "rm", n.name); err != nil {
-			return err
-		}
+	name := networkName(project.ID)
+	if !slices.ContainsFunc(connected, func(n thing) bool { return n.name == name && ofProject(n) }) {
+		return nil
 	}
-	return nil
+	_, err = run(ctx, "network", "rm", name)
+	const inUse = 2 // how podman network rm exits then
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == inUse {
+		slog.Warn("the network of a project without apps stays, because a container of someone else uses it", "network", name)
+		return nil
+	}
+	return err
 }

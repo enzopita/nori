@@ -2,8 +2,6 @@ package cli
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +34,22 @@ func changes[T any](
 	change func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (T, error),
 	show func(command *cobra.Command, c *client.Client, args []string, changed T) error,
 ) *cobra.Command {
+	return changesWith(command,
+		func(*cobra.Command, []string) (struct{}, error) { return struct{}{}, nil },
+		func(command *cobra.Command, c *client.Client, with *client.Change, args []string, _ struct{}) (T, error) {
+			return change(command, c, with, args)
+		}, show)
+}
+
+// changesWith is changes for a command that also reads something that its arguments do
+// not have, such as a password, which the person gives again to repeat the command. With
+// another one, it is another command, and its key is refused.
+func changesWith[I, T any](
+	command *cobra.Command,
+	read func(command *cobra.Command, args []string) (I, error),
+	change func(command *cobra.Command, c *client.Client, with *client.Change, args []string, input I) (T, error),
+	show func(command *cobra.Command, c *client.Client, args []string, changed T) error,
+) *cobra.Command {
 	var key string
 	command.Flags().StringVar(&key, requestKeyFlag, "",
 		"key of the same command, whose answer was lost: show what that one did, or do it now if it did nothing")
@@ -44,7 +58,11 @@ func changes[T any](
 		if !repeats {
 			key = newRequestKey()
 		}
-		intent, err := intentOf(command, args)
+		input, err := read(command, args)
+		if err != nil {
+			return err
+		}
+		intent, err := intentOf(command, args, input)
 		if err != nil {
 			return err
 		}
@@ -58,7 +76,7 @@ func changes[T any](
 				return err
 			}
 		}
-		changed, err := change(command, c, with, args)
+		changed, err := change(command, c, with, args, input)
 		if errors.Is(err, client.ErrAnswerLost) {
 			return lostAnswerError{err, command.CommandPath(), key}
 		}
@@ -88,21 +106,17 @@ func showUsed[T any](
 // newRequestKey returns a key that no other change has.
 func newRequestKey() string { return strings.ToLower(rand.Text()[:16]) }
 
-// intentOf stands for what a person wrote: the command, its arguments and its flags,
-// whatever their order. It is a hash, because the server only compares it.
-func intentOf(command *cobra.Command, args []string) (string, error) {
+// intentOf says what a person wanted: the command, its arguments, its flags, whatever
+// their order, and what it read. It can have a password, and the client sends only what
+// stands for it.
+func intentOf(command *cobra.Command, args []string, input any) ([]byte, error) {
 	flags := map[string]string{}
 	command.Flags().Visit(func(flag *pflag.Flag) {
 		if !slices.Contains(flagsBesideTheChange, flag.Name) {
 			flags[flag.Name] = flag.Value.String()
 		}
 	})
-	written, err := json.Marshal([]any{command.CommandPath(), args, flags})
-	if err != nil {
-		return "", err
-	}
-	hash := sha256.Sum256(written)
-	return hex.EncodeToString(hash[:]), nil
+	return json.Marshal([]any{command.CommandPath(), args, flags, input})
 }
 
 // lostAnswerError says that the answer to a change was lost, and how to find out what

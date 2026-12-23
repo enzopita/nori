@@ -75,7 +75,7 @@ func TestWatchingAnOperationThatFailedFails(t *testing.T) {
 	if r.exitCode != exitNotDone {
 		t.Errorf("operation watch exited with %d, want %d", r.exitCode, exitNotDone)
 	}
-	if want := "Error: the app blog/web was created, but did not become ready, so it is stopped: the app ended"; !strings.Contains(r.stderr, want) {
+	if want := "Error: the app blog/web was created, but did not become ready, so it is stopped: it did not run for "; !strings.Contains(r.stderr, want) {
 		t.Errorf("printed %q, want it to say %q", r.stderr, want)
 	}
 }
@@ -201,8 +201,9 @@ func TestStateThatAMachineCannotSayIsUnknown(t *testing.T) {
 	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
 	for name, answer := range map[string]string{
 		"because it is not JSON":        `<html>`,
-		"because no state has the name": `{"aaaaaaaaaaaa":"\u001b[2J"}`,
-		"because no app has the ID":     `{"../../etc":"running"}`,
+		"because no state has the name": `{"aaaaaaaaaaaa":{"state":"\u001b[2J"}}`,
+		"because no app has the ID":     `{"../../etc":{"state":"running"}}`,
+		"because no count is below 0":   `{"aaaaaaaaaaaa":{"state":"running","failures":-1}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

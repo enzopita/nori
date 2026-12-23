@@ -183,14 +183,52 @@ func (c *Client) Apps(ctx context.Context) (api.Apps, error) {
 
 // App returns the app with a name of a project.
 func (c *Client) App(ctx context.Context, project, name string) (api.App, error) {
-	path, err := appsOf(project)
+	path, err := pathOfApp(project, name)
 	if err != nil {
 		return api.App{}, err
 	}
-	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
-		return api.App{}, err
+	return fetch[api.App](ctx, c, path)
+}
+
+// pathOfApp returns the path of an app of a project.
+func pathOfApp(project, name string) (string, error) {
+	path, err := appsOf(project)
+	if err != nil {
+		return "", err
 	}
-	return fetch[api.App](ctx, c, path+"/"+url.PathEscape(name))
+	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(name), nil
+}
+
+// RegistryCredentials lists the registry credentials of a project.
+func (c *Client) RegistryCredentials(ctx context.Context, project string) (api.RegistryCredentials, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return api.RegistryCredentials{}, err
+	}
+	return fetch[api.RegistryCredentials](ctx, c, path)
+}
+
+// registryCredentialOf returns the path of the credential of a project for a registry.
+func registryCredentialOf(project, registry string) (string, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.registry", api.RegistryName(registry).Check()); err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(registry), nil
+}
+
+// registryCredentialsOf returns the path of the registry credentials of a project.
+func registryCredentialsOf(project string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(project) + "/registry-credentials", nil
 }
 
 // appsOf returns the path of the apps of a project.
@@ -333,6 +371,11 @@ func (c *Client) refusal(response *http.Response) error {
 		return explainedError{fmt.Sprintf("the server refused the access token: %s does not know it, or it was revoked", c.address), refused}
 	case http.StatusForbidden:
 		return explainedError{"the permission is not enough: " + refused.Error(), refused}
+	case http.StatusConflict:
+		if refused.Operation == "" {
+			return refused
+		}
+		return explainedError{refused.Error() + ". To follow that one: nori operation watch " + refused.Operation, refused}
 	default:
 		return refused
 	}

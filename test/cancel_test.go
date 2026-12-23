@@ -277,3 +277,83 @@ func TestMachineCannotCancelAnOperationByItself(t *testing.T) {
 		t.Errorf("printed %q, want it to say %q", r.stderr, want)
 	}
 }
+
+// A start changes nothing until its first step, so a person can still take it back.
+func TestChangeOfAnAppThatIsCancelledInTimeChangesNothing(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
+	release := web.holdsChecks()
+	started := readJSON[appOperation](operator, "app", "start", "blog/web", "--no-wait")
+
+	if r := operator.cancel(started.ID); r.exitCode != 0 {
+		t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	release()
+	if o := admin.operation(started.ID); o.Result != "cancelled" || len(o.Steps) != 0 {
+		t.Errorf("the operation is %+v, want it cancelled before any step", o)
+	}
+	if web.startsWithMachine(created.ID) {
+		t.Error("the app starts with the machine, and it was stopped")
+	}
+	if now := admin.appNow(); now.State != "stopped" {
+		t.Errorf("the app is %s, want stopped", now.State)
+	}
+	admin.changed("start", "blog/web")
+}
+
+// From the moment that a start changes the unit of the app, a cancellation could not say
+// that nothing changed.
+func TestStartIsTooLateToCancelOnceItChangesTheMachine(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	release := web.makesSystemd("reloads-held")
+	started := readJSON[appOperation](admin, "app", "start", "blog/web", "--no-wait")
+	waitUntil(t, "the unit of the app changes", func() bool { return web.startsWithMachine(created.ID) })
+
+	canceling := make(chan result, 1)
+	go func() { canceling <- admin.cancel(started.ID, "--json") }()
+	waitUntil(t, "someone asks to cancel it", func() bool {
+		return len(canceling) > 0 || admin.operation(started.ID).CancelRequested
+	})
+	release()
+	r := <-canceling
+	if r.exitCode != exitConflict {
+		t.Errorf("operation cancel exited with %d, want %d: %s", r.exitCode, exitConflict, r.stderr)
+	}
+	if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	if o := admin.operation(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}
+
+func TestCancelNeedsWhatStartingTheActionNeeds(t *testing.T) {
+	t.Parallel()
+	for action, wantExitCode := range map[string]int{"stop": exitConflict, "restart": exitConflict, "remove": exitDenied} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			s, admin, _ := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			args := []string{"app", action, "blog/web"}
+			if action == "remove" {
+				args = append(args, "--yes")
+			}
+			ended := readJSON[appOperation](admin, args...)
+			if ended.AppID != created.ID || ended.Result != "succeeded" {
+				t.Fatalf("app %s ended as %+v", action, ended)
+			}
+			operator := signedInWith(t, admin.createProjectToken("operator", "operate", "blog"), s)
+			// It ended, so whoever could cancel it hears that it is too late.
+			if r := operator.cancel(ended.ID); r.exitCode != wantExitCode {
+				t.Errorf("operation cancel exited with %d, want %d: %s", r.exitCode, wantExitCode, r.stderr)
+			}
+		})
+	}
+}

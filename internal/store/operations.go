@@ -16,8 +16,8 @@ import (
 type Operation struct {
 	ID       string
 	Action   app.Action
-	App      App          // as it is now
-	Document app.Document // the one that the operation gives to the app
+	App      App           // as it is now
+	Document *app.Document // the one that the operation gives to the app, if it does
 	Steps    []BegunStep
 	Result   app.Result
 	Reason   string // why it failed or was abandoned, if it was
@@ -110,17 +110,36 @@ func unfinishedOperationsOf(ctx context.Context, db querier, fingerprint [sha256
 // other entry has the one of the operation.
 const accepted = "accepted"
 
-// startOperation starts an operation on an app of the project. The entry of the
-// change in the audit log then names it, and says that it was accepted.
-func (c *ProjectChange) startOperation(ctx context.Context, appID string, action app.Action, document app.Document) (Operation, error) {
+// BusyError means that an app has an operation that did not end, so that no other
+// one can start.
+type BusyError struct{ Operation string } // its ID
+
+func (e BusyError) Error() string {
+	return "the app has the operation " + e.Operation + ", which did not end"
+}
+
+// StartOperation starts an operation on the app of the project with an ID. A
+// document is only for an operation that gives one to the app. The entry of the
+// change in the audit log then names the operation, and says that it was accepted.
+// It returns a BusyError if the app has an operation that did not end.
+func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	written, err := json.Marshal(document)
 	if err != nil {
 		return Operation{}, err
 	}
 	id := newID()
-	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
-		VALUES (?, ?, ?, ?, '[]', ?, '', unixepoch())`, id, appID, action, string(written), app.Running); err != nil {
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
+		SELECT ?, id, ?, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
+		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, action, string(written), app.Running, appID, c.Project.ID)
+	if err != nil {
 		return Operation{}, err
+	}
+	if !started {
+		busy, err := findOperation(ctx, c.tx, `operations.app_id = ? AND operations.ended_at IS NULL`, appID)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Operation{}, BusyError{busy.ID}
 	}
 	c.entry.Operation, c.entry.Result = id, accepted
 	return findOperation(ctx, c.tx, `operations.id = ?`, id)
@@ -130,6 +149,7 @@ func (c *ProjectChange) startOperation(ctx context.Context, appID string, action
 // makes it on its own, because of what someone was allowed to start.
 type OperationChange struct {
 	tx        *sql.Tx
+	sealer    sealer
 	Operation Operation
 }
 
@@ -138,16 +158,16 @@ type OperationChange struct {
 // changes if that is an error.
 func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		return changeOperation(ctx, tx, id, do)
+		return changeOperation(ctx, tx, s.sealer, id, do)
 	})
 }
 
-func changeOperation(ctx context.Context, tx *sql.Tx, id string, do func(*OperationChange) error) error {
+func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, do func(*OperationChange) error) error {
 	operation, err := findOperation(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
 	if err != nil {
 		return err
 	}
-	return do(&OperationChange{tx, operation})
+	return do(&OperationChange{tx, sealer, operation})
 }
 
 // ChangeOperation changes an operation on an app of the project because someone asked
@@ -156,7 +176,7 @@ func changeOperation(ctx context.Context, tx *sql.Tx, id string, do func(*Operat
 // says that it was accepted. It returns the operation as it is after that.
 func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
 	c.entry.Operation, c.entry.Result = id, accepted
-	err := changeOperation(ctx, c.tx, id, func(change *OperationChange) error {
+	err := changeOperation(ctx, c.tx, c.sealer, id, func(change *OperationChange) error {
 		if change.Operation.App.Project.ID != c.Project.ID {
 			return ErrNotFound
 		}
@@ -205,6 +225,19 @@ func (c *OperationChange) AddRevision(ctx context.Context, image string, ready b
 		return err
 	}
 	_, err = c.tx.ExecContext(ctx, `UPDATE apps SET revision = (SELECT max(number) FROM revisions WHERE app_id = apps.id) WHERE id = ?`, c.Operation.App.ID)
+	return err
+}
+
+// SetShouldRun records whether a person wants the app to run.
+func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET should_run = ? WHERE id = ?`, shouldRun, c.Operation.App.ID)
+	return err
+}
+
+// MarkReady records that the app became ready with its current revision.
+func (c *OperationChange) MarkReady(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET ready = TRUE
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID)
 	return err
 }
 

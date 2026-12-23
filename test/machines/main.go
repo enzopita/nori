@@ -184,17 +184,36 @@ func createMachines(ctx context.Context, id, publicKey string) ([]string, error)
 // createMachine reports whether Multipass may have created the machine, which
 // it also does before it fails. The machine has this many processors, and as
 // many GB of memory.
+//
+// A machine that does not start in time is created again, because the kernel can
+// panic in the first start too, as surviveKernelPanics says. Multipass counts the
+// time by the name of the machine, so the second one gets only what is left of
+// the time of the first, which is seldom enough. The third one gets all of it.
 func createMachine(ctx context.Context, name, image, publicKey string, size int) (bool, error) {
 	fmt.Printf("Creating %s. If this run is killed, delete it with: multipass delete --purge %[1]s\n", name)
-	launch := multipass(ctx, "launch", image, "--name", name,
-		"--cpus", strconv.Itoa(size), "--memory", strconv.Itoa(size)+"G", "--disk", "8G", "--timeout", "600", "--cloud-init", "-")
-	launch.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + publicKey)
-	output, err := launch.CombinedOutput()
-	if err != nil {
-		taken := strings.Contains(string(output), "already exists")
-		return !taken, fmt.Errorf("cannot create %s: %w\n%s", name, err, output)
+	for attempt := 1; ; attempt++ {
+		output, err := launch(ctx, name, image, publicKey, size)
+		if err == nil {
+			return true, nil
+		}
+		if attempt == 3 || !strings.Contains(strings.ToLower(string(output)), "timed out") {
+			taken := strings.Contains(string(output), "already exists")
+			return !taken, fmt.Errorf("cannot create %s: %w\n%s", name, err, output)
+		}
+		fmt.Println(name, "did not start, so it is created again")
+		if err := deleteMachine(ctx, name); err != nil {
+			return true, err
+		}
 	}
-	return true, nil
+}
+
+// launch creates a machine, waits until it is ready, and returns what Multipass
+// said.
+func launch(ctx context.Context, name, image, publicKey string, size int) ([]byte, error) {
+	command := multipass(ctx, "launch", image, "--name", name,
+		"--cpus", strconv.Itoa(size), "--memory", strconv.Itoa(size)+"G", "--disk", "8G", "--timeout", "600", "--cloud-init", "-")
+	command.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + publicKey)
+	return command.CombinedOutput()
 }
 
 // deleteMachines deletes machines that this run created, even if the run was

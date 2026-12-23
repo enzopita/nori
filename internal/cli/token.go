@@ -66,7 +66,7 @@ func showCreatedToken(command *cobra.Command, c *client.Client, _ []string, crea
 	}
 	// Nobody has the access token, and it would still count as one that
 	// can manage access. Stopping the command must not leave it either.
-	revoking := c.Change(newRequestKey(), "")
+	revoking := c.Change(newRequestKey(), nil)
 	if revokeErr := revoking.RevokeToken(context.WithoutCancel(command.Context()), string(created.Name)); revokeErr != nil {
 		return fmt.Errorf("the access token %s could not be shown (%w), nor revoked afterwards: %w", created.Name, err, revokeErr)
 	}

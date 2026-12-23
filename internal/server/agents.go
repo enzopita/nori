@@ -175,8 +175,8 @@ func (a *connectedAgent) Cancel(ctx context.Context, operation string) error {
 	return briefly(a.Agent.Cancel(ctx, operation))
 }
 
-func (a *connectedAgent) Allow(ctx context.Context, operation string) error {
-	return briefly(a.Agent.Allow(ctx, operation))
+func (a *connectedAgent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
+	return briefly(a.Agent.Allow(ctx, operation, confidential))
 }
 
 func (a *connectedAgent) Progress(ctx context.Context, operation string, seen int) (app.Progress, error) {
@@ -188,9 +188,9 @@ func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) e
 	return briefly(a.Agent.CloseOperation(ctx, operation))
 }
 
-func (a *connectedAgent) States(ctx context.Context) (app.States, error) {
-	states, err := a.Agent.States(ctx)
-	return states, briefly(err)
+func (a *connectedAgent) States(ctx context.Context) (app.Statuses, error) {
+	statuses, err := a.Agent.States(ctx)
+	return statuses, briefly(err)
 }
 
 // CheckAgain ends the connection, which the agent then opens again.

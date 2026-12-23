@@ -34,7 +34,21 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a line in the name of the app": func(o *app.Order) { o.App.Name = "web\nNetwork=host" },
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
-		"with an image that is a flag":       func(o *app.Order) { o.Document.Image = "--root=/" },
+		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
+		"that creates nothing":               func(o *app.Order) { o.Document = nil },
+		"that stops and configures":          func(o *app.Order) { o.Action = app.Stop },
+		"with a line in the name of a variable": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A=\nNetwork": "host"})
+		},
+		"with an option in the name of a variable": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A,uid=0": "x"})
+		},
+		"with a variable that has NUL": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A": "x\x00B=y"})
+		},
+		"with a variable that is too large": func(o *app.Order) {
+			o.Document = withVariables(map[string]string{"A": strings.Repeat("x", 128<<10)})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -51,12 +65,16 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 	}
 }
 
+func withVariables(variables map[string]string) *app.Document {
+	return &app.Document{Image: "nginx:1.29", Variables: variables}
+}
+
 // validOrder is one that a server sends.
 var validOrder = app.Order{
 	Operation: "abcdefghijkl",
 	Action:    app.Create,
 	App:       app.App{ID: "mnopqrstuvwx", Name: "web", Project: app.Project{ID: "yz234567abcd", Name: "blog"}},
-	Document:  app.Document{Image: "nginx:1.29"},
+	Document:  &app.Document{Image: "nginx:1.29"},
 }
 
 // openNew opens the operations of an agent that has none yet.
@@ -86,7 +104,7 @@ func TestAgentKeepsTheFirstOrderOfAnOperation(t *testing.T) {
 		t.Errorf("refuses the same order again: %v", err)
 	}
 	other := validOrder
-	other.Document.Image = "nginx:1.30"
+	other.Document = &app.Document{Image: "nginx:1.30"}
 	if err := reopen(t, data).Accept(other); err == nil || !strings.Contains(err.Error(), "another order") {
 		t.Errorf("the answer to another order with the same ID is %v", err)
 	}
@@ -110,7 +128,7 @@ func TestLateCopyOfAnOperationThatWasClosedDoesNothing(t *testing.T) {
 			if err := o.Accept(validOrder); err == nil {
 				t.Error("the agent accepts the operation again")
 			}
-			if err := o.Allow(validOrder.Operation); !errors.Is(err, app.ErrUnknownOperation) {
+			if err := o.Allow(validOrder.Operation, app.Confidential{}); !errors.Is(err, app.ErrUnknownOperation) {
 				t.Errorf("the answer to its permission is %v, want %v", err, app.ErrUnknownOperation)
 			}
 			kept, err := o.Kept()

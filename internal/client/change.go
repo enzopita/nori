@@ -2,6 +2,9 @@ package client
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 
@@ -18,9 +21,17 @@ type Change struct {
 }
 
 // Change returns what makes one change, with a key that no other change of the access
-// token has. The intent stands for what the person or the tool wanted. It is empty if
-// nobody will ask about the key.
-func (c *Client) Change(key, intent string) *Change { return &Change{c, key, intent} }
+// token has. The intent is what the person or the tool wanted, in any form that is the
+// same each time. It is empty if nobody will ask about the key. The server gets only what
+// stands for it, which nobody can use to guess a password in it without the access token.
+func (c *Client) Change(key string, intent []byte) *Change {
+	if len(intent) == 0 {
+		return &Change{c, key, ""}
+	}
+	mac := hmac.New(sha256.New, []byte(c.token))
+	mac.Write(intent)
+	return &Change{c, key, hex.EncodeToString(mac.Sum(nil))}
+}
 
 // Did returns what a request with the key did. It fails with the code
 // request-key-not-found if it changed nothing, and with request-key-reused if it was
@@ -110,10 +121,70 @@ func (c *Change) CreateApp(ctx context.Context, project string, app api.NewApp) 
 	return send[api.Operation](ctx, c, http.MethodPost, path, app)
 }
 
+// StartApp starts the operation that starts an app.
+func (c *Change) StartApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "start")
+}
+
+// StopApp starts the operation that stops an app.
+func (c *Change) StopApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "stop")
+}
+
+// RestartApp starts the operation that stops an app and starts it again.
+func (c *Change) RestartApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "restart")
+}
+
+func (c *Change) changeApp(ctx context.Context, project, name, action string) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return send[api.Operation](ctx, c, http.MethodPost, path+"/"+action, nil)
+}
+
+// RemoveApp starts the operation that removes an app. It fails with the code
+// revision-changed if the app with the name is not the one with this ID.
+func (c *Change) RemoveApp(ctx context.Context, project, name, id string) (api.Operation, error) {
+	path, err := pathOfApp(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return send[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+}
+
 // CancelOperation cancels the operation with an ID.
 func (c *Change) CancelOperation(ctx context.Context, id string) (api.Operation, error) {
 	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {
 		return api.Operation{}, err
 	}
 	return send[api.Operation](ctx, c, http.MethodPost, api.OperationsPath+"/"+url.PathEscape(id)+"/cancel", nil)
+}
+
+// AddRegistryCredential gives a project the credential of a registry.
+func (c *Change) AddRegistryCredential(ctx context.Context, project string, credential api.NewRegistryCredential) (api.RegistryCredential, error) {
+	path, err := registryCredentialsOf(project)
+	if err != nil {
+		return api.RegistryCredential{}, err
+	}
+	return send[api.RegistryCredential](ctx, c, http.MethodPost, path, credential)
+}
+
+// ReplaceRegistryCredential replaces the credential of a project for a registry.
+func (c *Change) ReplaceRegistryCredential(ctx context.Context, project, registry string, replacement api.RegistryCredentialReplacement) (api.RegistryCredential, error) {
+	path, err := registryCredentialOf(project, registry)
+	if err != nil {
+		return api.RegistryCredential{}, err
+	}
+	return send[api.RegistryCredential](ctx, c, http.MethodPut, path, replacement)
+}
+
+// RemoveRegistryCredential deletes the credential of a project for a registry.
+func (c *Change) RemoveRegistryCredential(ctx context.Context, project, registry string) error {
+	path, err := registryCredentialOf(project, registry)
+	if err != nil {
+		return err
+	}
+	return c.send(ctx, http.MethodDelete, path, nil, nil)
 }

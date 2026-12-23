@@ -36,6 +36,20 @@ func (c *Control) Project(ctx context.Context, by Identity, action, name, target
 	return project, err
 }
 
+// ProjectNeeding returns the project with a name, as Project does, to read something
+// of it that not every permission can. It returns a DeniedError, and records it in the
+// audit log, if the permission is not enough.
+func (c *Control) ProjectNeeding(ctx context.Context, by Identity, needs Permission, action, name, target string) (store.Project, error) {
+	project, err := c.Project(ctx, by, action, name, target)
+	if err != nil {
+		return store.Project{}, err
+	}
+	if !by.Permission.includes(needs) {
+		return store.Project{}, c.deny(ctx, by, action, target, by.deniedOverProject(needs))
+	}
+	return project, nil
+}
+
 // NotFound returns why, which says that something does not exist or that the access
 // token does not cover it. If the access token covers only some projects, it records
 // the attempt in the audit log, whether the thing exists or not: otherwise, how long
@@ -70,7 +84,7 @@ func (c *Control) ChangeProject[T any](ctx context.Context, by Identity, needs P
 	var result, nothing T
 	err := c.store.ChangeProject(ctx, by.accessTokenID, name, by.entry(action, target, resultSuccess), func(open *store.ProjectChange) (err error) {
 		if !by.Permission.includes(needs) {
-			return RefusedError{DeniedError{Has: by.Permission, Needs: needs, OnlyProjects: !by.Scope.Installation}}
+			return RefusedError{by.deniedOverProject(needs)}
 		}
 		result, err = once(ctx, by, open, func() (T, error) { return change(open) })
 		return err
@@ -82,6 +96,11 @@ func (c *Control) ChangeProject[T any](ctx context.Context, by Identity, needs P
 		return nothing, err
 	}
 	return result, nil
+}
+
+// deniedOverProject says that the permission over a project is not enough.
+func (i Identity) deniedOverProject(needs Permission) DeniedError {
+	return DeniedError{Has: i.Permission, Needs: needs, OnlyProjects: !i.Scope.Installation}
 }
 
 // ChangeInstallation makes a change to what belongs to no project, as
