@@ -125,6 +125,47 @@ func TestRestartThatBeganDoesNotCheckPodmanAgain(t *testing.T) {
 	}
 }
 
+func TestAppIsStoppedWhilePodmanCannotListContainers(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]func(web *computer){
+		"because its database is damaged": func(web *computer) { web.damagesPodman() },
+		"because nothing works anymore":   func(web *computer) { web.breaksPodman(saysDamagedLater) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			breaks(web)
+
+			admin.changed("stop", "blog/web")
+			if state := web.systemd().appState(appPrefix + created.ID); state != stoppedApp {
+				t.Errorf("the service of the app is %+v, want it stopped", state)
+			}
+			if web.startsWithMachine(created.ID) {
+				t.Error("the app starts with the machine")
+			}
+			if now := admin.appNow(); now.State != "stopped" || now.Reason != "" {
+				t.Errorf("the app is %s because of %q, want stopped and no reason", now.State, now.Reason)
+			}
+		})
+	}
+}
+
+func TestJobIsStoppedWhilePodmanCannotListContainers(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	started, _ := admin.startsJobWith(web, "run")
+	web.damagesPodman()
+
+	admin.changed("stop", "blog/migrate")
+	if o := admin.operation(started.ID); o.Result != "cancelled" {
+		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+	}
+	if state := web.systemd().appState(appPrefix + started.AppID); state != stoppedApp {
+		t.Errorf("the service of the job is %+v, want it stopped", state)
+	}
+}
+
 func TestCreationSaysOnceWhyPodmanFailed(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
