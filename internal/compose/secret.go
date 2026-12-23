@@ -131,8 +131,10 @@ func (c *converter) promote() {
 				variables, _ := environmentOf(value) // and environment stops the import if it is not valid
 				for _, variable := range variables {
 					text, err := expander.expand(variable.value)
-					only, isOne := text.only()
-					if err == nil && isOne && only.name != "" && c.isSecret(variable.name) {
+					if err != nil {
+						continue
+					}
+					if only, isOne := text.only(); isOne && only.name != "" && c.isSecret(variable.name) {
 						accepted[only.name] = true
 					}
 				}
