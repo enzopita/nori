@@ -31,19 +31,9 @@ func (m *machine) checkDrift(t *testing.T, when, name string, want ...string) {
 
 // Every system has a Podman and a systemd of its own, which say how an app is.
 func TestDriftIsShownAndUndoneOnEverySystem(t *testing.T) {
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, machines[0], machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	installEverywhere(t)
 	machines[0].must(t, "nori project create blog")
-	step(t, "create an app", func(t *testing.T, m *machine) {
+	stepOnEach(t, "create an app", func(t *testing.T, m *machine) {
 		m.must(t, "echo level=1 >drift.conf && "+m.create("web", webImage)+" -e LEVEL=info --file drift.conf:/etc/drift.conf")
 		m.checkDrift(t, "once it is created", "web")
 	})
@@ -73,7 +63,7 @@ func TestDriftIsShownAndUndoneOnEverySystem(t *testing.T) {
 		}, "container-changed"},
 		{"stop it through systemd", func(app listedApp) string { return userSystemctl + "stop nori-app-" + app.ID }, "stopped"},
 	} {
-		step(t, test.name, func(t *testing.T, m *machine) {
+		stepOnEach(t, test.name, func(t *testing.T, m *machine) {
 			m.must(t, test.command(m.app(t, "web")))
 			m.checkDrift(t, "after that", "web", test.want)
 			if r := m.run(t, "nori app restart blog/"+m.system+"-web"); r.exitCode != conflict {
@@ -89,7 +79,7 @@ func TestDriftIsShownAndUndoneOnEverySystem(t *testing.T) {
 			}
 		})
 	}
-	step(t, "delete the container and remove the app", func(t *testing.T, m *machine) {
+	stepOnEach(t, "delete the container and remove the app", func(t *testing.T, m *machine) {
 		app := m.app(t, "web")
 		m.must(t, "sudo -iu nori podman rm --force --time 0 nori-app-"+app.ID)
 		m.must(t, "nori app remove --yes blog/"+m.system+"-web")

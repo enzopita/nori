@@ -25,20 +25,10 @@ func (m *machine) variable(t *testing.T, app listedApp, name string) string {
 
 // Every system changes an app with a systemd and a Podman of its own.
 func TestAppsAreChangedOnEverySystem(t *testing.T) {
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, machines[0], machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	installEverywhere(t)
 	machines[0].must(t, "nori project create blog")
 
-	step(t, "and work", func(t *testing.T, m *machine) {
+	stepOnEach(t, "and work", func(t *testing.T, m *machine) {
 		m.must(t, m.create("web", webImage)+asksWeb+" -e CHANGED=0")
 		before := m.app(t, "web")
 		if before.State != "healthy" {
@@ -58,7 +48,7 @@ func TestAppsAreChangedOnEverySystem(t *testing.T) {
 		}
 		m.checkLogOfWeb(t, log)
 	})
-	step(t, "or go back", func(t *testing.T, m *machine) {
+	stepOnEach(t, "or go back", func(t *testing.T, m *machine) {
 		before := m.app(t, "web")
 		r := m.run(t, m.change("web", "--image "+endsAtOnce+" -e CHANGED=2 --ready-timeout 15s --json"))
 		if r.exitCode != notDone {

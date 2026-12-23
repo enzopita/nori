@@ -157,13 +157,7 @@ func (m *machine) saves(t *testing.T, app listedApp, key string) {
 // On each system, Podman and systemd are what say that the database is damaged, and what the
 // apps do then. The test damages a store of its own.
 func TestDamagedDatabaseOfPodman(t *testing.T) {
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
+	stepOnEach(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
 	for _, m := range machines {
 		m.usesOwnStore(t)
 	}
@@ -179,7 +173,7 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 	for _, m := range machines {
 		databases[m], writers[m], good[m] = &listedApp{}, &listedApp{}, new(string)
 	}
-	step(t, "after a backup of all of it", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after a backup of all of it", func(t *testing.T, m *machine) {
 		m.must(t, m.create("web", webImage))
 		m.must(t, m.create("db", databaseImage))
 		m.must(t, m.create("writer", databaseImage)+" --user redis -- redis-server --appendonly yes")
@@ -198,7 +192,7 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 			waitUntil(t, "the app "+name+" runs", func() bool { return m.app(t, name).State == "running" })
 		}
 	})
-	step(t, "while the apps run", func(t *testing.T, m *machine) {
+	stepOnEach(t, "while the apps run", func(t *testing.T, m *machine) {
 		service := "nori-app-" + databases[m].ID
 		process := m.property(t, service, "MainPID")
 		m.damages(t)
@@ -228,8 +222,8 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 			t.Errorf("the app that someone stopped has the reason %q, want none", shown.Reason)
 		}
 	})
-	step(t, "the machine starts again", func(t *testing.T, m *machine) { m.restart(t) }) // the one of the server too
-	step(t, "after the machine started again", func(t *testing.T, m *machine) {
+	stepOnEach(t, "the machine starts again", func(t *testing.T, m *machine) { m.restart(t) }) // the one of the server too
+	stepOnEach(t, "after the machine started again", func(t *testing.T, m *machine) {
 		m.settle(t) // nori doctor also says that the clock is not right yet
 		waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
 		i.waitForMachine(t, m, true)
@@ -252,7 +246,7 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 		m.refuses(t, m.create("late", webImage), saysDamaged)
 		m.refuses(t, "nori volume delete --yes blog/"+m.system+"-unused", saysDamaged)
 	})
-	step(t, "on a restored copy, as the guide says", func(t *testing.T, m *machine) {
+	stepOnEach(t, "on a restored copy, as the guide says", func(t *testing.T, m *machine) {
 		m.must(t, stopsPodman+"\nsudo mv "+ownStore+" "+damagedStore+" && sudo cp --archive "+goodStore+" "+ownStore)
 		if now := m.registered(t); now != *good[m] {
 			t.Errorf("Podman has these volumes and containers:\n%s\nwant the ones from before:\n%s", now, *good[m])
@@ -288,7 +282,7 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 		}
 		m.must(t, m.create("late", webImage))
 	})
-	step(t, "with a new database", func(t *testing.T, m *machine) {
+	stepOnEach(t, "with a new database", func(t *testing.T, m *machine) {
 		before := m.volumeFolders(t)
 		m.must(t, stopsPodman+"\nsudo mv "+ownStore+"/db.sql "+ownStore+"/db.sql.away")
 		m.must(t, userSystemctl+"start nori-app-"+databases[m].ID+" nori-agent") // which brings its volume back
@@ -327,7 +321,7 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 			}
 		}
 	})
-	step(t, "with the database from before", func(t *testing.T, m *machine) {
+	stepOnEach(t, "with the database from before", func(t *testing.T, m *machine) {
 		m.must(t, stopsPodman+fmt.Sprintf("\nsudo mv %s/db.sql.away %[1]s/db.sql", ownStore))
 		m.must(t, userSystemctl+"start nori-agent")
 		i.waitForMachine(t, m, true)

@@ -58,13 +58,7 @@ func (m *machine) checkLogOfWeb(t *testing.T, before []logLine) {
 }
 
 func TestLogsWithAJournalInMemory(t *testing.T) {
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
+	stepOnEach(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
 	i := install(t, machines[0], machines...)
 	for _, m := range machines {
 		m.cleanUp(t, "sudo rm -rf "+journalSettings+" && sudo systemctl restart systemd-journald")
@@ -72,7 +66,7 @@ func TestLogsWithAJournalInMemory(t *testing.T) {
 	}
 	machines[0].must(t, "nori project create blog")
 
-	step(t, "say that the machine cannot read them", func(t *testing.T, m *machine) {
+	stepOnEach(t, "say that the machine cannot read them", func(t *testing.T, m *machine) {
 		m.must(t, keepJournalInMemory)
 		m.must(t, m.create("web", webImage))
 		r := m.run(t, "nori app logs blog/"+m.system+"-web --json")
@@ -80,7 +74,7 @@ func TestLogsWithAJournalInMemory(t *testing.T) {
 			t.Errorf("app logs exited with %d and printed %q, want %s", r.exitCode, r.stdout+r.stderr, want)
 		}
 	})
-	step(t, "come back with the fix of nori doctor", func(t *testing.T, m *machine) {
+	stepOnEach(t, "come back with the fix of nori doctor", func(t *testing.T, m *machine) {
 		problems := m.problems(t, "nori")
 		if found := checks(problems); !slices.Equal(found, []string{"journal"}) {
 			t.Fatalf("nori doctor found problems in %v, want journal", found)

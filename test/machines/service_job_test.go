@@ -122,24 +122,14 @@ func (j *jobsOf) check(t *testing.T, m *machine) {
 
 // Every system runs jobs with a systemd and a Podman of its own.
 func TestJobsStayAsTheyWereAfterARestart(t *testing.T) {
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, machines[0], machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	i := installEverywhere(t)
 	machines[0].must(t, "nori project create blog")
 
 	jobs := map[*machine]*jobsOf{}
 	for _, m := range machines {
 		jobs[m] = &jobsOf{}
 	}
-	step(t, "create", func(t *testing.T, m *machine) { *jobs[m] = m.createJobs(t) })
+	stepOnEach(t, "create", func(t *testing.T, m *machine) { *jobs[m] = m.createJobs(t) })
 	for _, by := range []struct {
 		name    string
 		restart func(*machine, *testing.T)
@@ -148,12 +138,12 @@ func TestJobsStayAsTheyWereAfterARestart(t *testing.T) {
 		{"restart", (*machine).restart, func(m *machine) string { return m.change("running", "--image "+webImage+" --run") }},
 		{"loss of power", (*machine).losePowerExceptOnFedora, func(m *machine) string { return "nori app run blog/" + m.system + "-running" }},
 	} {
-		step(t, "run before a "+by.name, func(t *testing.T, m *machine) { jobs[m].runs(t, m, by.command(m)) })
-		step(t, by.name, func(t *testing.T, m *machine) { by.restart(m, t) })
+		stepOnEach(t, "run before a "+by.name, func(t *testing.T, m *machine) { jobs[m].runs(t, m, by.command(m)) })
+		stepOnEach(t, by.name, func(t *testing.T, m *machine) { by.restart(m, t) })
 		for _, m := range machines {
 			i.waitForMachine(t, m, true)
 		}
-		step(t, "after the "+by.name, func(t *testing.T, m *machine) { jobs[m].check(t, m) })
+		stepOnEach(t, "after the "+by.name, func(t *testing.T, m *machine) { jobs[m].check(t, m) })
 	}
 }
 

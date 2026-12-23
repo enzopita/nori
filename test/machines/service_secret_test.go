@@ -28,17 +28,7 @@ func (m *machine) findSecret(t *testing.T, value string) string {
 func TestSecretsReachOnlyTheirApp(t *testing.T) {
 	home := machines[0]
 	// Every system has a kernel, a systemd and a Podman of its own.
-	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
-		t.Helper()
-		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
-			t.FailNow()
-		}
-	}
-	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
-	i := install(t, home, machines...)
-	for _, m := range machines {
-		i.join(t, m)
-	}
+	i := installEverywhere(t)
 	home.must(t, "nori project create blog")
 	value := rand.Text()
 	if r := home.runWith(t, "nori secret create blog/PASSWORD", strings.NewReader(value), nil); r.exitCode != 0 {
@@ -61,11 +51,11 @@ func TestSecretsReachOnlyTheirApp(t *testing.T) {
 			t.Errorf("%s has the secret here:\n%s", m.system, found)
 		}
 	}
-	step(t, "create", func(t *testing.T, m *machine) {
+	stepOnEach(t, "create", func(t *testing.T, m *machine) {
 		m.must(t, m.create("web", webImage)+" -e 'URL=db://me:${PASSWORD}@db' --secret-file PASSWORD:/run/secrets/password:user=101,group=101,mode=0400")
 		received(t, m, m.app(t, "web").ID)
 	})
-	step(t, "after a restart of the machine", func(t *testing.T, m *machine) {
+	stepOnEach(t, "after a restart of the machine", func(t *testing.T, m *machine) {
 		id := m.app(t, "web").ID
 		if m == home {
 			return // the others need its server
@@ -82,7 +72,7 @@ func TestSecretsReachOnlyTheirApp(t *testing.T) {
 	if r := home.run(t, "nori secret delete blog/PASSWORD --yes"); r.exitCode != conflict {
 		t.Errorf("deleting the secret of these apps exited with %d, want %d: %s", r.exitCode, conflict, r.stderr)
 	}
-	step(t, "remove", func(t *testing.T, m *machine) {
+	stepOnEach(t, "remove", func(t *testing.T, m *machine) {
 		m.must(t, "nori app remove blog/"+m.system+"-web --yes")
 		if found := m.findTexts(t, value); found != "" {
 			t.Errorf("without the app, %s has the secret here:\n%s", m.system, found)
