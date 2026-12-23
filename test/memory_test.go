@@ -67,7 +67,10 @@ func startIdle(t *testing.T) (*server, *process) {
 		started = append(started, readJSON[appOperation](admin, "app", "create", fmt.Sprintf("blog/app-%d", i), "--image", "nginx:1.29", "--no-wait"))
 	}
 	for i := range started {
-		waitAtMost(t, operationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
+		waitAtMost(t, operationPatience, "the creation of the app ends", func() bool { return admin.operation(started[i].ID).Result != "running" })
+		if o := admin.operation(started[i].ID); o.Result != "succeeded" {
+			t.Fatalf("the app was not created: %+v", o)
+		}
 	}
 	// Nothing takes as much memory as this.
 	if plan := admin.planOf(admin.writeCompose(largestCompose())); !plan.Importable {
