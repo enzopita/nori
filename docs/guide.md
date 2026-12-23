@@ -165,7 +165,7 @@ nori app logs blog/web --since 10m --lines 1000
 nori app logs blog/web --follow
 ```
 
-One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
+One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the app is removed, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
 
 Each configuration that an app had is a revision, and the lines remember which one wrote them. Read those of only one with `--revision`, or with `--operation` those of the operation that created the revision, also when it failed. `nori operation show` has the whole command.
 
@@ -252,6 +252,24 @@ nori registry remove blog ghcr.io
 The server keeps the password encrypted, and no command shows it. A machine receives it only to download an image, in memory, and keeps nothing of it. A download always asks the registry, so another project cannot use a private image just because the machine has it, and what you did with `podman login` on a machine does not count. The apps that exist go on without the credential and without the registry, also when they restart with their machine.
 
 If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer.
+
+### Remove a project
+
+Removing a project removes all that it has, on each of its machines: the apps, the volumes with their data, the networks, and the registry credentials that the server keeps. It needs `admin` over the whole installation. The command shows what the project has, and asks first:
+
+```sh
+nori project remove blog
+```
+
+Nothing brings the data back, so it asks about the volumes apart. In a script, `--yes` answers only the first question. Without `--delete-volumes` too, a project with volumes is not removed, and the code is `volumes-not-confirmed`. If the project got or lost something since you were asked, nothing is removed, and it asks again. With `--yes`, the code is `revision-changed`.
+
+All the machines of the project have to be online. If one is not, nothing is removed anywhere, the error names it, and the command exits with 9. It is also refused while something of the project has an operation that did not end. And a machine removes nothing if a container that Nori did not create uses the network of the project there.
+
+The removal is one operation, in which each machine has its own part. `nori operation show` says how each part goes. The operation succeeds once every part does. While a machine cannot answer, the result is `unknown`, and its part goes on when it is back. The other machines do not wait for it.
+
+`nori project list` has the state of each project. While it is `removing`, nothing can be created or changed in it, and the code is `operation-running`. If a machine did not finish its part, the project is `partly-removed`: it keeps what is left, only removing it is possible, and other changes are refused with `project-partly-removed`. Run the same command again to go on with the rest.
+
+The operations of the project and the audit log stay. Another project can then have the name. It is a new one, and access tokens for the old one do not cover it.
 
 ### Compose files
 
