@@ -68,11 +68,15 @@ func newProjectShowCommand() *cobra.Command {
 	}
 }
 
-// contentsOf names the apps of a project, and the machines where it has something.
+// contentsOf names the apps of a project, and the machines where it has some.
 func contentsOf(project api.Project) (apps, machines string) {
-	names := make([]string, 0, len(project.Machines))
-	for _, machine := range project.Machines {
-		names = append(names, string(machine))
+	return cmp.Or(joinNames(project.Apps), "-"), cmp.Or(joinNames(project.Machines), "-")
+}
+
+func joinNames[T ~string](names []T) string {
+	texts := make([]string, 0, len(names))
+	for _, name := range names {
+		texts = append(texts, string(name))
 	}
-	return cmp.Or(strings.Join(project.Apps, ", "), "-"), cmp.Or(strings.Join(names, ", "), "-")
+	return strings.Join(texts, ", ")
 }

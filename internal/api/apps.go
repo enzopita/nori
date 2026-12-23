@@ -1,0 +1,179 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/project"
+)
+
+// AppName is the name of an app, which is also its host name for the other apps of
+// its project.
+type AppName string
+
+// Schema describes the names that the API accepts, besides the ones that Check
+// refuses because a program would take them for an address.
+func (AppName) Schema(huma.Registry) *huma.Schema { return appNameRule.schema() }
+
+// likeAddress takes the numbers that a program takes for an IP address: 123 is
+// 0.0.0.123, and 0x10 is 0.0.0.16.
+var likeAddress = regexp.MustCompile("^([0-9]+|0x[0-9a-f]*)$")
+
+// Check returns why the API would refuse the name, if it would. A client checks a
+// name before putting it in a path, as with the name of an access token.
+func (n AppName) Check() error {
+	if n == "localhost" || likeAddress.MatchString(string(n)) {
+		return errors.New("it cannot be the name of an app: the other apps use the name to reach it, and programs take localhost and numbers for an address")
+	}
+	return appNameRule.check(string(n))
+}
+
+// AppState is what happens to an app at the moment of the answer.
+type AppState string
+
+// Schema lists the states.
+func (AppState) Schema(huma.Registry) *huma.Schema {
+	return enumOf(app.StateStarting, app.StateRunning, app.StateStopped, app.StateFailed, app.StateUnknown)
+}
+
+// enumOf is a text that is one of these values.
+func enumOf[T ~string](values ...T) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Enum: each(values, func(value T) any { return string(value) })}
+}
+
+// App describes an app.
+type App struct {
+	ID       string       `json:"id" doc:"Text that no other app ever has, not even one that gets the name of this one once it is removed"`
+	Project  ProjectName  `json:"project" doc:"Name of the project of the app"`
+	Name     AppName      `json:"name" doc:"Name of the app, which no other app of the project has. The other apps of the project on the same machine reach it by this name"`
+	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
+	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time, failed if it ended although nobody stopped it, and unknown if its machine does not answer"`
+	Document app.Document `json:"document" doc:"What a person chose for the app"`
+	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
+	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
+}
+
+// Revision describes a revision of an app.
+type Revision struct {
+	Number    int64     `json:"number" doc:"Number of the revision, which counts from 1 for each app"`
+	Ready     bool      `json:"ready" doc:"Whether the app became ready with this revision"`
+	Operation string    `json:"operation" doc:"ID of the operation that made the revision"`
+	CreatedAt time.Time `json:"created_at" doc:"When the revision was made"`
+}
+
+func appOf(a project.App) App {
+	described := App{
+		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
+		State: AppState(a.State), Document: a.Document,
+	}
+	if a.Revision != nil {
+		described.Image = a.Revision.Image
+		described.Revision = &Revision{
+			Number: a.Revision.Number, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
+		}
+	}
+	return described
+}
+
+// Apps lists apps.
+type Apps struct {
+	Apps []App `json:"apps" doc:"Apps, by project and by name"`
+}
+
+// NewApp is what a caller chooses when creating an app.
+type NewApp struct {
+	Name     AppName      `json:"name" doc:"Name for the app, which no other app of the project has. It cannot be localhost or a number"`
+	Machine  MachineName  `json:"machine,omitempty" doc:"Name of the machine for the app. It can be missing if there is only one machine"`
+	Document app.Document `json:"document" doc:"What the app is"`
+}
+
+func (r routes) registerApps() {
+	type listResponse struct{ Body Apps }
+	register(r.api, huma.Operation{
+		OperationID: "list-apps",
+		Method:      http.MethodGet,
+		Path:        AppsPath,
+		Summary:     "List the apps of every project that the access token covers",
+	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
+		apps, err := r.projects.Apps(ctx, identityFrom(ctx))
+		if err != nil {
+			return nil, err
+		}
+		return &listResponse{Body: Apps{Apps: each(apps, appOf)}}, nil
+	})
+
+	register(r.api, huma.Operation{
+		OperationID: "list-apps-of-project",
+		Method:      http.MethodGet,
+		Path:        ProjectsPath + "/{project}/apps",
+		Summary:     "List the apps of a project",
+	}, []failure{projectNotFound}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+	},
+	) (*listResponse, error) {
+		apps, err := r.projects.AppsOfProject(ctx, identityFrom(ctx), string(request.Project))
+		if err != nil {
+			return nil, err
+		}
+		return &listResponse{Body: Apps{Apps: each(apps, appOf)}}, nil
+	})
+
+	type showResponse struct{ Body App }
+	register(r.api, huma.Operation{
+		OperationID: "get-app",
+		Method:      http.MethodGet,
+		Path:        ProjectsPath + "/{project}/apps/{app}",
+		Summary:     "Show an app",
+	}, []failure{projectNotFound, appNotFound}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+	},
+	) (*showResponse, error) {
+		found, err := r.projects.App(ctx, identityFrom(ctx), string(request.Project), string(request.App))
+		if err != nil {
+			return nil, err
+		}
+		return &showResponse{Body: appOf(found)}, nil
+	})
+
+	register(r.api, huma.Operation{
+		OperationID:   "create-app",
+		Method:        http.MethodPost,
+		Path:          ProjectsPath + "/{project}/apps",
+		Summary:       "Start the operation that creates an app",
+		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		Body    NewApp
+	},
+	) (*operationResponse, error) {
+		if err := InvalidField("body.name", request.Body.Name.Check()); err != nil {
+			return nil, err
+		}
+		if err := invalidDocument(request.Body.Document.Check()); err != nil {
+			return nil, err
+		}
+		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
+			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+}
+
+// invalidDocument is how the API refuses a document, for a reason of its Check.
+func invalidDocument(err error) error {
+	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
+		return InvalidField("body.document."+invalid.Option, invalid.Reason)
+	}
+	return err
+}

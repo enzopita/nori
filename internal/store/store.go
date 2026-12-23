@@ -98,7 +98,48 @@ var migrations = []string{
 		project_id      TEXT NOT NULL REFERENCES projects (id),
 		PRIMARY KEY (access_token_id, project_id)
 	) STRICT, WITHOUT ROWID;
-	-- A scope is empty if there is no access token, or if none was created.
+	-- An app has no revision while it is being created. Whether it should run is what
+	-- a person wants. Whether it does, only its machine knows.
+	CREATE TABLE apps (
+		id         TEXT PRIMARY KEY,
+		project_id TEXT NOT NULL REFERENCES projects (id),
+		machine_id INTEGER NOT NULL REFERENCES machines (id),
+		name       TEXT NOT NULL,
+		revision   INTEGER,
+		should_run INTEGER NOT NULL,
+		removed_at INTEGER,
+		FOREIGN KEY (id, revision) REFERENCES revisions (app_id, number)
+	) STRICT;
+	CREATE UNIQUE INDEX app_names ON apps (project_id, name) WHERE removed_at IS NULL;
+	-- An operation is allowed once its machine wrote it down, and only from then on
+	-- can the machine change anything. The steps are a list in JSON.
+	CREATE TABLE operations (
+		id         TEXT PRIMARY KEY,
+		app_id     TEXT NOT NULL REFERENCES apps (id),
+		action     TEXT NOT NULL,
+		document   TEXT NOT NULL,
+		steps      TEXT NOT NULL,
+		result     TEXT NOT NULL,
+		reason     TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		allowed_at INTEGER,
+		ended_at   INTEGER
+	) STRICT;
+	CREATE INDEX operations_of_apps ON operations (app_id);
+	CREATE INDEX unfinished_operations ON operations (id) WHERE ended_at IS NULL;
+	-- The image is the exact version. A revision that is not ready never worked.
+	CREATE TABLE revisions (
+		app_id       TEXT NOT NULL REFERENCES apps (id),
+		number       INTEGER NOT NULL,
+		operation_id TEXT NOT NULL REFERENCES operations (id),
+		document     TEXT NOT NULL,
+		image        TEXT NOT NULL,
+		ready        INTEGER NOT NULL,
+		created_at   INTEGER NOT NULL,
+		PRIMARY KEY (app_id, number)
+	) STRICT, WITHOUT ROWID;
+	-- A scope is empty if there is no access token, or if none was created. The
+	-- operation is empty if the action is not one.
 	CREATE TABLE audit_log (
 		id                 INTEGER PRIMARY KEY,
 		time               INTEGER NOT NULL,
@@ -109,9 +150,11 @@ var migrations = []string{
 		action             TEXT NOT NULL,
 		target             TEXT NOT NULL,
 		granted_scope      TEXT NOT NULL,
+		operation_id       TEXT NOT NULL,
 		result             TEXT NOT NULL,
 		repeats            INTEGER NOT NULL
-	) STRICT;`,
+	) STRICT;
+	CREATE INDEX audit_log_operations ON audit_log (operation_id) WHERE operation_id <> '';`,
 }
 
 // Store is an open database.

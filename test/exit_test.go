@@ -75,7 +75,28 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 		"a project without a name": {
 			admin, []string{"project", "create", secret}, "POST", "/api/v1/projects", `{"name":"` + secret + `"}`, exitFailure,
 		},
-		"a limit that is not valid": {admin, []string{"audit", "list", "--limit", "0"}, "GET", "/api/v1/audit-log?limit=0", "", exitFailure},
+		"an app of an unknown project": {
+			admin, []string{"app", "show", "nothing/web"}, "GET", "/api/v1/projects/nothing/apps/web", "", exitFailure,
+		},
+		"an unknown app": {admin, []string{"app", "show", "blog/nothing"}, "GET", "/api/v1/projects/blog/apps/nothing", "", exitFailure},
+		"an app without a name": {
+			admin,
+			[]string{"app", "create", "blog/" + secret, "--image", "nginx"},
+			"POST", "/api/v1/projects/blog/apps", `{"name":"` + secret + `","document":{"image":"nginx"}}`, exitFailure,
+		},
+		"an app without an image": {
+			admin,
+			[]string{"app", "create", "blog/web", "--image", secret},
+			"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"` + secret + `"}}`, exitFailure,
+		},
+		"an app without a machine": {
+			admin,
+			[]string{"app", "create", "blog/web", "--image", "nginx"},
+			"POST", "/api/v1/projects/blog/apps", `{"name":"web","document":{"image":"nginx"}}`, exitFailure,
+		},
+		"an unknown operation":       {admin, []string{"operation", "show", "nothing"}, "GET", "/api/v1/operations/nothing", "", exitFailure},
+		"an operation without an ID": {admin, []string{"operation", "show", secret}, "GET", "/api/v1/operations/" + unclear, "", exitFailure},
+		"a limit that is not valid":  {admin, []string{"audit", "list", "--limit", "0"}, "GET", "/api/v1/audit-log?limit=0", "", exitFailure},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

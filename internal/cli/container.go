@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,9 +25,9 @@ func newContainerListCommand() *cobra.Command {
 Only the containers of the nori user of each machine are visible. Those of root
 and of other users are not, because Nori runs without root.
 
-An unmanaged container is one that Nori did not create. Nori shows it, and never
-changes it. It belongs to no project, so an access token for some projects does
-not see it.`,
+KIND says which app a container belongs to, such as app blog/web. An unmanaged
+container is one that Nori did not create. Nori shows it, and never changes it. It
+belongs to no project, so an access token for some projects does not see it.`,
 		Example: "  nori container list\n  nori container list --machine web",
 		Args:    cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
@@ -44,10 +43,11 @@ not see it.`,
 			}
 			warn(command, missingWarning(list.MissingMachines))
 			rows := [][]string{{"MACHINE", "NAME", "IMAGE", "STATE", "AGE", "KIND"}}
-			for _, container := range list.Containers {
+			for i := range list.Containers {
+				container := &list.Containers[i]
 				rows = append(rows, []string{
 					string(container.Machine), container.Name, cmp.Or(container.Image, "-"), container.State,
-					age(container.CreatedAt), container.Kind,
+					age(container.CreatedAt), kindOf(*container),
 				})
 			}
 			return answer(command, list, table(rows))
@@ -57,16 +57,20 @@ not see it.`,
 	return command
 }
 
+// kindOf says what a container is, and which app it belongs to.
+func kindOf(container api.Container) string {
+	if container.Kind != api.ContainerOfApp {
+		return string(container.Kind)
+	}
+	return fmt.Sprintf("%s %s", container.Kind, fullName(container.Project, container.App))
+}
+
 // missingWarning is empty unless the list lacks the containers of a machine.
 func missingWarning(machines []api.MachineName) string {
 	if len(machines) == 0 {
 		return ""
 	}
-	names := make([]string, 0, len(machines))
-	for _, machine := range machines {
-		names = append(names, string(machine))
-	}
-	return fmt.Sprintf("the list is missing the containers of %s: the server could not get them", strings.Join(names, ", "))
+	return fmt.Sprintf("the list is missing the containers of %s: the server could not get them", joinNames(machines))
 }
 
 // age says how long ago something was created, in the largest unit that fits.

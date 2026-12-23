@@ -1,0 +1,160 @@
+package podman
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// thing is something of the machine that can belong to a project, as its labels
+// say.
+type thing struct {
+	kind, name string
+	labels     map[string]string
+	isolated   bool // for a network
+}
+
+func (t thing) String() string { return "the " + t.kind + " " + t.name }
+
+// ofAnother reports whether the thing has the range of user IDs of a project, and
+// belongs to another one.
+func (t thing) ofAnother(project app.Project) bool {
+	return t.labels[rangeLabel] == strconv.Itoa(project.IDRange) && t.labels[projectLabel] != project.ID
+}
+
+// networks lists the networks of the machine.
+func networks(ctx context.Context) ([]thing, error) {
+	var listed []struct {
+		Name    string            `json:"name"`
+		Labels  map[string]string `json:"labels"`
+		Options map[string]string `json:"options"`
+	}
+	if err := list(ctx, &listed, "network", "ls", "--format", "json"); err != nil {
+		return nil, err
+	}
+	found := make([]thing, 0, len(listed))
+	for _, n := range listed {
+		found = append(found, thing{"network", n.Name, n.Labels, n.Options["isolate"] == "strict"})
+	}
+	return found, nil
+}
+
+// volumes lists the volumes of the machine.
+func volumes(ctx context.Context) ([]thing, error) {
+	var listed []struct {
+		Name   string            `json:"Name"`
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := list(ctx, &listed, "volume", "ls", "--format", "json"); err != nil {
+		return nil, err
+	}
+	found := make([]thing, 0, len(listed))
+	for _, v := range listed {
+		found = append(found, thing{kind: "volume", name: v.Name, labels: v.Labels})
+	}
+	return found, nil
+}
+
+// units lists the units of apps. The container of an app that is stopped does not
+// exist, and its unit does.
+func units() ([]thing, error) {
+	directory, err := unitDirectory()
+	if err != nil {
+		return nil, err
+	}
+	files, err := filepath.Glob(filepath.Join(directory, containerPrefix+"*.container"))
+	if err != nil {
+		return nil, err
+	}
+	found := make([]thing, 0, len(files))
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		labels := map[string]string{}
+		for line := range strings.Lines(string(content)) {
+			if label, isLabel := strings.CutPrefix(strings.TrimSpace(line), "Label="); isLabel {
+				name, value, _ := strings.Cut(label, "=")
+				labels[name] = value
+			}
+		}
+		found = append(found, thing{kind: "unit", name: filepath.Base(file), labels: labels})
+	}
+	return found, nil
+}
+
+// list reads what a command of Podman answers in JSON.
+func list(ctx context.Context, into any, args ...string) error {
+	output, err := run(ctx, args...)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(output, into); err != nil {
+		return fmt.Errorf("cannot read what podman %s answered: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// reserve makes sure that a new app has its name and its range of user IDs for
+// itself, and that its project has its network, which it reports whether it
+// created.
+func reserve(ctx context.Context, a app.App) (created bool, err error) {
+	containers, err := listContainers(ctx)
+	if err != nil {
+		return false, err
+	}
+	written, err := units()
+	if err != nil {
+		return false, err
+	}
+	kept, err := volumes(ctx)
+	if err != nil {
+		return false, err
+	}
+	connected, err := networks(ctx)
+	if err != nil {
+		return false, err
+	}
+	things := slices.Concat(connected, written, kept)
+	for _, c := range containers {
+		things = append(things, thing{kind: "container", name: c.name(), labels: c.Labels})
+	}
+	// Starting a unit of Quadlet removes the container that has its name.
+	for _, t := range things {
+		if name := containerName(a.ID); t.kind == "container" && t.name == name || t.kind == "unit" && t.name == name+".container" {
+			return false, fmt.Errorf("the machine has %s, which Nori did not create for this app and does not replace", t)
+		}
+	}
+	var others []string
+	for _, t := range things {
+		if t.ofAnother(a.Project) {
+			others = append(others, t.String())
+		}
+	}
+	if len(others) > 0 {
+		return false, fmt.Errorf("the machine still has something of another project with the same range of user IDs, which could read what this app writes. "+
+			"Remove it from the machine first: %s", strings.Join(others, ", "))
+	}
+	name := networkName(a.Project.ID)
+	for _, n := range connected {
+		if n.name != name {
+			continue
+		}
+		if !n.isolated || n.labels[projectLabel] != a.Project.ID || n.labels[rangeLabel] != strconv.Itoa(a.Project.IDRange) {
+			return false, fmt.Errorf("the machine has %s, which is not as Nori creates it, so it could connect the app to others", n)
+		}
+		return false, nil
+	}
+	// Without the option, the apps of another network can reach these by address.
+	_, err = run(ctx, "network", "create", "--opt", "isolate=strict", "--label", projectLabel+"="+a.Project.ID,
+		"--label", rangeLabel+"="+strconv.Itoa(a.Project.IDRange), name)
+	return err == nil, err
+}

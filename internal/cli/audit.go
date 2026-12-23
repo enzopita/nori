@@ -28,7 +28,10 @@ listed as any other. The ones that follow share one line per hour, which says ho
 many there were.
 
 COVERS says what the access token covered at that moment: the installation, or
-only some projects.`,
+only some projects.
+
+An action that starts an operation has two lines with the same operation: one when
+it was accepted, and one with its result.`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			log, err := c.AuditLog(command.Context(), limit)
@@ -47,6 +50,9 @@ only some projects.`,
 				}
 				if e.GrantedScope != nil {
 					target += " (covers " + scopeText(*e.GrantedScope) + ")"
+				}
+				if e.Operation != "" {
+					target += " (operation " + e.Operation + ")"
 				}
 				rows = append(rows, []string{
 					e.Time.UTC().Format(time.RFC3339),

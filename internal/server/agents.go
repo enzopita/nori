@@ -11,7 +11,9 @@ import (
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/link"
+	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/trust"
 )
 
@@ -146,6 +148,73 @@ func (a *connectedAgents) Containers(ctx context.Context, machine access.Machine
 		return nil, false
 	}
 	return containers, true
+}
+
+// of returns the agent that the server uses for a machine, or
+// project.ErrMachineOffline.
+func (a *connectedAgents) of(machine trust.Fingerprint) (*connectedAgent, error) {
+	agent := a.accepted(machine)
+	if agent == nil {
+		return nil, project.ErrMachineOffline
+	}
+	return agent, nil
+}
+
+// Accept gives an order to the agent of a machine, which writes it down.
+func (a *connectedAgents) Accept(ctx context.Context, machine trust.Fingerprint, order app.Order) error {
+	agent, err := a.of(machine)
+	if err != nil {
+		return err
+	}
+	return briefly(agent.Accept(ctx, order))
+}
+
+// Allow lets the agent of a machine carry out an order that it accepted.
+func (a *connectedAgents) Allow(ctx context.Context, machine trust.Fingerprint, operation string) error {
+	agent, err := a.of(machine)
+	if err != nil {
+		return err
+	}
+	return briefly(agent.Allow(ctx, operation))
+}
+
+// Progress asks the agent of a machine how far it is with an operation.
+func (a *connectedAgents) Progress(ctx context.Context, machine trust.Fingerprint, operation string, seen int) (app.Progress, error) {
+	agent, err := a.of(machine)
+	if err != nil {
+		return app.Progress{}, err
+	}
+	progress, err := agent.Progress(ctx, operation, seen)
+	return progress, briefly(err)
+}
+
+// Confirm tells the agent of a machine that the server has the result of an
+// operation.
+func (a *connectedAgents) Confirm(ctx context.Context, machine trust.Fingerprint, operation string) error {
+	agent, err := a.of(machine)
+	if err != nil {
+		return err
+	}
+	return briefly(agent.Confirm(ctx, operation))
+}
+
+// States asks the agent of a machine for the states of its apps.
+func (a *connectedAgents) States(ctx context.Context, machine trust.Fingerprint) (app.States, error) {
+	agent, err := a.of(machine)
+	if err != nil {
+		return nil, err
+	}
+	states, err := agent.States(ctx)
+	return states, briefly(err)
+}
+
+// briefly returns an error that says of another one what brief does, for whoever
+// writes it to the log later.
+func briefly(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(brief(err))
 }
 
 // brief is what the log says of an error that an agent can have a part in. Someone

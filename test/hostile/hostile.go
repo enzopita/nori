@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -16,8 +17,10 @@ import (
 const (
 	Description = "/v1/machine"
 	Containers  = "/v1/containers"
+	Apps        = "/v1/apps"
 
-	number = "/v1/number"
+	number     = "/v1/number"
+	operations = "/v1/operations/"
 )
 
 // HonestMachine is what the agent of an ordinary machine says of it.
@@ -37,8 +40,11 @@ const (
 type Machine struct {
 	Certificate tls.Certificate
 	Answers     map[string]string // to what the server asks, by path
-	HangsUp     HangsUp
-	Delay       func() // runs before the machine keeps a number, unless it is nil
+	// Progress is what the machine says of every operation. It accepts them all, unless
+	// this is empty.
+	Progress string
+	HangsUp  HangsUp
+	Delay    func() // runs before the machine keeps a number, unless it is nil
 	// LastConnection is what the machine keeps of its last connection, as the file
 	// of an agent has it, or empty before the first one.
 	LastConnection string
@@ -94,6 +100,10 @@ func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Ser
 			agent.Close()
 			return
 		}
+		w.WriteHeader(http.StatusNoContent)
+	case strings.HasPrefix(r.URL.Path, operations) && r.Method == http.MethodGet:
+		io.WriteString(w, m.Progress) //nolint:errcheck // as above
+	case strings.HasPrefix(r.URL.Path, operations) && m.Progress != "":
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		io.WriteString(w, m.Answers[r.URL.Path]) //nolint:errcheck // as above

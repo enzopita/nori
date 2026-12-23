@@ -59,6 +59,9 @@ func (s systemd) run(args []string) error {
 		return errors.New("Failed to connect to user scope bus via local transport: No such file or directory")
 	}
 	unit := args[len(args)-1]
+	if strings.HasPrefix(unit, appPrefix) {
+		return s.runForApp(strings.Join(args[1:len(args)-1], " "), strings.TrimSuffix(unit, ".service"))
+	}
 	switch command := strings.Join(args[1:len(args)-1], " "); command {
 	case "show --property=ActiveState --value":
 		fmt.Println(s.activeState(unit))
@@ -105,7 +108,7 @@ func (s systemd) reload() error {
 			return err
 		}
 	}
-	return nil
+	return s.reloadApps()
 }
 
 func (s systemd) enable(unit string) error {

@@ -5,7 +5,6 @@ package podman
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 )
 
 // Describe returns what the server shows of this machine.
@@ -30,32 +30,58 @@ func Describe(ctx context.Context) (api.MachineDescription, error) {
 	return description, nil
 }
 
-// Containers returns every container that Podman shows to the user who runs the
-// agent, including the stopped ones.
-func Containers(ctx context.Context) ([]api.ContainerDescription, error) {
-	output, err := run(ctx, "ps", "--all", "--format", "json")
-	if err != nil {
+// listedContainer is what Podman says of a container when it lists them.
+type listedContainer struct {
+	Names   []string          `json:"Names"`
+	Image   string            `json:"Image"`
+	State   string            `json:"State"`
+	Created int64             `json:"Created"` // seconds since 1970
+	Labels  map[string]string `json:"Labels"`
+}
+
+// name is the only one that Podman gives to the container.
+func (c listedContainer) name() string { return c.Names[0] }
+
+// appID returns the ID of the app that the container belongs to, or nothing if Nori
+// did not create it. A label alone proves nothing, because anyone can copy it.
+func (c listedContainer) appID() string {
+	id := c.Labels[appLabel]
+	if !app.IsID(id) || c.name() != containerName(id) {
+		return ""
+	}
+	return id
+}
+
+// listContainers returns every container that Podman shows to the user who runs the
+// agent, including the stopped ones. Each one has a name.
+func listContainers(ctx context.Context) ([]listedContainer, error) {
+	var listed []listedContainer
+	if err := list(ctx, &listed, "ps", "--all", "--format", "json"); err != nil {
 		return nil, fmt.Errorf("cannot list the containers: %w", err)
 	}
-	var listed []struct {
-		Names   []string `json:"Names"`
-		Image   string   `json:"Image"`
-		State   string   `json:"State"`
-		Created int64    `json:"Created"` // seconds since 1970
-	}
-	if err := json.Unmarshal(output, &listed); err != nil {
-		return nil, fmt.Errorf("cannot read the containers that Podman listed: %w", err)
-	}
-	found := make([]api.ContainerDescription, 0, len(listed))
 	for _, container := range listed {
 		if len(container.Names) == 0 {
 			return nil, errors.New("one of the containers that Podman listed has no name")
 		}
+	}
+	return listed, nil
+}
+
+// Containers describes every container that Podman shows to the user who runs the
+// agent, including the stopped ones.
+func Containers(ctx context.Context) ([]api.ContainerDescription, error) {
+	listed, err := listContainers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found := make([]api.ContainerDescription, 0, len(listed))
+	for _, container := range listed {
 		found = append(found, api.ContainerDescription{
-			Name:      container.Names[0], // Podman gives each container one name
+			Name:      container.name(),
 			Image:     container.Image,
 			State:     container.State,
 			CreatedAt: time.Unix(container.Created, 0).UTC(),
+			AppID:     container.appID(),
 		})
 	}
 	return found, nil

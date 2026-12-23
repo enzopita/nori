@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -13,6 +14,27 @@ type Project struct {
 	// IDRange is the number of its range of user IDs, set by the store. No other
 	// project has it at the same time.
 	IDRange int
+	// Apps and Machines are the names of its apps, and of the machines where it has
+	// some, in order.
+	Apps, Machines []string
+}
+
+const projectColumns = `projects.id, projects.name, projects.id_range,
+	(SELECT json_group_array(apps.name ORDER BY apps.name) FROM apps
+		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL),
+	(SELECT json_group_array(DISTINCT machines.name ORDER BY machines.name) FROM apps JOIN machines ON machines.id = apps.machine_id
+		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL)`
+
+func scanProject(scan func(...any) error) (Project, error) {
+	var project Project
+	var apps, machines string
+	if err := scan(&project.ID, &project.Name, &project.IDRange, &apps, &machines); err != nil {
+		return Project{}, err
+	}
+	if err := errors.Join(json.Unmarshal([]byte(apps), &project.Apps), json.Unmarshal([]byte(machines), &project.Machines)); err != nil {
+		return Project{}, err
+	}
+	return project, nil
 }
 
 // ErrNoIDRange means that every range of user IDs belongs to a project.

@@ -20,12 +20,14 @@ import (
 	"github.com/enzopita/nori/internal/api"
 )
 
-// The operations that an agent offers. The list is fixed: none of them runs a
-// command that the server chooses, or changes anything on the machine besides the
-// number that the agent keeps.
+// What an agent offers. The list is fixed: nothing in it runs a command that the
+// server chooses. An operation is the only thing that changes anything on the
+// machine, besides the number that the agent keeps.
 const (
 	describePath   = "/v1/machine"
 	containersPath = "/v1/containers"
+	appsPath       = "/v1/apps"
+	operationsPath = "/v1/operations"
 	numberPath     = "/v1/number"
 	lifePath       = "/v1/sign-of-life"
 	refusePath     = "/v1/refusal"
@@ -90,6 +92,9 @@ type Machine struct {
 	// loss of power brings the one before back. Neither runs after Serve returns.
 	Number     func() (int64, error)
 	KeepNumber func(number int64) error
+	// Apps are what the agent does to the apps of the machine, or nil for one that
+	// connects only to find out whether the server accepts it.
+	Apps Apps
 }
 
 // connectionNumber tells an agent that has everything of the last connection of
@@ -151,6 +156,9 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	mux.HandleFunc("GET "+containersPath, func(w http.ResponseWriter, r *http.Request) {
 		answer(w, r, machine.Containers)
 	})
+	if machine.Apps != nil {
+		offerApps(mux, machine.Apps)
+	}
 	s := &http.Server{Handler: mux, Protocols: http2Only(), HTTP2: signsOfLife(), ReadHeaderTimeout: callTimeout}
 	defer s.Close()
 	go s.Serve(&listener{conn: watched, closed: make(chan struct{})}) //nolint:errcheck // it ends with the connection, which says why

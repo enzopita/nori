@@ -1,0 +1,140 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// App is what the store keeps of an app.
+type App struct {
+	app.App // with its project
+	Machine Machine
+	// ShouldRun is what a person wants. Only the machine knows whether the app runs.
+	ShouldRun bool
+	// Document is the one of the current revision. While the app is being created, it
+	// is the one that the app will have.
+	Document app.Document
+	Revision *Revision // the current one, or nil while the app is being created
+}
+
+// Revision is what the store keeps of a revision, besides its document.
+type Revision struct {
+	Number    int64
+	Image     string // exact version
+	Ready     bool   // whether the app became ready with it
+	Operation string // ID of the operation that made it
+	CreatedAt time.Time
+}
+
+// appColumns are what scanApp reads, of appTables.
+const (
+	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
+		machines.architecture, apps.should_run,
+		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
+		revisions.number, revisions.image, revisions.ready, revisions.operation_id, revisions.created_at`
+	appTables = `apps
+		JOIN projects ON projects.id = apps.project_id
+		JOIN machines ON machines.id = apps.machine_id
+		LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
+)
+
+func scanApp(scan func(...any) error, more ...any) (App, error) {
+	var a App
+	var document string
+	var number, createdAt sql.NullInt64
+	var image, operation sql.NullString
+	var ready sql.NullBool
+	if err := scan(append([]any{
+		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
+		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &ready, &operation, &createdAt,
+	}, more...)...); err != nil {
+		return App{}, err
+	}
+	if err := json.Unmarshal([]byte(document), &a.Document); err != nil {
+		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
+	}
+	if number.Valid {
+		a.Revision = &Revision{
+			Number: number.Int64, Image: image.String, Ready: ready.Bool, Operation: operation.String,
+			CreatedAt: time.Unix(createdAt.Int64, 0).UTC(),
+		}
+	}
+	return a, nil
+}
+
+// Apps returns every app that is covered and was not removed, by project and by
+// name.
+func (v View) Apps(ctx context.Context) ([]App, error) {
+	return apps(ctx, v.db, `apps.removed_at IS NULL AND `+coveredByToken, v.by)
+}
+
+// AppsOfProject returns the ones of the project with an ID, if it is covered.
+func (v View) AppsOfProject(ctx context.Context, project string) ([]App, error) {
+	return apps(ctx, v.db, `apps.removed_at IS NULL AND projects.id = ?2 AND `+coveredByToken, v.by, project)
+}
+
+// App returns the app with a name of the project with an ID. It returns
+// ErrNotFound if there is none, or if the project is not covered.
+func (v View) App(ctx context.Context, project, name string) (App, error) {
+	found, err := apps(ctx, v.db, `apps.removed_at IS NULL AND projects.id = ?2 AND apps.name = ?3 AND `+coveredByToken, v.by, project, name)
+	if err != nil {
+		return App{}, err
+	}
+	if len(found) == 0 {
+		return App{}, ErrNotFound
+	}
+	return found[0], nil
+}
+
+func apps(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+appColumns+` FROM `+appTables+` WHERE `+condition+` ORDER BY projects.name, apps.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []App
+	for rows.Next() {
+		a, err := scanApp(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// CreateApp reserves a name of the project for a new app on the machine whose
+// certificate has a fingerprint, and starts the operation that creates it. The
+// entry in the audit log has the ID of the operation. It returns ErrNameTaken if
+// another app of the project has the name, and ErrNotFound if the machine was
+// removed.
+func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha256.Size]byte, document app.Document) (Operation, error) {
+	id := newID()
+	var machineID int64
+	err := c.tx.QueryRowContext(ctx, `SELECT id FROM machines WHERE fingerprint = ? AND removed_at IS NULL`, machine[:]).Scan(&machineID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Operation{}, ErrNotFound
+	}
+	if err != nil {
+		return Operation{}, err
+	}
+	added, err := changesRow(ctx, c.tx, `INSERT INTO apps (id, project_id, machine_id, name, should_run) VALUES (?, ?, ?, ?, TRUE)
+		ON CONFLICT (project_id, name) WHERE removed_at IS NULL DO NOTHING`, id, c.Project.ID, machineID, name)
+	if err != nil {
+		return Operation{}, err
+	}
+	if !added {
+		return Operation{}, ErrNameTaken
+	}
+	return c.startOperation(ctx, id, app.Create, document)
+}

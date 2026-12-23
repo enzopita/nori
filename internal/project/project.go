@@ -1,4 +1,5 @@
-// Package project decides about projects and what they have.
+// Package project decides about projects and what they have: their apps, the
+// revisions of each app, and the operations that change them.
 package project
 
 import (
@@ -6,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/background"
 	"github.com/enzopita/nori/internal/store"
 )
 
@@ -14,10 +16,17 @@ type Project = store.Project
 
 // Manager decides about the projects of one server. It reaches the data only
 // through the access control, which checks what each access token covers.
-type Manager struct{ control *access.Control }
+type Manager struct {
+	control *access.Control
+	agents  Agents
+	work    *background.Group
+}
 
-// New returns the manager of the projects of the server with this access control.
-func New(control *access.Control) *Manager { return &Manager{control: control} }
+// New returns the manager of the projects of the server with this access control and
+// these agents. The operations that it starts run in work.
+func New(control *access.Control, agents Agents, work *background.Group) *Manager {
+	return &Manager{control: control, agents: agents, work: work}
+}
 
 var (
 	// ErrNameTaken means that another project has the same name.
@@ -34,7 +43,7 @@ func (m *Manager) Projects(ctx context.Context, by access.Identity) ([]Project, 
 // Project describes the project with a name. It returns access.ErrProjectNotFound
 // if there is none that the access token covers.
 func (m *Manager) Project(ctx context.Context, by access.Identity, name string) (Project, error) {
-	return m.control.Project(ctx, by, access.ActionReadProject, name)
+	return m.control.Project(ctx, by, access.ActionReadProject, name, name)
 }
 
 // Create creates a project, and gives it a range of user IDs. It needs admin

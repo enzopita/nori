@@ -206,9 +206,10 @@ func (m *podmanMachine) join(admin *computer, name string) *process {
 // nothing if it does not show it. The computer can have others.
 func (c *computer) containerNamed(name string) container {
 	c.t.Helper()
-	for _, listed := range c.containers().Containers {
-		if listed.Name == name {
-			return listed
+	list := c.containers().Containers
+	for i := range list {
+		if list[i].Name == name {
+			return list[i]
 		}
 	}
 	return container{}

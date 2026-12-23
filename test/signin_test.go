@@ -120,6 +120,9 @@ const (
 	exitUnauthenticated = 3 // the access token, or the join token, is missing or refused
 	exitUntrusted       = 4 // the server is not the expected one
 	exitDenied          = 5 // the permission is not enough
+	exitNotDone         = 7 // the change did not work
+	exitOffline         = 9 // the machine is offline, and nothing changed
+	exitNotKnown        = 10
 )
 
 func TestLoginRefusesAnotherServer(t *testing.T) {

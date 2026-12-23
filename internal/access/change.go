@@ -25,31 +25,34 @@ var ErrProjectNotFound = errors.New("there is no project with this name, or the 
 func (c *Control) View(by Identity) store.View { return c.store.View(by.accessTokenID) }
 
 // Project returns the project with a name, to read something of it. Every
-// permission can. It returns ErrProjectNotFound if there is none that the access
+// permission can. The target is what the audit log says that was read, if it was
+// denied. It returns ErrProjectNotFound if there is none that the access
 // token covers, as ChangeProject does.
-func (c *Control) Project(ctx context.Context, by Identity, action, name string) (store.Project, error) {
+func (c *Control) Project(ctx context.Context, by Identity, action, name, target string) (store.Project, error) {
 	project, err := c.View(by).Project(ctx, name)
 	if errors.Is(err, store.ErrProjectNotFound) {
-		return store.Project{}, c.projectNotFound(ctx, by, action, name)
+		return store.Project{}, c.NotFound(ctx, by, action, target, ErrProjectNotFound)
 	}
 	return project, err
 }
 
-// projectNotFound returns ErrProjectNotFound. If the access token covers only some
-// projects, it records the attempt in the audit log, whether the project exists or
-// not: otherwise, how long the answer takes would tell which.
-func (c *Control) projectNotFound(ctx context.Context, by Identity, action, target string) error {
+// NotFound returns why, which says that something does not exist or that the access
+// token does not cover it. If the access token covers only some projects, it records
+// the attempt in the audit log, whether the thing exists or not: otherwise, how long
+// the answer takes would tell which.
+func (c *Control) NotFound(ctx context.Context, by Identity, action, target string, why error) error {
 	if by.Scope.Installation {
-		return ErrProjectNotFound
+		return why
 	}
-	return c.deny(ctx, by, action, target, ErrProjectNotFound)
+	return c.deny(ctx, by, action, target, why)
 }
 
 // ChangeProject makes a change to the project with a name, for a module that
 // decides about what projects have. It needs a permission over that project. The
 // target is what the audit log says that the change is about. The function change
 // makes it, and it is added to the audit log in the same transaction, in which the
-// access token is checked too.
+// access token is checked too. If the change starts an operation, the audit log says
+// that it was accepted, and later how the operation ended.
 //
 // It returns ErrProjectNotFound if there is no such project that the access token
 // covers, a DeniedError if the permission is not enough, and ErrUnauthenticated if
@@ -65,7 +68,7 @@ func (c *Control) ChangeProject(ctx context.Context, by Identity, needs Permissi
 		return change(open)
 	})
 	if errors.Is(err, store.ErrProjectNotFound) {
-		return c.projectNotFound(ctx, by, action, target)
+		return c.NotFound(ctx, by, action, target, ErrProjectNotFound)
 	}
 	return c.recordRefusal(ctx, by, action, target, err)
 }

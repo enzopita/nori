@@ -9,8 +9,8 @@ import (
 	"github.com/enzopita/nori/internal/store"
 )
 
-// No command changes something of a project yet, so these tests call what the
-// first one will.
+// The tests of nori app create cover this through a command. These add each
+// permission of each kind of access token, and a change that fails halfway.
 
 // changesOf is an access control with the projects blog and shop.
 func changesOf(t *testing.T) control {
