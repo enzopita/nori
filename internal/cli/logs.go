@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -165,7 +164,7 @@ func (o *logOutput) showAll(found api.Logs) error {
 func (o *logOutput) show(line api.LogLine, more bool) error {
 	var err error
 	if o.inJSON {
-		err = json.NewEncoder(o.out).Encode(line)
+		err = writeJSON(o.out, line)
 	} else {
 		err = o.printer.print(line)
 	}
