@@ -321,6 +321,9 @@ func TestChangeThatCannotGoBackFails(t *testing.T) {
 	if failed.Made != 0 {
 		t.Errorf("the operation made the revision %d, want none", failed.Made)
 	}
+	if failed.Unrestored {
+		t.Error("the operation says that the app does not have back what it had")
+	}
 	now := admin.appNow()
 	if now.State != "restarting" {
 		t.Errorf("the app is %s, want restarting", now.State)
@@ -333,6 +336,43 @@ func TestChangeThatCannotGoBackFails(t *testing.T) {
 	}
 	if got := web.unitOfApp(before.ID); got != unit {
 		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+	}
+}
+
+func TestChangeThatNeverRanSaysThatTheAppHasWhatItHad(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		breaks func(web *computer)
+		stops  bool
+		state  string
+	}{
+		"because its unit cannot be written":        {func(web *computer) { web.keepsUnitsAsTheyAre() }, false, "running"},
+		"because systemd does not read it":          {func(web *computer) { web.makesSystemd("reloads-fail") }, false, "running"},
+		"because systemd does not read it, stopped": {func(web *computer) { web.makesSystemd("reloads-fail") }, true, "stopped"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			before := admin.createdApp("blog/web")
+			if test.stops {
+				admin.changed("stop", "blog/web")
+			}
+			test.breaks(web)
+
+			refused := checkFailure(t, admin.change("change", "blog/web", "--variable", "A=1", "--json"), "failed")
+			if want := "the app blog/web was not changed, and has the configuration and the image that it had: "; !strings.HasPrefix(refused.Error, want) {
+				t.Errorf("printed %q, want it to begin with %q", refused.Error, want)
+			}
+			if admin.operation(refused.Operation).Unrestored {
+				t.Error("the operation says that the app does not have back what it had")
+			}
+			if now := admin.appNow(); now.State != test.state || *now.Revision != *before.Revision || len(now.Drift) != 0 {
+				t.Errorf("the app is %+v, want %+v, %s", now, before, test.state)
+			}
+			if got := web.containersOf(before.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+		})
 	}
 }
 

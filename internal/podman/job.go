@@ -187,7 +187,7 @@ func changeJob(ctx context.Context, order app.Order, made Made, journal Journal)
 		if isAsBefore, err := configureJob(ctx, order, made, journal); err != nil {
 			outcome, interruption := outcomeOf(ctx, false, err)
 			if interruption == nil && !isAsBefore {
-				outcome.KeepsVolumes, outcome.DataFolders = true, made.DataFolders
+				outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, true
 			}
 			return outcome, interruption
 		}
@@ -304,7 +304,10 @@ func readJobEnd(ctx context.Context, appID string) (jobEnd, error) {
 		Exited   bool `json:"Exited"`
 		ExitCode int  `json:"ExitCode"`
 	}
-	if err := list(ctx, &listed, "ps", "--all", "--filter", "name=^"+containerName(appID)+"$", "--format", "json"); err != nil {
+	err := answeredSoon(ctx, func(ctx context.Context) error {
+		return list(ctx, &listed, "ps", "--all", "--filter", "name=^"+containerName(appID)+"$", "--format", "json")
+	})
+	if err != nil {
 		return jobEnd{}, fmt.Errorf("cannot read how the container of the job ended: %w", err)
 	}
 	switch {

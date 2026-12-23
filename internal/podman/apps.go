@@ -734,7 +734,7 @@ func removeContainers(ctx context.Context, appID string) error {
 		if c.appID() != appID {
 			continue
 		}
-		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
+		if err := act(ctx, nil, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
 			return fmt.Errorf("cannot remove the container of the app: %w", err)
 		}
 	}

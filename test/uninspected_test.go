@@ -19,17 +19,26 @@ func onceChecked(script string) (commands, whole string) {
 
 func TestAppGoesBackIfPodmanDoesNotSayWhetherItHasAHealthCheck(t *testing.T) {
 	t.Parallel()
-	_, admin, web := startServerWithMachine(t)
-	before := admin.createdApp("blog/web")
-	web.breaksPodmanFor(`container\ inspect\ *`, "if /bin/grep -q A=new \"$HOME/unit-in-container-"+appPrefix+before.ID+"\"; then "+hangs+"; fi")
+	for name, test := range map[string]struct{ script, logged string }{
+		"because it does not answer": {hangs, "no answer from Podman in time"},
+		"because it fails":           {failsWith(saysPrivate, 125), privateName},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			before := i.admin.createdApp("blog/web")
+			i.web.breaksPodmanFor(`container\ inspect\ *`, "if /bin/grep -q A=new \"$HOME/unit-in-container-"+appPrefix+before.ID+"\"; then\n"+test.script+"\nfi")
 
-	r := admin.change("change", "blog/web", "--variable", "A=new", "--json")
-	operation := admin.operation(parseFailure(t, r.stderr).Operation)
-	if want := "cannot read whether the container has a health check: no answer from Podman in time"; operation.Result != "undone" || !strings.Contains(operation.Reason, want) {
-		t.Errorf("the operation has %s (%s), want undone, because %s", operation.Result, operation.Reason, want)
-	}
-	if now := admin.appNow(); now.State != "running" || *now.Revision != *before.Revision || len(now.Drift) != 0 {
-		t.Errorf("the app is %+v, want it running as before", now)
+			r := i.admin.change("change", "blog/web", "--variable", "A=new", "--json")
+			operation := i.admin.operation(parseFailure(t, r.stderr).Operation)
+			if operation.Result != "undone" || operation.Reason != endsUncompared {
+				t.Errorf("the operation has %s (%s), want undone (%s)", operation.Result, operation.Reason, endsUncompared)
+			}
+			i.agent.waitForMessage(test.logged)
+			if now := i.admin.appNow(); now.State != "running" || *now.Revision != *before.Revision || len(now.Drift) != 0 {
+				t.Errorf("the app is %+v, want it running as before", now)
+			}
+		})
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -118,8 +119,6 @@ func (c *appCheck) find(ctx context.Context) {
 	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
 }
 
-var errNoAnswer = errors.New("no answer from Podman in time")
-
 // until returns until when Podman can take to answer, which is until the app has to be ready.
 // After an interruption, that time can be over although the app is ready, so the first
 // question has some time.
@@ -133,6 +132,13 @@ func (c *appCheck) until(isFirst bool) time.Time {
 // isDamaged reports whether nobody knows if the app has a health check because the database
 // of Podman is damaged.
 func (c *appCheck) isDamaged() bool { return !c.isKnown && causeIn(c.err) == Damaged }
+
+// whyUnknown returns why nobody knows whether the app has a health check. What Podman said is
+// only for the log.
+func (c *appCheck) whyUnknown() error {
+	slog.Error("could not check the container of an app", "app", c.app, "error", c.err)
+	return uncheckedContainerError{c.err}
+}
 
 // healthcheck is what Podman says of the health check of an image or of a container.
 type healthcheck struct {
@@ -152,7 +158,7 @@ func (c *appCheck) passes(ctx context.Context) bool {
 	}
 	ctx, cancel := context.WithDeadline(ctx, c.until(c.next.IsZero())) // the check can take longer than that
 	defer cancel()
-	_, err := run(ctx, "healthcheck", "run", containerName(c.app))
+	err := act(ctx, nil, "healthcheck", "run", containerName(c.app))
 	c.next = time.Now().Add(max(checkInterval, time.Since(c.begun)/5))
 	return err == nil
 }
@@ -161,7 +167,7 @@ func (c *appCheck) passes(ctx context.Context) bool {
 // times, the last one with an exit code, or never.
 func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	if c.isDamaged() {
-		return c.err
+		return c.whyUnknown()
 	}
 	var reason strings.Builder
 	switch {
@@ -170,7 +176,7 @@ func (c *appCheck) whyNotReady(failures int, exitCode string) error {
 	case c.isKnown || c.err == nil || failures > 0: // its container was only gone between two attempts
 		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, c.timeout)
 	default:
-		return fmt.Errorf("%w. %s", c.err, whereToLook(c.app))
+		return c.whyUnknown()
 	}
 	if exitCode != "" {
 		fmt.Fprintf(&reason, " It ended by itself %s with the exit code %s.", times(failures), exitCode)

@@ -20,6 +20,20 @@ func (c *computer) startsFailingChange(web *computer) (operation string, release
 	return operation, release
 }
 
+// checkSaysUnrestored checks that an operation, and nori about it, say that an app does not
+// have back what it had before a change, and what a person can do then.
+func (c *computer) checkSaysUnrestored(o appOperation, name string) {
+	c.t.Helper()
+	if !o.Unrestored {
+		c.t.Error("the operation does not say that the app does not have back what it had")
+	}
+	want := "the change of " + name + " did not work, and Nori could not give it back the revision that it had. " +
+		"It can still have what the change gave it, until nori app apply " + name + " makes it as Nori recorded it again: "
+	if refused := checkFailure(c.t, c.nori("", "operation", "watch", o.ID, "--json"), "failed"); !strings.HasPrefix(refused.Error, want) {
+		c.t.Errorf("printed %q, want it to begin with %q", refused.Error, want)
+	}
+}
+
 // The app then still has what the change gave it, which nobody recorded.
 func TestAppThatCannotGoBackShowsWhatIsDifferent(t *testing.T) {
 	t.Parallel()
@@ -39,9 +53,11 @@ func TestAppThatCannotGoBackShowsWhatIsDifferent(t *testing.T) {
 			repair := test.breaks(web)
 			release()
 
-			if o := admin.ended(operation); o.Result != "failed" || !strings.Contains(o.Reason, "Going back did not work either") {
+			o := admin.ended(operation)
+			if o.Result != "failed" || !strings.Contains(o.Reason, "Going back did not work either") {
 				t.Errorf("the operation has %s (%s), want it failed, also to go back", o.Result, o.Reason)
 			}
+			admin.checkSaysUnrestored(o, "blog/web")
 			now := admin.appNow()
 			if *now.Revision != *before.Revision {
 				t.Errorf("the app has the revision %+v, want %+v", now.Revision, before.Revision)
@@ -80,8 +96,12 @@ func TestJobThatCannotGetItsUnitBackKeepsWhatItNeeds(t *testing.T) {
 			repair := s.machine().keepsUnitsAsTheyAre()
 			reads()
 
-			if o := s.admin.ended(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, endsUnclean) {
+			o := s.admin.ended(started.ID)
+			if o.Result != "failed" || !strings.Contains(o.Reason, endsUnclean) {
 				t.Errorf("the operation has %s (%s), want it failed without having cleaned up", o.Result, o.Reason)
+			}
+			if args[0] == "change" {
+				s.admin.checkSaysUnrestored(o, "blog/migrate")
 			}
 			if got := kindsOf(s.admin.jobNow().Drift); !slices.Equal(got, []string{"unit-changed"}) {
 				t.Errorf("the job has the drift %v, want its unit to be another one", got)
