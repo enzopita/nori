@@ -2,6 +2,7 @@ package test
 
 import (
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -185,6 +186,20 @@ func checkTaken(c *computer, args []string) {
 func TestEveryCommandAndOptionOfTheInstructionsExists(t *testing.T) {
 	t.Parallel()
 	checkMentioned(t, instructions(t))
+}
+
+func TestEveryCommandAndOptionOfTheDocumentsExists(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"docs/guide.md"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			text, err := os.ReadFile("../" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkMentioned(t, string(text))
+		})
+	}
 }
 
 // The codes and the exit codes are the ones of the table of errors of the specification.

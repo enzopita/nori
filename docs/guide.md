@@ -640,6 +640,27 @@ The server gives up on a tool that stalls. A request has 10 seconds to arrive as
 
 Following a log has no such limit. `/api/v1/projects/blog/apps/web/logs/follow` sends one JSON object in each line, and the last one says why it ended, with a `code` such as `too-slow`. The server drops a tool that leaves what it sends unread for 20 seconds, instead of keeping the lines for it, and follows at most 10 logs at the same time. To go on without missing a line, read `/api/v1/projects/blog/apps/web/logs`, and follow again with its `newest` as `after`.
 
+### AI agents
+
+An AI agent uses Nori with the same commands as you. Give it an access token of its own. `read` is enough to look at everything in its projects and to find out why an app failed:
+
+```sh
+nori token create assistant --permission read --project blog
+```
+
+Then print the instructions of your version, in the folder where your AI agent looks for skills. In Claude Code, it is this one:
+
+```sh
+mkdir -p ~/.claude/skills/nori
+nori skill > ~/.claude/skills/nori/SKILL.md
+```
+
+They say to look before changing something, to ask you before deleting, to never repeat the value of a secret, and what to do for each error. Print them again after you update `nori`, because each version has its own.
+
+What protects your apps is the permission of the access token. The instructions only guide the AI agent, and nothing makes it follow them: one with `admin` can remove an app without asking. Even with `read`, it sees the [logs](#apps), where an app can write anything, a secret too.
+
+`nori` uses the session of the user who runs it. If the AI agent runs as you, on a computer where you signed in, it has your permission and not the one of its access token. Run it as another user, or on another computer, and sign in there with its access token.
+
 ## Keep it running
 
 The server is the service `nori-server`, and the agent of each machine is `nori-agent`. They belong to the systemd of the user `nori`. They start with the machine, with nobody logged in, and again if they fail. Your apps and containers do not depend on them, and go on while they stop, start or change.
