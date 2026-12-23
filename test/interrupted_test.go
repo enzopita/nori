@@ -66,11 +66,15 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 		"before the app ended by itself":        {"checking", func(web *computer, id string) { web.endsApp(id, 1) }, "failed", 1},
 		"before the machine started again":      {"checking", (*computer).losesApp, "succeeded", 2},
 	} {
-		for _, action := range []string{"create", "start", "restart"} {
+		for _, action := range []string{"create", "start", "restart", "change"} {
 			t.Run(action+" "+moment, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)
-				args, before := []string{"app", action, "blog/web", "--no-wait"}, 0
+				args, before := append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...), 0
+				result, containers := test.result, test.containers
+				if action == "change" && result == "failed" { // it goes back, with one more container
+					result, containers = "undone", containers+1
+				}
 				if action == "create" {
 					args = append(args, "--image", "nginx:1.29")
 				} else {
@@ -98,11 +102,11 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 				test.meanwhile(i.web, started.AppID)
 				i.web.startAgent("agent")
 				waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-				if o := i.admin.operation(started.ID); o.Result != test.result {
-					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+				if o := i.admin.operation(started.ID); o.Result != result {
+					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, result)
 				}
-				if got := i.web.containersOf(started.AppID) - before; got != test.containers {
-					t.Errorf("the operation started %d containers, want %d", got, test.containers)
+				if got := i.web.containersOf(started.AppID) - before; got != containers {
+					t.Errorf("the operation started %d containers, want %d", got, containers)
 				}
 			})
 		}
@@ -148,6 +152,40 @@ func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
 	if r := admin.nori("", "operation", "watch", started.ID); r.exitCode != 0 {
 		t.Errorf("once the machine is back, operation watch exited with %d: %s", r.exitCode, r.stderr)
 	}
+}
+
+func TestAppWhoseOperationIsUnknownAcceptsNoOther(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.admin.createdApp("blog/web")
+	release := i.web.holdsDownloads()
+	unknown := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--no-wait")
+	i.admin.waitForStep(unknown.ID, "downloading")
+	kill(i.agent.cmd)
+	i.admin.waitForMachine("web", false)
+
+	for name, arguments := range map[string][]string{
+		"another change":                   {"change", "blog/web", "--variable", "A=1"},
+		"the document that it has already": {"change", "blog/web"}, // which needs no machine
+		"a start":                          {"start", "blog/web"},
+		"a stop":                           {"stop", "blog/web"},
+		"a removal":                        {"remove", "blog/web"},
+	} {
+		r := i.admin.change(arguments[0], arguments[1], append(arguments[2:], "--json")...)
+		if r.exitCode != exitConflict {
+			t.Errorf("%s exited with %d, want %d", name, r.exitCode, exitConflict)
+		}
+		if refused := parseFailure(t, r.stderr); refused.Code != "operation-running" || refused.Operation != unknown.ID {
+			t.Errorf("%s was answered with the code %q and the operation %q, want operation-running and %q", name, refused.Code, refused.Operation, unknown.ID)
+		}
+	}
+
+	release()
+	i.web.startAgent("agent")
+	if r := i.admin.nori("", "operation", "watch", unknown.ID); r.exitCode != 0 {
+		t.Errorf("once the machine is back, operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.admin.changed("change", "blog/web", "--variable", "A=1")
 }
 
 func TestPrivateImageIsDownloadedAfterItsAgentWasKilled(t *testing.T) {
@@ -531,6 +569,7 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	release()
+	i.web.leavesUnitUnfinished(started.AppID)
 	i.web.pullsWith("echo 'Error: manifest unknown: the registry is gone' >&2; exit 125")
 	i.web.startAgent("agent")
 
@@ -599,4 +638,69 @@ func TestSecondAgentInTheSameFolderDoesNotRepeatAnOperation(t *testing.T) {
 	if downloads := i.web.downloads(); downloads != 1 {
 		t.Errorf("the machine downloaded the image %d times, want 1", downloads)
 	}
+}
+
+func TestAgentFinishesTheReplacementOfAContainerWithoutTheServer(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		arguments []string
+		result    string
+		has       string // what the unit has in the end
+	}{
+		"when the new revision works":         {[]string{"change", "blog/web", "--variable", "A=2"}, "succeeded", `Environment="A=2"`},
+		"when the new revision does not work": {[]string{"change", "blog/web", "--variable", "BROKEN=1"}, "undone", `Environment="A=1"`},
+		"when the app was only restarting":    {[]string{"restart", "blog/web"}, "succeeded", `Environment="A=1"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web", "--variable", "A=1")
+			i.web.failsToRunAppsWith("BROKEN=1")
+			release := i.web.holdsStarts()
+			started := readJSON[appOperation](i.admin, append(append([]string{"app"}, test.arguments...), "--no-wait")...)
+			i.admin.waitForStep(started.ID, "starting")
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			i.server.stop()
+			release()
+
+			i.web.startAgentOffline()
+			i.web.waitForRecord(started.ID, `"outcome"`)
+			checkUnitHas(t, i.web.unitOfApp(created.ID), test.has)
+			if state := i.web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
+				t.Errorf("without the server, the app is %+v, want it to run", state)
+			}
+
+			i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			if o := i.admin.operation(started.ID); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if got := i.admin.appNow().State; got != "running" {
+				t.Errorf("the app is %s, want running", got)
+			}
+		})
+	}
+}
+
+func TestAgentWaitsForTheServerBeforeItReplacesAContainer(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	release := i.web.holdsDownloads()
+	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--no-wait")
+	i.admin.waitForStep(started.ID, "downloading")
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.server.stop()
+	release()
+	agent := i.web.startAgentOffline()
+	agent.waitForMessage("not connected to the server")
+	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+	if got := i.web.containersOf(created.ID); got != 1 {
+		t.Errorf("without the server, the app had %d containers, want only the one from before", got)
+	}
+
+	i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).Result == "succeeded" })
 }

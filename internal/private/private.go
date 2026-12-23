@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -72,7 +73,7 @@ func Create(path string) (*File, error) {
 	}
 	// A temporary file is readable only by its owner, and renaming it never
 	// leaves half a file behind, once its content is on the disk.
-	temporary, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-")
+	temporary, err := os.CreateTemp(filepath.Dir(path), temporaryPrefix(path))
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +124,27 @@ func Remove(path string) error {
 	}
 	return syncDirectory(filepath.Dir(path))
 }
+
+// RemoveUnfinished removes what a program left that was killed between Create and
+// Replace for a path. Nobody can be replacing the file meanwhile.
+func RemoveUnfinished(path string) error {
+	files, err := os.ReadDir(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), temporaryPrefix(path)) {
+			err = errors.Join(err, Remove(filepath.Join(filepath.Dir(path), file.Name())))
+		}
+	}
+	return err
+}
+
+// temporaryPrefix is how the name begins that a file has until it is in its place.
+func temporaryPrefix(path string) string { return filepath.Base(path) + "-" }
 
 // syncDirectory puts on the disk which files a directory has. A folder of Windows
 // in WSL cannot do that, and keeps what it can.

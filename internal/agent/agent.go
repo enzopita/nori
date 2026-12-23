@@ -57,6 +57,9 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 	if err != nil {
 		return err
 	}
+	if err := apps.resume(); err != nil {
+		return err
+	}
 	forget := func(ctx context.Context) {
 		if err := podman.ForgetFailures(ctx); err != nil {
 			slog.Error("the apps that fail keep their longest wait", "error", err)
