@@ -20,6 +20,7 @@ type listedApp struct {
 // appsOf is what a test creates on one machine.
 type appsOf struct {
 	web, db   listedApp // of one project
+	log       []logLine // of web
 	ended     listedApp // ended at once, and failed
 	unmanaged string    // ID of a container that has the name of an app, and is none
 }
@@ -121,6 +122,7 @@ func TestAppsComeBack(t *testing.T) {
 		}
 	})
 	step(t, "apart from other projects", func(t *testing.T, m *machine) { m.checkIsolation(t, *apps[m]) })
+	step(t, "with a log", func(t *testing.T, m *machine) { apps[m].log = m.logOfWeb(t) })
 
 	step(t, "after a restart", func(t *testing.T, m *machine) {
 		m.restart(t)
@@ -129,6 +131,7 @@ func TestAppsComeBack(t *testing.T) {
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
 	}
+	step(t, "and their logs go on", func(t *testing.T, m *machine) { m.checkLogOfWeb(t, apps[m].log) })
 
 	step(t, "after a restart with the server and the agents stopped", func(t *testing.T, m *machine) {
 		m.must(t, userSystemctl+"disable --now nori-agent")
