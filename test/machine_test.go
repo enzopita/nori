@@ -751,7 +751,7 @@ func TestSecondAgentDoesNotUndoWhatTheFirstOneJoined(t *testing.T) {
 	slow := *m
 	slow.path = filepath.Join(m.home, "slow") + ":" + os.Getenv("PATH")
 	asked, answer := filepath.Join(m.home, "asked"), filepath.Join(m.home, "answer")
-	script := fmt.Sprintf("#!/bin/sh\ntouch %s\nuntil [ -e %s ]; do sleep 0.01; done\necho podman version 5.4.2\n", asked, answer)
+	script := fmt.Sprintf("#!/bin/sh\ntouch %s\nuntil [ -e %s ]; do sleep 0.01; done\nexec %s \"$@\"\n", asked, answer, filepath.Join(m.home, "bin", "podman"))
 	if err := os.Mkdir(filepath.Join(m.home, "slow"), 0o700); err != nil {
 		t.Fatal(err)
 	}
