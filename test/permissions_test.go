@@ -40,6 +40,14 @@ func runFix(t *testing.T, warning string) {
 	}
 }
 
+// runFix waits for the process to warn, and runs the command that the warning gives.
+// The warning can arrive after what the process printed for its start.
+func (p *process) runFix() {
+	p.t.Helper()
+	waitUntil(p.t, "nori says how to change what it warns about", func() bool { return fixPattern.MatchString(p.stderr.String()) })
+	runFix(p.t, p.stderr.String())
+}
+
 // exposeServer returns the data of a server that ran before, in a directory that
 // every user can enter, where they can read the file with this name.
 func (c *computer) exposeServer(name string) (data string) {
@@ -63,9 +71,7 @@ func TestServerWarnsWhenOthersCanReadItsData(t *testing.T) {
 			t.Parallel()
 			c := newComputer(t)
 			s := c.startServer("--data", c.exposeServer(name))
-			if want := "Warning: " + serverWarning; !strings.HasPrefix(s.stderr.String(), want) {
-				t.Errorf("printed %q, want it to say %q", s.stderr.String(), want)
-			}
+			s.waitForMessage("Warning: " + serverWarning)
 		})
 	}
 }
@@ -76,7 +82,7 @@ func TestCommandOfTheWarningProtectsAllTheDataOfTheServer(t *testing.T) {
 	data := c.exposeServer("nori.db")
 
 	// While the server runs, some of its data is in other files.
-	runFix(t, c.startServer("--data", data).stderr.String())
+	c.startServer("--data", data).runFix()
 	for path, mode := range modes(t, data) {
 		if !mode.IsDir() && mode.Perm()&0o077 != 0 {
 			t.Errorf("%s has mode %v", path, mode)
@@ -90,8 +96,10 @@ func TestServerDoesNotWarnAboutDataThatItsDirectoryProtects(t *testing.T) {
 	data := c.exposeServer("nori.key")
 	chmod(t, data, 0o700)
 
-	if s := c.startServer("--data", data); s.stderr.String() != "" {
-		t.Errorf("printed %q", s.stderr.String())
+	s := c.startServer("--data", data)
+	s.stop() // so that it printed everything
+	if text := s.stderr.String(); text != "" {
+		t.Errorf("printed %q", text)
 	}
 }
 
@@ -131,6 +139,7 @@ func TestAgentWarnsOnlyOnceWhenOthersCanReadItsData(t *testing.T) {
 	s.stop()
 	admin.startServer("--data", data, "--listen", s.address)
 	waitUntil(t, "the agent is connected again", func() bool { return strings.Count(agent.stdout.String(), "is connected to") == 2 })
+	agent.stop() // so that it printed everything
 	if n := strings.Count(agent.stderr.String(), "Warning: "+agentWarning); n != 1 {
 		t.Errorf("warned %d times, want once:\n%s", n, agent.stderr.String())
 	}
@@ -143,10 +152,12 @@ func TestCommandOfTheWarningProtectsTheDataOfTheAgent(t *testing.T) {
 	data := m.exposeAgent(admin)
 
 	agent := m.startAgent("agent", "--data", data)
-	runFix(t, agent.stderr.String())
+	agent.runFix()
 	agent.stop()
-	if again := m.startAgent("agent", "--data", data); again.stderr.String() != "" {
-		t.Errorf("printed %q", again.stderr.String())
+	again := m.startAgent("agent", "--data", data)
+	again.stop() // so that it printed everything
+	if text := again.stderr.String(); text != "" {
+		t.Errorf("printed %q", text)
 	}
 }
 

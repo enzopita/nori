@@ -11,9 +11,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // systemctlName is the program that nori asks to manage its services. The tests
@@ -95,8 +98,37 @@ func (s systemd) run(args []string) error {
 	return fmt.Errorf("the stand-in for systemctl does not know %v", args)
 }
 
+// lock keeps the units that systemd knows as they are until the caller calls unlock.
+// With unix.LOCK_EX, only the caller can read and change them. Each command runs in a
+// process of its own, so the lock is on a file.
+func (s systemd) lock(how int) (unlock func() error, err error) {
+	file, err := os.OpenFile(s.state("lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(file.Fd()), how); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file.Close, nil
+}
+
+// loadedUnit returns a unit as systemd knows it.
+func (s systemd) loadedUnit(unit string) (content []byte, err error) {
+	unlock, err := s.lock(unix.LOCK_SH)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	return os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+}
+
 // reload reads the units again. Until then, systemd uses the ones it knows.
-func (s systemd) reload() error {
+func (s systemd) reload() (err error) {
+	unlock, err := s.lock(unix.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
 	if err := os.RemoveAll(s.state("loaded")); err != nil {
 		return err
 	}
@@ -136,7 +168,7 @@ func (s systemd) start(unit string) error {
 	if s.process(unit) != nil {
 		return nil
 	}
-	content, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	content, err := s.loadedUnit(unit)
 	if err != nil {
 		return fmt.Errorf("Failed to start %s.service: Unit %[1]s.service not found", unit)
 	}
@@ -267,4 +299,41 @@ func (c *computer) journal(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return string(content)
+}
+
+// The real systemd does one thing at a time, and an agent creates several apps at the
+// same time.
+func TestStandInForSystemdReloadsWhileItIsAskedForMore(t *testing.T) {
+	t.Parallel()
+	s := systemd{home: t.TempDir()}
+	const app = appPrefix + "abcdefghijkl"
+	if err := os.MkdirAll(s.quadlets(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.quadlets(), app+".container"), []byte("[Service]\nRestart=always\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.state("loaded"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reload(); err != nil {
+		t.Fatal(err)
+	}
+	const times = 200
+	var asked sync.WaitGroup
+	for name, ask := range map[string]func() error{
+		"a reload":        s.reload,
+		"another reload":  s.reload,
+		"starting an app": func() error { return s.runForApp("start", app) },
+	} {
+		asked.Go(func() {
+			for range times {
+				if err := ask(); err != nil {
+					t.Errorf("%s fails: %v", name, err)
+					return
+				}
+			}
+		})
+	}
+	asked.Wait()
 }
