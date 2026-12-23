@@ -60,10 +60,11 @@ func (m *Manager) askForPorts(ctx context.Context, machine access.Machine, docum
 			asked = append(asked, port.Machine)
 		}
 	}
-	used, err := m.agents.UsedPorts(ctx, machine.Fingerprint, asked)
-	if errors.Is(err, ErrMachineOffline) {
+	agent, err := m.agents.Of(machine.Fingerprint)
+	if err != nil {
 		return machinePorts{}, err
 	}
+	used, err := agent.UsedPorts(ctx, asked)
 	if err != nil {
 		if ctx.Err() == nil { // otherwise, whoever asked hung up
 			slog.Error("could not ask a machine which of its ports are free", "machine", machine.Name, "error", err)

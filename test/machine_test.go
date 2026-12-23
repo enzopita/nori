@@ -128,8 +128,9 @@ type machine struct {
 
 // refusal is what the list says of an agent that the server refused.
 type refusal struct {
-	ID     string `json:"id"`
-	Reason string `json:"reason"`
+	ID         string   `json:"id"`
+	Reason     string   `json:"reason"`
+	Operations []string `json:"operations"`
 }
 
 func (c *computer) machines() []machine {

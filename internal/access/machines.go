@@ -60,21 +60,21 @@ func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 }
 
 // RemoveMachine removes a machine, which loses its access at once: every agent
-// with its certificate is disconnected, and cannot connect again. It returns
+// with its certificate is disconnected, and cannot connect again. In the same change,
+// it calls leave with each operation of the machine that did not end. It returns
 // ErrUnauthenticated, and records the attempt in the audit log, if the access
 // token that asks has the permission, and was revoked since it was
 // authenticated.
-func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string) error {
-	if err := c.requireAdmin(ctx, by, actionRemoveMachine, name); err != nil {
+func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string, leave func(*store.OperationChange) error) error {
+	var fingerprint trust.Fingerprint
+	err := c.ChangeInstallation(ctx, by, actionRemoveMachine, name, func(change *store.InstallationChange) (err error) {
+		fingerprint, err = change.RemoveMachine(ctx, name, leave)
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrMachineNotFound
+		}
 		return err
-	}
-	fingerprint, err := c.store.RemoveMachine(ctx, by.accessTokenID, name, by.entry(actionRemoveMachine, name, resultSuccess))
-	switch {
-	case errors.Is(err, store.ErrRevoked):
-		return c.deny(ctx, by, actionRemoveMachine, name, ErrUnauthenticated)
-	case errors.Is(err, store.ErrNotFound):
-		return ErrMachineNotFound
-	case err != nil:
+	})
+	if err != nil {
 		return err
 	}
 	c.agents.Disconnect(fingerprint)

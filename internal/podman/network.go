@@ -3,8 +3,11 @@ package podman
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -103,34 +106,43 @@ func list(ctx context.Context, into any, args ...string) error {
 	return nil
 }
 
-// reserve makes sure that a new app has its name and its range of user IDs for
-// itself, and that its project has its network, which it reports whether it
-// created.
-func reserve(ctx context.Context, a app.App) (created bool, err error) {
+// workloads lists the units and the containers of the machine.
+func workloads(ctx context.Context) ([]thing, error) {
+	found, err := units()
+	if err != nil {
+		return nil, err
+	}
 	containers, err := listContainers(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	written, err := units()
+	for _, c := range containers {
+		found = append(found, thing{kind: "container", name: c.name(), labels: c.Labels})
+	}
+	return found, nil
+}
+
+// reserve makes sure that a new app has its name and its range of user IDs for
+// itself, and that its project has its network. What an interrupted attempt left of
+// the same app is not in the way.
+func reserve(ctx context.Context, a app.App) error {
+	working, err := workloads(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	kept, err := volumes(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	connected, err := networks(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
-	things := slices.Concat(connected, written, kept)
-	for _, c := range containers {
-		things = append(things, thing{kind: "container", name: c.name(), labels: c.Labels})
-	}
+	things := slices.Concat(connected, working, kept)
 	// Starting a unit of Quadlet removes the container that has its name.
-	for _, t := range things {
-		if name := containerName(a.ID); t.kind == "container" && t.name == name || t.kind == "unit" && t.name == name+".container" {
-			return false, fmt.Errorf("the machine has %s, which Nori did not create for this app and does not replace", t)
+	for _, t := range working {
+		if name := containerName(a.ID); (t.name == name || t.name == name+".container") && t.labels[appLabel] != a.ID {
+			return fmt.Errorf("the machine has %s, which Nori did not create for this app and does not replace", t)
 		}
 	}
 	var others []string
@@ -140,7 +152,7 @@ func reserve(ctx context.Context, a app.App) (created bool, err error) {
 		}
 	}
 	if len(others) > 0 {
-		return false, fmt.Errorf("the machine still has something of another project with the same range of user IDs, which could read what this app writes. "+
+		return fmt.Errorf("the machine still has something of another project with the same range of user IDs, which could read what this app writes. "+
 			"Remove it from the machine first: %s", strings.Join(others, ", "))
 	}
 	name := networkName(a.Project.ID)
@@ -149,12 +161,41 @@ func reserve(ctx context.Context, a app.App) (created bool, err error) {
 			continue
 		}
 		if !n.isolated || n.labels[projectLabel] != a.Project.ID || n.labels[rangeLabel] != strconv.Itoa(a.Project.IDRange) {
-			return false, fmt.Errorf("the machine has %s, which is not as Nori creates it, so it could connect the app to others", n)
+			return fmt.Errorf("the machine has %s, which is not as Nori creates it, so it could connect the app to others", n)
 		}
-		return false, nil
+		return nil
 	}
 	// Without the option, the apps of another network can reach these by address.
 	_, err = run(ctx, "network", "create", "--opt", "isolate=strict", "--label", projectLabel+"="+a.Project.ID,
 		"--label", rangeLabel+"="+strconv.Itoa(a.Project.IDRange), name)
-	return err == nil, err
+	return err
+}
+
+// removeUnusedNetwork removes the network of a project that has no app on the machine
+// anymore. A network that has a container of someone else stays, because the container
+// would lose it.
+func removeUnusedNetwork(ctx context.Context, project app.Project) error {
+	written, err := units()
+	if err != nil {
+		return err
+	}
+	ofProject := func(t thing) bool { return t.labels[projectLabel] == project.ID }
+	if slices.ContainsFunc(written, ofProject) {
+		return nil
+	}
+	connected, err := networks(ctx)
+	if err != nil {
+		return err
+	}
+	name := networkName(project.ID)
+	if !slices.ContainsFunc(connected, func(n thing) bool { return n.name == name && ofProject(n) }) {
+		return nil
+	}
+	_, err = run(ctx, "network", "rm", name)
+	const inUse = 2 // how podman network rm exits then
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == inUse {
+		slog.Warn("the network of a project without apps stays, because a container of someone else uses it", "network", name)
+		return nil
+	}
+	return err
 }

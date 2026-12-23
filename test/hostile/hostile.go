@@ -21,7 +21,8 @@ const (
 	Ports       = "/v1/ports"
 
 	number     = "/v1/number"
-	operations = "/v1/operations/"
+	kept       = "/v1/operations"
+	operations = kept + "/"
 )
 
 // HonestMachine is what the agent of an ordinary machine says of it.
@@ -41,6 +42,8 @@ const (
 type Machine struct {
 	Certificate tls.Certificate
 	Answers     map[string]string // to what the server asks, by path
+	// Kept are the operations that the machine says it has, or empty for none.
+	Kept string
 	// Progress is what the machine says of every operation. It accepts them all, unless
 	// this is empty.
 	Progress string
@@ -102,6 +105,8 @@ func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Ser
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case r.URL.Path == kept:
+		io.WriteString(w, cmp.Or(m.Kept, "{}")) //nolint:errcheck // as above
 	case strings.HasPrefix(r.URL.Path, operations) && r.Method == http.MethodGet:
 		io.WriteString(w, m.Progress) //nolint:errcheck // as above
 	case strings.HasPrefix(r.URL.Path, operations) && m.Progress != "":

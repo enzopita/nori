@@ -54,10 +54,9 @@ func UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
 	return used, nil
 }
 
-// checkPorts returns why an app cannot open the ports of its document now, if it
-// cannot.
-func checkPorts(document app.Document) error {
-	for _, port := range document.Ports {
+// checkPorts returns why an app cannot open its ports now, if it cannot.
+func checkPorts(ports []app.Port) error {
+	for _, port := range ports {
 		err := tryPort(port.Machine)
 		switch {
 		case err == nil:

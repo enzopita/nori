@@ -2,13 +2,13 @@ package podman
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/private"
@@ -50,8 +50,8 @@ const (
 	firewallSettings = "# Written by nori, which replaces it.\n[network]\nfirewall_driver = \"nftables\"\n"
 )
 
-// unit is a file of Quadlet that is being written. Every value goes through set, so
-// that none can add a line or an option.
+// unit is a file of Quadlet that is being written. Every value goes through set or
+// setText, so that none can add a line or an option.
 type unit struct {
 	text strings.Builder
 	err  error // of the first value that a unit cannot have
@@ -59,8 +59,8 @@ type unit struct {
 
 func (u *unit) section(name string) { fmt.Fprintf(&u.text, "\n[%s]\n", name) }
 
-// set gives an option a value, exactly as it is. An option that takes several
-// values is set once for each.
+// set gives an option a value that Nori chose or that has a strict format, exactly as
+// it is. An option that takes several values is set once for each.
 func (u *unit) set(option, value string) {
 	// Quadlet would cut a value at a space or a quote, systemd would replace what
 	// follows a percent sign, and a backslash can join two lines.
@@ -73,6 +73,50 @@ func (u *unit) set(option, value string) {
 	fmt.Fprintf(&u.text, "%s=%s\n", option, value)
 }
 
+// setText gives an option a text that can have anything, exactly as it is, if holds
+// says that a unit can have it.
+func (u *unit) setText(option, text string) {
+	if u.err == nil && !holds(text) {
+		u.err = fmt.Errorf("a unit cannot have this text of %s", option)
+	}
+	fmt.Fprintf(&u.text, "%s=%s\n", option, quote(text))
+}
+
+// holds reports whether a unit can have a text exactly. It cannot have NUL, which
+// ends a text for Linux. Quadlet writes U+0080 as a byte that is not UTF-8, and
+// systemd ignores a line that has one, or that has a noncharacter of Unicode.
+func holds(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool {
+		return r == 0 || r == 0x80 || unicode.Is(unicode.Noncharacter_Code_Point, r)
+	})
+}
+
+// quote writes a text as one word of a unit. Quadlet reads the word and writes it
+// again for systemd, which then replaces what follows a percent or a dollar sign,
+// unless there are two of them.
+func quote(text string) string {
+	var quoted strings.Builder
+	quoted.WriteByte('"')
+	for _, r := range text {
+		switch {
+		case r == '"' || r == '\\':
+			quoted.WriteRune('\\')
+			quoted.WriteRune(r)
+		case r == '%' || r == '$':
+			quoted.WriteRune(r)
+			quoted.WriteRune(r)
+		case unicode.IsPrint(r):
+			quoted.WriteRune(r)
+		case r < 0x80:
+			fmt.Fprintf(&quoted, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&quoted, `\U%08x`, r)
+		}
+	}
+	quoted.WriteByte('"')
+	return quoted.String()
+}
+
 // content returns the file, unless a value cannot be in it.
 func (u *unit) content() ([]byte, error) {
 	if u.err != nil {
@@ -81,19 +125,30 @@ func (u *unit) content() ([]byte, error) {
 	return []byte(u.text.String()), nil
 }
 
-// appUnit returns the unit of an app that has a document, whose ports of the machine
-// are all chosen, and that runs the exact version of its image. If it
-// starts with the machine, systemd starts it without the help of Nori (ADR 0003).
-func appUnit(of app.App, document app.Document, image string, startsWithMachine bool) ([]byte, error) {
+// configuration is all that the unit of an app says: what the document asks for, once
+// the machine has it.
+type configuration struct {
+	app       app.App
+	image     string // exact version
+	variables []variable
+	ports     []app.Port // with the ones of the machine
+}
+
+// unit returns the unit of the app, which does not start with the machine.
+func (c configuration) unit() ([]byte, error) {
+	of := c.app
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
 	u.section("Unit")
 	fmt.Fprintf(&u.text, "Description=Nori app %s\n", of.FullName()) // the names were checked
+	u.set("StartLimitIntervalSec", "0")                              // systemd would give up on an app that keeps failing
+	u.set("Wants", sharedNetworkUnit)
+	u.set("After", sharedNetworkUnit)
 
 	u.section("Container")
 	u.set("ContainerName", name)
-	u.set("Image", image)
+	u.set("Image", c.image)
 	u.set("Label", appLabel+"="+of.ID)
 	u.set("Label", projectLabel+"="+of.Project.ID)
 	u.set("Label", rangeLabel+"="+ids)
@@ -105,7 +160,14 @@ func appUnit(of app.App, document app.Document, image string, startsWithMachine 
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
-	for _, port := range document.Ports {
+	for _, v := range c.variables {
+		if v.secret != "" {
+			u.set("Secret", v.secret+",type=env,target="+v.name)
+			continue
+		}
+		u.setText("Environment", v.name+"="+v.value)
+	}
+	for _, port := range c.ports {
 		u.set("PublishPort", fmt.Sprintf("%s:%d", port.Address(), port.Container))
 	}
 
@@ -115,11 +177,72 @@ func appUnit(of app.App, document app.Document, image string, startsWithMachine 
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
-	if startsWithMachine {
-		u.section("Install")
-		u.set("WantedBy", "default.target")
-	}
+	// An app that ends by itself starts again after 1 second, and then after about
+	// twice as long each time: 2, 4, 8, 15, 30 and 60 seconds, which is the longest.
+	// This needs systemd 254, which nori doctor checks.
+	u.set("Restart", "always")
+	u.set("RestartSec", "1")
+	u.set("RestartSteps", "6")
+	u.set("RestartMaxDelaySec", "60")
 	return u.content()
+}
+
+// installSection is the end of the unit of an app that starts with the machine.
+// systemd then starts it without the help of Nori (ADR 0003).
+const installSection = "\n[Install]\nWantedBy=default.target\n"
+
+// sharedNetworkUnit is the service that holds the network that all the containers of
+// the user share, from before the first app starts until none runs.
+//
+// Podman creates that network for the first container, and removes it when it counts
+// none that uses it. After a container with user IDs of its own ends, Podman cleans up
+// with the mounts that there were when it started. The first container started before
+// the network was mounted, so Podman does not find it, creates another one in its place,
+// and every other container loses the network. An app that finds the network there when
+// it starts does not do that.
+const sharedNetworkUnit = "nori-shared-network.service"
+
+// systemd stops the service with a signal that ends sleep and that Podman ignores, so
+// Podman gives the network back. It then says that it failed on Ubuntu, where AppArmor
+// does not let it stop the program that connects the network, which ends by itself.
+const sharedNetwork = `# Written by nori, which replaces it.
+
+[Unit]
+Description=Network of the Nori apps
+Wants=podman-user-wait-network-online.service
+After=podman-user-wait-network-online.service
+StopWhenUnneeded=true
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=-podman unshare --rootless-netns sh -c "systemd-notify --ready; exec sleep infinity"
+KillSignal=SIGUSR1
+Restart=always
+`
+
+// startWithMachine makes an app start with the machine or not, and reports whether
+// that changed something. The rest of its unit stays as it is.
+func startWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
+	path, err := unitPath(appID)
+	if err != nil {
+		return false, err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("cannot read the unit of the app: %w", err)
+	}
+	rest, did := strings.CutSuffix(string(content), installSection)
+	if did == starts {
+		return false, nil
+	}
+	if strings.Contains(rest, "\n[Install]") {
+		return false, fmt.Errorf("someone changed when the app starts in %s, which Nori does not replace", path)
+	}
+	if starts {
+		rest += installSection
+	}
+	return true, writeUnit(ctx, appID, []byte(rest))
 }
 
 // unitPath returns where Quadlet looks for the unit of an app.
@@ -139,9 +262,16 @@ func unitDirectory() (string, error) {
 	return filepath.Join(config, "containers", "systemd"), nil
 }
 
-// writeUnit replaces the unit of an app as a whole, with the settings that it needs, and
-// makes systemd read it. A container that runs goes on as it is.
+// writeUnit replaces the unit of an app as a whole, with the settings and the service
+// that it needs, and makes systemd read them. A container that runs goes on as it is.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := replace(filepath.Join(config, "systemd", "user", sharedNetworkUnit), []byte(sharedNetwork)); err != nil {
+		return err
+	}
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
@@ -166,14 +296,14 @@ func replace(path string, content []byte) error {
 	return file.Replace(content)
 }
 
-// removeUnit undoes writeUnit, whether it worked or not. The settings stay, because the
-// other apps need them.
+// removeUnit undoes writeUnit, whether it worked or not. The container has to be
+// stopped already. The settings and the service stay, because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := private.Remove(path); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")

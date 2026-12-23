@@ -50,21 +50,32 @@ func runAsApp(args []string) int {
 		case <-time.After(after):
 		}
 		return code
+	case "need": // runs while an address answers, and says when it starts and ends
+		fmt.Println("started")
+		for answered := time.Now(); time.Since(answered) < time.Second; {
+			if stop.Err() != nil {
+				return 0
+			}
+			if fetch(stop, args[1], io.Discard) == nil {
+				answered = time.Now()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		fmt.Println("ended")
+		return 3
+	case "environment": // prints the variables that the first program of the container received
+		content, err := os.ReadFile("/proc/1/environ")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if _, err := os.Stdout.Write(content); err != nil {
+			return 1
+		}
+		return 0
 	case "fetch": // prints what an address answers
-		ctx, cancel := context.WithTimeout(stop, 3*time.Second)
-		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, args[1], http.NoBody)
-		if err != nil {
+		if err := fetch(stop, args[1], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		defer response.Body.Close()
-		if _, err := io.Copy(os.Stdout, response.Body); err != nil {
 			return 1
 		}
 		return 0
@@ -72,6 +83,23 @@ func runAsApp(args []string) int {
 		fmt.Fprintln(os.Stderr, "the app of the tests does not know", args)
 		return 1
 	}
+}
+
+// fetch copies what an address answers, unless that takes more than 3 seconds.
+func fetch(ctx context.Context, address string, into io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, http.NoBody)
+	if err != nil {
+		return err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	_, err = io.Copy(into, response.Body)
+	return err
 }
 
 // appLayer is the layer that every image of the tests has.
@@ -113,7 +141,8 @@ type appImage struct {
 	command      []string
 	entrypoint   string // appProgram, if it is empty
 	volume       string
-	inIndex      bool // whether an index lists the image, with its architecture
+	variables    []string // each one as name=value
+	inIndex      bool     // whether an index lists the image, with its architecture
 }
 
 const (
@@ -157,6 +186,14 @@ func (r *registry) hold() (release func()) {
 	return sync.OnceFunc(func() { close(held) })
 }
 
+// withdraw makes the registry answer that it has no image. A download that began can
+// end.
+func (r *registry) withdraw() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.manifests)
+}
+
 // published reports whether the registry has a version of an image with a digest.
 func (r *registry) published(digest string) bool {
 	r.mu.Lock()
@@ -180,6 +217,9 @@ func (r *registry) push(tag string, image appImage) string {
 	config := map[string]any{
 		// The label gives each test an image of its own, which it can remove.
 		"Entrypoint": []string{"/" + image.entrypoint}, "Cmd": image.command, "Labels": map[string]string{"test": r.m.name},
+	}
+	if image.variables != nil {
+		config["Env"] = image.variables
 	}
 	if image.volume != "" {
 		config["Volumes"] = map[string]any{image.volume: map[string]any{}}

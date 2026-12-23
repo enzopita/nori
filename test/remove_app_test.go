@@ -1,0 +1,245 @@
+package test
+
+import (
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestRemovedAppLeavesNothing(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(admin, web *computer, created app){
+		"when it was running": func(*computer, *computer, app) {},
+		"when it was stopped": func(admin, _ *computer, _ app) { admin.changed("stop", "blog/web") },
+		"when it was failing": func(_, web *computer, created app) { web.endsApp(created.ID, 3) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--variable", "A=\uffff") // which needs a secret of Podman
+			if len(web.secretsOfPodman()) == 0 {
+				t.Fatal("Podman has no secret of the app")
+			}
+			prepare(admin, web, created)
+			start := len(admin.auditLog())
+
+			r := admin.change("remove", "blog/web")
+			if r.exitCode != 0 {
+				t.Fatalf("app remove exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Removed the app blog/web from web\n"; r.stdout != want {
+				t.Errorf("app remove printed %q, want %q", r.stdout, want)
+			}
+			if traces := web.traces(); len(traces) != 0 {
+				t.Errorf("the machine has %v, want nothing", traces)
+			}
+			if state := web.systemd().appState(appPrefix + created.ID); state.Active != "inactive" {
+				t.Errorf("the service of the app is %s, want inactive", state.Active)
+			}
+			if apps := admin.apps(); len(apps) != 0 {
+				t.Errorf("the server has the apps %+v, want none", apps)
+			}
+			if got, want := parseFailure(t, admin.nori("", "app", "show", "blog/web", "--json").stderr).Code, "app-not-found"; got != want {
+				t.Errorf("the code of app show is %q, want %q", got, want)
+			}
+			entries := admin.auditLog()[start:]
+			if len(entries) == 0 || entries[0].Operation == "" {
+				t.Fatalf("the audit log has %+v, want the operation", entries)
+			}
+			checkEntries(t, entries, []entry{
+				{User: "admin", AccessTokenName: "first", Action: "remove-app", Target: "blog/web", Operation: entries[0].Operation, Result: "accepted"},
+				{User: "admin", AccessTokenName: "first", Action: "remove-app", Target: "blog/web", Operation: entries[0].Operation, Result: "succeeded"},
+			})
+			if o := admin.operation(entries[0].Operation); o.Action != "remove" || o.AppID != created.ID || o.Result != "succeeded" {
+				t.Errorf("the operation is %+v, want the one that removed the app %s", o, created.ID)
+			}
+		})
+	}
+}
+
+func TestRemovingAnAppLeavesTheOthersOfItsProject(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created, other := admin.createdApp("blog/web"), admin.createdApp("blog/api")
+	before := web.traces()
+
+	admin.changed("remove", "blog/web")
+	want := slices.DeleteFunc(before, func(name string) bool { return strings.Contains(name, created.ID) })
+	if got := web.traces(); !slices.Equal(got, want) {
+		t.Errorf("the machine has %v, want %v", got, want)
+	}
+	if apps := admin.apps(); len(apps) != 1 || apps[0].ID != other.ID || apps[0].State != "running" {
+		t.Errorf("the apps are %+v, want only blog/api, running", apps)
+	}
+}
+
+func TestNewAppTakesTheNameOfARemovedOne(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	first := admin.createdApp("blog/web")
+	admin.changed("remove", "blog/web")
+
+	second := admin.createdApp("blog/web")
+	if second.ID == first.ID {
+		t.Errorf("both apps have the ID %s", second.ID)
+	}
+	if second.Revision == nil || second.Revision.Number != 1 || second.Revision.Operation == first.Revision.Operation {
+		t.Errorf("the revision is %+v, want the first one of the new app", second.Revision)
+	}
+	if apps := admin.apps(); len(apps) != 1 || apps[0].ID != second.ID {
+		t.Errorf("the apps are %+v, want only the new one", apps)
+	}
+}
+
+func TestRemovingAsksInATerminal(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		keys    string
+		removes bool
+	}{
+		"and takes yes":     {"yes\n", true},
+		"and takes no":      {"no\n", false},
+		"and takes nothing": {"\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			before := web.traces()
+
+			term := admin.openTerminal("app", "remove", "blog/web")
+			term.waitFor("[y/N] ")
+			for _, want := range []string{"the app blog/web from web", "nginx:1.29", "running", created.ID} {
+				if screen := term.screen.String(); !strings.Contains(screen, want) {
+					t.Errorf("the terminal asks without %q:\n%s", want, screen)
+				}
+			}
+			term.typeKeys(test.keys)
+			if code := term.exitCode(); (code == 0) != test.removes {
+				t.Errorf("app remove exited with %d:\n%s", code, term.screen.String())
+			}
+			if removed := len(admin.apps()) == 0; removed != test.removes {
+				t.Errorf("removed the app: %t, want %t", removed, test.removes)
+			}
+			if !test.removes && !slices.Equal(web.traces(), before) {
+				t.Errorf("the machine has %v, want %v", web.traces(), before)
+			}
+		})
+	}
+}
+
+func TestRemovingNeedsYesOutsideATerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	start := len(admin.auditLog())
+
+	r := admin.nori("yes\n", "app", "remove", "blog/web", "--json")
+	if r.exitCode != exitFailure {
+		t.Errorf("app remove exited with %d, want %d", r.exitCode, exitFailure)
+	}
+	refused := parseFailure(t, r.stderr)
+	if want := "confirmation-needed"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if !strings.Contains(refused.Error, "--yes") {
+		t.Errorf("printed %q, want it to say how to go on", refused.Error)
+	}
+	if state := admin.appNow().State; state != "running" {
+		t.Errorf("the app is %s, want running", state)
+	}
+	checkEntries(t, admin.auditLog()[start:], nil)
+}
+
+func TestRemovingAsksAgainWhenTheNameIsOfAnotherApp(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	term := admin.openTerminal("app", "remove", "blog/web")
+	term.waitFor("[y/N] ")
+	admin.changed("remove", "blog/web")
+	second := admin.createdApp("blog/web")
+
+	term.typeKeys("yes\n")
+	asks := regexp.MustCompile(`(?s)\[y/N\] .*Nothing was removed.*` + second.ID + `.*\[y/N\] `)
+	waitUntil(t, "it asks again", func() bool { return asks.MatchString(term.screen.String()) })
+	if now := admin.appNow(); now.ID != second.ID || now.State != "running" {
+		t.Errorf("the app is %+v, want the second one, running", now)
+	}
+	term.typeKeys("yes\n")
+	if code := term.exitCode(); code != 0 {
+		t.Errorf("app remove exited with %d:\n%s", code, term.screen.String())
+	}
+	if apps := admin.apps(); len(apps) != 0 {
+		t.Errorf("the server has the apps %+v, want none", apps)
+	}
+}
+
+func TestServerRemovesOnlyTheAppThatWasConfirmed(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	first := admin.createdApp("blog/web")
+	admin.changed("remove", "blog/web")
+	second := admin.createdApp("blog/web")
+	start := len(admin.auditLog())
+
+	response := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/apps/web?id="+first.ID, "Bearer "+s.token(), nil)
+	if response.StatusCode != http.StatusConflict {
+		t.Errorf("the server answered %s, want %d", response.Status, http.StatusConflict)
+	}
+	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	unconfirmed := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/apps/web", "Bearer "+s.token(), nil)
+	refused := parseFailure(t, readAll(t, unconfirmed))
+	if want := "invalid-request"; refused.Code != want {
+		t.Errorf("without the ID, the code is %q, want %q", refused.Code, want)
+	}
+	if got, want := locationsOf(refused), []string{"query.id"}; !slices.Equal(got, want) {
+		t.Errorf("without the ID, it blames %q, want %q", got, want)
+	}
+	if now := admin.appNow(); now.ID != second.ID || now.State != "running" {
+		t.Errorf("the app is %+v, want the second one, running", now)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "remove-app", Target: "blog/web", Result: "denied"},
+	})
+}
+
+func TestRemovingAnAppLeavesTheContainersOfOthers(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	// Labels can be copied, and a name can be taken while the app is stopped. Only both
+	// together are of Nori.
+	web.podmanLists([]byte(`[
+		{"Names":["` + appPrefix + created.ID + `"],"Image":"nginx","State":"running","Labels":null},
+		{"Names":["copy"],"Image":"nginx","State":"running","Labels":{"nori.app":"` + created.ID + `"}}
+	]`))
+
+	admin.changed("remove", "blog/web")
+	for _, asked := range web.askedOfPodman() {
+		if strings.HasPrefix(asked, "rm ") {
+			t.Errorf("the agent asked Podman for %q, which removes a container of someone else", asked)
+		}
+	}
+	if traces := web.traces(); len(traces) != 0 {
+		t.Errorf("the machine has %v, want nothing", traces)
+	}
+}
+
+func TestRemovingAnAppRemovesAContainerThatWasLeftBehind(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	name := appPrefix + created.ID
+	web.podmanLists([]byte(`[{"Names":["` + name + `"],"Image":"nginx","State":"exited","Labels":{"nori.app":"` + created.ID + `"}}]`))
+
+	admin.changed("remove", "blog/web")
+	if want := "rm --force --ignore --volumes " + name; !slices.Contains(web.askedOfPodman(), want) {
+		t.Errorf("the agent asked Podman for %q, want also %q", web.askedOfPodman(), want)
+	}
+}

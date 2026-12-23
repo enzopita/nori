@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 )
 
 // What an agent offers. The list is fixed: nothing in it runs a command that the
@@ -41,6 +42,12 @@ const (
 	// maxAnswer is far more than an answer takes, and far less than what would
 	// fill the memory of the server.
 	maxAnswer = 1 << 20
+	// maxOrder is more than an order takes, which has a document. The package json can
+	// write one in more bytes than the API received.
+	maxOrder = 2 * app.MaxDocument
+	// orderTimeout is how long an order has to arrive, which has megabytes if the
+	// document does. Nobody waits for it: the operation runs on its own.
+	orderTimeout = time.Minute
 	// refusalTimeout is how long an agent that is refused can take to hear it.
 	refusalTimeout = 2 * time.Second
 	// silence is how long one side lets the other be silent before it asks for a
@@ -68,12 +75,17 @@ var (
 	// ErrOldNumber means that the agent does not show the number that the server
 	// gave on the last connection of the machine.
 	ErrOldNumber = fmt.Errorf("%w, because it does not have the number of the last connection of this machine", ErrNotAccepted)
+	// ErrMissingOperation means that the agent does not have the permission for an
+	// operation that the server let it begin.
+	ErrMissingOperation = fmt.Errorf("%w, because it has no record of an operation that the server let it begin", ErrNotAccepted)
 	// errUnknownReason is for a reason that only a newer server has.
 	errUnknownReason = fmt.Errorf("%w, for a reason that only a newer version of Nori knows", ErrNotAccepted)
 )
 
 // reasons are the errors that a server can give, as they go over the connection.
-var reasons = map[string]error{"removed": ErrRefused, "another-agent": ErrAnotherAgent, "old-number": ErrOldNumber}
+var reasons = map[string]error{
+	"removed": ErrRefused, "another-agent": ErrAnotherAgent, "old-number": ErrOldNumber, "missing-operation": ErrMissingOperation,
+}
 
 type refusal struct {
 	Reason string `json:"reason"`
@@ -93,8 +105,8 @@ type Machine struct {
 	// loss of power brings the one before back. Neither runs after Serve returns.
 	Number     func() (int64, error)
 	KeepNumber func(number int64) error
-	// Apps are what the agent does to the apps of the machine, or nil for one that
-	// connects only to find out whether the server accepts it.
+	// Apps are what the agent does to the apps of the machine. None of the calls that
+	// change something runs after Serve returns.
 	Apps Apps
 }
 
@@ -136,8 +148,9 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET "+lifePath, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	numbers := numbers{machine: machine}
-	defer numbers.end()
+	connection := new(gate)
+	defer connection.close()
+	numbers := numbers{machine, connection}
 	mux.HandleFunc("GET "+numberPath, numbers.show)
 	mux.HandleFunc("PUT "+numberPath, numbers.keep)
 	mux.HandleFunc("GET "+describePath, func(w http.ResponseWriter, r *http.Request) {
@@ -157,9 +170,7 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	mux.HandleFunc("GET "+containersPath, func(w http.ResponseWriter, r *http.Request) {
 		answer(w, r, machine.Containers)
 	})
-	if machine.Apps != nil {
-		offerApps(mux, machine.Apps)
-	}
+	offerApps(mux, machine.Apps, connection)
 	s := &http.Server{Handler: mux, Protocols: http2Only(), HTTP2: signsOfLife(), ReadHeaderTimeout: callTimeout}
 	defer s.Close()
 	go s.Serve(&listener{conn: watched, closed: make(chan struct{})}) //nolint:errcheck // it ends with the connection, which says why
@@ -180,46 +191,54 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 	}
 }
 
-// numbers answers what the server asks about the number of the connection, until
-// the connection ends. A call that is left behind could otherwise replace the
-// number of the next connection.
+// gate lets calls change what the agent keeps, one at a time, until the connection
+// ends. A call that is left behind could otherwise change it under the next
+// connection.
+type gate struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+// pass returns what do returns, or ErrDisconnected once the connection ended.
+func (g *gate) pass(do func() error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return ErrDisconnected // nobody is there to hear it
+	}
+	return do()
+}
+
+// close waits for the call that is being answered, and refuses the ones after it.
+func (g *gate) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
+}
+
+// numbers answers what the server asks about the number of the connection.
 type numbers struct {
-	machine Machine
-	mu      sync.Mutex
-	ended   bool
+	machine    Machine
+	connection *gate
 }
 
-// end waits for the call that is being answered, and refuses the ones after it.
-func (n *numbers) end() {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.ended = true
-}
-
-func (n *numbers) show(w http.ResponseWriter, r *http.Request) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	answer(w, r, func(context.Context) (connectionNumber, error) {
-		if n.ended {
-			return connectionNumber{}, ErrDisconnected
-		}
-		number, err := n.machine.Number()
-		return connectionNumber{number}, err
+func (n numbers) show(w http.ResponseWriter, r *http.Request) {
+	answer(w, r, func(context.Context) (shown connectionNumber, err error) {
+		err = n.connection.pass(func() (err error) {
+			shown.Number, err = n.machine.Number()
+			return err
+		})
+		return shown, err
 	})
 }
 
-func (n *numbers) keep(w http.ResponseWriter, r *http.Request) {
+func (n numbers) keep(w http.ResponseWriter, r *http.Request) {
 	given, err := read[connectionNumber](r.Body)
 	if err != nil {
 		http.Error(w, "the number is not clear", http.StatusBadRequest)
 		return
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.ended {
-		return // nobody is there to answer
-	}
-	if err := n.machine.KeepNumber(given.Number); err != nil {
+	if err := n.connection.pass(func() error { return n.machine.KeepNumber(given.Number) }); err != nil {
 		answerFailure(w, err)
 		return
 	}
@@ -273,9 +292,9 @@ func (a *Agent) Disconnected() <-chan struct{} { return a.conn.closed }
 // LastSeen returns when the agent last sent something.
 func (a *Agent) LastSeen() time.Time { return a.conn.lastRead() }
 
-// Refuse tells the agent why the server does not accept it, which is
-// ErrRefused, ErrAnotherAgent or ErrOldNumber. It is for the caller to close the
-// agent, which can fail to hear it.
+// Refuse tells the agent why the server does not accept it, which is ErrRefused or one
+// of the errors that are ErrNotAccepted. It is for the caller to close the agent,
+// which can fail to hear it.
 func (a *Agent) Refuse(ctx context.Context, why error) error {
 	ctx, cancel := context.WithTimeout(ctx, refusalTimeout)
 	defer cancel()
@@ -351,7 +370,7 @@ func ask[T any](ctx context.Context, a *Agent, path string) (T, error) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		var nothing T
-		return nothing, fmt.Errorf("the agent answered %s", response.Status)
+		return nothing, failed(response)
 	}
 	return read[T](response.Body)
 }
@@ -367,9 +386,17 @@ func (a *Agent) tell(ctx context.Context, method, path string, value any) error 
 		return err
 	}
 	if response.StatusCode != http.StatusNoContent {
-		err = fmt.Errorf("the agent answered %s", response.Status)
+		err = failed(response)
 	}
 	return errors.Join(err, response.Body.Close())
+}
+
+// failed returns what an agent that did not do what it was asked said.
+func failed(response *http.Response) error {
+	if response.StatusCode == http.StatusNotFound {
+		return app.ErrUnknownOperation // every other path that the server asks exists
+	}
+	return fmt.Errorf("the agent answered %s", response.Status)
 }
 
 // read reads what the other side sent, or returns only an error.

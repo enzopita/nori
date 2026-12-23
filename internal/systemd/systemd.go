@@ -28,3 +28,17 @@ func Control(ctx context.Context, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(string(output)), nil
 }
+
+// Version returns the number of the version of systemd, such as 257.
+func Version(ctx context.Context) (int, error) {
+	output, err := exec.CommandContext(ctx, "systemctl", "--version").Output()
+	if err != nil {
+		return 0, fmt.Errorf("cannot run systemctl: %w", err)
+	}
+	line, _, _ := strings.Cut(string(output), "\n")
+	var number int
+	if _, err := fmt.Sscanf(line, "systemd %d", &number); err != nil {
+		return 0, fmt.Errorf("systemctl says that the version of systemd is %q, which is not a version", line)
+	}
+	return number, nil
+}
