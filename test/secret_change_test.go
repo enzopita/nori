@@ -29,8 +29,11 @@ func TestChangedAppReceivesItsSecrets(t *testing.T) {
 		t.Errorf("the app receives the files %q, want %q", got, files)
 	}
 	after := web.secretsOfPodman()
-	if len(after) != 5 || slices.ContainsFunc(after, func(name string) bool { return slices.Contains(before, name) }) {
-		t.Errorf("Podman has the secrets %q, want 5 and none of the ones from before the change: %q", after, before)
+	if len(after) != 5 {
+		t.Errorf("Podman has the secrets %q, want five", after)
+	}
+	if slices.ContainsFunc(after, func(name string) bool { return slices.Contains(before, name) }) {
+		t.Errorf("Podman has the secrets %q, want none of the ones from before the change: %q", after, before)
 	}
 
 	admin.changed("change", "blog/web", "-e", "KEPT=no", "--remove-secret-file", "/run/kept")
@@ -38,8 +41,11 @@ func TestChangedAppReceivesItsSecrets(t *testing.T) {
 	for _, s := range admin.secrets("blog") {
 		uses[s.Name] = s.Apps
 	}
-	if len(uses["OLD"]) != 0 || !slices.Equal(uses["NEW"], []string{"web"}) {
-		t.Errorf("the secrets are used by %q, want NEW by web and OLD by nobody", uses)
+	if len(uses["OLD"]) != 0 {
+		t.Errorf("the secret OLD has the apps %q, want none", uses["OLD"])
+	}
+	if want := []string{"web"}; !slices.Equal(uses["NEW"], want) {
+		t.Errorf("the secret NEW has the apps %q, want %q", uses["NEW"], want)
 	}
 	if r := admin.nori("", "secret", "delete", "blog/OLD", "--yes"); r.exitCode != 0 {
 		t.Errorf("once no app uses it, secret delete exited with %d: %s", r.exitCode, r.stderr)
@@ -175,8 +181,12 @@ func TestAgentGivesSecretsToAChangedAppWithoutTheServer(t *testing.T) {
 	if state := i.web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
 		t.Errorf("without the server, the app is %+v, want it to run", state)
 	}
-	if unit := i.web.unitOfApp(created.ID); !strings.Contains(unit, `check walrus-8\"]`) || strings.Contains(unit, "walrus-7") {
-		t.Errorf("without the server, the health check does not have its secret, or something else has one:\n%s", unit)
+	unit := i.web.unitOfApp(created.ID)
+	if want := `check walrus-8\"]`; !strings.Contains(unit, want) {
+		t.Errorf("without the server, the health check does not have its secret:\n%s", unit)
+	}
+	if want := "walrus-7"; strings.Contains(unit, want) {
+		t.Errorf("without the server, something else has a secret:\n%s", unit)
 	}
 
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
