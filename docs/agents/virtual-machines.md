@@ -2,7 +2,7 @@
 
 `mise run test:machines` validates behavior between machines: it creates one virtual machine of each system that Nori is tested on, each with 1 vCPU and 1 GB, runs the tests of `test/machines` on all of them at the same time, and deletes them. It takes about eight minutes.
 
-Run it where Multipass is installed. On Windows, that is Windows itself and not WSL, which has no route to the machines.
+Run it where Multipass is installed. It works from Windows and from WSL, which has no route to the machines: from there, the run uses the Multipass of Windows, and a small program of Windows, `test/machines/relay`, carries each connection.
 
 ## Steps
 
