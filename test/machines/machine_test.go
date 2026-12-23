@@ -259,10 +259,31 @@ func (m *machine) restart(t *testing.T) {
 }
 
 // losePower starts the machine again as after a loss of power: nothing stops, and
-// what is not on the disk yet is lost.
+// what is not on the disk yet is lost. Take it for a test about what is on the disk,
+// such as an image that was just downloaded. A test in which Podman changes
+// containers when the power goes needs losePowerExceptOnFedora.
 func (m *machine) losePower(t *testing.T) {
 	t.Helper()
 	m.restartWith(t, "echo b | sudo tee /proc/sysrq-trigger")
+}
+
+// losePowerExceptOnFedora is losePower for a test that needs Podman afterwards, and
+// in which commands of Podman write when the power goes. Fedora only restarts.
+//
+// After a loss of power, the btrfs of Fedora can bring back a journal that SQLite had
+// deleted, and SQLite then writes the old pages of it over the newer database. That
+// can damage the database of Podman, which fails at everything from then on, so the
+// test would fail now and then for a reason that is not Nori. It happened with Linux
+// 7.2.11 and 7.3.10, to plain SQLite as well, and never on the ext4 of Debian and
+// Ubuntu. The file podman-database-damage.md of the notes of phase 1 has the facts.
+func (m *machine) losePowerExceptOnFedora(t *testing.T) {
+	t.Helper()
+	if m.system != "fedora" {
+		m.losePower(t)
+		return
+	}
+	t.Log("fedora restarts instead of losing power")
+	m.restart(t)
 }
 
 func (m *machine) restartWith(t *testing.T, command string) {
