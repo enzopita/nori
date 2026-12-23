@@ -233,8 +233,9 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 	if err != nil {
 		return err
 	}
+	err = removeUnfinishedUnit(of.ID)
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
-		err = removeUnit(ctx, of.ID)
+		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
 	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeVolumesOf(ctx, order.Operation), removeUnusedNetwork(ctx, of.Project))
 }

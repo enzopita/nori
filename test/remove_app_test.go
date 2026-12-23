@@ -12,9 +12,10 @@ import (
 func TestRemovedAppLeavesNothing(t *testing.T) {
 	t.Parallel()
 	for name, prepare := range map[string]func(admin, web *computer, created app){
-		"when it was running": func(*computer, *computer, app) {},
-		"when it was stopped": func(admin, _ *computer, _ app) { admin.changed("stop", "blog/web") },
-		"when it was failing": func(_, web *computer, created app) { web.endsApp(created.ID, 3) },
+		"when it was running":                              func(*computer, *computer, app) {},
+		"when it was stopped":                              func(admin, _ *computer, _ app) { admin.changed("stop", "blog/web") },
+		"when it was failing":                              func(_, web *computer, created app) { web.endsApp(created.ID, 3) },
+		"when an agent was killed while it wrote its unit": func(_, web *computer, created app) { web.leavesUnitUnfinished(created.ID) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
