@@ -231,3 +231,43 @@ func TestNoAppDependsOnOneThatIsBeingRemoved(t *testing.T) {
 		t.Errorf("printed %q, want it to begin with %q", refused.Error, want)
 	}
 }
+
+func TestTwoChangesAtTheSameTimeDoNotMakeACircle(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/api")
+	admin.createdApp("blog/web")
+	release := web.holdsDownloads()
+	defer release()
+	readJSON[appOperation](admin, "app", "change", "blog/api", "--depends-on", "web", "--no-wait")
+
+	refused := parseFailure(t, admin.change("change", "blog/web", "--depends-on", "api", "--json").stderr)
+	if want := "invalid-request"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if want := "these apps would wait for each other: api, web, api"; !strings.Contains(refused.Error, want) {
+		t.Errorf("printed %q, want it to say %q", refused.Error, want)
+	}
+}
+
+// Nobody would find out whether that one exists in the end, because a stopped app waits
+// for nothing.
+func TestStoppedAppDoesNotDependOnOneThatIsBeingCreated(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	release := web.holdsDownloads()
+	creation := readJSON[appOperation](admin, "app", "create", "blog/db", "--image", "nginx:1.29", "--no-wait")
+
+	refused := parseFailure(t, admin.change("change", "blog/web", "--depends-on", "db", "--json").stderr)
+	if want := "operation-running"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if refused.Operation != creation.ID {
+		t.Errorf("the operation is %q, want %q", refused.Operation, creation.ID)
+	}
+	release()
+	admin.waitForResult(creation.ID, "succeeded")
+	admin.changed("change", "blog/web", "--depends-on", "db")
+}
