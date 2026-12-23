@@ -33,9 +33,9 @@ type Error struct {
 	Detail string       `json:"detail" doc:"What went wrong, for a person"`
 	Errors []FieldError `json:"errors,omitempty" doc:"What is wrong with each field, if the request is not valid"`
 	// Operation has the name that it has in the errors of the command.
-	Operation string       `json:"operation,omitempty" doc:"ID of the operation that has to end first, if the code is operation-running"`
-	Current   *SeenApp     `json:"current,omitempty" doc:"The app that has the name now, with its revision, if the code is revision-changed"`
-	Drift     []Difference `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app, if the code is drift"`
+	Operation string   `json:"operation,omitempty" doc:"ID of the operation that has to end first, if the code is operation-running"`
+	Current   *SeenApp `json:"current,omitempty" doc:"The app that has the name now, with its revision, if the code is revision-changed"`
+	Drift     []Drift  `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app, if the code is drift"`
 }
 
 // FieldError says what is wrong with a field of a request.

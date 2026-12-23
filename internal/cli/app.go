@@ -380,14 +380,14 @@ func stateText(a *api.App) string {
 
 // shownDrift says how an app is not as Nori recorded it, and what a person can do. It is
 // empty if the app is as Nori recorded it.
-func shownDrift(drift []api.Difference, name string) string {
+func shownDrift(drift []api.Drift, name string) string {
 	if len(drift) == 0 {
 		return ""
 	}
 	var text strings.Builder
 	text.WriteString("Drift:    this app was changed outside Nori\n")
 	for _, d := range drift {
-		fmt.Fprintf(&text, "  - %s\n", app.Difference(d))
+		fmt.Fprintf(&text, "  - %s\n", app.Drift(d))
 	}
 	fmt.Fprintf(&text, "  To make it as Nori recorded it again, which loses those changes: nori app apply %s\n", name)
 	return text.String()

@@ -49,10 +49,10 @@ func (r Recorded) Check() error {
 	return nil
 }
 
-// Difference is one way in which an app is not as Nori recorded it, because of
+// Drift is one way in which an app is not as Nori recorded it, because of
 // something outside Nori.
-type Difference struct {
-	Kind DifferenceKind `json:"kind"`
+type Drift struct {
+	Kind DriftKind `json:"kind"`
 	// File is the path of the file on the machine, if the difference is in one.
 	File string `json:"file,omitempty"`
 	// Options are the names of what is different, as systemd or Podman calls them. They
@@ -60,21 +60,21 @@ type Difference struct {
 	Options []string `json:"options,omitempty"`
 }
 
-// DifferenceKind says what is different.
-type DifferenceKind string
+// DriftKind says what is different.
+type DriftKind string
 
 // The kinds. A new one is a constant here, with its text in String and its case in
 // Check, and a value of the enum in the api package.
 const (
-	UnitMissing      DifferenceKind = "unit-missing"
-	UnitChanged      DifferenceKind = "unit-changed"
-	ContainerChanged DifferenceKind = "container-changed"
-	NotRunning       DifferenceKind = "stopped" // although it should run
-	NotStopped       DifferenceKind = "started" // although it should not run
+	UnitMissing      DriftKind = "unit-missing"
+	UnitChanged      DriftKind = "unit-changed"
+	ContainerChanged DriftKind = "container-changed"
+	NotRunning       DriftKind = "stopped" // although it should run
+	NotStopped       DriftKind = "started" // although it should not run
 )
 
 // String says what is different, for a person.
-func (d Difference) String() string {
+func (d Drift) String() string {
 	var text string
 	switch d.Kind {
 	case UnitMissing:
@@ -100,7 +100,7 @@ func (d Difference) String() string {
 var ErrDrift = errors.New("the app was changed outside Nori, so nothing changed")
 
 // DriftError is ErrDrift with what is different.
-type DriftError struct{ Drift []Difference }
+type DriftError struct{ Drift []Drift }
 
 func (e DriftError) Error() string {
 	texts := make([]string, 0, len(e.Drift))
@@ -121,8 +121,8 @@ const (
 	maxPath = 4096
 )
 
-// MaxDifferences is how many differences a machine says of one app.
-const MaxDifferences = 100
+// MaxDrift is how many differences a machine says of one app.
+const MaxDrift = 100
 
 // ShortOptions returns the names that a difference can have out of all of them, which
 // are in order. If there are too many, it takes the names of variables out first.
@@ -144,8 +144,8 @@ func ShortOptions(names []string) []string {
 }
 
 // checkDrift returns why some differences are not safe to show, if they are not.
-func checkDrift(drift []Difference) error {
-	if len(drift) > MaxDifferences {
+func checkDrift(drift []Drift) error {
+	if len(drift) > MaxDrift {
 		return errors.New("the machine says too much of what is different in an app")
 	}
 	for _, d := range drift {

@@ -131,7 +131,7 @@ func tryToKeepContainer(ctx context.Context, appID string) error {
 
 // compareContainers returns how the container of each app that runs is not as the one that
 // Nori gave it, if it is not.
-func compareContainers(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string]app.Difference, error) {
+func compareContainers(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string]app.Drift, error) {
 	expected := map[string]madeContainer{}
 	var ids []string
 	for id := range recorded {
@@ -152,7 +152,7 @@ func compareContainers(ctx context.Context, recorded app.Recorded, seen map[stri
 		return nil, err
 	}
 	version := ""
-	different := map[string]app.Difference{}
+	different := map[string]app.Drift{}
 	for id, options := range found {
 		if options == nil || slices.Equal(expected[id].Options, options) {
 			continue
@@ -167,7 +167,7 @@ func compareContainers(ctx context.Context, recorded app.Recorded, seen map[stri
 			before, options = onlyImage(before), onlyImage(options)
 		}
 		if names := changedOptions(before, options); len(names) > 0 {
-			different[id] = app.Difference{Kind: app.ContainerChanged, Options: names}
+			different[id] = app.Drift{Kind: app.ContainerChanged, Options: names}
 		}
 	}
 	return different, nil

@@ -402,7 +402,7 @@ type StartedChange struct {
 	Operation
 	// Drift is what is not as Nori recorded it, if the operation did nothing and ended.
 	// Any other one is refused then, or leaves nothing of it.
-	Drift []app.Difference
+	Drift []app.Drift
 }
 
 // changeApp starts an operation on an app that exists. The audit log has it under the
@@ -463,7 +463,7 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, needs acc
 		if err != nil {
 			return err
 		}
-		var drift []app.Difference
+		var drift []app.Drift
 		if seen != nil {
 			if !isUntouched(seen.App, found) {
 				return errTouched // which undoes the operation, as each error below does

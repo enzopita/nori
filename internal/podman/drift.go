@@ -13,12 +13,12 @@ import (
 
 // findDrift returns what is not as the server recorded it in each app that has something
 // like that. How systemd sees each of the apps is in seen. It changes nothing.
-func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string][]app.Difference, error) {
+func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string][]app.Drift, error) {
 	containers, err := compareContainers(ctx, recorded, seen)
 	if err != nil {
 		return nil, err
 	}
-	drift := map[string][]app.Difference{}
+	drift := map[string][]app.Drift{}
 	stops := false
 	for _, id := range slices.Sorted(maps.Keys(recorded)) {
 		found, err := compareUnit(id, recorded[id], seen[id])
@@ -31,7 +31,7 @@ func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appea
 		if len(found) > 0 {
 			drift[id] = found
 		}
-		stops = stops || slices.ContainsFunc(found, func(d app.Difference) bool { return d.Kind == app.NotRunning })
+		stops = stops || slices.ContainsFunc(found, func(d app.Drift) bool { return d.Kind == app.NotRunning })
 	}
 	// systemd stops every app with the machine, and nobody else did it then.
 	if stops && interrupted(ctx) {
@@ -42,7 +42,7 @@ func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appea
 
 // compareUnit returns, with room for one more difference, how the unit of an app, and whether the app runs, are not as the
 // server recorded them.
-func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Difference, error) {
+func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, error) {
 	path, err := unitPath(appID)
 	if err != nil {
 		return nil, err
@@ -53,16 +53,16 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Differe
 		return nil, err
 	}
 	unit := unitOf(string(content))
-	var found []app.Difference
+	var found []app.Drift
 	switch {
 	case !exists:
-		found = append(found, app.Difference{Kind: app.UnitMissing, File: path})
+		found = append(found, app.Drift{Kind: app.UnitMissing, File: path})
 	case unit.Digest != recorded.Digest:
 		kept, err := readWritten(appID)
 		if err != nil {
 			return nil, err
 		}
-		changed := app.Difference{Kind: app.UnitChanged, File: path}
+		changed := app.Drift{Kind: app.UnitChanged, File: path}
 		if kept.Unit.Digest == recorded.Digest { // otherwise, the machine is an older copy
 			changed.Options = changedOptions(kept.Lines, linesOf(string(content)))
 		}
@@ -75,17 +75,17 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Differe
 	for _, file := range slices.Concat(now.changes, more) {
 		// One that is gone since, or that Nori cannot read, still changes the app.
 		added, _ := os.ReadFile(file) //nolint:errcheck // see above
-		found = append(found, app.Difference{Kind: app.UnitChanged, File: app.Printable(file), Options: changedOptions(nil, linesOf(string(added)))})
+		found = append(found, app.Drift{Kind: app.UnitChanged, File: app.Printable(file), Options: changedOptions(nil, linesOf(string(added)))})
 	}
 	switch runs := now.phase != ended; {
 	case recorded.Starts && !runs && !now.failed: // systemd gave up on one that failed
-		found = append(found, app.Difference{Kind: app.NotRunning})
+		found = append(found, app.Drift{Kind: app.NotRunning})
 	case !recorded.Starts && runs:
-		found = append(found, app.Difference{Kind: app.NotStopped})
+		found = append(found, app.Drift{Kind: app.NotStopped})
 	case exists && unit.Digest == recorded.Digest && unit.Starts != recorded.Starts:
-		found = append(found, app.Difference{Kind: app.UnitChanged, File: path, Options: []string{"WantedBy"}})
+		found = append(found, app.Drift{Kind: app.UnitChanged, File: path, Options: []string{"WantedBy"}})
 	}
-	return found[:min(len(found), app.MaxDifferences-1)], nil
+	return found[:min(len(found), app.MaxDrift-1)], nil
 }
 
 // unitAdditions returns the files that Quadlet adds to the unit of an app alone. Nori

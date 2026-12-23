@@ -30,7 +30,7 @@ func (m *podmanMachine) quadletOf(of app) string {
 }
 
 // checkDrift checks the kinds of drift that blog/web has, and that the list says it too.
-func (m *podmanMachine) checkDrift(admin *computer, want ...string) []difference {
+func (m *podmanMachine) checkDrift(admin *computer, want ...string) []drift {
 	m.t.Helper()
 	drift := admin.appNow().Drift
 	if got := kindsOf(drift); !slices.Equal(got, want) {

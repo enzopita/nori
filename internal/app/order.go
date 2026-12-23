@@ -253,7 +253,7 @@ type Status struct {
 	// since it ran for long enough for the machine to forget the ones before.
 	Failures int `json:"failures,omitempty"`
 	// Drift is what is not as Nori recorded it, or empty if nothing is.
-	Drift []Difference `json:"drift,omitempty"`
+	Drift []Drift `json:"drift,omitempty"`
 }
 
 // Statuses says what happens to each app of a machine that did not end for good or that

@@ -85,7 +85,7 @@ func (c *computer) stateOfOnlyApp() string {
 }
 
 // driftOfOnlyApp returns what is different in the only app that there can be.
-func (c *computer) driftOfOnlyApp() []difference {
+func (c *computer) driftOfOnlyApp() []drift {
 	c.t.Helper()
 	apps := c.apps()
 	if len(apps) == 0 {

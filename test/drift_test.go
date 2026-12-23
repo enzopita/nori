@@ -12,15 +12,15 @@ import (
 	"github.com/enzopita/nori/test/hostile"
 )
 
-// difference is one way in which an app is not as Nori recorded it.
-type difference struct {
+// drift is one way in which an app is not as Nori recorded it.
+type drift struct {
 	Kind    string   `json:"kind"`
 	File    string   `json:"file"`
 	Options []string `json:"options"`
 }
 
 // kindsOf returns the kinds of some differences, in order.
-func kindsOf(drift []difference) []string {
+func kindsOf(drift []drift) []string {
 	kinds := make([]string, 0, len(drift))
 	for _, d := range drift {
 		kinds = append(kinds, d.Kind)
@@ -82,44 +82,44 @@ func TestUnitThatSomeoneChangedIsDrift(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		change func(web *computer, id string)
-		want   func(web *computer, id string) difference
+		want   func(web *computer, id string) drift
 	}{
 		"another value": {
 			func(web *computer, id string) { web.editsUnit(id, "RestartSec=1", "RestartSec=9") },
-			func(web *computer, id string) difference {
-				return difference{"unit-changed", web.unitPath(id), []string{"RestartSec"}}
+			func(web *computer, id string) drift {
+				return drift{"unit-changed", web.unitPath(id), []string{"RestartSec"}}
 			},
 		},
 		"another value of a variable": {
 			func(web *computer, id string) { web.editsUnit(id, "LEVEL=info", "LEVEL=hunter2") },
-			func(web *computer, id string) difference {
-				return difference{"unit-changed", web.unitPath(id), []string{"Environment LEVEL"}}
+			func(web *computer, id string) drift {
+				return drift{"unit-changed", web.unitPath(id), []string{"Environment LEVEL"}}
 			},
 		},
 		"a new line and one that is gone": {
 			func(web *computer, id string) {
 				web.editsUnit(id, "NoNewPrivileges=true\n", "Volume=/srv:/data\n")
 			},
-			func(web *computer, id string) difference {
-				return difference{"unit-changed", web.unitPath(id), []string{"NoNewPrivileges", "Volume"}}
+			func(web *computer, id string) drift {
+				return drift{"unit-changed", web.unitPath(id), []string{"NoNewPrivileges", "Volume"}}
 			},
 		},
 		"that it starts with the machine": {
 			func(web *computer, id string) { web.editsUnit(id, "\n[Install]\nWantedBy=default.target\n", "") },
-			func(web *computer, id string) difference {
-				return difference{"unit-changed", web.unitPath(id), []string{"WantedBy"}}
+			func(web *computer, id string) drift {
+				return drift{"unit-changed", web.unitPath(id), []string{"WantedBy"}}
 			},
 		},
 		"only a comment": {
 			func(web *computer, id string) { web.editsUnit(id, "# Written by nori", "# Changed by me, not by nori") },
-			func(web *computer, id string) difference {
-				return difference{"unit-changed", web.unitPath(id), nil}
+			func(web *computer, id string) drift {
+				return drift{"unit-changed", web.unitPath(id), nil}
 			},
 		},
 		"the whole file is gone": {
 			(*computer).deletesUnit,
-			func(web *computer, id string) difference {
-				return difference{"unit-missing", web.unitPath(id), nil}
+			func(web *computer, id string) drift {
+				return drift{"unit-missing", web.unitPath(id), nil}
 			},
 		},
 	} {
@@ -414,9 +414,9 @@ func TestChangeOfAnAppWithDriftIsRefused(t *testing.T) {
 					t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitConflict)
 				}
 				var refused struct {
-					Text  string       `json:"error"`
-					Code  string       `json:"code"`
-					Drift []difference `json:"drift"`
+					Text  string  `json:"error"`
+					Code  string  `json:"code"`
+					Drift []drift `json:"drift"`
 				}
 				if err := json.Unmarshal([]byte(r.stderr), &refused); err != nil {
 					t.Fatal(err)
