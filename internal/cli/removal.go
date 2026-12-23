@@ -11,7 +11,6 @@ import (
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
-	"github.com/enzopita/nori/internal/client"
 )
 
 func newProjectRemoveCommand() *cobra.Command {
@@ -35,31 +34,31 @@ run the same command again to go on.`,
 	command.Flags().BoolVar(&yes, "yes", false, "remove the project without asking. A project with volumes needs --delete-volumes too")
 	command.Flags().BoolVar(&deleteVolumes, "delete-volumes", false, "delete the volumes of the project, with all their data, without asking about them")
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, c *client.Client, with *client.Change, args []string) (api.Operation, error) {
-		return removeProject(command, c, with, args[0], yes, deleteVolumes)
+	return changes(command, func(r changeRun, args []string) (api.Operation, error) {
+		return r.removeProject(args[0], yes, deleteVolumes)
 	}, following.follow)
 }
 
 // removeProject shows what a project has, and starts the operation that removes it if
 // the person says so. If the project is being removed already, that is the operation.
-func removeProject(command *cobra.Command, c *client.Client, with *client.Change, name string, yes, deleteVolumes bool) (api.Operation, error) {
+func (r changeRun) removeProject(name string, yes, deleteVolumes bool) (api.Operation, error) {
 	for {
-		found, err := c.ProjectContents(command.Context(), name)
+		found, err := r.client.ProjectContents(r.command.Context(), name)
 		if err != nil {
 			return api.Operation{}, err
 		}
 		if found.Removal != "" {
-			report(command, "The project is being removed already")
-			return c.Operation(command.Context(), string(found.Removal))
+			report(r.command, "The project is being removed already")
+			return r.client.Operation(r.command.Context(), string(found.Removal))
 		}
 		asksAboutVolumes := !yes && !deleteVolumes && len(found.Volumes) > 0
-		if err := consent(command, yes, found.CheckOnline(), questionsOfRemoval(name, found, asksAboutVolumes)...); err != nil {
+		if err := consent(r.command, yes, found.CheckOnline(), questionsOfRemoval(name, found, asksAboutVolumes)...); err != nil {
 			return api.Operation{}, err
 		}
-		started, err := with.RemoveProject(command.Context(), name, found.Seen, deleteVolumes || asksAboutVolumes)
+		started, err := r.change.RemoveProject(r.command.Context(), name, found.Seen, deleteVolumes || asksAboutVolumes)
 		refused, ok := errors.AsType[*api.Error](err)
 		if ok && refused.Code == "revision-changed" && !yes {
-			fmt.Fprintln(command.ErrOrStderr(), "Nothing was removed: meanwhile, the project got or lost something.") //nolint:errcheck // the question that follows fails too
+			fmt.Fprintln(r.command.ErrOrStderr(), "Nothing was removed: meanwhile, the project got or lost something.") //nolint:errcheck // the question that follows fails too
 			continue
 		}
 		if ok && refused.Code == "volumes-not-confirmed" {

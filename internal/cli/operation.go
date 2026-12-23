@@ -100,8 +100,8 @@ machine is told once it is back, and cancels what it did not begin meanwhile.`,
 		Args: cobra.ExactArgs(1),
 	}
 	following.addTo(command)
-	return changes(command, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Operation, error) {
-		return with.CancelOperation(command.Context(), args[0])
+	return changes(command, func(r changeRun, args []string) (api.Operation, error) {
+		return r.change.CancelOperation(r.command.Context(), args[0])
 	}, func(command *cobra.Command, c *client.Client, _ []string, o api.Operation) error {
 		if following.noWait && o.EndedAt == nil {
 			return answer(command, o, fmt.Sprintf("The machine is told to cancel the operation %s. To follow it: %s\n", o.ID, watchCommand(o)))

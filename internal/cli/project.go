@@ -21,8 +21,8 @@ func newProjectCreateCommand() *cobra.Command {
 		Short:   "Create a project, for apps that belong together",
 		Example: "  nori project create blog",
 		Args:    cobra.ExactArgs(1),
-	}, func(command *cobra.Command, _ *client.Client, with *client.Change, args []string) (api.Project, error) {
-		return with.CreateProject(command.Context(), args[0])
+	}, func(r changeRun, args []string) (api.Project, error) {
+		return r.change.CreateProject(r.command.Context(), args[0])
 	}, func(command *cobra.Command, _ *client.Client, _ []string, created api.Project) error {
 		return answer(command, created, fmt.Sprintf("Created the project %s.\n", created.Name))
 	})
