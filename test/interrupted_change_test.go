@@ -123,6 +123,9 @@ func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			if starts, want := i.web.startsWithMachine(created.ID), want == "running"; starts != want {
 				t.Errorf("that the app starts with the machine is %t, want %t", starts, want)
 			}
+			if drift := i.admin.driftOfOnlyApp(); len(drift) > 0 {
+				t.Errorf("the app has the drift %+v, want none", drift)
+			}
 		})
 	}
 }

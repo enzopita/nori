@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/private"
 )
 
 // written is what the machine keeps of the unit that Nori last gave to an app. It is
@@ -88,7 +89,11 @@ func keep(appID string, w written) error {
 	if err != nil {
 		return err
 	}
-	return replace(filepath.Join(folder, writtenName), content)
+	path := filepath.Join(folder, writtenName)
+	if err := private.RemoveUnfinished(path); err != nil {
+		return err
+	}
+	return replace(path, content)
 }
 
 var (

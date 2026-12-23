@@ -296,6 +296,7 @@ func TestAppThatNobodyChangedHasNoDrift(t *testing.T) {
 				admin.t.Fatalf("the change exited with %d, want %d", r.exitCode, exitNotDone)
 			}
 		}, "running"},
+		"when an agent was killed while it wrote its unit": {func(_, web *computer, a app) { web.leavesUnitUnfinished(a.ID) }, "running"},
 		"when it failed and systemd gave up": {func(_, web *computer, a app) {
 			if err := web.systemd().keepAppState(appPrefix+a.ID, appState{Active: "failed", Sub: "failed", ExitCode: 1}); err != nil {
 				web.t.Fatal(err)
@@ -312,6 +313,34 @@ func TestAppThatNobodyChangedHasNoDrift(t *testing.T) {
 			}
 			if now.State != test.state {
 				t.Errorf("the app is %s, want %s", now.State, test.state)
+			}
+		})
+	}
+}
+
+// Until an operation ends, the server has the unit from before, and the machine can
+// already have the new one, or no container.
+func TestAppThatNoriIsChangingHasNoDrift(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"change", "restart", "apply"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			release := web.holdsStarts()
+			args := append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)
+			started := readJSON[appOperation](admin, args...)
+			admin.waitForStep(started.ID, "starting")
+			if state := web.systemd().appState(appPrefix + created.ID).Active; state == "active" {
+				t.Fatal("the container from before still runs, want it to have ended already")
+			}
+			if drift := admin.appNow().Drift; len(drift) > 0 {
+				t.Errorf("in the middle of the operation, the app has the drift %+v, want none", drift)
+			}
+			release()
+			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			if drift := admin.appNow().Drift; len(drift) > 0 {
+				t.Errorf("after the operation, the app has the drift %+v, want none", drift)
 			}
 		})
 	}
@@ -655,6 +684,20 @@ func TestApplyingAgainGivesTheAppItsValuesAgain(t *testing.T) {
 	}
 	if name := strings.TrimPrefix(filepath.Base(now[0]), "secret-"); !strings.Contains(web.unitOfApp(created.ID), "Secret="+name+",") {
 		t.Errorf("the unit does not use the secret %s:\n%s", name, web.unitOfApp(created.ID))
+	}
+}
+
+func TestNothingStaysOfWhatAnAgentDidNotFinishToKeep(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	unfinished := filepath.Join(web.home, ".local", "share", "nori-apps", created.ID, "written.json-1662682173")
+	if err := os.WriteFile(unfinished, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	admin.changed("change", "blog/web", "--variable", "A=1")
+	if _, err := os.Stat(unfinished); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading the unfinished file gives %v, want it gone", err)
 	}
 }
 
