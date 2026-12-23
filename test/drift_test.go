@@ -2,11 +2,14 @@ package test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/enzopita/nori/test/hostile"
 )
 
 // difference is one way in which an app is not as Nori recorded it.
@@ -673,6 +676,164 @@ func TestAppWithDriftCanBeRemoved(t *testing.T) {
 			}
 			if apps := admin.apps(); len(apps) != 0 {
 				t.Errorf("the server still has %+v", apps)
+			}
+		})
+	}
+}
+
+// Nobody makes an app as Nori recorded it again before a person asks for it.
+func TestNoriNeverRepairsDriftByItself(t *testing.T) {
+	t.Parallel()
+	for name, happens := range map[string]func(admin, web *computer, agent *process){
+		"when its agent starts again": func(admin, web *computer, agent *process) {
+			agent.stop()
+			web.startAgent("agent")
+			admin.waitForMachine("web", true)
+		},
+		"when another app changes": func(admin, _ *computer, _ *process) { admin.changed("restart", "blog/other") },
+		"when the project gets another app": func(admin, _ *computer, _ *process) {
+			admin.createdApp("blog/third")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin := startServerAndSignIn(t)
+			web := newMachine(t, "5.4.2")
+			agent := web.join(admin, "web")
+			admin.createProject("blog")
+			created := admin.createdApp("blog/web")
+			admin.createdApp("blog/other")
+			web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+			web.asksSystemd("stop", created.ID)
+			unit := web.unitOfApp(created.ID)
+
+			happens(admin, web, agent)
+			now := admin.appNow()
+			if got, want := kindsOf(now.Drift), []string{"unit-changed", "stopped"}; !slices.Equal(got, want) {
+				t.Errorf("the app has the drift %v, want still %v", got, want)
+			}
+			if now.State != "stopped" {
+				t.Errorf("the app is %s, want stopped, as someone left it", now.State)
+			}
+			if got := web.unitOfApp(created.ID); got != unit {
+				t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)
+			}
+		})
+	}
+}
+
+// An older copy of a whole machine has the unit that the app had then, with what Nori
+// kept of it, so nothing on the machine itself says that it is old.
+func TestAppOfAMachineFromABackupIsDrift(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web", "--variable", "LEVEL=info")
+	agent, unit := i.web.backUpAgent(), i.web.unitOfApp(created.ID)
+	kept := filepath.Join(i.web.home, ".local", "share", "nori-apps")
+	backup := t.TempDir()
+	if err := os.CopyFS(backup, os.DirFS(kept)); err != nil {
+		t.Fatal(err)
+	}
+	i.agent.stop()
+	since := i.web.startAgent("agent") // each connection has a number, which the backup does not have
+	i.admin.waitForMachine("web", true)
+	i.admin.changed("change", "blog/web", "--variable", "LEVEL=debug")
+
+	since.stop()
+	if err := errors.Join(os.RemoveAll(kept), os.CopyFS(kept, os.DirFS(backup))); err != nil {
+		t.Fatal(err)
+	}
+	i.web.writesUnit(created.ID, unit)
+	i.web.restoreAgent(agent)
+	restored := i.web.startAgentOffline()
+	restored.waitForMessage(saysOldNumber)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	restored.stop()
+	i.web.startAgent("agent")
+	i.admin.waitForMachine("web", true)
+
+	if got, want := kindsOf(i.admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+		t.Errorf("the app has the drift %v, want %v", got, want)
+	}
+	if r := i.admin.change("restart", "blog/web"); r.exitCode != exitConflict {
+		t.Errorf("app restart exited with %d, want %d", r.exitCode, exitConflict)
+	}
+	i.admin.changed("apply", "blog/web")
+	now := i.admin.appNow()
+	if len(now.Drift) != 0 {
+		t.Errorf("once it is applied again, the app has the drift %+v, want none", now.Drift)
+	}
+	if !strings.Contains(i.web.unitOfApp(created.ID), "LEVEL=debug") {
+		t.Errorf("the unit does not have the current revision:\n%s", i.web.unitOfApp(created.ID))
+	}
+}
+
+// Someone can change an app after the server asked for it and before the machine begins.
+func TestMachineDoesNotBeginToChangeAnAppWithDrift(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.admin.createdApp("blog/web")
+	release := i.web.holdsChecks() // so that the machine waits before it looks at the app
+	started := readJSON[appOperation](i.admin, "app", "restart", "blog/web", "--no-wait")
+	i.web.waitForRecord(started.ID, `"allowed":true`)
+	i.web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+	unit, containers := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID)
+	release()
+
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+	o := i.admin.operation(started.ID)
+	if o.Result != "failed" || !strings.Contains(o.Reason, "the app was changed outside Nori, so nothing changed") {
+		t.Errorf("the operation has %s (%s), want it to have failed because of what someone changed", o.Result, o.Reason)
+	}
+	if got := i.web.unitOfApp(created.ID); got != unit {
+		t.Errorf("the unit is\n%s\nwant it as someone left it:\n%s", got, unit)
+	}
+	if got := i.web.containersOf(created.ID); got != containers {
+		t.Errorf("the app got %d new containers, want none", got-containers)
+	}
+}
+
+// Whoever controls a machine must not get anything to a terminal with what it says of an
+// app.
+func TestDriftThatAMachineCannotSayIsNotShown(t *testing.T) {
+	t.Parallel()
+	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`
+	for name, test := range map[string]struct {
+		drift string
+		state string
+	}{
+		"unless it is right":                       {`{"kind":"unit-changed","file":"/hidden","options":["Environment A"]}`, "running"},
+		"because its kind is none":                 {`{"kind":"hidden"}`, "unknown"},
+		"because its file controls the terminal":   {`{"kind":"unit-changed","file":"\u001b[2Jhidden"}`, "unknown"},
+		"because an option controls the terminal":  {`{"kind":"unit-changed","options":["\u001b[2Jhidden"]}`, "unknown"},
+		"because an option is longer than any one": {`{"kind":"unit-changed","options":["hidden` + strings.Repeat("x", 300) + `"]}`, "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			admin.createProject("blog")
+			machine := &hostile.Machine{
+				Certificate: admin.joinByHand(s, "web"),
+				Answers:     map[string]string{hostile.Description: hostile.HonestMachine},
+				Progress:    created,
+			}
+			leave := connectHostile(t, s, machine)
+			admin.waitForMachine("web", true)
+			id := admin.createdApp("blog/web").ID
+			leave()
+			admin.waitForMachine("web", false)
+			machine.Answers[hostile.Apps] = `{"` + id + `":{"state":"running","drift":[` + test.drift + `]}}`
+			t.Cleanup(connectHostile(t, s, machine))
+			admin.waitForMachine("web", true)
+
+			if state := admin.appNow().State; state != test.state {
+				t.Errorf("the app is %s, want %s", state, test.state)
+			}
+			shown := admin.nori("", "app", "show", "blog/web").stdout
+			if got, want := strings.Contains(shown, "hidden"), test.state == "running"; got != want {
+				t.Errorf("app show printed %q, want what the machine says to be there: %t", shown, want)
 			}
 		})
 	}

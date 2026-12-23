@@ -256,8 +256,18 @@ func TestPodmanContainersOfOthersStay(t *testing.T) {
 	}
 	before := running()
 
-	if r := admin.change("start", "blog/web"); r.exitCode != exitNotDone || !strings.Contains(r.stderr, "the container "+named) {
-		t.Errorf("app start exited with %d and printed %q, want %d and the name of the container", r.exitCode, r.stderr, exitNotDone)
+	for _, action := range []string{"start", "restart", "change", "apply"} {
+		r := admin.change(action, "blog/web", argumentsOf[action]...)
+		if r.exitCode != exitNotDone {
+			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitNotDone)
+		}
+		if !strings.Contains(r.stderr, "the container "+named) {
+			t.Errorf("app %s printed %q, want the name of the container", action, r.stderr)
+		}
+	}
+	admin.changed("stop", "blog/web")
+	if now := running(); !slices.Equal(now, before) {
+		t.Errorf("before the app is removed, the containers of someone else were %q, and are %q", before, now)
 	}
 	admin.changed("remove", "blog/web")
 	if now := running(); !slices.Equal(now, before) {
