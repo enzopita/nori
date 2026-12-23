@@ -35,6 +35,18 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
 		"with an image that is a flag":       func(o *app.Order) { o.Document.Image = "--root=/" },
+		"with a line in the name of a variable": func(o *app.Order) {
+			o.Document.Variables = map[string]string{"A=\nNetwork": "host"}
+		},
+		"with an option in the name of a variable": func(o *app.Order) {
+			o.Document.Variables = map[string]string{"A,uid=0": "x"}
+		},
+		"with a variable that has NUL": func(o *app.Order) {
+			o.Document.Variables = map[string]string{"A": "x\x00B=y"}
+		},
+		"with a variable that is too large": func(o *app.Order) {
+			o.Document.Variables = map[string]string{"A": strings.Repeat("x", 128<<10)}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
