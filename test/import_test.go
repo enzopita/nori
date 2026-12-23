@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -231,6 +232,31 @@ Before you import
 	}
 	if want := "To create this project, repeat the command with --plan "; !strings.HasPrefix(afterwards, want) {
 		t.Errorf("import ended with %q, want it to say that nothing was created, and then %q", afterwards, want)
+	}
+}
+
+func TestPlanSaysWhichServicesAreJobs(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  migrate: {image: migrate/migrate, restart: "no"}
+  web: {image: nginx, restart: always}
+`, nil)
+
+	isJob := map[string]bool{}
+	plan := admin.planOf(path)
+	for i := range plan.Apps {
+		isJob[plan.Apps[i].Name] = plan.Apps[i].Job
+	}
+	if want := map[string]bool{"migrate": true, "web": false}; !maps.Equal(isJob, want) {
+		t.Errorf("the plan says which are jobs with %v, want %v", isJob, want)
+	}
+	shown := admin.nori("", "import", path).stdout
+	for _, want := range []string{"\nJob migrate\n", "\nApp web\n"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
+		}
 	}
 }
 
