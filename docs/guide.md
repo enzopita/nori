@@ -164,7 +164,15 @@ Your session has your access token, in `~/.config/nori/session.json`. If other u
 
 Every command answers in JSON with `--json`. There, only `nori login` and `nori whoami` have the warning about your session.
 
-When a command fails, its exit code says what a script can do about it, and `nori --help` lists them. With `--json`, the error also has a `code`, such as `machine-not-found`, which never changes, unlike its text. If the connection breaks before the answer to a change, the code is `answer-lost`, and `nori` exits with 10: the change may have been made, so look before you repeat it.
+When a command fails, its exit code says what a script can do about it, and `nori --help` lists them. With `--json`, the error also has a `code`, such as `machine-not-found`, which never changes, unlike its text.
+
+If the connection breaks before the answer to a change, the code is `answer-lost`, and `nori` exits with 10: the change may have been made or not. Each change has a key, which the error has too, as `request_key` in JSON. To find out, repeat the same command with the key:
+
+```sh
+nori app create blog/web --image nginx:1.29 --request-key <key>
+```
+
+It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token or a join token is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
 
 An error names the field that is wrong, and never repeats what you wrote there, because it can be a password in the wrong place.
 
@@ -190,6 +198,13 @@ Then call the API:
 
 ```sh
 curl --cacert nori-ca.pem --header @header.txt https://100.64.0.1:6674/api/v1/machines
+```
+
+A request that changes something can have a key too, in the header `Request-Key`: up to 64 letters, digits, dots, hyphens and underscores, and another one for each change. If the tool loses the answer, it sends the same request with the same key again. The server then gives the same answer and changes nothing, except for an access token or a join token, which only the first answer has. The same key with something else is refused with `request-key-reused`. `GET /api/v1/request-keys/<key>` says what the request did, and answers `request-key-not-found` if it changed nothing. A key belongs to the access token that used it, and lasts 7 days.
+
+```sh
+curl --cacert nori-ca.pem --header @header.txt --header 'Request-Key: shop-1' \
+  --json '{"name":"shop"}' https://100.64.0.1:6674/api/v1/projects
 ```
 
 This works at every address of the machine where the server listens. If a tool uses a name, or an address that belongs to something in front of the machine, such as a NAT, tell the server, as the user `nori`:
