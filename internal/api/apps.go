@@ -63,7 +63,7 @@ type App struct {
 
 // Drift is one way in which an app is not as Nori recorded it.
 type Drift struct {
-	Kind    app.DriftKind `json:"kind" enum:"unit-missing,unit-changed,container-changed,stopped,started" doc:"What is different. With unit-missing, the file from which systemd runs the app is gone. With unit-changed, a file changes how systemd runs it. With container-changed, the container is not as the revision says. With stopped, the app is stopped and should run. With started, it runs and should be stopped"`
+	Kind    app.DriftKind `json:"kind" enum:"unit-missing,unit-changed,container-changed,stopped,started,file-missing,file-changed" doc:"What is different. With unit-missing, the file from which systemd runs the app is gone. With unit-changed, a file changes how systemd runs it. With container-changed, the container is not as the revision says. With stopped, the app is stopped and should run. With started, it runs and should be stopped. With file-missing or file-changed, a config file is gone or is another one"`
 	File    string        `json:"file,omitempty" doc:"Path of the file on the machine, if the difference is in one"`
 	Options []string      `json:"options,omitempty" doc:"Names of what is different, as systemd or Podman calls them. It never has a value, which can be a password. It is missing if nobody knows"`
 }

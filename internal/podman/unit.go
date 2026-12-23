@@ -307,6 +307,11 @@ func (c configuration) unit() ([]byte, error) {
 	}
 	u.setOptions(c.document)
 	for i, file := range c.document.Files {
+		left, err := leftOn(c.files[i], file).comment()
+		if err != nil {
+			return nil, err
+		}
+		u.text.WriteString(left)
 		u.setText("PodmanArgs", bindFile(c.files[i], file.Path))
 	}
 	stopTime, err := c.document.StopTime()

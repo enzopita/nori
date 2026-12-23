@@ -249,7 +249,9 @@ const maxReason = 1000
 
 // Printable makes a text that a program wrote safe to keep as the reason of a
 // result and to show in a terminal: one line, not too long.
-func Printable(text string) string {
+func Printable(text string) string { return printable(text, maxReason) }
+
+func printable(text string, most int) string {
 	line := strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
@@ -260,8 +262,8 @@ func Printable(text string) string {
 			return r
 		}
 	}, strings.TrimSpace(text))
-	if characters := []rune(line); len(characters) > maxReason {
-		return string(characters[:maxReason-1]) + "…"
+	if characters := []rune(line); len(characters) > most {
+		return string(characters[:most-1]) + "…"
 	}
 	return line
 }

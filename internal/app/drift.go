@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Unit says how Nori left the unit of an app on its machine, which is what systemd runs
@@ -55,8 +56,9 @@ type Drift struct {
 	Kind DriftKind `json:"kind"`
 	// File is the path of the file on the machine, if the difference is in one.
 	File string `json:"file,omitempty"`
-	// Options are the names of what is different, as systemd or Podman calls them. They
-	// never have a value: someone can have written a password there.
+	// Options are the names of what is different, as systemd or Podman calls them, or where
+	// the app has a config file. They never have a value: someone can have written a password
+	// there.
 	Options []string `json:"options,omitempty"`
 }
 
@@ -71,6 +73,8 @@ const (
 	ContainerChanged DriftKind = "container-changed"
 	NotRunning       DriftKind = "stopped" // although it should run
 	NotStopped       DriftKind = "started" // although it should not run
+	FileMissing      DriftKind = "file-missing"
+	FileChanged      DriftKind = "file-changed"
 )
 
 // String says what is different, for a person.
@@ -81,6 +85,10 @@ func (d Drift) String() string {
 		return "its unit file is gone: " + d.File
 	case UnitChanged:
 		text = "its unit file is not as Nori recorded it: " + d.File
+	case FileMissing:
+		text = "a config file of it is gone: " + d.File
+	case FileChanged:
+		text = "a config file of it is not as Nori left it: " + d.File
 	case ContainerChanged:
 		text = "its container is not as its revision says"
 	case NotRunning:
@@ -124,6 +132,10 @@ const (
 // MaxDrift is how many differences a machine says of one app.
 const MaxDrift = 100
 
+// OptionName returns a text as the name of what is different, for a person. It cuts one
+// that is too long.
+func OptionName(text string) string { return printable(text, maxOption) }
+
 // ShortOptions returns the names that a difference can have out of all of them, which
 // are in order. If there are too many, it takes the names of variables out first.
 func ShortOptions(names []string) []string {
@@ -150,7 +162,7 @@ func checkDrift(drift []Drift) error {
 	}
 	for _, d := range drift {
 		switch d.Kind {
-		case UnitMissing, UnitChanged, ContainerChanged, NotRunning, NotStopped:
+		case UnitMissing, UnitChanged, ContainerChanged, NotRunning, NotStopped, FileMissing, FileChanged:
 		default:
 			return errors.New("the machine says that an app is different in a way that nobody knows")
 		}
@@ -158,7 +170,7 @@ func checkDrift(drift []Drift) error {
 			return errors.New("the machine says what is different in an app in a way that is not safe to show")
 		}
 		for _, option := range d.Options {
-			if option == "" || len(option) > maxOption || !isPrintable(option) {
+			if option == "" || utf8.RuneCountInString(option) > maxOption || !isPrintable(option) {
 				return errors.New("the machine names something of an app that is not safe to show")
 			}
 		}

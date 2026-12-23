@@ -375,11 +375,12 @@ This has limits:
 The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and `systemctl --user` and `podman` work on it, which can help in an emergency. Nori notices when an app is not as it recorded it, which is drift:
 
 - someone changed or deleted its unit, or added a file with `systemctl edit` or in the folder of the unit;
+- someone changed or deleted one of its config files;
 - its container is not the one of its revision, such as after `podman update`;
 - someone stopped or started it with `systemctl`. After `podman stop`, systemd starts the app again, so that is not drift;
 - an operation ended as `abandoned`, and the machine did more or less of it than the server knows.
 
-`nori app list` says which apps have drift, beside their state, and `nori app show` says what is different. It names an option, a variable or the file of a secret, and never shows a value. The same happens to an app of a machine that came back from a backup, if the app changed since.
+`nori app list` says which apps have drift, beside their state, and `nori app show` says what is different. It names an option, a variable or a file, and never shows a value. The same happens to an app of a machine that came back from a backup, if the app changed since.
 
 Nori never corrects drift by itself, also when the agent or the machine starts again. Until someone decides, it refuses to change, start, stop or restart the app, with the code `drift`, and what was done by hand stays. Removing the app still works. If you change the app to the options that it already has, that succeeds, says what is different, and repairs nothing.
 

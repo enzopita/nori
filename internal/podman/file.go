@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -66,6 +67,87 @@ func modeOf(file app.File) os.FileMode {
 		return 0o555
 	}
 	return 0o444
+}
+
+// leftFile is how Nori left a config file of an app on the machine. The unit of the app
+// says it in a comment. So the digest of the unit, which the server records, covers the
+// files too, and nobody has to keep it anywhere else.
+type leftFile struct {
+	Path   string      `json:"path"`  // on the machine
+	Place  string      `json:"place"` // in the container
+	Mode   os.FileMode `json:"mode"`
+	Size   int64       `json:"size"`
+	Digest string      `json:"digest"`
+}
+
+// leftMark is how the comment of a unit about a config file begins. A JSON is after it,
+// which never takes two lines.
+const leftMark = "# Config file: "
+
+func leftOn(path string, file app.File) leftFile {
+	return leftFile{path, file.Path, modeOf(file), int64(len(file.Content)), digestOf(file.Content)}
+}
+
+func (f leftFile) comment() (string, error) {
+	text, err := json.Marshal(f)
+	if err != nil {
+		return "", err
+	}
+	return leftMark + string(text) + "\n", nil
+}
+
+// compareFiles returns which config files that a unit of an app names are not as Nori left
+// them.
+func compareFiles(appID, unit string) ([]app.Drift, error) {
+	folder, err := filesOf(appID)
+	if err != nil {
+		return nil, err
+	}
+	var found []app.Drift
+	for line := range strings.Lines(unit) {
+		text, ok := strings.CutPrefix(line, leftMark)
+		var left leftFile
+		// A comment that Nori did not write is not about a file of the app. The unit is then
+		// not as recorded either.
+		if !ok || json.Unmarshal([]byte(text), &left) != nil || filepath.Dir(filepath.Dir(left.Path)) != folder {
+			continue
+		}
+		kind, err := left.compare()
+		if err != nil {
+			return nil, err
+		}
+		if kind != "" {
+			found = append(found, app.Drift{Kind: kind, File: app.Printable(left.Path), Options: []string{app.OptionName(left.Place)}})
+		}
+	}
+	return found, nil
+}
+
+// compare returns how the file is different now, or nothing if it is the same one.
+func (f leftFile) compare() (app.DriftKind, error) {
+	// Someone can have put something there that never ends, such as a named pipe, so this
+	// opens only a file that has the size.
+	now, err := os.Lstat(f.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return app.FileMissing, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if now.Mode() != f.Mode || now.Size() != f.Size { // a regular file has only its permissions there
+		return app.FileChanged, nil
+	}
+	content, err := os.ReadFile(f.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return app.FileMissing, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if digestOf(string(content)) != f.Digest {
+		return app.FileChanged, nil
+	}
+	return "", nil
 }
 
 // removeFiles removes the config files of an app and what Nori keeps of its unit, if any.

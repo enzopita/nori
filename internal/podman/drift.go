@@ -40,8 +40,9 @@ func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appea
 	return drift, nil
 }
 
-// compareUnit returns how the unit of an app, and whether the app runs, are not as the
-// server recorded them. It leaves room for what is different in the container.
+// compareUnit returns how the unit of an app, the config files that it names, and whether
+// the app runs, are not as the server recorded them. It leaves room for what is different
+// in the container.
 func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, error) {
 	path, err := unitPath(appID)
 	if err != nil {
@@ -77,6 +78,11 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, 
 		added, _ := os.ReadFile(file) //nolint:errcheck // see above
 		found = append(found, app.Drift{Kind: app.UnitChanged, File: app.Printable(file), Options: changedOptions(nil, linesOf(string(added)))})
 	}
+	files, err := compareFiles(appID, string(content))
+	if err != nil {
+		return nil, err
+	}
+	found = append(found, files...)
 	switch runs := now.phase != ended; {
 	case recorded.Starts && !runs && !now.failed: // systemd gave up on one that failed
 		found = append(found, app.Drift{Kind: app.NotRunning})
