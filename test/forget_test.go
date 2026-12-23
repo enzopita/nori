@@ -241,8 +241,11 @@ func TestServerForgetsOnlyWhatWasSeen(t *testing.T) {
 	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; response.StatusCode != http.StatusConflict || got != want {
 		t.Errorf("the server answered %s with the code %q, want %d and %q", response.Status, got, http.StatusConflict, want)
 	}
-	if len(admin.machines()) != 1 || len(admin.apps()) != 1 {
-		t.Error("the machine was forgotten")
+	if got := len(admin.machines()); got != 1 {
+		t.Errorf("the server has %d machines, want 1", got)
+	}
+	if got := len(admin.apps()); got != 1 {
+		t.Errorf("the server has %d apps, want 1", got)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
 		{User: "admin", AccessTokenName: "first", Action: "forget-machine", Target: "web", Result: "denied"},

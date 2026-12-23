@@ -98,8 +98,11 @@ func TestChangeToAProjectAsksForThePermissionOverIt(t *testing.T) {
 				}
 				return
 			}
-			if want := []string{"client", "change", test.project + "/web", test.result}; after != before+1 || !slices.Equal(last, want) {
-				t.Errorf("the audit log ends with %v after %d more entries, want %v after one", last, after-before, want)
+			if after != before+1 {
+				t.Errorf("the audit log has %d more entries, want one", after-before)
+			}
+			if want := []string{"client", "change", test.project + "/web", test.result}; !slices.Equal(last, want) {
+				t.Errorf("the audit log ends with %v, want %v", last, want)
 			}
 		})
 	}
