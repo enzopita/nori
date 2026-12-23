@@ -97,12 +97,14 @@ func TestPodmanSecretFileHasItsOwnerAndMode(t *testing.T) {
 		"--secret-file", "SMALLEST:/run/secrets/usual",
 		"--secret-file", "LARGEST:/run/secrets/key:user=999,group=1000,mode=0400",
 		"--secret-file", "LARGEST:/new/folder/of/the/app/key:user=65535,group=65535,mode=640",
-		"--secret-file", "SMALLEST:/etc/ends:group=7,mode=0000")
+		"--secret-file", "SMALLEST:/etc/ends:group=7,mode=0000",
+		"--volume", "keys:/var/keys", "--secret-file", "LARGEST:/var/keys/inside/key:mode=0444")
 	for path, want := range map[string]struct{ owner, content string }{
 		"/run/secrets/usual":         {"0 0 0444", "x"},
 		"/run/secrets/key":           {"999 1000 0400", largest},
 		"/new/folder/of/the/app/key": {"65535 65535 0640", largest},
 		"/etc/ends":                  {"0 7 0000", "x"},
+		"/var/keys/inside/key":       {"0 0 0444", largest},
 	} {
 		owner, content := m.fileOf(created, path)
 		if owner != want.owner {

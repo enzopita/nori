@@ -39,6 +39,7 @@ var (
 	errNotFile       = errors.New(`it is not the path of a file where a secret can be: it needs to start with /, without . or .. in it and without / at the end, ` +
 		`and it cannot have spaces, quotes, or any of : , \ % $`)
 	errSameFile       = errors.New("another file of a secret is in the same place, or in a folder with this name")
+	errFileOfVolume   = errors.New("a volume is in the same place, or in a folder with this name")
 	errNotUserID      = fmt.Errorf("it is not the number of a user or a group, from 0 to %d", lastUserID)
 	errNotMode        = errors.New("it is not a mode, such as 0400 for a file that only its owner can read")
 	errTooManyFiles   = fmt.Errorf("an app can have at most %d files with secrets", maxSecretFiles)
@@ -105,6 +106,20 @@ func (d Document) checkSecretFiles() error {
 		}
 		if taken {
 			return InvalidError{option + ".path", errSameFile}
+		}
+	}
+	return nil
+}
+
+// checkFilesBesideVolumes returns an InvalidError that names the first file with a secret
+// that is where a volume needs a folder. A file can be inside a volume. The files and the
+// volumes were checked.
+func (d Document) checkFilesBesideVolumes() error {
+	for i, file := range d.SecretFiles {
+		for _, volume := range d.Volumes {
+			if strings.HasPrefix(volume.Folder+"/", file.Path+"/") {
+				return InvalidError{fmt.Sprintf("secret_files[%d].path", i), errFileOfVolume}
+			}
 		}
 	}
 	return nil

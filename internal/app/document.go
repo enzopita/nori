@@ -72,7 +72,10 @@ func (d Document) Check() error {
 	if _, err := ReadyTime(d.ReadyTimeout); err != nil {
 		return InvalidError{"ready_timeout", err}
 	}
-	return CheckVolumes(d.Volumes)
+	if err := CheckVolumes(d.Volumes); err != nil {
+		return err
+	}
+	return d.checkFilesBesideVolumes()
 }
 
 // Is reports whether two documents say the same, however they were written.
