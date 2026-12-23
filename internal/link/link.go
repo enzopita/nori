@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
@@ -59,10 +60,24 @@ const (
 	// fails announces nothing, so this is how both notice.
 	silence  = 10 * time.Second
 	patience = 10 * time.Second
+	// refusalGrace is how long an agent whose connection ends still looks for the reason
+	// that the server gave, which can arrive together with the end.
+	refusalGrace = 100 * time.Millisecond
 )
+
+// admissionLimit is how long the server has to accept or refuse an agent, from when the
+// connection is open. Nothing but one of the two extends it. The server makes five calls
+// before it accepts an agent, each with its callTimeout, and this leaves 5 seconds more.
+// The tests build a nori of their own with a shorter one, as the flag -X of the linker
+// allows. Nothing changes it in a nori that was built.
+var admissionLimit = "30s"
 
 // ErrDisconnected means that a connection ended before anyone asked for it.
 var ErrDisconnected = errors.New("the connection ended")
+
+// ErrUndecided means that a connection ended before the server accepted or refused the
+// agent. It says nothing about the machine: the server was not there to decide.
+var ErrUndecided = errors.New("the server did not accept or refuse the agent")
 
 // ErrRefused means that the server does not know the machine of the agent, or
 // that the machine was removed. Only then can the machine join again.
@@ -125,11 +140,29 @@ type connectionNumber struct {
 // refuses the agent, which is ErrRefused or ErrNotAccepted. It calls accepted once,
 // when it first answers what the server asks about the machine, because the server
 // asks only an agent that it accepts. It gives up if accepted fails.
+//
+// If the connection ends before the server accepts or refuses the agent, or the server
+// does neither within admissionLimit, it returns ErrUndecided, and does not call accepted
+// after that. Once the server accepted the agent, the connection has no limit.
 func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() error) error {
 	watched := watch(conn)
 	defer watched.Close()
+	limit, err := time.ParseDuration(admissionLimit)
+	if err != nil {
+		return err
+	}
 
-	var first sync.Once
+	// decide reports whether nothing was decided about the agent before. Only the first
+	// of these counts: the server accepts it or refuses it, or the time or the connection ends.
+	var decided atomic.Bool
+	decide := func() bool { return decided.CompareAndSwap(false, true) }
+	defer decide()
+	late := make(chan struct{})
+	defer time.AfterFunc(limit, func() {
+		if decide() {
+			close(late)
+		}
+	}).Stop()
 	failed := make(chan error, 1)
 	fail := func(err error) {
 		select {
@@ -149,6 +182,7 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 			why = errUnknownReason
 		}
 		fail(why)
+		decide()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET "+lifePath, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -163,11 +197,11 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 			if err != nil {
 				return api.MachineDescription{}, err
 			}
-			first.Do(func() {
+			if decide() {
 				if err := accepted(); err != nil {
 					fail(err)
 				}
-			})
+			}
 			return description, nil
 		})
 	})
@@ -184,14 +218,19 @@ func Serve(ctx context.Context, conn net.Conn, machine Machine, accepted func() 
 		return nil
 	case err := <-failed:
 		return err
+	case <-late:
+		err = fmt.Errorf("%w within %s", ErrUndecided, admissionLimit)
 	case <-watched.closed:
+		if err = watched.reason(); decide() {
+			err = fmt.Errorf("%w: %w", ErrUndecided, err)
+		}
 	}
-	// A server that refuses the machine also hangs up.
+	// A server that refuses the agent also hangs up, and can do it right before the limit.
 	select {
-	case err := <-failed:
+	case why := <-failed:
+		return why
+	case <-time.After(refusalGrace):
 		return err
-	default:
-		return watched.reason()
 	}
 }
 

@@ -32,7 +32,7 @@ const (
 	AccessTokensPath = "/api/v1/access-tokens" //nolint:gosec // G101: a path, not a credential
 	// AuditLogPath is where the audit log is read.
 	AuditLogPath = "/api/v1/audit-log"
-	// MachinesPath is where machines are listed, accepted and removed.
+	// MachinesPath is where machines are listed, accepted, removed and forgotten.
 	MachinesPath = "/api/v1/machines"
 	// ProjectsPath is where projects are created and listed.
 	ProjectsPath = "/api/v1/projects"
@@ -92,6 +92,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerMachines()
 	r.registerProjects()
 	r.registerProjectRemoval()
+	r.registerForgetting()
 	r.registerApps()
 	r.registerRevisions()
 	r.registerLogs()

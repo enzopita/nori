@@ -68,23 +68,62 @@ func (a *Apps) downloadAll(ctx context.Context, order app.Order, credentials map
 	return app.Outcome{Result: app.Succeeded, Applied: true, Images: exact}, nil
 }
 
-// downloadFrom downloads an image. It fails if an app cannot run it here. If the app keeps
-// the version that it has, that is the name of the image.
+// downloadFrom downloads an image, and returns once it is on the disk. It fails if an app
+// cannot run it here. If the app keeps the version that it has, that is the name of the
+// image.
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
 func (a *Apps) downloadFrom(ctx context.Context, from source, keeps bool) (image, error) {
+	if err := a.deleteInterrupted(ctx); err != nil {
+		return image{}, err
+	}
+	got, err := a.getImage(ctx, from, keeps)
+	if damaged, isDamaged := errors.AsType[damagedError](err); isDamaged && ctx.Err() == nil {
+		if err := a.deleteDamaged(ctx, damaged); err != nil {
+			return image{}, err
+		}
+		return a.getImage(ctx, from, keeps)
+	}
+	return got, err
+}
+
+// getImage does what downloadFrom does, but fails if what the machine had of the image
+// already is damaged, because Podman takes that as it is.
+func (a *Apps) getImage(ctx context.Context, from source, keeps bool) (image, error) {
+	a.images.pulling.RLock()
+	defer a.images.pulling.RUnlock()
 	before, err := listImages(ctx)
 	if err != nil {
 		return image{}, err
 	}
+	if err := a.downloads.begin(from.image, before); err != nil {
+		return image{}, err
+	}
+	got, err := a.pullAndName(ctx, from, keeps, before)
+	if err := errors.Join(err, a.downloads.end(ctx, got.id)); err != nil {
+		return image{}, err
+	}
+	return got, nil
+}
+
+// pullAndName does what getImage does, on a machine that had the images of a list, and
+// returns before the image is on the disk.
+func (a *Apps) pullAndName(ctx context.Context, from source, keeps bool, before map[string]listedImage) (image, error) {
 	id, err := pull(ctx, from)
 	if err != nil {
 		return image{}, err
 	}
-	had, existed := before[id]
-	if err := a.images.add(id, from.image, !existed); err != nil {
+	had, exists := before[id]
+	if err := a.images.add(id, from.image, !exists); err != nil {
 		return image{}, err
+	}
+	damaged, err := a.downloads.isDamaged(id)
+	if err != nil {
+		return image{}, err
+	}
+	if damaged {
+		return image{}, damagedError{id, from.image, "the machine started again while Podman downloaded it"}
 	}
 	got, err := usable(ctx, id, from.image)
 	if err != nil {
@@ -200,7 +239,7 @@ func (i inspected) dataFolders() ([]string, error) {
 func usable(ctx context.Context, id, full string) (image, error) {
 	found, err := inspect(ctx, id)
 	if err != nil {
-		return image{}, fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
+		return image{}, damagedError{id, full, "Podman cannot read it: " + err.Error()}
 	}
 	// Podman downloads an image that has only one version whatever that one is for.
 	if found.OS != runtime.GOOS || found.Architecture != runtime.GOARCH {

@@ -100,6 +100,7 @@ var changingCommands = map[string]struct {
 		},
 	},
 	"machine remove": {args: []string{"machine", "remove", "web"}},
+	"machine forget": {args: []string{"machine", "forget", "web", "--yes"}, prepare: createsWeb},
 	"operation cancel": {
 		args: []string{"operation", "cancel"},
 		prepare: func(_ *testing.T, admin, web *computer) []string {

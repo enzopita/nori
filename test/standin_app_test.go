@@ -51,6 +51,9 @@ const podmanForApps = `"volume ls --format json")
 	for name; do rm -f "$HOME/secret-$name"; done ;;
 "info --format json")
 	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
+"info --format {{.Store.GraphRoot}}/{{.Store.GraphDriverName}}")
+	[ -e "$HOME/flush.sh" ] && . "$HOME/flush.sh"
+	echo "$HOME/overlay" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -626,6 +629,17 @@ func (c *computer) restartsMachine(release func()) {
 		if err := s.runForApp("start", appPrefix+id); err != nil {
 			c.t.Fatal(err)
 		}
+	}
+}
+
+// ranFor makes the container of the app with an ID run for some time already. If the time is
+// negative, it only begins after that long.
+func (c *computer) ranFor(id string, ran time.Duration) {
+	c.t.Helper()
+	state := runningApp(0)
+	state.Since -= ran.Microseconds()
+	if err := c.systemd().keepAppState(appPrefix+id, state); err != nil {
+		c.t.Fatal(err)
 	}
 }
 

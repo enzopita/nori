@@ -492,6 +492,7 @@ func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
 		"because it cannot keep its key":   {args: []string{"--data", "/proc/nori"}, message: "/proc/nori"},
 		"because it has no Podman":         {change: func(m *computer) { m.path = m.home }, message: "cannot run Podman"},
 		"because its Podman is not Podman": {change: func(m *computer) { m.installPodman("latest") }, message: "version of Podman"},
+		"because its Podman lists nothing": {change: func(m *computer) { m.podmanAnswersWith("echo broken >&2; exit 125") }, message: "what the machine already has"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -509,6 +510,7 @@ func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
 			}
 
 			m.installPodman("5.4.2")
+			m.podmanAnswersWith("")
 			m.startAgent(append(command, "--name", strings.ReplaceAll(name, " ", "-"))...)
 		})
 	}
@@ -751,7 +753,7 @@ func TestSecondAgentDoesNotUndoWhatTheFirstOneJoined(t *testing.T) {
 	slow := *m
 	slow.path = filepath.Join(m.home, "slow") + ":" + os.Getenv("PATH")
 	asked, answer := filepath.Join(m.home, "asked"), filepath.Join(m.home, "answer")
-	script := fmt.Sprintf("#!/bin/sh\ntouch %s\nuntil [ -e %s ]; do sleep 0.01; done\necho podman version 5.4.2\n", asked, answer)
+	script := fmt.Sprintf("#!/bin/sh\ntouch %s\nuntil [ -e %s ]; do sleep 0.01; done\nexec %s \"$@\"\n", asked, answer, filepath.Join(m.home, "bin", "podman"))
 	if err := os.Mkdir(filepath.Join(m.home, "slow"), 0o700); err != nil {
 		t.Fatal(err)
 	}
