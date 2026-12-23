@@ -279,7 +279,10 @@ func (s systemd) startApp(unit string) error {
 	if _, err := os.Stat(s.state("jobs-held")); err != nil && s.isJob(unit) {
 		return s.endJob(unit, 0)
 	}
-	return s.keepAppState(unit, runningApp(0))
+	if err := s.keepAppState(unit, runningApp(0)); err != nil {
+		return err
+	}
+	return s.waitWhile("answers-held")
 }
 
 // count remembers that something happened once more.
@@ -578,6 +581,13 @@ func (c *computer) endsJobsUnseen() {
 func (c *computer) holdsStarts() (release func()) {
 	c.t.Helper()
 	return c.makesSystemd("starts-held")
+}
+
+// holdsAnswers makes systemd not say that it started an app, which runs, until the test calls
+// release.
+func (c *computer) holdsAnswers() (release func()) {
+	c.t.Helper()
+	return c.makesSystemd("answers-held")
 }
 
 // holdsChecks makes nori wait to learn whether an app runs until the test calls

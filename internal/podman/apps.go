@@ -46,8 +46,12 @@ var (
 	// readyTime is how long an app without a health check has to run in a row to be
 	// ready.
 	readyTime = "10s"
-	// readyLimit is how long an app has to become ready, since it was first tried, if
-	// its document does not say it.
+	// startLimit is how long one start of the container can take. The first one copies the
+	// files of the image for the user IDs of the project, which takes minutes for a large
+	// image on a slow disk.
+	startLimit = "15m"
+	// readyLimit is how long an app has to become ready, since the end of its first start,
+	// if its document does not say it.
 	readyLimit = "2m"
 	// stableTime is how long an app has to run in a row for its failures to be
 	// forgotten.
@@ -132,10 +136,11 @@ type Made struct {
 	Began time.Time `json:"began,omitzero"`
 	Boot  string    `json:"boot,omitempty"`
 	// Tried is when the first attempt to start the container of an app that is not a job
-	// ended, and TriedAgain is the same for the one that a change goes back to. From then on,
-	// systemd starts it again if it ends. The time that the app has to become ready counts
-	// from there, however often the operation is interrupted. If an interruption leaves
-	// nobody who knows when the attempt ended, Tried is when it began.
+	// ended, or when Nori did not wait for that any longer. TriedAgain is the same for the one
+	// that a change goes back to. From then on, systemd starts it again if it ends. The time
+	// that the app has to become ready counts from there, however often the operation is
+	// interrupted. If an interruption leaves nobody who knows when the attempt ended, Tried is
+	// when it began.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
 	// Ended says that the job ended, whether well or not, and Stopped that this was
@@ -828,9 +833,10 @@ func findFirstAttempt(ctx context.Context, appID string, journal Journal) error 
 // tried is Made.Tried, for keptTime.
 func tried(m *Made) *time.Time { return &m.Tried }
 
-// startOnce starts the container of an app, and returns when the first attempt ended,
-// which it keeps. An operation that did it before it was interrupted does it again only
-// if systemd does not run the app anymore, as after the machine started again.
+// startOnce starts the container of an app, and returns when the first attempt ended, or when
+// it took all of startLimit, and keeps that. An operation that did it before it was
+// interrupted does it again only if systemd does not run the app anymore, as after the
+// machine started again.
 func startOnce(ctx context.Context, appID string, journal Journal, of func(*Made) *time.Time) (time.Time, error) {
 	made, err := journal.Made()
 	if err != nil {
@@ -845,8 +851,18 @@ func startOnce(ctx context.Context, appID string, journal Journal, of func(*Made
 			return kept, nil
 		}
 	}
-	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
-		// Only the first attempt failed, so whether systemd makes another one decides.
+	limit, err := time.ParseDuration(startLimit)
+	if err != nil {
+		return time.Time{}, err
+	}
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if _, err := systemd.Control(limited, "start", service(appID)); err != nil {
+		if ctx.Err() != nil {
+			return time.Time{}, context.Cause(ctx) // systemd goes on with the attempt
+		}
+		// Only the first attempt failed, or systemd did not say in time how it ended. So what
+		// systemd says of the app decides.
 		slog.Warn("an app did not start at once", "app", appID, "error", err)
 	}
 	return keptTime(journal, of)
