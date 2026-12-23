@@ -45,15 +45,15 @@ const connectTimeout = 5 * time.Second
 // New returns a client for the server at address, as host:port.
 // The client sends nothing to any server but the one that created the token.
 func New(address, token string) (*Client, error) {
-	if !isAddress(address) {
-		return nil, fmt.Errorf("%q is not the address of a server: it needs a host name or an IP address, and a port", address)
+	if err := CheckAddress(address); err != nil {
+		return nil, err
 	}
 	server, err := trust.ParseCredential(token)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{address: address, token: token, http: http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: 30 * time.Second, // as long as the server gives to an answer
 		// A redirect would send the token wherever the answer says,
 		// which no fingerprint protects. The answer is taken as it is instead.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -76,6 +76,15 @@ var hostNamePattern = regexp.MustCompile(`^` + hostNamePart + `(\.` + hostNamePa
 var endsInNumber = regexp.MustCompile(`(^|\.)[0-9]+\.?$`)
 
 const hostNamePart = `[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?`
+
+// CheckAddress returns why New would refuse an address, if it would. With it, a
+// command can refuse the address before it asks for a token.
+func CheckAddress(address string) error {
+	if !isAddress(address) {
+		return fmt.Errorf("%q is not the address of a server: it needs a host name or an IP address, and a port", address)
+	}
+	return nil
+}
 
 // isAddress reports whether address is only a host and a port. The address
 // starts every URL that the client calls, so a path or a query in it would send

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/enzopita/nori/internal/agent"
 	"github.com/enzopita/nori/internal/client"
+	"github.com/enzopita/nori/internal/private"
 	"github.com/enzopita/nori/internal/trust"
 )
 
@@ -80,7 +83,23 @@ Exit codes:
 		return err
 	})
 
+	// A command that only groups others shows its help and succeeds, but a tool
+	// that asked for JSON cannot read the help. Cobra itself shows the help of
+	// nori and of nori completion, so only the function that shows it can refuse.
+	var groupErr error
+	showHelp := root.HelpFunc()
+	root.SetHelpFunc(func(command *cobra.Command, args []string) {
+		if calledAsGroup(command) && answersInJSON(command) {
+			groupErr = groupError(command)
+			return
+		}
+		showHelp(command, args)
+	})
+
 	command, err := root.ExecuteContextC(ctx)
+	if err == nil {
+		err = groupErr
+	}
 	if err == nil {
 		return exitOK
 	}
@@ -123,6 +142,26 @@ func answersInJSON(command *cobra.Command) bool {
 	return err == nil && asks // it cannot fail, because every command has the flag
 }
 
+// calledAsGroup reports whether a command that is about to show its help does so
+// because it only groups others. Otherwise, someone asked for the help, with --help
+// or with nori help, which shows the help of a command that was not called.
+func calledAsGroup(command *cobra.Command) bool {
+	asksForHelp, err := command.Flags().GetBool("help")
+	return command.HasSubCommands() && command.CalledAs() != "" && err == nil && !asksForHelp
+}
+
+// groupError names the commands that a command groups, for a tool that did not
+// call any of them.
+func groupError(group *cobra.Command) error {
+	var commands []string
+	for _, command := range group.Commands() {
+		if command.IsAvailableCommand() {
+			commands = append(commands, command.CommandPath())
+		}
+	}
+	return fmt.Errorf("%s only groups other commands. Use one of these: %s", group.CommandPath(), strings.Join(commands, ", "))
+}
+
 // answer prints the result of a command: value for a tool that asked for JSON,
 // or text for a person.
 func answer(command *cobra.Command, value any, text string) error {
@@ -143,12 +182,48 @@ func tell(command *cobra.Command, text string) error {
 	return err
 }
 
-// warn shows a warning, if there is one, to a person. A tool that asked for JSON
-// reads it in the answer, and expects nothing else.
-func warn(command *cobra.Command, warning string) {
-	if warning != "" && !answersInJSON(command) {
-		fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning) //nolint:errcheck // nothing else can take the warning
+// warn shows to a person the warnings that are not empty. A tool that asked for
+// JSON expects nothing besides the answer, so what it has to know goes there.
+func warn(command *cobra.Command, warnings ...string) {
+	if answersInJSON(command) {
+		return
 	}
+	for _, warning := range warnings {
+		if warning != "" {
+			fmt.Fprintln(command.ErrOrStderr(), "Warning:", warning) //nolint:errcheck // nothing else can take the warning
+		}
+	}
+}
+
+// joinWarnings puts the warnings that are not empty in one text, for an answer in
+// JSON.
+func joinWarnings(warnings ...string) string {
+	return strings.Join(slices.DeleteFunc(slices.Clone(warnings), func(warning string) bool { return warning == "" }), "\n")
+}
+
+// exposedWarning is empty unless there are files that other users can read. The
+// command that it gives works in a shell, whatever the names of the files are. A
+// folder of Windows takes the command and changes nothing.
+func exposedWarning(what string, files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	fix := "chmod 600 " + quoteAll(files)
+	if foreign := private.OwnedByOther(files...); len(foreign) > 0 {
+		// With the command above alone, nori could not read them anymore.
+		fix = fmt.Sprintf("sudo chown %d %s && sudo %s", os.Getuid(), quoteAll(foreign), fix)
+	}
+	return fmt.Sprintf("other users can read %s. To change that: %s "+
+		"(in WSL, a folder of Windows ignores that, so use another folder)", what, fix)
+}
+
+// quoteAll writes the names of files as arguments of a command in a shell.
+func quoteAll(files []string) string {
+	quoted := make([]string, 0, len(files))
+	for _, file := range files {
+		quoted = append(quoted, "'"+strings.ReplaceAll(file, "'", `'\''`)+"'")
+	}
+	return strings.Join(quoted, " ")
 }
 
 // newGroupCommand returns a command that only groups others.

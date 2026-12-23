@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 const (
@@ -21,24 +23,9 @@ const (
 type sealer struct{ aead cipher.AEAD }
 
 func openSealer(dir, database string) (sealer, error) {
-	path := filepath.Join(dir, keyName)
-	key, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		// Only data that does not exist yet can take a new key.
-		_, err = os.Stat(database)
-		if err == nil {
-			return sealer{}, fmt.Errorf("%s exists but its key %s is missing: restore the key to use this data", database, path)
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return sealer{}, err
-		}
-		key, err = createKey(path)
-	}
+	key, err := openKey(filepath.Join(dir, keyName), database)
 	if err != nil {
 		return sealer{}, err
-	}
-	if len(key) != keySize {
-		return sealer{}, fmt.Errorf("%s is damaged: it has %d bytes instead of %d", path, len(key), keySize)
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -51,17 +38,75 @@ func openSealer(dir, database string) (sealer, error) {
 	return sealer{aead}, nil
 }
 
+// openKey returns the key in the file at path, creating it for a database that
+// does not exist yet. If a start ended before it wrote the whole key, there is no
+// database either, so the next one writes the key again.
+func openKey(path, database string) ([]byte, error) {
+	// This comes before the key is read: another start creates the database only
+	// once its key is whole.
+	_, err := os.Stat(database)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	hasData := err == nil
+	key, err := os.ReadFile(path)
+	missing := errors.Is(err, fs.ErrNotExist)
+	switch {
+	case err != nil && !missing:
+		return nil, err
+	case len(key) == keySize:
+		return key, nil
+	case !hasData:
+		return createKey(path)
+	case missing:
+		return nil, fmt.Errorf("%s exists but its key %s is missing: restore the key to use this data", database, path)
+	default:
+		return nil, damagedKeyError(path, key)
+	}
+}
+
+func damagedKeyError(path string, key []byte) error {
+	return fmt.Errorf("%s is damaged: it has %d bytes instead of %d", path, len(key), keySize)
+}
+
+// createKey returns a new key, which it writes in the file at path, or the one
+// that another start wrote there at this moment.
 func createKey(path string) ([]byte, error) {
-	key := make([]byte, keySize)
-	rand.Read(key)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	_, err = file.Write(key)
-	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
-		// Half a key would make every later start fail, with nothing to restore.
-		return nil, errors.Join(err, os.Remove(path))
+	key, err := writeKey(file)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// writeKey does what createKey says, in a file that stays locked until it is
+// closed. The lock tells a key that another start is still writing from one that
+// nobody will finish.
+func writeKey(file *os.File) ([]byte, error) {
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("lock %s: %w", file.Name(), err)
+	}
+	key, err := io.ReadAll(file)
+	if err != nil {
+		return nil, err
+	}
+	if len(key) == keySize {
+		return key, nil
+	}
+	if len(key) > keySize {
+		return nil, damagedKeyError(file.Name(), key)
+	}
+	key = make([]byte, keySize)
+	rand.Read(key)
+	if _, err := file.WriteAt(key, 0); err != nil {
+		return nil, err
+	}
+	if err := file.Sync(); err != nil {
+		return nil, err
 	}
 	return key, nil
 }

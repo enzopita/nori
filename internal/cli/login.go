@@ -21,6 +21,9 @@ standard input. The address is a host name or an IP address, with an optional po
 		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			address := withPort(args[0])
+			if err := client.CheckAddress(address); err != nil {
+				return err
+			}
 			token, err := readToken(command)
 			if err != nil {
 				return err
@@ -36,10 +39,14 @@ standard input. The address is a host name or an IP address, with an optional po
 			if err := (session{Address: address, AccessToken: token}).save(); err != nil {
 				return err
 			}
+			// The folder can decide who reads the file, whatever nori asks for.
+			warning := sessionWarning()
+			warn(command, warning)
 			return answer(command, struct {
 				Address string `json:"address"`
 				api.Identity
-			}{address, identity}, fmt.Sprintf("Signed in to %s as %s, with %s permission.\n",
+				Warning string `json:"warning,omitempty"`
+			}{address, identity, warning}, fmt.Sprintf("Signed in to %s as %s, with %s permission.\n",
 				address, identity.User, identity.Permission))
 		},
 	}

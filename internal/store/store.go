@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
+
+	"github.com/enzopita/nori/internal/private"
 )
 
 // ErrNotFound means that the store has no such record.
@@ -86,6 +88,7 @@ var migrations = []string{
 type Store struct {
 	db     *sql.DB
 	sealer sealer
+	files  []string // where the data and its key are
 }
 
 // Open opens the data in dir, creating it when dir has none. Only the current
@@ -122,12 +125,18 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, sealer: sealer}
+	// SQLite keeps the newest data in the second file, and creates the third with it.
+	files := []string{path, path + "-wal", path + "-shm", filepath.Join(dir, keyName)}
+	s := &Store{db: db, sealer: sealer, files: files}
 	if err := s.migrate(ctx, dir); err != nil {
 		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
 	}
 	return s, nil
 }
+
+// Exposed returns the files with the data, or with its key, that other users can
+// read.
+func (s *Store) Exposed() []string { return private.Exposed(s.files...) }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }

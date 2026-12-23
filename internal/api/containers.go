@@ -56,7 +56,7 @@ type Agents interface {
 // registerContainers offers containers only to be read.
 func (r routes) registerContainers() {
 	type listResponse struct{ Body Containers }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "list-containers",
 		Method:      http.MethodGet,
 		Path:        ContainersPath,

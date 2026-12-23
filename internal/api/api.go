@@ -71,7 +71,16 @@ func NewHandler(control *access.Control, agents Agents, authority *trust.Authori
 		w.Header().Set("Content-Type", "application/openapi+json")
 		_, _ = w.Write(document) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 	})
-	return authenticate(control, mux), nil
+	return authenticate(control, keepDeadlines(mux)), nil
+}
+
+// keepDeadlines hides from a handler how to change the deadlines of a request.
+// Huma would replace the one that the server gives to every request with one of
+// its own, only for the bodies that it reads.
+func keepDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(struct{ http.ResponseWriter }{w}, r)
+	})
 }
 
 // routes registers the operations of the API.
@@ -83,6 +92,13 @@ type routes struct {
 	listensOn string // address of the server
 }
 
+// register adds an operation to the API. Each one declares that it answers 401,
+// because authenticate refuses a caller without a valid token before any of them.
+func register[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	operation.Errors = append(operation.Errors, http.StatusUnauthorized)
+	huma.Register(api, operation, handler)
+}
+
 // Identity is who the server says is behind an access token.
 type Identity struct {
 	User       string     `json:"user" doc:"Name of the user the access token acts for"`
@@ -91,7 +107,7 @@ type Identity struct {
 
 func (r routes) registerWhoAmI() {
 	type response struct{ Body Identity }
-	huma.Register(r.api, huma.Operation{
+	register(r.api, huma.Operation{
 		OperationID: "whoami",
 		Method:      http.MethodGet,
 		Path:        WhoAmIPath,

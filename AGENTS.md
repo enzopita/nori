@@ -2,7 +2,7 @@
 
 Write commits, branches, pull requests, issues, code and docs in en-US. The exception is `README.pt-BR.md`: it states the same facts as `README.md`, in the same sections, as a Brazilian would write them. Change both in the same commit.
 
-Commit messages and pull request titles follow Conventional Commits, with one semantic change per commit, and credit only the human author. `.githooks/commit-msg` refuses anything else.
+Commit messages and pull request titles follow Conventional Commits, with one semantic change per commit, and credit only the human author. `.githooks/commit-msg` refuses another format, and the credits to a tool that it knows how to find.
 
 `mise install` turns on the hooks in `.githooks`. They also refuse a commit that fails `mise run lint`, and a push that fails the lint or `mise run test`. When a hook refuses, fix what it reports.
 
