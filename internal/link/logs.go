@@ -88,10 +88,6 @@ func logsFailure(err error) error {
 	return err
 }
 
-func pathOfLogs(source app.LogSource) string {
-	return appsPath + "/" + url.PathEscape(source.App) + "/logs"
-}
-
 // parametersOf writes a query, and logQueryOf reads it.
 func parametersOf(query app.LogQuery) string {
 	parameters := url.Values{
@@ -127,7 +123,7 @@ func logQueryOf(r *http.Request) (app.LogQuery, error) {
 // anything. The rest of the answer is safe to show, even if someone else controls the
 // machine. It returns app.ErrLogsUnreadable if the agent says so.
 func (a *Agent) Logs(ctx context.Context, query app.LogQuery) (app.Logs, error) {
-	logs, err := askWithin[app.Logs](ctx, a, logsTimeout, pathOfLogs(query.LogSource)+"?"+parametersOf(query))
+	logs, err := askWithin[app.Logs](ctx, a, logsTimeout, pathAbout(logsPath, query.App)+"?"+parametersOf(query))
 	if err != nil {
 		return app.Logs{}, logsFailure(err)
 	}
@@ -156,7 +152,7 @@ func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.
 	ctx, stop := context.WithCancel(ctx)
 	late := time.AfterFunc(logsTimeout, stop) // only the beginning has a limit
 	parameters := url.Values{operationParameter: source.Operations, afterParameter: {string(after)}}
-	response, err := a.call(ctx, http.MethodGet, pathOfLogs(source)+"/new?"+parameters.Encode(), http.NoBody)
+	response, err := a.call(ctx, http.MethodGet, pathAbout(followPath, source.App)+"?"+parameters.Encode(), http.NoBody)
 	if !late.Stop() { // stop ended the call, whose error would say that the caller left
 		if err == nil {
 			_ = response.Body.Close() //nolint:errcheck // nothing else comes

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -225,7 +226,7 @@ func (a *Agent) Accept(ctx context.Context, order app.Order) error {
 func (a *Agent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
 	ctx, cancel := context.WithTimeout(ctx, orderTimeout) // it can have megabytes of secrets
 	defer cancel()
-	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/permission", confidential)
+	return a.tell(ctx, http.MethodPut, pathAbout(allowPath, operation), confidential)
 }
 
 // Cancel tells the agent that someone cancelled an operation. The result says whether it
@@ -233,7 +234,7 @@ func (a *Agent) Allow(ctx context.Context, operation string, confidential app.Co
 func (a *Agent) Cancel(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/cancellation", struct{}{})
+	return a.tell(ctx, http.MethodPut, pathAbout(cancelPath, operation), struct{}{})
 }
 
 // StopJob tells the agent that someone stopped the job that an operation runs. The result
@@ -241,7 +242,7 @@ func (a *Agent) Cancel(ctx context.Context, operation string) error {
 func (a *Agent) StopJob(ctx context.Context, operation string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return a.tell(ctx, http.MethodPut, pathOf(operation)+"/job-stop", struct{}{})
+	return a.tell(ctx, http.MethodPut, pathAbout(stopJobPath, operation), struct{}{})
 }
 
 // Progress asks the agent how far an operation is, as Apps says. The answer is safe
@@ -298,4 +299,12 @@ func (a *Agent) States(ctx context.Context, recorded app.Recorded) (app.Statuses
 	return statuses, nil
 }
 
-func pathOf(operation string) string { return operationsPath + "/" + url.PathEscape(operation) }
+func pathOf(operation string) string { return pathAbout(operationPath, operation) }
+
+// pathAbout returns a path that the agent offers, such as allowPath, with an ID in the place
+// that it has for one.
+func pathAbout(path, id string) string {
+	before, rest, _ := strings.Cut(path, "{")
+	_, after, _ := strings.Cut(rest, "}")
+	return before + url.PathEscape(id) + after
+}
