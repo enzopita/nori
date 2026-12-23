@@ -125,8 +125,13 @@ var shortTimes = map[string]string{
 	"podman.readyLimit":   "3s",    // instead of 2 minutes
 	"podman.stableTime":   "2s",    // instead of 10 minutes
 	"podman.checkLimit":   "4s",    // instead of 10 seconds
+	"podman.startLimit":   startLimit.String(),
 	"link.admissionLimit": admissionLimit.String(),
 }
+
+// startLimit is how long the first start of an app can take, instead of 15 minutes. It is
+// more than any other test holds a start for.
+const startLimit = 10 * time.Second
 
 // admissionLimit is how long the server has to accept or refuse an agent, instead of 30
 // seconds. It can need 5 to find out that another agent of the machine does not answer.

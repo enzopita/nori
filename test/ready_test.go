@@ -142,6 +142,110 @@ func TestTimeToBecomeReadyGoesOnAfterAnInterruptionOfTheFirstStart(t *testing.T)
 	}
 }
 
+// Podman can take minutes to prepare the files of an image. The app has 3 seconds to become
+// ready, and its container takes longer to start.
+func TestFirstStartTakesNothingOfTheTimeToBecomeReady(t *testing.T) {
+	t.Parallel()
+	const passesSecond = `echo >>"$HOME/checks-of-new"
+[ "$(wc -l <"$HOME/checks-of-new")" -gt 1 ]`
+	for name, stops := range map[string]bool{"while the agent waits": false, "after the agent stopped meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("")
+			created := i.admin.createdApp("blog/web", "--health-cmd", "true")
+			i.admin.changed("stop", "blog/web")
+			containers := i.web.containersOf(created.ID)
+			i.web.checksAppsWith(passesSecond)
+			release := i.web.holdsStarts()
+			started := readJSON[appOperation](i.admin, "app", "start", "blog/web", "--no-wait")
+			waitUntil(t, "systemd is asked to start the app", func() bool { return i.web.systemd().makesWait("starts-held") })
+			if stops {
+				i.agent.stop()
+			}
+			time.Sleep(3500 * time.Millisecond) // more than the time that the app has
+			release()
+			if stops {
+				i.web.startAgent("agent")
+			}
+			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := i.web.containersOf(created.ID) - containers; got != 1 {
+				t.Errorf("the operation started %d containers, want 1", got)
+			}
+		})
+	}
+}
+
+// systemd waits before it starts an app again, here for longer than the app has.
+func TestWaitAfterTheFirstStartTakesTheTimeToBecomeReady(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	admin.changed("stop", "blog/web")
+	containers := web.containersOf(created.ID)
+	web.failsToRunApps()
+	release := web.holdsStarts()
+	started := readJSON[appOperation](admin, "app", "start", "blog/web", "--no-wait")
+	waitUntil(t, "systemd is asked to start the app", func() bool { return web.systemd().makesWait("starts-held") })
+	time.Sleep(3500 * time.Millisecond) // more than the time that the app has
+	release()
+	failed := time.Now()
+
+	o := admin.ended(started.ID)
+	if took, want := time.Since(failed), 3*time.Second; took < want {
+		t.Errorf("nori gave up %s after the first start failed, want it to wait for %s", took, want)
+	}
+	if want := "it did not run for 200ms in a row within 3s. It ended by itself once"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the operation has %s (%s), want it to say %q", o.Result, o.Reason, want)
+	}
+	if got := web.containersOf(created.ID) - containers; got != 1 {
+		t.Errorf("the operation started %d containers, want 1", got)
+	}
+}
+
+// systemd starts the container, and does not tell nori, which waits for that for as long as
+// a first start can take.
+func TestStartThatSystemdNeverAnswersIsNotWaitedForForEver(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		check, result string
+		containers    int
+	}{
+		"and the app is ready":     {"", "succeeded", 1},
+		"and the app is not ready": {`! grep -q CHANGED "$HOME/.config/containers/systemd/$3.container"`, "undone", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.checksAppsWith("")
+			created := admin.createdApp("blog/web", "--health-cmd", "true")
+			containers := web.containersOf(created.ID)
+			web.checksAppsWith(test.check)
+			checked := web.checks()
+			release := web.holdsAnswers()
+			started := readJSON[appOperation](admin, "app", "change", "blog/web", "--variable", "CHANGED=1", "--no-wait")
+			waitUntil(t, "systemd starts the app", func() bool { return web.systemd().makesWait("answers-held") })
+
+			waitAtMost(t, startLimit+patience, "nori checks the app", func() bool {
+				return slices.Contains(admin.operation(started.ID).steps(), "checking")
+			})
+			release()
+			if o := admin.ended(started.ID); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			// The 3 seconds have room for 7 checks, and the one from before passes the first one.
+			if got := web.checks() - checked; got > 8 {
+				t.Errorf("nori checked the app %d times, want what 3 seconds have room for", got)
+			}
+			if got := web.containersOf(created.ID) - containers; got != test.containers {
+				t.Errorf("the operation started %d containers, want %d", got, test.containers)
+			}
+		})
+	}
+}
+
 // The container is gone between two attempts, and that is no reason that a person can use.
 func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
 	t.Parallel()

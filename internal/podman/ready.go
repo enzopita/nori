@@ -16,8 +16,8 @@ import (
 // not: its health check passed or, without one, it ran for long enough in a row. The app
 // can end meanwhile, and systemd starts it again: the limit includes those attempts and
 // the waits between them. It counts since the end of the first attempt to start the
-// container, because before that, Podman can take minutes to prepare the files of a
-// large image. An empty timeout is the one of an app whose document has none.
+// container, which has startLimit of its own. An empty timeout is the one of an app whose
+// document has none.
 func waitUntilReady(ctx context.Context, appID, timeout string, since time.Time) error {
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
