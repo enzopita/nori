@@ -413,6 +413,42 @@ func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
 	}
 }
 
+func TestRemovalIsNotCancelled(t *testing.T) {
+	t.Parallel()
+	admin, web := startServerWithFullProject(t)
+	web.deletesVolumesWith(waitsToGoOn)
+	removing := readJSON[appOperation](admin, "project", "remove", "blog", "--yes", "--delete-volumes", "--no-wait")
+	admin.waitForPart(removing.ID, "web", "deleting")
+	start := len(admin.auditLog())
+	check := func(when, want string) {
+		t.Helper()
+		r := admin.cancel(removing.ID)
+		if r.exitCode != exitConflict {
+			t.Errorf("%s, operation cancel exited with %d, want %d", when, r.exitCode, exitConflict)
+		}
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("%s, operation cancel printed %q, want it to say %q", when, r.stderr, want)
+		}
+	}
+
+	check("while it goes on", "removing a project stops its apps at once")
+	web.goesOn()
+	waitUntil(t, "the removal ends", func() bool { return admin.operation(removing.ID).EndedAt != "" })
+	check("after it ended", "it ended already, and its result is succeeded")
+	var denied []string
+	for _, e := range admin.auditLog()[start:] {
+		if e.Action == "cancel-operation" {
+			denied = append(denied, e.Target+" "+e.Result)
+		}
+	}
+	if want := []string{"blog denied", "blog denied"}; !slices.Equal(denied, want) {
+		t.Errorf("the audit log says %q of the cancellations, want %q", denied, want)
+	}
+	if !admin.removedAll(web) {
+		t.Error("the project was not removed")
+	}
+}
+
 func TestRemovalIsRepeatedAfterTheProjectIsGone(t *testing.T) {
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)

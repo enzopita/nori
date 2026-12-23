@@ -329,7 +329,7 @@ Nothing brings the data back, so it asks about the volumes apart. In a script, `
 
 All the machines of the project have to be online. If one is not, nothing is removed anywhere, the error names it, and the command exits with 9. It is also refused while something of the project has an operation that did not end. And a machine removes nothing if a container that Nori did not create uses the network of the project there.
 
-The removal is one operation, in which each machine has its own part. `nori operation show` says how each part goes. The operation succeeds once every part does. While a machine cannot answer, the result is `unknown`, and its part goes on when it is back. The other machines do not wait for it.
+The removal is one operation, in which each machine has its own part. `nori operation show` says how each part goes. The operation succeeds once every part does. While a machine cannot answer, the result is `unknown`, and its part goes on when it is back. The other machines do not wait for it. Nobody can cancel it, because it stops the apps at once.
 
 `nori project list` has the state of each project. A project is `removing` until something keeps a machine from finishing its part. Then it is `partly-removed`, and has only what is left. Run the same command again: it follows the operation if that did not end, and otherwise goes on with the rest. Nothing can be created or changed in the project anymore, and the code is `operation-running` during the operation, and `project-partly-removed` after it.
 

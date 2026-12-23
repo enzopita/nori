@@ -86,8 +86,8 @@ var ErrTooLate = errors.New("it is too late to cancel the operation, and nothing
 //
 // It returns ErrOperationNotFound if there is no such operation that the access token
 // covers, an access.DeniedError if the permission is not enough, and ErrTooLate if the
-// operation ended or began to replace what runs. It records in the audit log what it
-// accepted or denied.
+// operation ended, began to replace what runs or removes a project. It records in the audit
+// log what it accepted or denied.
 func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Operation, error) {
 	found, err := m.control.View(by).Operation(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -95,6 +95,9 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	}
 	if err != nil {
 		return Operation{}, err
+	}
+	if found.Action == app.RemoveProject {
+		return Operation{}, m.refuseToCancelRemoval(ctx, by, found)
 	}
 	project, tooLate := found.App.Project.Name, "it began to change the container of the app"
 	if found.Action == app.DeleteVolume {
@@ -132,6 +135,20 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	return cancelled, nil
 }
 
+// refuseToCancelRemoval returns why the removal of a project is not cancelled, as Cancel
+// does. It is never in time, and like starting it, it needs admin permission over the
+// whole installation to hear that.
+func (m *Manager) refuseToCancelRemoval(ctx context.Context, by access.Identity, removal Operation) error {
+	_, err := m.control.ChangeInstallation(ctx, by, access.ActionCancelOperation, removal.App.Project.Name,
+		func(*store.InstallationChange) (Operation, error) {
+			return Operation{}, access.RefusedError{Reason: fmt.Errorf("%w: removing a project stops its apps at once", ErrTooLate)}
+		})
+	if errors.Is(err, ErrTooLate) {
+		return m.whyTooLate(ctx, by, removal.ID, err)
+	}
+	return err
+}
+
 // whyTooLate adds to ErrTooLate how the operation ended, if it did.
 func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string, refused error) error {
 	now, err := m.control.View(by).Operation(ctx, id)
@@ -151,7 +168,7 @@ func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
 }
 
 // permissions are the ones over its project that starting each action needs, and so does
-// canceling it. Nobody can cancel an action that is missing here.
+// canceling it. Removing a project is missing, because nobody can cancel it.
 var permissions = map[app.Action]access.Permission{
 	app.Create:       access.PermissionAdmin,
 	app.Change:       access.PermissionAdmin,
