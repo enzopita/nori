@@ -307,9 +307,9 @@ func TestPodmanVolumeInTheUnitOfAnAppIsNotDeleted(t *testing.T) {
 	m.run("systemctl", "--user", "start", appPrefix+web.ID)
 	waitUntil(t, "the app has what db and its first start kept", func() bool { return m.counted(web) == "3" })
 
-	admin.changed("change", "blog/web", "--variable", "A=1") // it has the volumes that the server knows again
+	admin.changed("apply", "blog/web") // it has the volumes that the server knows again
 	if r := admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
-		t.Errorf("after another change, volume delete exited with %d: %s", r.exitCode, r.stderr)
+		t.Errorf("after app apply, volume delete exited with %d: %s", r.exitCode, r.stderr)
 	}
 	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the machine still has %s: %v", folder, err)
