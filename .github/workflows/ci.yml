@@ -108,6 +108,8 @@ jobs:
           sudo usermod --add-subuids 1000000-17777215 --add-subgids 1000000-17777215 "$USER"
           podman system migrate
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+      - name: Let a test hide the journal without root
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: mise run test:podman
 
   build:
