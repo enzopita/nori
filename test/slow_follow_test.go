@@ -193,8 +193,10 @@ func TestServerHangsUpOnAFollowerThatReadsNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { kill(command) })
 
-	// Before the server closes, TLS tries for 5 more seconds to say so.
-	waitAtMost(t, answerLimit+2*patience, "the server hangs up", func() bool { return !s.files()[side] })
+	// Before the server closes, TLS tries for 5 more seconds to say so. Although nobody
+	// reads, the kernel can also make room for a few more lines, later than at first, and
+	// then the limit begins again.
+	waitAtMost(t, slowLimit+answerLimit+patience, "the server hangs up", func() bool { return !s.files()[side] })
 	// The command learns it only once someone reads what it printed.
 	if _, err := io.Copy(io.Discard, printed); err != nil {
 		t.Fatal(err)

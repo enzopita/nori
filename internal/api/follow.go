@@ -26,6 +26,9 @@ const (
 	// deafCaller is when the server hangs up on one that takes nothing at all, which
 	// cannot hear why either. It is as long as a caller has for any other answer.
 	deafCaller = 30 * time.Second
+	// lastRecord is how long a caller has to take the reason why nothing else comes. One
+	// that was too slow does not get as long again.
+	lastRecord = 10 * time.Second
 )
 
 // recordsType is the type of an answer with an object of JSON in each line.
@@ -128,7 +131,7 @@ func (s recordSender) sendAll(stream project.LogStream) error {
 			return err
 		}
 		described, began := logLineOf(line), time.Now()
-		err = s.send(LogRecord{Line: &described}, more)
+		err = s.send(LogRecord{Line: &described}, more, deafCaller)
 		switch took := time.Since(began); {
 		case took >= deafCaller:
 			return errDeaf
@@ -140,9 +143,9 @@ func (s recordSender) sendAll(stream project.LogStream) error {
 	}
 }
 
-// send sends a record, at once unless more follow. It gives up after deafCaller.
-func (s recordSender) send(record LogRecord, more bool) error {
-	if err := s.controller.SetWriteDeadline(time.Now().Add(deafCaller)); err != nil {
+// send sends a record, at once unless more follow. It gives up after a limit.
+func (s recordSender) send(record LogRecord, more bool, limit time.Duration) error {
+	if err := s.controller.SetWriteDeadline(time.Now().Add(limit)); err != nil {
 		return err
 	}
 	if err := s.records.Encode(record); err != nil || more {
@@ -153,5 +156,5 @@ func (s recordSender) send(record LogRecord, more bool) error {
 
 // end tells the caller why nothing else comes.
 func (s recordSender) end(why *Error) {
-	_ = s.send(LogRecord{End: why}, false) //nolint:errcheck // it fails when the caller left, and nobody is there to tell
+	_ = s.send(LogRecord{End: why}, false, lastRecord) //nolint:errcheck // it fails when the caller left, and nobody is there to tell
 }
