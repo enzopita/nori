@@ -115,7 +115,6 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	if r := home.runWith(t, "nori registry add blog "+registry.host+" --user octocat", strings.NewReader(registry.password), nil); r.exitCode != 0 {
 		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
 	}
-	const failed = 7 // how nori exits when an operation did not work
 
 	step(t, "create", func(t *testing.T, m *machine) {
 		m.must(t, m.create("site", image))
@@ -126,8 +125,8 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	})
 	step(t, "refused to another project", func(t *testing.T, m *machine) {
 		r := m.run(t, strings.Replace(m.create("site", image), "blog/", "shop/", 1))
-		if r.exitCode != failed {
-			t.Errorf("app create exited with %d, want %d", r.exitCode, failed)
+		if r.exitCode != notDone {
+			t.Errorf("app create exited with %d, want %d", r.exitCode, notDone)
 		}
 		if want := "the project shop has no credential for " + registry.host; !strings.Contains(r.stderr, want) {
 			t.Errorf("printed %q, want it to say %q", r.stderr, want)
@@ -152,8 +151,8 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 	step(t, "without the registry", func(t *testing.T, m *machine) {
 		i.waitForMachine(t, m, true)
 		r := m.run(t, m.create("other", image))
-		if r.exitCode != failed {
-			t.Errorf("app create exited with %d, want %d", r.exitCode, failed)
+		if r.exitCode != notDone {
+			t.Errorf("app create exited with %d, want %d", r.exitCode, notDone)
 		}
 		if want := "the registry " + registry.host + " does not answer"; !strings.Contains(r.stderr, want) {
 			t.Errorf("printed %q, want it to say %q", r.stderr, want)
