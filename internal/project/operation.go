@@ -400,13 +400,11 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
-
 		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
 	case app.Change:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // of an abandoned one, only the revision from before is known
 		}
-
 		tried := change.Operation.App.ShouldRun
 		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
 	case app.Start, app.Restart:

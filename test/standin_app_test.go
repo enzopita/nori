@@ -332,6 +332,15 @@ func (c *computer) startsAppAgain(id string, times int) {
 	}
 }
 
+// losesApp leaves the app with an ID as it is right after its machine started again,
+// before systemd starts anything.
+func (c *computer) losesApp(id string) {
+	c.t.Helper()
+	if err := c.systemd().keepAppState(appPrefix+id, stoppedApp); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // pullsWith runs a script each time that Podman downloads an image.
 func (c *computer) pullsWith(script string) {
 	c.t.Helper()

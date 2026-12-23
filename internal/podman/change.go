@@ -11,7 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/enzopita/nori/internal/app"
-	"github.com/enzopita/nori/internal/systemd"
 )
 
 // change gives an app another configuration, and waits until it is ready.
@@ -140,10 +139,7 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 			return err
 		}
 	}
-	if _, err := systemd.Control(ctx, "start", service(order.App.ID)); err != nil {
-		slog.Warn("an app did not start at once after it went back", "app", order.App.ID, "error", err)
-	}
-	since, err := keptTime(journal, func(m *Made) *time.Time { return &m.TriedAgain })
+	since, err := startOnce(ctx, order.App.ID, journal, func(m *Made) *time.Time { return &m.TriedAgain })
 	if err != nil {
 		return err
 	}

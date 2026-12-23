@@ -56,15 +56,16 @@ type Made struct {
 	Image string `json:"image,omitempty"`
 	// Unit is the one that the app had before a change.
 	Unit string `json:"unit,omitempty"`
-	// Replaced says that a change stopped the container from before for good.
+	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Failure is why a change goes back, or empty if it does not.
 	Failure string `json:"failure,omitempty"`
 	// Restored says that the change stopped its own container for good.
 	Restored bool `json:"restored,omitempty"`
 	// Tried is when the first attempt to start the container ended, and TriedAgain is
-	// the same for the one that a change goes back to. The time that the app has to
-	// become ready counts from there, however often the operation is interrupted.
+	// the same for the one that a change goes back to. From then on, systemd starts it
+	// again if it ends. The time that the app has to become ready counts from there,
+	// however often the operation is interrupted.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
 }
@@ -241,7 +242,11 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 	if now.phase == running {
 		return true, checkUntilReady(ctx, appID, order.ReadyTimeout, journal)
 	}
-	if now.phase == waiting {
+	made, err := journal.Made()
+	if err != nil {
+		return true, err
+	}
+	if now.phase == waiting && made.Tried.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
@@ -269,18 +274,20 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 	return true, nil
 }
 
-// restart stops the container of an app, if it runs, and then does what start does. If
-// something interrupted it after that, it does not stop the new container.
+// restart stops the container of an app, if it runs, and then does what start does.
 func restart(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
-	if err := journal.Begin(app.Stopping); err != nil {
-		return false, err
-	}
 	made, err := journal.Made()
 	if err != nil {
 		return false, err
 	}
-	if made.Tried.IsZero() {
+	if !made.Replaced {
+		if err := journal.Begin(app.Stopping); err != nil {
+			return false, err
+		}
 		if err := stopUnit(ctx, order.App.ID); err != nil {
+			return false, err
+		}
+		if err := journal.Keep(func(m *Made) { m.Replaced = true }); err != nil {
 			return false, err
 		}
 	}
@@ -372,18 +379,44 @@ func startUnit(ctx context.Context, appID, timeout string, journal Journal) erro
 	if err := journal.Begin(app.Starting); err != nil {
 		return err
 	}
+	if _, err := startOnce(ctx, appID, journal, tried); err != nil {
+		return err
+	}
+	return checkUntilReady(ctx, appID, timeout, journal)
+}
+
+// tried is Made.Tried, for keptTime.
+func tried(m *Made) *time.Time { return &m.Tried }
+
+// startOnce starts the container of an app, and returns when the first attempt ended,
+// which it keeps. An operation that did it before it was interrupted does it again only
+// if systemd does not run the app anymore, as after the machine started again.
+func startOnce(ctx context.Context, appID string, journal Journal, of func(*Made) *time.Time) (time.Time, error) {
+	made, err := journal.Made()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if kept := *of(&made); !kept.IsZero() {
+		now, err := look(ctx, appID)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if now.phase != ended {
+			return kept, nil
+		}
+	}
 	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
 		// Only the first attempt failed, so whether systemd makes another one decides.
 		slog.Warn("an app did not start at once", "app", appID, "error", err)
 	}
-	return checkUntilReady(ctx, appID, timeout, journal)
+	return keptTime(journal, of)
 }
 
 func checkUntilReady(ctx context.Context, appID, timeout string, journal Journal) error {
 	if err := journal.Begin(app.Checking); err != nil {
 		return err
 	}
-	since, err := keptTime(journal, func(m *Made) *time.Time { return &m.Tried })
+	since, err := keptTime(journal, tried)
 	if err != nil {
 		return err
 	}
