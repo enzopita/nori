@@ -18,9 +18,19 @@ var moments = map[string]string{
 // calls release.
 func (i *interruption) changesUntil(moment string, args ...string) (started appOperation, release func()) {
 	i.t.Helper()
-	release = i.web.makesSystemd(moment)
+	first := moment
+	if moment == "checks-held" { // the machine also looks at the app before it begins
+		first = "starts-held"
+	}
+	release = i.web.makesSystemd(first)
 	started = readJSON[appOperation](i.admin, append([]string{"app", "change", "blog/web", "--no-wait"}, args...)...)
-	waitUntil(i.t, "systemd waits", func() bool { return i.web.systemd().makesWait(moment) })
+	waitUntil(i.t, "systemd waits", func() bool { return i.web.systemd().makesWait(first) })
+	if first != moment {
+		letsStart := release
+		release = i.web.makesSystemd(moment)
+		letsStart()
+		waitUntil(i.t, "systemd waits again", func() bool { return i.web.systemd().makesWait(moment) })
+	}
 	return started, release
 }
 
