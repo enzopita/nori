@@ -46,14 +46,8 @@ func forgetMachine(command *cobra.Command, c *client.Client, with *client.Change
 		if err != nil {
 			return api.ForgottenMachine{}, err
 		}
-		if !yes {
-			confirmed, err := confirm(command, forgettingText(name, found)+"\nForget it?")
-			if err != nil {
-				return api.ForgottenMachine{}, err
-			}
-			if !confirmed {
-				return api.ForgottenMachine{}, errNotConfirmed
-			}
+		if err := consent(command, yes, nil, forgettingText(name, found)+"\nForget it?"); err != nil {
+			return api.ForgottenMachine{}, err
 		}
 		forgotten, err := with.ForgetMachine(command.Context(), name, found.Seen)
 		if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "revision-changed" && !yes {

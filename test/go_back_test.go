@@ -11,6 +11,12 @@ import (
 	"testing"
 )
 
+// saysWhatGoesBack is what going back does to an app, also when nobody asked for it.
+const saysWhatGoesBack = "Going back restores the configuration and image using current secret values. It never restores data"
+
+// leftTheData is what nori app go-back says once it worked.
+const leftTheData = "Nori restored the configuration and image using current secret values. It left the data as it was.\n"
+
 // movedDigest is of another version of an image than digestOfImage.
 const movedDigest = "sha256:bb0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
@@ -26,7 +32,7 @@ func TestAppGoesBackToAnOlderRevision(t *testing.T) {
 	if r.exitCode != 0 {
 		t.Fatalf("app go-back exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3, and it is running\n"; r.stdout != want {
+	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3, and it is running\n" + leftTheData; r.stdout != want {
 		t.Errorf("app go-back printed %q, want %q", r.stdout, want)
 	}
 	now := admin.appNow()
@@ -55,6 +61,22 @@ func TestAppGoesBackToAnOlderRevision(t *testing.T) {
 	})
 }
 
+func TestAppGoesBackToWhatWasImported(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.importsBlog("services: {web: {image: 'nginx:1.29', environment: {A: '1'}}}")
+	admin.changed("change", "blog/web", "--variable", "A=2")
+
+	admin.changed("go-back", "blog/web", "1")
+	now := admin.appNow()
+	if now.Revision.Number != 3 {
+		t.Errorf("the app has the revision %d, want 3", now.Revision.Number)
+	}
+	if !maps.Equal(now.Document.Variables, map[string]string{"A": "1"}) {
+		t.Errorf("the app has the variables %v, want the ones that were imported", now.Document.Variables)
+	}
+}
+
 func TestAppThatDoesNotWorkWithAnOlderRevisionIsAsItWas(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
@@ -78,7 +100,7 @@ func TestStoppedAppStaysStoppedWhenItGoesBack(t *testing.T) {
 	admin.changed("stop", "blog/web")
 
 	r := admin.change("go-back", "blog/web", "1")
-	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3. It is stopped, so nobody tried that revision yet\n"; r.stdout != want {
+	if want := "The app blog/web on web went back to its revision 1, which is now also its revision 3. It is stopped, so nobody tried that revision yet\n" + leftTheData; r.stdout != want {
 		t.Errorf("app go-back printed %q, want %q", r.stdout, want)
 	}
 	if now := admin.appNow(); now.State != "stopped" || now.Revision.Number != 3 || now.Revision.Tried {
@@ -89,17 +111,23 @@ func TestStoppedAppStaysStoppedWhenItGoesBack(t *testing.T) {
 	}
 }
 
-func TestGoingBackToWhatTheAppIsChangesNothing(t *testing.T) {
+func TestGoingBackToWhatTheAppIsChangesNothing(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web")
 	admin.changed("change", "blog/web", "--variable", "A=1")
 	admin.changed("change", "blog/web", "--remove-variable", "A")
-	for _, number := range []string{"3", "1"} {
-		r := admin.change("go-back", "blog/web", number)
-		if want := fmt.Sprintf("The app blog/web is as its revision %s already, so nothing changed\n", number); r.exitCode != 0 || r.stdout != want {
-			t.Errorf("app go-back exited with %d and printed %q, want %q", r.exitCode, r.stdout, want)
-		}
+	for _, number := range []string{"3", "1"} { //nolint:paralleltest // the cases share a server
+		t.Run("to the revision "+number, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.change("go-back", "blog/web", number)
+			if r.exitCode != 0 {
+				t.Errorf("app go-back exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := fmt.Sprintf("The app blog/web is as its revision %s already, so nothing changed\n", number); r.stdout != want {
+				t.Errorf("app go-back printed %q, want %q", r.stdout, want)
+			}
+		})
 	}
 	if now := admin.appNow(); now.Revision.Number != 3 {
 		t.Errorf("the app is at the revision %d, want still 3", now.Revision.Number)

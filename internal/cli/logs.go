@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -165,7 +164,7 @@ func (o *logOutput) showAll(found api.Logs) error {
 func (o *logOutput) show(line api.LogLine, more bool) error {
 	var err error
 	if o.inJSON {
-		err = json.NewEncoder(o.out).Encode(line)
+		err = writeJSON(o.out, line)
 	} else {
 		err = o.printer.print(line)
 	}
@@ -175,13 +174,13 @@ func (o *logOutput) show(line api.LogLine, more bool) error {
 	return o.out.Flush()
 }
 
-// end shows what is left of a line that did not end.
+// end shows what is left: of a line that did not end, and the lines that show kept because
+// more followed.
 func (o *logOutput) end() error {
-	if o.inJSON {
-		return nil
-	}
-	if err := o.printer.end(); err != nil {
-		return err
+	if !o.inJSON {
+		if err := o.printer.end(); err != nil {
+			return err
+		}
 	}
 	return o.out.Flush()
 }
@@ -198,10 +197,10 @@ type waitingWriter struct {
 func (w *waitingWriter) Write(text []byte) (int, error) {
 	began := time.Now()
 	n, err := w.to.Write(text)
-	w.longest = max(w.longest, time.Since(began))
 	if errors.Is(err, syscall.EPIPE) {
 		err = errOutputClosed
 	}
+	w.longest = max(w.longest, time.Since(began))
 	return n, err
 }
 

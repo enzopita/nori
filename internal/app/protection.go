@@ -20,10 +20,11 @@ var capabilities = strings.Fields(`AUDIT_CONTROL AUDIT_READ AUDIT_WRITE BLOCK_SU
 var usualCapabilities = strings.Fields("CHOWN DAC_OVERRIDE FOWNER FSETID KILL NET_BIND_SERVICE SETFCAP SETGID SETPCAP SETUID SYS_CHROOT")
 
 // Relaxed is which protections of every app a document takes away (ADR 0007), as its
-// options say it. The zero value takes none.
+// options say it. The zero value takes none. The database of the server keeps it as the
+// tags say.
 type Relaxed struct {
-	AddCapabilities   []string `json:"add_capabilities,omitempty" doc:"Capabilities that Podman does not give to every app"`
-	GainNewPrivileges bool     `json:"gain_new_privileges,omitempty" doc:"Whether a program of the app can gain more privileges than the app started with"`
+	AddCapabilities   []string `json:"add_capabilities,omitempty"`
+	GainNewPrivileges bool     `json:"gain_new_privileges,omitempty"`
 }
 
 // Any reports whether there is any.

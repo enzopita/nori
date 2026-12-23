@@ -239,50 +239,63 @@ func TestRemovalFailsIfAMachineNeverBeganIt(t *testing.T) {
 
 func TestVolumeThatTheServerNeverHeardOfGoesWithItsProject(t *testing.T) {
 	t.Parallel()
-	i := startsInterruption(t)
-	i.web.keepsDataIn("/data")
-	backup := i.web.backUpAgent()
-	release := i.web.holdsChecks()
-	i.admin.waitForStep(i.admin.startsApp().ID, "checking")
-	kill(i.agent.cmd)
-	<-i.agent.exited
-	release()
-	i.web.restoreAgent(backup)
-	agent := i.web.startAgentOffline()
-	agent.waitForMessage(saysMissingOperation)
-	if accepted := i.admin.nori("", "machine", "accept", "web", "--yes"); accepted.exitCode != 0 {
-		t.Fatalf("machine accept exited with %d: %s", accepted.exitCode, accepted.stderr)
-	}
-	i.admin.waitLongerForMachine(lettingIn, "web", true)
-	i.admin.changed("remove", "blog/web")
-	kept := i.web.keptVolumes()
-	if len(kept) != 1 || len(i.admin.volumes()) != 0 {
-		t.Fatalf("the machine has the volumes %v and the server %v, want one that the server does not have", kept, i.admin.volumes())
-	}
+	for name, prepare := range map[string]func(i *interruption){
+		"that someone created": func(*interruption) {},
+		"that someone imported": func(i *interruption) {
+			i.admin.importsBlog("services: {cache: {image: redis}}")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			prepare(i)
+			i.web.keepsDataIn("/data")
+			backup := i.web.backUpAgent()
+			release := i.web.holdsChecks()
+			i.admin.waitForStep(i.admin.startsApp().ID, "checking")
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			i.web.restoreAgent(backup)
+			agent := i.web.startAgentOffline()
+			agent.waitForMessage(saysMissingOperation)
+			if accepted := i.admin.nori("", "machine", "accept", "web", "--yes"); accepted.exitCode != 0 {
+				t.Fatalf("machine accept exited with %d: %s", accepted.exitCode, accepted.stderr)
+			}
+			i.admin.waitLongerForMachine(lettingIn, "web", true)
+			for _, a := range i.admin.apps() {
+				i.admin.changed("remove", "blog/"+a.Name)
+			}
+			kept := i.web.keptVolumes()
+			if len(kept) != 1 || len(i.admin.volumes()) != 0 {
+				t.Fatalf("the machine has the volumes %v and the server %v, want one that the server does not have", kept, i.admin.volumes())
+			}
 
-	agent.stop()
-	i.admin.waitForMachine("web", false)
-	if refused := parseFailure(t, i.admin.removeProject("blog", "--yes", "--json").stderr); refused.Code != "machine-offline" {
-		t.Errorf("without the machine, the code is %q, want machine-offline", refused.Code)
-	}
-	i.web.startAgent("agent")
-	r := i.admin.removeProject("blog", "--yes")
-	if r.exitCode != exitNotDone {
-		t.Errorf("project remove exited with %d, want %d", r.exitCode, exitNotDone)
-	}
-	for _, want := range []string{kept[0], "--delete-volumes"} {
-		if !strings.Contains(r.stderr, want) {
-			t.Errorf("project remove printed %q, want it to say %q", r.stderr, want)
-		}
-	}
-	if state := i.admin.projects()[0].State; state != "active" {
-		t.Errorf("the project is %s, want active, because nothing was removed", state)
-	}
-	if r := i.admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
-		t.Errorf("with --delete-volumes, project remove exited with %d: %s", r.exitCode, r.stderr)
-	}
-	if !i.admin.removedAll(i.web) {
-		t.Error("the project was not removed")
+			agent.stop()
+			i.admin.waitForMachine("web", false)
+			if refused := parseFailure(t, i.admin.removeProject("blog", "--yes", "--json").stderr); refused.Code != "machine-offline" {
+				t.Errorf("without the machine, the code is %q, want machine-offline", refused.Code)
+			}
+			i.web.startAgent("agent")
+			r := i.admin.removeProject("blog", "--yes")
+			if r.exitCode != exitNotDone {
+				t.Errorf("project remove exited with %d, want %d", r.exitCode, exitNotDone)
+			}
+			for _, want := range []string{kept[0], "--delete-volumes"} {
+				if !strings.Contains(r.stderr, want) {
+					t.Errorf("project remove printed %q, want it to say %q", r.stderr, want)
+				}
+			}
+			if state := i.admin.projects()[0].State; state != "active" {
+				t.Errorf("the project is %s, want active, because nothing was removed", state)
+			}
+			if r := i.admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
+				t.Errorf("with --delete-volumes, project remove exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if !i.admin.removedAll(i.web) {
+				t.Error("the project was not removed")
+			}
+		})
 	}
 }
 

@@ -181,7 +181,10 @@ func (a *connectedAgent) Allow(ctx context.Context, operation string, confidenti
 
 func (a *connectedAgent) Progress(ctx context.Context, operation string, seen int) (app.Progress, error) {
 	progress, err := a.Agent.Progress(ctx, operation, seen)
-	return progress, briefly(err)
+	if err != nil {
+		return app.Progress{}, briefly(err)
+	}
+	return progress, nil
 }
 
 func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) error {
@@ -190,12 +193,18 @@ func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) e
 
 func (a *connectedAgent) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
 	used, err := a.Agent.UsedPorts(ctx, ports)
-	return used, briefly(err)
+	if err != nil {
+		return nil, briefly(err)
+	}
+	return used, nil
 }
 
 func (a *connectedAgent) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	statuses, err := a.Agent.States(ctx, recorded)
-	return statuses, briefly(err)
+	if err != nil {
+		return app.Statuses{}, briefly(err)
+	}
+	return statuses, nil
 }
 
 // CheckAgain ends the connection, which the agent then opens again.

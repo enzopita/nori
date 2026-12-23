@@ -136,12 +136,13 @@ func parseArguments(option string, written []string) (writtenOption, error) {
 	}
 	arguments := make([]template, 0, len(written))
 	for i, text := range written {
+		place := fmt.Sprintf("%s[%d]", option, i)
 		argument, err := parse(text)
-		if err == nil {
-			err = checkCharacters(text)
-		}
 		if err != nil {
-			return writtenOption{}, InvalidError{fmt.Sprintf("%s[%d]", option, i), err}
+			return writtenOption{}, InvalidError{place, err}
+		}
+		if err := checkCharacters(text); err != nil {
+			return writtenOption{}, InvalidError{place, err}
 		}
 		arguments = append(arguments, argument)
 	}

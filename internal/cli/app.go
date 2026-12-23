@@ -208,9 +208,9 @@ only its project, take that out in the same change.
 The machine downloads the image, and waits for the apps that this one depends on,
 before it stops anything. If one of the two fails, the app goes on as it was. If the
 app does not become ready, Nori goes back to the revision that it had, and the command
-exits with 7. Going back restores the configuration and the image, never data. With
---stay-after-failure, the app stays at the new revision, and the machine goes on
-starting it.
+exits with 7. Going back restores the configuration and image using current secret
+values. It never restores data. With --stay-after-failure, the app stays at the new
+revision, and the machine goes on starting it.
 
 The app keeps each port that it has on its machine. With --port 8080:80, the port 80
 of the app moves to the 8080 of the machine. A port that something else has is
@@ -250,7 +250,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
 		for _, variable := range removed {
 			if _, exists := change.Document.Variables[variable]; !exists {
-				return api.Operation{}, usageError{fmt.Errorf("the app has no variable %q", variable)}
+				return api.Operation{}, doesNotHave("remove-variable", "a variable")
 			}
 			delete(change.Document.Variables, variable)
 		}
@@ -489,15 +489,10 @@ func removeApp(command *cobra.Command, c *client.Client, with *client.Change, pr
 		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
-		if !yes {
-			removes, err := confirm(command, fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",
-				fullName(found.Project, found.Name), found.Machine, found.ID, found.Document.Image, stateText(&found)))
-			if err != nil {
-				return api.Operation{}, err
-			}
-			if !removes {
-				return api.Operation{}, errNotConfirmed
-			}
+		question := fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",
+			fullName(found.Project, found.Name), found.Machine, found.ID, found.Document.Image, stateText(&found))
+		if err := consent(command, yes, nil, question); err != nil {
+			return api.Operation{}, err
 		}
 		started, err := with.RemoveApp(command.Context(), project, name, found.Seen())
 		refused, ok := errors.AsType[*api.Error](err)

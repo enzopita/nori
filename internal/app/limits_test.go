@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +15,13 @@ func TestNameOfAVariableHasALimit(t *testing.T) {
 		"N" + strings.Repeat("a", 254): true,
 		"N" + strings.Repeat("a", 255): false,
 	} {
-		_, err := app.Document{Image: "nginx", Variables: map[string]string{name: ""}}.Environment(nil)
-		if (err == nil) != accepted {
-			t.Errorf("a name with %d characters gives the error %v", len(name), err)
-		}
+		t.Run(strconv.Itoa(len(name))+" characters", func(t *testing.T) {
+			t.Parallel()
+			_, err := app.Document{Image: "nginx", Variables: map[string]string{name: ""}}.Environment(nil)
+			if (err == nil) != accepted {
+				t.Errorf("it gives the error %v", err)
+			}
+		})
 	}
 }
 
@@ -31,20 +35,26 @@ func TestNameOfAUserHasALimit(t *testing.T) {
 		tooLong + ":a":          false,
 		"a:" + tooLong:          false,
 	} {
-		err := app.Document{Image: image, User: user}.Check()
-		if (err == nil) != accepted {
-			t.Errorf("the user %s gives the error %v", user, err)
-		}
+		t.Run(user, func(t *testing.T) {
+			t.Parallel()
+			err := app.Document{Image: image, User: user}.Check()
+			if (err == nil) != accepted {
+				t.Errorf("it gives the error %v", err)
+			}
+		})
 	}
 }
 
 func TestIDOfAContainerHasLimits(t *testing.T) {
 	t.Parallel()
 	for length, accepted := range map[int]bool{11: false, 12: true, 64: true, 65: false} {
-		line := app.LogLine{Stream: app.Stdout, Operation: strings.Repeat("a", 12), Container: strings.Repeat("0", length), At: time.Now()}
-		if err := line.Check(); (err == nil) != accepted {
-			t.Errorf("an ID with %d digits gives the error %v", length, err)
-		}
+		t.Run(strconv.Itoa(length)+" digits", func(t *testing.T) {
+			t.Parallel()
+			line := app.LogLine{Stream: app.Stdout, Operation: strings.Repeat("a", 12), Container: strings.Repeat("0", length), At: time.Now()}
+			if err := line.Check(); (err == nil) != accepted {
+				t.Errorf("it gives the error %v", err)
+			}
+		})
 	}
 }
 
@@ -66,8 +76,11 @@ func TestPositionInALogHasTheDigitsOfTheJournal(t *testing.T) {
 		app.LogPosition("s=" + id + ";i=1;b=" + id + ";m=2;t=3;x=g"):                                                false,
 		"": false,
 	} {
-		if err := position.Check(); (err == nil) != accepted {
-			t.Errorf("the position %q gives the error %v", position, err)
-		}
+		t.Run(string(position), func(t *testing.T) {
+			t.Parallel()
+			if err := position.Check(); (err == nil) != accepted {
+				t.Errorf("it gives the error %v", err)
+			}
+		})
 	}
 }

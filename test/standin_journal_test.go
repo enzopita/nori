@@ -113,7 +113,7 @@ func standInForSystemdCat() int {
 // standInForJournalctl answers the options that nori uses, as journalctl does, and
 // returns its exit code.
 func standInForJournalctl(args []string) int {
-	asked := journalQuery{systemd: systemd{home: os.Getenv("HOME")}, lines: -1, matches: map[string][]string{}}
+	asked := journalQuery{systemd: systemd{home: os.Getenv("HOME")}, matches: map[string][]string{}}
 	err := asked.parse(args)
 	if err == nil {
 		err = asked.answer()
@@ -129,7 +129,6 @@ func standInForJournalctl(args []string) int {
 type journalQuery struct {
 	systemd         systemd
 	reverse, follow bool
-	lines           int // or -1 for all
 	after           int // number of the entry that the cursor has, or 0
 	matches         map[string][]string
 }
@@ -146,8 +145,6 @@ func (q *journalQuery) parse(args []string) error {
 			q.reverse = true
 		case name == "--follow":
 			q.follow = true
-		case name == "--lines":
-			q.lines, err = strconv.Atoi(value)
 		case name == "--after-cursor":
 			q.after, err = numberOf(value)
 		default:
@@ -193,9 +190,6 @@ func (q *journalQuery) answer() error {
 	}
 	if q.reverse {
 		slices.Reverse(numbers)
-		numbers = numbers[:min(len(numbers), max(q.lines, 0))]
-	} else if q.lines >= 0 {
-		numbers = numbers[max(0, len(numbers)-q.lines):]
 	}
 	out := bufio.NewWriter(os.Stdout)
 	for _, number := range numbers {

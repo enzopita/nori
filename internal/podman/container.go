@@ -23,7 +23,11 @@ type madeContainer struct {
 // Everything that a container has when it starts is in the command that made it, and
 // podman update changes only these options after that. The list is explicit, because
 // Podman also says things that are of one container, or of the machine at that moment.
+//
+// The options of that command come in any order, and the words of the program do not: in
+// another order, they can make it do something else. So these are here too.
 var (
+	programConfig = []string{"Entrypoint", "Cmd"}
 	updatedConfig = []string{"Healthcheck", "HealthcheckOnFailureAction"}
 	updatedHost   = []string{
 		"Memory", "MemoryReservation", "MemorySwap", "MemorySwappiness", "NanoCpus", "CpuShares", "CpuPeriod", "CpuQuota", "CpusetCpus",
@@ -38,9 +42,19 @@ var ofOneContainer = []string{"HOSTNAME", "HOME"}
 
 const imageOption = "Image"
 
+// uncheckedContainerError means that nobody knows whether the container of an app is as the
+// one that Nori gave it, because Podman could not say how it is.
+type uncheckedContainerError struct{ err error }
+
+func (uncheckedContainerError) Error() string {
+	return "Podman could not check the container. Run nori doctor as nori on the machine that runs the app."
+}
+
+func (e uncheckedContainerError) Unwrap() error { return e.err }
+
 // inspectContainers returns the options of the containers of some apps, by the ID of the app. One
-// that Podman does not have is not there: it can end at any moment. Neither is one that Podman
-// cannot describe, so that it is not there proves nothing.
+// that Podman does not have is not there: it can end at any moment. It fails if Podman cannot say
+// how one of them is, which proves nothing about it.
 func inspectContainers(ctx context.Context, ids []string) (map[string][]option, error) {
 	if len(ids) == 0 {
 		return map[string][]option{}, nil
@@ -51,12 +65,14 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 	}
 	output, err := run(ctx, command...)
 	if err != nil {
-		// Any other failure says nothing about any of them, and the next question would fail too.
-		if len(ids) == 1 || !strings.Contains(err.Error(), "no such container") {
-			return map[string][]option{}, ctx.Err()
+		if !strings.Contains(err.Error(), "no such container") {
+			return nil, err
+		}
+		found := map[string][]option{}
+		if len(ids) == 1 {
+			return found, nil
 		}
 		// Podman says nothing of the others then, so each one has a question of its own.
-		found := map[string][]option{}
 		for _, id := range ids {
 			one, err := inspectContainers(ctx, []string{id})
 			if err != nil {
@@ -96,7 +112,7 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 				options = append(options, option{nameOf("Environment", variable), digestOf(variable)})
 			}
 		}
-		for _, name := range updatedConfig {
+		for _, name := range slices.Concat(programConfig, updatedConfig) {
 			options = append(options, option{name, digestOf(string(c.Config[name]))})
 		}
 		for _, name := range updatedHost {
@@ -110,9 +126,18 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 // keepContainer keeps how the container of an app is once an operation ended. An app that
 // does not run then has none, and the one from before counts while its unit is the same.
 // Without it, only a difference in the container goes unnoticed, so a failure is only for
-// the log.
+// the log. Later, someone can have changed the container, so this tries again for a while,
+// unless Podman fails because of something that does not pass by itself.
 func keepContainer(ctx context.Context, appID string) {
-	if err := tryToKeepContainer(ctx, appID); err != nil && ctx.Err() == nil {
+	err := inCheckLimit(ctx, func(ctx context.Context) error {
+		for {
+			err := tryToKeepContainer(ctx, appID)
+			if err == nil || causeIn(err) != UnknownCause || wait(ctx, checkInterval) != nil {
+				return err
+			}
+		}
+	})
+	if err != nil && ctx.Err() == nil {
 		slog.Warn("could not keep how the container of an app is, so what someone changes in it goes unnoticed", "app", appID, "error", err)
 	}
 }
@@ -139,7 +164,8 @@ func tryToKeepContainer(ctx context.Context, appID string) error {
 }
 
 // compareContainers returns how the container of each app that runs is not as the one that
-// Nori gave it, if it is not.
+// Nori gave it, if it is not. It returns an uncheckedContainerError if Podman cannot say how
+// they are.
 func compareContainers(ctx context.Context, recorded app.Recorded, seen map[string]appearance) (map[string]app.Drift, error) {
 	expected := map[string]madeContainer{}
 	var ids []string
@@ -158,7 +184,8 @@ func compareContainers(ctx context.Context, recorded app.Recorded, seen map[stri
 	}
 	found, err := inspectContainers(ctx, ids)
 	if err != nil {
-		return nil, err
+		slog.Error("could not check the containers of apps", "error", err)
+		return nil, uncheckedContainerError{err}
 	}
 	version := ""
 	different := map[string]app.Drift{}
@@ -168,7 +195,8 @@ func compareContainers(ctx context.Context, recorded app.Recorded, seen map[stri
 		}
 		if version == "" { // most of the time, nobody needs it
 			if version, err = Version(ctx); err != nil {
-				return nil, err
+				slog.Error("could not check the containers of apps", "error", err)
+				return nil, uncheckedContainerError{err}
 			}
 		}
 		before := expected[id].Options

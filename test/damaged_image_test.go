@@ -190,8 +190,14 @@ func TestImageThatAStartNeedsIsRepairedByApplying(t *testing.T) {
 			if now.State != test.state || now.Image != before.Image || *now.Revision != *before.Revision {
 				t.Errorf("the repaired app is %s with %s and %+v, want %s with %s and %+v", now.State, now.Image, now.Revision, test.state, before.Image, before.Revision)
 			}
-			if web.isDamaged(version1) || !web.hasImage(version1) || web.hasImage(version2) {
-				t.Error("the machine does not have only the version of before, whole")
+			if web.isDamaged(version1) {
+				t.Error("the machine still has the version of before damaged")
+			}
+			if !web.hasImage(version1) {
+				t.Error("the machine does not have the version of before")
+			}
+			if web.hasImage(version2) {
+				t.Error("the machine has the newer version, which the app does not use")
 			}
 			if test.state != "running" && web.containersOf(before.ID) != containers {
 				t.Error("applying the app again ran it")

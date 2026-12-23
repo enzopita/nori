@@ -78,25 +78,31 @@ func (g *goWithTests) runPart(args ...string) (result, *regexp.Regexp) {
 	return r, regexp.MustCompile(strings.TrimSpace(string(pattern)))
 }
 
+// partsWith runs each part of three, and returns in how many of them each test ran.
+func (g *goWithTests) partsWith(names []string, args ...string) map[string]int {
+	g.t.Helper()
+	parts := map[string]int{}
+	for _, part := range []string{"1", "2", "3"} {
+		r, ran := g.runPart(append([]string{part, "3"}, args...)...)
+		if r.exitCode != 0 {
+			g.t.Fatalf("part %s exited with %d: %s", part, r.exitCode, r.stderr)
+		}
+		for _, name := range names {
+			if ran.MatchString(name) {
+				parts[name]++
+			}
+		}
+	}
+	return parts
+}
+
 func TestEachTestIsInOnePart(t *testing.T) {
 	t.Parallel()
 	names := []string{"TestApp", "TestAppStops", "TestAppStopsTwice", "TestStops", "ExampleApp", "FuzzApp", "TestZone"}
 	for name, names := range map[string][]string{"today": names, "with a new one": append(slices.Clone(names), "TestAppIsNew")} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			g := newGoWithTests(t, names...)
-			parts := map[string]int{}
-			for _, part := range []string{"1", "2", "3"} {
-				r, ran := g.runPart(part, "3")
-				if r.exitCode != 0 {
-					t.Fatalf("part %s exited with %d: %s", part, r.exitCode, r.stderr)
-				}
-				for _, name := range names {
-					if ran.MatchString(name) {
-						parts[name]++
-					}
-				}
-			}
+			parts := newGoWithTests(t, names...).partsWith(names)
 			for _, name := range names {
 				if parts[name] != 1 {
 					t.Errorf("%s is in %d parts, want 1", name, parts[name])
@@ -111,18 +117,7 @@ func TestEachPodmanTestIsInOnePart(t *testing.T) {
 	names := []string{"TestPodmanApp", "TestPodmanAppStops", "TestPodmanJob", "TestPodmanLogs"}
 	g := newGoWithTests(t, append([]string{"TestApp", "TestStops"}, names...)...)
 	g.env = []string{"NORI_TEST_PODMAN=1"}
-	parts := map[string]int{}
-	for _, part := range []string{"1", "2", "3"} {
-		r, ran := g.runPart(part, "3", "-skip", "TestPodmanAlone")
-		if r.exitCode != 0 {
-			t.Fatalf("part %s exited with %d: %s", part, r.exitCode, r.stderr)
-		}
-		for _, name := range append([]string{"TestApp", "TestStops"}, names...) {
-			if ran.MatchString(name) {
-				parts[name]++
-			}
-		}
-	}
+	parts := g.partsWith(append([]string{"TestApp", "TestStops"}, names...), "-skip", "TestPodmanAlone")
 	for _, name := range names {
 		if parts[name] != 1 {
 			t.Errorf("%s is in %d parts, want 1", name, parts[name])

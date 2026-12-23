@@ -73,7 +73,8 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	web := admin.createdApp("blog/web", "--image", image, "--variable", "LEVEL=info", "--variable", "SECRET=a"+notInUnits)
+	web := admin.createdApp("blog/web", "--image", image, "--variable", "LEVEL=info", "--variable", "SECRET=a"+notInUnits,
+		"--", "serve", "hello", "primary", "replica")
 	service, unit := appPrefix+web.ID, m.unitOf(web.ID)
 	m.checkDrift(admin)
 
@@ -108,6 +109,18 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	m.repairs(admin, web)
 	m.checkEnvironment(admin.appNow(), map[string]string{"LEVEL": "info", "SECRET": "a" + notInUnits})
 
+	t.Log("the container starts with its arguments in another order, which someone then puts back")
+	m.edits(m.quadletOf(web), `"primary" "replica"`, `"replica" "primary"`)
+	m.run("systemctl", "--user", "daemon-reload")
+	m.run("systemctl", "--user", "restart", service)
+	m.edits(m.quadletOf(web), `"replica" "primary"`, `"primary" "replica"`)
+	m.run("systemctl", "--user", "daemon-reload")
+	drift = m.checkDrift(admin, "container-changed")
+	if want := []string{"Cmd"}; !slices.Equal(drift[0].Options, want) {
+		t.Errorf("the drift names %v, want %v", drift[0].Options, want)
+	}
+	m.repairs(admin, web)
+
 	t.Log("someone updates the container")
 	m.run("podman", "update", "--memory", "512m", service)
 	m.checkDrift(admin, "container-changed")
@@ -134,7 +147,7 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) {
 	}
 }
 
-func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
+func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
@@ -148,22 +161,29 @@ func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) {
 	if err != nil || len(files) != 1 {
 		t.Fatalf("the machine has the files %q (%v), want one", files, err)
 	}
-	for kind, command := range map[string][]string{
+	for kind, command := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"file-changed": {"sed", "--in-place", "s/1/2/"},
 		"file-missing": {"rm", "--force"},
 	} {
-		m.run(command[0], append(command[1:], files...)...)
-		drift := m.checkDrift(admin, kind)
-		if want := []string{"/etc/x.conf"}; !slices.Equal(drift[0].Options, want) {
-			t.Errorf("the drift names %v, want %v", drift[0].Options, want)
-		}
-		m.repairs(admin, web)
-		if got := m.read(web, "/etc/x.conf"); got != "level=1" {
-			t.Errorf("the app reads %q, want level=1", got)
-		}
-		if files, err = filepath.Glob(filepath.Join(m.filesOf(appPrefix+web.ID), "*", "1")); err != nil || len(files) != 1 {
-			t.Fatalf("the machine has the files %q (%v), want one", files, err)
-		}
+		t.Run(kind, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			m.run(command[0], append(command[1:], files...)...)
+			drift := m.checkDrift(admin, kind)
+			if want := []string{"/etc/x.conf"}; !slices.Equal(drift[0].Options, want) {
+				t.Errorf("the drift names %v, want %v", drift[0].Options, want)
+			}
+			m.repairs(admin, web)
+			if got := m.read(web, "/etc/x.conf"); got != "level=1" {
+				t.Errorf("the app reads %q, want level=1", got)
+			}
+			if files, err = filepath.Glob(filepath.Join(m.filesOf(appPrefix+web.ID), "*", "1")); err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 1 {
+				t.Fatalf("the machine has the files %q, want one", files)
+			}
+		})
 	}
 }
 

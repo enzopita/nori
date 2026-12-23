@@ -284,8 +284,8 @@ func newAppGoBackCommand() *cobra.Command {
 an older revision, and wait until it is ready. This makes a new revision, so you can
 come back from it in the same way.
 
-Going back restores the configuration and the image, never data. What a newer
-version of the app wrote or converted stays as it is.
+Going back restores the configuration and image using current secret values. It never
+restores data. What a newer version of the app wrote or converted stays as it is.
 
 Nothing changes if one of the volumes or of the secrets was deleted, if something else
 has one of the ports, or if the app cannot wait anymore for the apps that it depended on.

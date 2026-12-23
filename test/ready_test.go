@@ -145,17 +145,20 @@ func TestAppThatDoesNotGoBackStaysAtTheNewRevision(t *testing.T) {
 	}
 }
 
-func TestTimeToBecomeReadyThatIsNotValidIsRefused(t *testing.T) {
+func TestTimeToBecomeReadyThatIsNotValidIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, wrong := range []string{"2", "9s", "25h", "1m0.5s", "soon"} {
-		r := admin.createApp("blog/web", "--image", "nginx:1.29", "--ready-timeout", wrong, "--json")
-		refused := parseFailure(t, r.stderr)
-		if got, want := locationsOf(refused), []string{"body.document.ready_timeout"}; !slices.Equal(got, want) {
-			t.Errorf("with %q, it blames %q, want %q", wrong, got, want)
-		}
-		if want := "from 10 seconds to 1 day"; !strings.Contains(refused.Error, want) {
-			t.Errorf("with %q, printed %q, want it to say %q", wrong, refused.Error, want)
-		}
+	for _, wrong := range []string{"2", "9s", "25h", "1m0.5s", "soon"} { //nolint:paralleltest // the cases share a server
+		t.Run(wrong, func(t *testing.T) {
+			admin := admin.in(t)
+			r := admin.createApp("blog/web", "--image", "nginx:1.29", "--ready-timeout", wrong, "--json")
+			refused := parseFailure(t, r.stderr)
+			if got, want := locationsOf(refused), []string{"body.document.ready_timeout"}; !slices.Equal(got, want) {
+				t.Errorf("it blames %q, want %q", got, want)
+			}
+			if want := "from 10 seconds to 1 day"; !strings.Contains(refused.Error, want) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, want)
+			}
+		})
 	}
 }

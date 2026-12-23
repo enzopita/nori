@@ -37,20 +37,19 @@ func (h *healthFlags) addTo(command *cobra.Command) {
 
 // apply changes the health check of a document. What nobody gave stays as it is.
 func (h *healthFlags) apply(flags *pflag.FlagSet, document *app.Document) error {
+	if !utf8.ValidString(h.command) {
+		return api.InvalidField("body.document.health_check.test", app.ErrNotUnicode)
+	}
 	var check app.HealthCheck
 	if document.HealthCheck != nil {
 		check = *document.HealthCheck
 	}
-	var err error
 	flags.Visit(func(given *pflag.Flag) {
 		switch given.Name {
 		case "health-cmd":
 			check.Disabled, check.Test = false, nil
 			if h.command != "" {
 				check.Test = []string{"CMD-SHELL", h.command}
-			}
-			if !utf8.ValidString(h.command) {
-				err = api.InvalidField("body.document.health_check.test", app.ErrNotUnicode)
 			}
 		case "health-interval":
 			check.Interval = h.interval
@@ -61,14 +60,17 @@ func (h *healthFlags) apply(flags *pflag.FlagSet, document *app.Document) error 
 		case "health-retries":
 			check.Retries = h.retries
 		case "no-healthcheck":
-			check = app.HealthCheck{Disabled: h.disabled}
+			if h.disabled {
+				check = app.HealthCheck{}
+			}
+			check.Disabled = h.disabled
 		}
 	})
 	document.HealthCheck = &check
 	if reflect.ValueOf(check).IsZero() {
 		document.HealthCheck = nil
 	}
-	return err
+	return nil
 }
 
 // shownReadiness is how a person reads when an app is ready, and what happens if it is

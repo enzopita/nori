@@ -414,7 +414,7 @@ func TestPodmanLogsHaveNoSecretThatAProgramWouldReceiveIfItRan(t *testing.T) {
 // If the program of a health check cannot run, some versions of Podman write its name to the
 // journal each time that they try. So Nori takes no secret there, and what is left to check
 // is that Podman writes nothing else of the check.
-func TestPodmanLogsHaveNoSecretOfAHealthCheckThatFails(t *testing.T) {
+func TestPodmanLogsHaveNoSecretOfAHealthCheckThatFails(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	s, admin, _ := m.joinWithProjects("blog")
@@ -447,13 +447,20 @@ func TestPodmanLogsHaveNoSecretOfAHealthCheckThatFails(t *testing.T) {
 		exposesSecrets(t, o.AppID)
 		started[name] = o
 	}
-	for name, o := range started {
-		waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(o.ID).EndedAt != "" })
-		o = admin.operation(o.ID)
-		if want := "its health check did not pass within 10s"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
-			t.Errorf("%s: the operation has %s because %q, want failed and %q", name, o.Result, o.Reason, want)
-		}
-		m.checkLogsOfOperation(mark, admin, o, readJSON[app](admin, "app", "show", "blog/"+name))
+	for name, o := range started { //nolint:paralleltest // the cases share a server
+		t.Run(name, func(t *testing.T) {
+			m := m.in(t)
+			admin := admin.in(t)
+			waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(o.ID).EndedAt != "" })
+			o := admin.operation(o.ID)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s, want failed", o.Result)
+			}
+			if want := "its health check did not pass within 10s"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
+			}
+			m.checkLogsOfOperation(mark, admin, o, readJSON[app](admin, "app", "show", "blog/"+name))
+		})
 	}
 	waitUntilForgotten(t, m.data)
 }

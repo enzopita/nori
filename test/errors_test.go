@@ -234,9 +234,12 @@ func TestOpenAPIDocumentDescribesTheCodesOfEveryError(t *testing.T) {
 		"get /api/v1/machines 401":                {"unauthenticated"},
 		"get /api/v1/machines 500":                {"internal-error"},
 	} {
-		if got := described[name]; !slices.Equal(got, want) {
-			t.Errorf("%s has the codes %v, want %v", name, got, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := described[name]; !slices.Equal(got, want) {
+				t.Errorf("it has the codes %v, want %v", got, want)
+			}
+		})
 	}
 }
 

@@ -222,7 +222,7 @@ func TestChangeThatDoesNotWorkGoesBack(t *testing.T) {
 	r := admin.change("change", "blog/web", "--image", "nginx:1.30", "--variable", "BAD=1", "--json")
 	refused := checkFailure(t, r, "undone",
 		"the app blog/web did not become ready, so Nori went back to the revision that it had, and it runs",
-		"but no data", "It ended by itself once, with the exit code 3")
+		saysWhatGoesBack, "It ended by itself once, with the exit code 3")
 	if undone := admin.operation(refused.Operation); undone.Result != "undone" || undone.Made != 0 {
 		t.Errorf("the operation is %+v, want it undone, without a revision", undone)
 	}
@@ -261,7 +261,7 @@ func TestChangeThatCannotGoBackFails(t *testing.T) {
 	r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
 	refused := checkFailure(t, r, "failed",
 		"the app blog/web did not become ready, and the revision that it had did not either after Nori went back to it",
-		"Its machine goes on starting it", "but no data")
+		"Its machine goes on starting it", saysWhatGoesBack)
 	if failed := admin.operation(refused.Operation); failed.Result != "failed" || failed.Made != 0 {
 		t.Errorf("the operation is %+v, want it failed, without a revision", failed)
 	}
@@ -375,21 +375,24 @@ func TestChangeThatFailsBeforeItStopsTheAppLeavesItAsItWas(t *testing.T) {
 	}
 }
 
-func TestDocumentThatIsNotValidChangesNothing(t *testing.T) {
+func TestDocumentThatIsNotValidChangesNothing(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	before := admin.createdApp("blog/web")
 	start := len(admin.auditLog())
-	for name, arguments := range map[string][]string{
+	for name, arguments := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"with an image that is no image": {"--image", "NGINX"},
 		"with a variable without a name": {"--variable", "=x"},
 	} {
-		if r := admin.change("change", "blog/web", append(arguments, "--json")...); parseFailure(t, r.stderr).Code != "invalid-request" {
-			t.Errorf("a change %s printed %q, want invalid-request", name, r.stderr)
-		}
+		t.Run(name, func(t *testing.T) {
+			admin := admin.in(t)
+			if refused := parseFailure(t, admin.change("change", "blog/web", append(arguments, "--json")...).stderr); refused.Code != "invalid-request" {
+				t.Errorf("the code is %q, want invalid-request: %s", refused.Code, refused.Error)
+			}
+		})
 	}
 	r := admin.change("change", "blog/web", "--remove-variable", "A", "--json")
-	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, `the app has no variable "A"`) {
+	if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" || !strings.Contains(refused.Error, "--remove-variable names a variable that the app does not have") {
 		t.Errorf("removing a variable that is not there printed %q", r.stderr)
 	}
 	if got := web.containersOf(before.ID); got != 1 {

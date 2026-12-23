@@ -3,7 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
-	"slices"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -90,8 +90,8 @@ func TestOneOfTheChangesFromTheSameRevisionWins(t *testing.T) {
 			t.Errorf("the caller %d got %v, want %v", caller, err, want)
 		}
 	}
-	if got := d.entries(t, "contested"); len(got) != 1 || got["accepted"] != 1 {
-		t.Errorf("the audit log has these results of the changes: %v, want one that was accepted", got)
+	if got, want := d.entries(t, "contested"), map[string]int{"accepted": 1}; !maps.Equal(got, want) {
+		t.Errorf("the audit log has these results of the changes: %v, want %v", got, want)
 	}
 }
 
@@ -132,8 +132,8 @@ func TestRequestThatManyMakeAtTheSameTimeChangesSomethingOnce(t *testing.T) {
 	if changed != requests {
 		t.Errorf("%d requests changed something, want %d", changed, requests)
 	}
-	if got := d.entries(t, "keyed"); len(got) != 1 || got["accepted"] != requests {
-		t.Errorf("the audit log has these results of the requests: %v, want %d that were accepted", got, requests)
+	if got, want := d.entries(t, "keyed"), map[string]int{"accepted": requests}; !maps.Equal(got, want) {
+		t.Errorf("the audit log has these results of the requests: %v, want %v", got, want)
 	}
 }
 
@@ -168,10 +168,15 @@ func TestManyCallersCreateAppsWhileOthersReadAndMachinesAreSeen(t *testing.T) {
 	if want := callers / 2; len(found) != want {
 		t.Errorf("there are %d apps, want %d", len(found), want)
 	}
-	if damaged := slices.IndexFunc(found, func(a store.App) bool { return !a.Document.Is(document) || a.Revision == nil }); damaged >= 0 {
-		t.Errorf("the app %s does not have its document, or no revision", found[damaged].Name)
+	for i := range found {
+		if !found[i].Document.Is(document) {
+			t.Errorf("the app %s does not have its document", found[i].Name)
+		}
+		if found[i].Revision == nil {
+			t.Errorf("the app %s has no revision", found[i].Name)
+		}
 	}
-	if got := d.entries(t, "change"); got["accepted"] != callers/2 || got[string(app.Succeeded)] != callers/2 {
-		t.Errorf("the audit log has these results of the creations: %v, want %d that were accepted and as many that succeeded", got, callers/2)
+	if got, want := d.entries(t, "change"), map[string]int{"accepted": callers / 2, string(app.Succeeded): callers / 2}; !maps.Equal(got, want) {
+		t.Errorf("the audit log has these results of the creations: %v, want %v", got, want)
 	}
 }

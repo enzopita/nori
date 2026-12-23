@@ -77,7 +77,10 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 	if len(awaited) == 0 || !hasNewDocument(operation) {
 		return awaited, nil
 	}
-	return awaited, whyNotAwaited(operation, checkCircle(ctx, change))
+	if err := checkCircle(ctx, change); err != nil {
+		return nil, whyNotAwaited(operation, err)
+	}
+	return awaited, nil
 }
 
 // hasNewDocument reports whether an operation gives its app a document that the app does

@@ -88,6 +88,24 @@ func TestRevisionsSayWhoMadeThemAndHow(t *testing.T) {
 	}
 }
 
+func TestFirstRevisionOfAnImportedAppSaysWhoMadeIt(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.importsBlog("services: {web: {image: 'nginx:1.29'}}")
+
+	got := admin.revisions()
+	if len(got) != 1 {
+		t.Fatalf("the revisions are %+v, want one", got)
+	}
+	if made := admin.operation(got[0].Operation); made.Made != 1 {
+		t.Errorf("the revision is of the operation %+v, which made another one", made)
+	}
+	got[0].CreatedAt, got[0].Operation = time.Time{}, ""
+	if want := (revision{Number: 1, User: "admin", AccessTokenName: "first", Action: "create", Image: createdImage, Tried: true, Ready: true}); !reflect.DeepEqual(got[0], want) {
+		t.Errorf("the revision is\n%+v\nwant\n%+v", got[0], want)
+	}
+}
+
 func TestRevisionsAreShownToAPerson(t *testing.T) {
 	t.Parallel()
 	admin := createThreeRevisions(t)

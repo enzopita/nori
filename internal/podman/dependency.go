@@ -18,23 +18,23 @@ import (
 // same time, so any of them can come first.
 const arrivalTime = time.Minute
 
-// waitForDependencies waits until each app that an order depends on got where the order
-// says, or returns why one of them will not. It starts none of them. An operation that
-// goes on after an interruption does not wait again once it did, because what comes next
-// can have stopped its app already.
+// waitForDependencies waits until all the apps that an order depends on are where the order
+// says at the same time, or returns why one of them will not be. It starts none of them. An
+// operation that goes on after an interruption does not wait again once it checked that its
+// app can start, because what comes next can have stopped the app already.
 //
 // In an import, it first waits until the operation of each of those apps ends, because an
 // app that started can still turn out not to be ready.
 func waitForDependencies(ctx context.Context, order app.Order, journal Journal) error {
 	made, err := journal.Made()
-	if err != nil || made.Waited || order.Stopped {
+	if err != nil || made.CanStart || order.Stopped {
 		return err
 	}
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
 		return err
 	}
-	missing := make([]*awaited, 0, len(order.Dependencies))
+	all := make([]*awaited, 0, len(order.Dependencies))
 	for _, d := range order.Dependencies {
 		a := &awaited{
 			Awaited: d, fullName: app.FullName(order.App.Project.Name, d.Name), ready: ready, arrival: time.Now().Add(arrivalTime),
@@ -45,8 +45,9 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 		if err := a.begin(cmp.Or(d.ReadyTimeout, readyLimit)); err != nil {
 			return err
 		}
-		missing = append(missing, a)
+		all = append(all, a)
 	}
+	missing, waited := all, false
 	for {
 		if order.Import != "" && isClosed(journal.Stopped()) {
 			return errImportCancelled
@@ -55,7 +56,15 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 			return err
 		}
 		if len(missing) == 0 {
-			break
+			if !waited {
+				break
+			}
+			// One of them can have stopped while this waited for another.
+			for _, a := range all {
+				a.lookAgain()
+			}
+			missing, waited = all, false
+			continue
 		}
 		if err := journal.Begin(app.Waiting); err != nil {
 			return err
@@ -63,14 +72,13 @@ func waitForDependencies(ctx context.Context, order app.Order, journal Journal) 
 		if err := wait(ctx, checkInterval); err != nil {
 			return err
 		}
+		waited = true
 	}
 	// That can take minutes, and what comes next would lose what someone did meanwhile.
 	if len(order.Dependencies) > 0 && order.Recorded != nil {
-		if err := refuseDrift(ctx, order); err != nil {
-			return err
-		}
+		return refuseDrift(ctx, order)
 	}
-	return journal.Keep(func(m *Made) { m.Waited = true })
+	return nil
 }
 
 // errImportCancelled is why an app of an import was not started.
@@ -94,6 +102,7 @@ type awaited struct {
 	arrival  time.Time     // until when it can still hear of it
 	untilEnd bool          // whether to wait until the operation that the app has ends
 	check    appCheck      // which also has the time that the app has to get there
+	left     time.Duration // of that time, from when the app got there
 	exitCode string        // of the last time that it ended by itself
 	ran      bool          // whether it is a job that ran since the server accepted the order
 }
@@ -104,9 +113,16 @@ func (a *awaited) begin(timeout string) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	a.check = appCheck{app: a.ID, timeout: timeout, begun: now, deadline: now.Add(limit)}
+	a.check, a.left = appCheck{app: a.ID, timeout: timeout}, limit
+	a.lookAgain()
 	return nil
+}
+
+// lookAgain forgets what the check of the app found. The app has only what is left of its
+// time, so one that comes and goes cannot make the wait endless.
+func (a *awaited) lookAgain() {
+	now := time.Now()
+	a.check = appCheck{app: a.ID, timeout: a.check.timeout, begun: now, deadline: now.Add(a.left)}
 }
 
 // stillMissing looks once at the apps for which an operation waits, and returns the ones
@@ -134,7 +150,9 @@ func stillMissing(ctx context.Context, apps []*awaited, journal Journal) ([]*awa
 		if err != nil {
 			return nil, err
 		}
-		if !there {
+		if there {
+			a.left = time.Until(a.check.deadline)
+		} else {
 			missing = append(missing, a)
 		}
 	}

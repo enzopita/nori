@@ -40,8 +40,9 @@ type RevisionSecret struct {
 }
 
 // revisions returns the ones that a condition allows, by number, without their
-// documents. The first entry of an operation in the audit log is of whoever started it.
-// The condition on its ID lets the database use the index.
+// documents. The first entry of an operation in the audit log is of whoever started it, and
+// the audit log has only the whole one, such as the import that created an app. The condition
+// on its ID lets the database use the index.
 func revisions(ctx context.Context, db querier, condition string, args ...any) ([]MadeRevision, error) {
 	rows, err := db.QueryContext(ctx, `SELECT revisions.number, revisions.image, revisions.tried_at IS NOT NULL, revisions.ready,
 			revisions.operation_id, revisions.created_at, operations.action, coalesce(operations.back_to, 0),
@@ -50,7 +51,7 @@ func revisions(ctx context.Context, db querier, condition string, args ...any) (
 		JOIN apps ON apps.id = revisions.app_id
 		JOIN projects ON projects.id = apps.project_id
 		JOIN operations ON operations.id = revisions.operation_id
-		JOIN audit_log ON audit_log.id = (SELECT min(id) FROM audit_log WHERE operation_id = operations.id AND operation_id <> '')
+		JOIN audit_log ON audit_log.id = (SELECT min(id) FROM audit_log WHERE operation_id = coalesce(operations.part_of, operations.id) AND operation_id <> '')
 		WHERE `+condition+` ORDER BY revisions.number`, args...)
 	if err != nil {
 		return nil, err
@@ -95,8 +96,10 @@ func wholeRevision(ctx context.Context, db querier, condition string, value any,
 	if whole.Volumes, err = volumesOfRevision(ctx, db, whole.Operation); err != nil {
 		return WholeRevision{}, err
 	}
-	whole.Secrets, err = secretsOfRevision(ctx, db, whole.Operation)
-	return whole, err
+	if whole.Secrets, err = secretsOfRevision(ctx, db, whole.Operation); err != nil {
+		return WholeRevision{}, err
+	}
+	return whole, nil
 }
 
 // volumesOfRevision returns the volumes of the revision that an operation made, by

@@ -166,9 +166,12 @@ func (m *Manager) ForgetMachine(ctx context.Context, by access.Identity, name, s
 		if found.Seen() != seen {
 			return MachineContents{}, access.RefusedError{Reason: ErrMachineChanged}
 		}
-		return found, change.ForgetMachine(ctx, stored, func(open *store.OperationChange) error {
+		if err := change.ForgetMachine(ctx, stored, func(open *store.OperationChange) error {
 			return abandon(ctx, open, "the machine was forgotten before it said how the operation ended")
-		})
+		}); err != nil {
+			return MachineContents{}, err
+		}
+		return found, nil
 	})
 	if err != nil {
 		return MachineContents{}, err
@@ -183,5 +186,11 @@ func (m *Manager) ForgetMachine(ctx context.Context, by access.Identity, name, s
 // abandon ends an operation that the machine was let begin, and that nobody will ever
 // know the end of.
 func abandon(ctx context.Context, change *store.OperationChange, reason string) error {
-	return end(ctx, change, app.Outcome{Result: app.Abandoned, Reason: reason, Applied: true})
+	return end(ctx, change, abandoned(reason))
+}
+
+// abandoned is the outcome of an operation that nobody will ever know the end of, as settle
+// reads it.
+func abandoned(reason string) app.Outcome {
+	return app.Outcome{Result: app.Abandoned, Reason: reason, Applied: true}
 }

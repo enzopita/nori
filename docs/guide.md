@@ -152,7 +152,7 @@ nori operation watch <id>
 nori operation show <id>
 ```
 
-The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. After a restart the agent asks the server before continuing. If it cannot reach the server and a replacement already interrupted a running app, it can finish that replacement or go back on its own. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
+The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. After a restart the agent asks the server before continuing. If it cannot reach the server and a replacement already interrupted a running app, it can finish that replacement or go back on its own. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later. If the machine gives a result that the server cannot accept, the operation ends as `abandoned`, because nobody can know what happened, and the log of the server says what is wrong with it.
 
 While the image is still downloading, or while the app waits for [others that it needs](#apps-that-need-others), you can cancel the operation, with the permission that starting it needs:
 
@@ -172,7 +172,7 @@ Change several options of an app at once, with a single interruption. It needs `
 nori app change blog/web --image nginx:1.30 -e LEVEL=debug --remove-variable TZ
 ```
 
-The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. That restores the configuration and the image, but never data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
+The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. Going back restores the configuration and image using current secret values. It never restores data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
 
 The options of how the app runs change in the same way, and what follows `--` is its new command. An empty value takes an option out, `--init=false` turns one off, and an option that you can repeat changes only what has the same name in the app:
 
@@ -243,7 +243,7 @@ nori app logs blog/web --since 10m --lines 1000
 nori app logs blog/web --follow
 ```
 
-One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the app is removed, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
+One answer has at most 1,000 lines and 256 KiB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the app is removed, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
 
 Each configuration that an app had is a revision, and the lines remember which one wrote them. Read those of only one with `--revision`. A change that did not work and went back made no revision, so read what the app wrote with it by the ID of the operation, with `--operation`. The error of the change and `nori operation show` have the whole command.
 
@@ -356,7 +356,7 @@ nori app change blog/web --depends-on db --remove-dependency cache
 
 With `db=healthy`, the app waits until the health check of `db` passes, so `db` needs one. With `db=started`, or only `db`, it waits until the container of `db` runs. Both apps have to be in the same project and on the same machine. Nori refuses an app that depends on itself, on one that does not exist, or on others that already wait for it. Some health checks are in the image, and only the machine finds those out, once it has the image.
 
-Creating, starting, restarting and changing an app, and [applying it again](#an-app-that-is-not-as-nori-recorded-it), then wait for the others, each one for as long as it has to become ready. An app that you restart or change goes on running meanwhile, and one that already runs does not wait. While it waits, you can cancel the operation, and the app goes on as it was. If one of the others is stopped, keeps failing or takes too long, the operation fails, says which one it was, and leaves your app as it was. Nori never starts an app because another one needs it: start that one yourself.
+Creating, starting, restarting and changing an app, and [applying it again](#an-app-that-is-not-as-nori-recorded-it), then wait until all the others are ready at the same time, each one for as long as it has to become ready. An app that you restart or change goes on running meanwhile, and one that already runs does not wait. While it waits, you can cancel the operation, and the app goes on as it was. If one of the others is stopped, keeps failing or takes too long, the operation fails, says which one it was, and leaves your app as it was. Nori never starts an app because another one needs it: start that one yourself.
 
 What happens to the database later does not touch the app: stopping, restarting or changing `db` leaves `web` running. An app that ends by itself starts again without waiting. When the machine starts, it starts the apps in this order, also while the server and the agent are stopped. It does not wait until the others are healthy then, and it starts the app even if one of them is stopped or fails.
 
@@ -480,6 +480,8 @@ An outdated app goes on as it is, also after a restart. `nori app list`, `nori a
 ```sh
 nori app apply blog/web
 ```
+
+While an outdated app is set to run, changing its configuration or image or going back to a different revision stops with `app-outdated`. The existing container stays as it is. If a password leaked, replacing it in Nori alone does not revoke it at the database. Coordinate the change there and apply the app when the new password works. If you need to keep the app from using the old value in the meantime, stop it. Applying a stopped app leaves it stopped.
 
 All the machines of these apps have to be online. If one is not, nothing changes, the error names it, and the command exits with 9. With `--skip-offline`, the apps on those machines become outdated, and the others get the new value.
 

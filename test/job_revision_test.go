@@ -16,7 +16,7 @@ func TestJobGetsAnotherRevisionWithoutRunning(t *testing.T) {
 		"when it goes back": {
 			func(admin, _ *computer) { admin.changed("change", "blog/migrate", "--remove-variable", "TO") },
 			[]string{"go-back", "blog/migrate", "1"},
-			"The job blog/migrate on web went back to its revision 1, which is now also its revision 3. " + notRun,
+			"The job blog/migrate on web went back to its revision 1, which is now also its revision 3. " + notRun + leftTheData,
 		},
 		"when its image has a newer version": {
 			func(admin, web *computer) {

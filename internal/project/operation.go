@@ -380,7 +380,12 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 		}
 		operation.App.Document = whole.App.Document
 	}
-	err = agent.Accept(ctx, orderOf(operation))
+	order := orderOf(operation)
+	if operation.Action.NeedsNoDrift() {
+		recorded := m.unitOf(operation.App)
+		order.Recorded = &recorded
+	}
+	err = agent.Accept(ctx, order)
 	if err == nil {
 		return agent, ""
 	}
@@ -423,9 +428,6 @@ func orderOf(operation Operation) app.Order {
 		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
 		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
 	}
-	if operation.Action.NeedsNoDrift() {
-		order.Recorded = &operation.App.Unit
-	}
 	if !operation.Action.Changes() {
 		return order
 	}
@@ -464,7 +466,10 @@ func (m *Manager) confidentialFor(ctx context.Context, operation Operation) (con
 	if err != nil {
 		return app.Confidential{}, false, err
 	}
-	return confidential, cancelled, unread
+	if unread != nil {
+		return app.Confidential{}, false, unread
+	}
+	return confidential, cancelled, nil
 }
 
 // unreadableError means that the server cannot read something that an operation needs,
@@ -512,8 +517,10 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 	}
 	confidential := app.Confidential{Secrets: secrets}
 	if operation.Action == app.Download {
-		confidential.Registries, err = credentialsForImages(ctx, change)
-		return confidential, err
+		if confidential.Registries, err = credentialsForImages(ctx, change); err != nil {
+			return app.Confidential{}, err
+		}
+		return confidential, nil
 	}
 	if !operation.Action.Downloads() && !operation.RunsAnew {
 		return confidential, nil
@@ -527,10 +534,13 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		return app.Confidential{}, err
 	}
 	credential, found, err := credentialFor(ctx, change, registry)
+	if err != nil {
+		return app.Confidential{}, err
+	}
 	if found {
 		confidential.Registry = &credential
 	}
-	return confidential, err
+	return confidential, nil
 }
 
 // credentialFor returns the credential that the project of an operation has for a
@@ -611,10 +621,8 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	for seen := len(operation.Steps); ; {
 		var progress app.Progress
 		answered := m.insist(ctx, agent, operation, func() (err error) {
-			if progress, err = agent.Progress(ctx, operation.ID, seen); err != nil {
-				return err
-			}
-			return checkOutcome(operation, progress.Outcome)
+			progress, err = progressOf(ctx, agent, operation, seen)
+			return err
 		})
 		if !answered {
 			return
@@ -646,27 +654,45 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	}
 }
 
-// checkOutcome returns why an operation cannot have ended like this, if it cannot.
-// Someone else can control the machine that says it.
+// progressOf asks an agent how far an operation is. An operation whose result cannot be true
+// ends as abandoned: the machine would only say the same again, and it can have done
+// anything.
+func progressOf(ctx context.Context, agent Agent, operation Operation, seen int) (app.Progress, error) {
+	progress, err := agent.Progress(ctx, operation.ID, seen)
+	if err == nil {
+		err = checkOutcome(operation, progress.Outcome)
+	}
+	if !errors.Is(err, app.ErrWrongOutcome) {
+		return progress, err
+	}
+	slog.Error("a machine does not say how an operation ended", "machine", operation.App.Machine.Name, "operation", operation.ID, "error", err)
+	ended := abandoned(app.ErrWrongOutcome.Error() + ", and the log of the server says why")
+	return app.Progress{Outcome: &ended}, nil
+}
+
+// checkOutcome returns why an operation cannot have ended like this, if it cannot, as an
+// app.ErrWrongOutcome. Someone else can control the machine that says it.
 func checkOutcome(operation Operation, outcome *app.Outcome) error {
 	action := operation.Action
 	switch {
 	case outcome == nil:
 		return nil
 	case action == app.Download && outcome.Applied && !maps.EqualFunc(operation.Images, outcome.Images, func(string, string) bool { return true }):
-		return errors.New("the machine does not say which version it has of each image")
+		return wrongOutcome("the machine does not say which version it has of each image")
 	case outcome.Result == app.Undone && !action.Changes():
-		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+		return wrongOutcome("the machine says that it went back, and the operation has nothing to go back to")
 	case outcome.Result == app.Cancelled && outcome.Applied && action != app.Run:
-		return errors.New("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
+		return wrongOutcome("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
 	case action.Downloads() && outcome.Applied && outcome.Image == "":
-		return errors.New("the machine does not say which version of the image the app has")
+		return wrongOutcome("the machine does not say which version of the image the app has")
 	case action.KeepsApp() && outcome.Applied && outcome.Unit == nil:
-		return errors.New("the machine does not say how it left the unit of the app")
+		return wrongOutcome("the machine does not say how it left the unit of the app")
 	default:
 		return nil
 	}
 }
+
+func wrongOutcome(why string) error { return fmt.Errorf("%w: %s", app.ErrWrongOutcome, why) }
 
 // insist asks something of an agent until it works, and reports whether it did before
 // the connection ended.
@@ -773,15 +799,24 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 	switch action := change.Operation.Action; action {
 	case app.Create:
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
-			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
+			if err := change.RemoveApp(ctx); err != nil {
+				return err
+			}
+			return change.RemoveCreatedVolumes(ctx)
 		}
 		started := !isOfImport(change.Operation) || replaces(change.Operation) || outcome.Result == app.Abandoned
 		if !started {
-			if err := errors.Join(change.SetShouldRun(ctx, false), change.ForgetRun(ctx)); err != nil {
+			if err := change.SetShouldRun(ctx, false); err != nil {
+				return err
+			}
+			if err := change.ForgetRun(ctx); err != nil {
 				return err
 			}
 		}
-		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), addRevision(ctx, change, outcome, started))
+		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil {
+			return err
+		}
+		return addRevision(ctx, change, outcome, started)
 	case app.Import:
 		return nil // its parts did all
 	case app.Download:
@@ -835,7 +870,7 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		}
 		return change.SetShouldRun(ctx, false)
 	case app.Apply, app.ReplaceSecret:
-		if change.Operation.Replaces != (store.SecretName{}) {
+		if change.Operation.ReplacesSecret() {
 			return nil // each part decides about its app
 		}
 		if !outcome.Applied || outcome.Result == app.Abandoned {
@@ -873,14 +908,25 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 
 // keepGivenAgain records what an app has of the revision that an operation gave it again.
 func keepGivenAgain(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
-	return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck),
-		change.KeepPorts(ctx), change.KeepSecrets(ctx))
+	if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil {
+		return err
+	}
+	if err := change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck); err != nil {
+		return err
+	}
+	if err := change.KeepPorts(ctx); err != nil {
+		return err
+	}
+	return change.KeepSecrets(ctx)
 }
 
 // addRevision makes a revision of what an operation gave to its app, which was started
 // with it or not.
 func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
-	if err := errors.Join(change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded), change.KeepSecrets(ctx)); err != nil {
+	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+		return err
+	}
+	if err := change.KeepSecrets(ctx); err != nil {
 		return err
 	}
 	if outcome.Image == "" {

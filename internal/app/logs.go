@@ -27,7 +27,7 @@ type LogQuery struct {
 	Lines  int         // at most so many, from 1 to MaxLogLines
 }
 
-// Limits of one request for a log. The text of the lines has maxLogText at most, or
+// Limits of one request for a log. The text of the lines has MaxLogText at most, or
 // a line that has more on its own.
 const (
 	MaxLogLines = 1000

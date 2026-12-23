@@ -27,10 +27,10 @@ type listedReplacement struct {
 }
 
 // startReplacement replaces the secret blog/PASSWORD, which has a value.
-func (i *interrupted) startReplacement(t *testing.T, before string) *replacement {
+func (i *interrupted) startReplacement(t *testing.T, before string, options ...string) *replacement {
 	t.Helper()
 	r := &replacement{interrupted: i, before: before, value: rand.Text()}
-	started := i.home.runWith(t, "nori secret replace blog/PASSWORD --yes --no-wait --json", strings.NewReader(r.value), nil)
+	started := i.home.runWith(t, "nori secret replace blog/PASSWORD --yes --no-wait --json "+strings.Join(options, " "), strings.NewReader(r.value), nil)
 	if started.exitCode != 0 {
 		t.Fatalf("secret replace exited with %d: %s", started.exitCode, started.stderr)
 	}
@@ -132,6 +132,27 @@ func (r *replacement) checkRepairs(t *testing.T) {
 	}
 }
 
+// checkIsNotChanged checks that Nori refuses to change the app of on, which has the value from
+// before, and leaves its container as it is.
+func (r *replacement) checkIsNotChanged(t *testing.T) {
+	t.Helper()
+	name, container := "blog/"+r.on.system+"-web", "sudo -iu nori podman container inspect --format {{.Id}} nori-app-"+r.on.app(t, "web").ID
+	before := r.on.must(t, container)
+	for _, change := range []string{"change " + name + " -e CHANGED=1", "update-image " + name} {
+		refused := r.home.run(t, "nori app "+change)
+		if refused.exitCode != conflict {
+			t.Errorf("app %s exited with %d, want %d: %s", change, refused.exitCode, conflict, refused.stderr)
+		}
+		if want := "still has an older secret value"; !strings.Contains(refused.stderr, want) {
+			t.Errorf("app %s printed %q, want it to say %q", change, refused.stderr, want)
+		}
+	}
+	if now := r.on.must(t, container); now != before {
+		t.Errorf("the app of %s had the container %s, and has %s now", r.on.system, before, now)
+	}
+	r.checkReceives(t, r.on, r.before)
+}
+
 func TestSecretIsReplacedOnTwoMachines(t *testing.T) {
 	home, other := pair[0], pair[1]
 	step(t, "prepare", func(t *testing.T, m *machine) {
@@ -193,6 +214,19 @@ func TestSecretIsReplacedOnTwoMachines(t *testing.T) {
 		if found := other.findTexts(t, r.value); found != "" {
 			t.Errorf("%s has the new value here:\n%s", other.system, found)
 		}
+		r.checkRepairs(t)
+		value = r.value
+	})
+	t.Run("one of them is offline, and is skipped", func(t *testing.T) {
+		i.waitForMachine(t, other, true)
+		fails := i.connectionFails()
+		fails.begin(t)
+		i.waitForMachine(t, other, false)
+		r := i.startReplacement(t, value, "--skip-offline")
+		r.waitForEnd(t, "succeeded", "outdated")
+		fails.end(t)
+		i.waitForMachine(t, other, true)
+		r.checkIsNotChanged(t)
 		r.checkRepairs(t)
 		value = r.value
 	})

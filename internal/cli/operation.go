@@ -132,8 +132,7 @@ func (f *followFlags) addTo(command *cobra.Command) {
 	command.Flags().BoolVar(&f.noWait, "no-wait", false, "print the operation and end, without waiting for its result")
 }
 
-// follow answers a command that started an operation. Every command that starts one
-// ends with this.
+// follow answers a command that started an operation.
 func (f *followFlags) follow(command *cobra.Command, c *client.Client, _ []string, started api.Operation) error {
 	if f.noWait {
 		return answer(command, started, fmt.Sprintf("The operation %s started. To follow it: %s\n", started.ID, watchCommand(started)))
@@ -250,12 +249,12 @@ func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.
 		}
 		select {
 		case <-ctx.Done():
-			return api.Operation{}, stoppedWatching(o, errors.New("stopped watching"))
+			return api.Operation{}, stoppedWatching(o, errStoppedWatching)
 		case <-time.After(watchInterval):
 		}
 		next, err := c.Operation(ctx, o.ID)
-		if ctx.Err() != nil {
-			return api.Operation{}, stoppedWatching(o, errors.New("stopped watching"))
+		if err != nil && ctx.Err() != nil {
+			return api.Operation{}, stoppedWatching(o, errStoppedWatching)
 		}
 		if err != nil {
 			return api.Operation{}, stoppedWatching(o, err)
@@ -263,6 +262,9 @@ func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.
 		o = next
 	}
 }
+
+// errStoppedWatching means that the person ended the command, and not the operation.
+var errStoppedWatching = errors.New("stopped watching")
 
 // reportWaiting shows why an operation does not go on now, if there is a reason.
 func reportWaiting(command *cobra.Command, reason string) {
@@ -367,10 +369,11 @@ func doneText(o api.Operation) string {
 			return fmt.Sprintf("The app %s is as its revision %d already, so nothing changed\n", name, o.BackTo) + shownDrift(o.Drift, name)
 		}
 		went := fmt.Sprintf("The %s %s on %s went back to its revision %d, which is now also its revision %d", kind, subject(o), o.Machine, o.BackTo, o.Revision)
+		const restored = "Nori restored the configuration and image using current secret values. It left the data as it was.\n"
 		if !began(o, api.StepStarting) {
-			return went + untriedText(o) + createdVolumesText(o)
+			return went + untriedText(o) + restored + createdVolumesText(o)
 		}
-		return went + ", and it is running\n" + createdVolumesText(o) + howToOpenAppOf(o)
+		return went + ", and it is running\n" + restored + createdVolumesText(o) + howToOpenAppOf(o)
 	case app.UpdateImage:
 		image := "its image"
 		if o.Document != nil {
@@ -486,10 +489,10 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not created", name)
 	case o.Result == api.OperationUndone:
 		return fmt.Sprintf("the app %s did not become ready, so Nori went back to the revision that it had, and it runs. "+
-			"That restored its configuration and its image, but no data", name)
+			"Going back restores the configuration and image using current secret values. It never restores data", name)
 	case action.Changes() && began(o, api.StepGoingBack):
 		return fmt.Sprintf("the app %s did not become ready, and the revision that it had did not either after Nori went back to it. "+
-			"That restored its configuration and its image, but no data%s", name, goesOnText(o))
+			"Going back restores the configuration and image using current secret values. It never restores data%s", name, goesOnText(o))
 	case action.Changes() && began(o, api.StepRunning):
 		return fmt.Sprintf("the job %s was changed to the revision %d, but it did not end well with it, and nothing runs it again or undoes it by itself", name, o.Revision)
 	case action.Changes() && o.Revision != 0:

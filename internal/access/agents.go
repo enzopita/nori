@@ -49,21 +49,22 @@ func (c *Control) NextNumber(ctx context.Context, fingerprint trust.Fingerprint,
 	if err != nil {
 		return 0, err
 	}
-	without, err := c.store.OfferNumber(ctx, fingerprint, shown, next, kept)
-	var reason string
-	var why error
+	err = c.store.OfferNumber(ctx, fingerprint, shown, next, kept)
+	refused, isRefused := errors.AsType[store.RefusedAgentError](err)
 	switch {
 	case err == nil:
 		return next, nil
-	case errors.Is(err, store.ErrOldNumber):
-		reason, why = ReasonOldNumber, ErrOldNumber
-	case errors.Is(err, store.ErrMissingPermission):
-		reason, why = ReasonMissingOperation, ErrMissingOperation
-	default:
+	case !isRefused:
 		return 0, err
 	}
-	refused := store.Refusal{ID: refusalID(fingerprint, reason, shown, without), Reason: reason, Number: shown, Without: without}
-	if err := c.store.RefuseAgent(ctx, fingerprint, refused); err != nil {
+	reason, why := ReasonOldNumber, ErrOldNumber
+	if errors.Is(refused, store.ErrMissingPermission) {
+		reason, why = ReasonMissingOperation, ErrMissingOperation
+	}
+	refusal := store.Refusal{
+		ID: refusalID(fingerprint, reason, shown, refused.Without), Reason: reason, Number: shown, Without: refused.Without,
+	}
+	if err := c.store.RefuseAgent(ctx, fingerprint, refusal); err != nil {
 		return 0, err
 	}
 	if err := c.recordRefusedAgent(ctx, fingerprint, machine, reason); err != nil {

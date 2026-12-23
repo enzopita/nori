@@ -370,7 +370,7 @@ func (o *operations) resume(ctx context.Context) {
 		action := kept.Order.Action
 		replaces := action.Changes() || action == app.Restart || action.GivesAgain()
 		stopped := replaces && slices.Contains(kept.Steps, app.Stopping)
-		jobBegan := kept.Order.Run != 0 && !kept.Made.Tried.IsZero()
+		jobBegan := kept.Order.Run != 0 && !kept.Made.Began.IsZero()
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !stopped && !jobBegan {
 			continue
 		}
@@ -814,6 +814,26 @@ func (j journal) Begin(step app.Step) error {
 
 func (j journal) Commit() error {
 	return j.operations.goOn(j.operation, func(r *record) { r.Committed = true })
+}
+
+func (j journal) Start(boot string) error {
+	stopped := false
+	err := j.operations.goOn(j.operation, func(r *record) {
+		if !r.Made.Began.IsZero() {
+			return
+		}
+		if stopped = r.Stopped; stopped {
+			return
+		}
+		if !slices.Contains(r.Steps, app.Starting) {
+			r.Steps = append(r.Steps, app.Starting)
+		}
+		r.Made.Began, r.Made.Boot = time.Now(), boot
+	})
+	if err == nil && stopped {
+		return podman.ErrNeverStarted
+	}
+	return err
 }
 
 func (j journal) Stopped() <-chan struct{} {

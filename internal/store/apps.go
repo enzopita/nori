@@ -27,8 +27,10 @@ type App struct {
 	ChosenPorts map[int]int
 	Volumes     []PlacedVolume // the ones that it has with that document
 	Revision    *Revision      // the current one, or nil while the app is being created
-	// Unit is how the last operation that got to it left the unit of the app.
-	Unit app.Unit
+	// sealedUnit is the digest of the unit as the last operation that got to it left it, or
+	// nil if nobody knows. Store.UnitOf reads it.
+	sealedUnit []byte
+	starts     bool // whether the app starts with the machine, as that operation left it
 	// Changing is the action of the operation that did not end, or empty if there is
 	// none.
 	Changing app.Action
@@ -82,7 +84,7 @@ const (
 		(SELECT json_group_object(container_port, port) FROM ports WHERE app_id = apps.id AND chosen_by_nori),
 		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.image_has_check IS FALSE, revisions.operation_id, revisions.created_at,
-		coalesce(apps.unit, ''), coalesce(apps.starts, apps.should_run, FALSE),
+		apps.sealed_unit, coalesce(apps.starts, apps.should_run, FALSE),
 		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
 		coalesce((SELECT id FROM operations WHERE app_id = apps.id ORDER BY rowid DESC LIMIT 1), ''),
 		last_run.id, last_run.result, last_run.ended_at,
@@ -110,7 +112,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &a.document, &outline, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
-		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation, &run, &runResult, &runEndedAt, &runBegan, &a.Removing, &outdated,
+		&a.sealedUnit, &a.starts, &a.Changing, &a.LastOperation, &run, &runResult, &runEndedAt, &runBegan, &a.Removing, &outdated,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
@@ -140,6 +142,22 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	}
 	return a, nil
 }
+
+// UnitOf returns how the last operation that got to it left the unit of an app. It returns
+// ErrUnreadable if the key of the server does not open what the store has of it.
+func (s *Store) UnitOf(a App) (app.Unit, error) {
+	if a.sealedUnit == nil {
+		return app.Unit{Starts: a.starts}, nil
+	}
+	digest, err := s.sealer.open(unitLabel(a.ID), a.sealedUnit)
+	if err != nil {
+		return app.Unit{}, err
+	}
+	return app.Unit{Digest: string(digest), Starts: a.starts}, nil
+}
+
+// unitLabel names the sealed digest of the unit of an app.
+func unitLabel(appID string) string { return "unit of the app " + appID }
 
 // Apps returns every app that is covered and was not removed, by project and by
 // name.

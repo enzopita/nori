@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/enzopita/nori/test/hostile"
 )
@@ -150,8 +152,9 @@ func TestLogsShowOnlyWhatIsNotTooOld(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
 	web.appWrites(created.ID, written{text: "days ago", age: 50 * time.Hour}, written{text: "hours ago", age: 3 * time.Hour}, written{text: "now"})
+	// Each case waits for the tests that wait already, so "now" can be many minutes ago.
 	for name, test := range map[string]struct{ since, want string }{
-		"of some minutes":   {"10m", "now\n"},
+		"of minutes":        {"90m", "now\n"},
 		"of hours":          {"4h30m", "hours ago\nnow\n"},
 		"of days":           {"2d", "hours ago\nnow\n"},
 		"of more days":      {"3d", "days ago\nhours ago\nnow\n"},
@@ -246,6 +249,22 @@ func TestOneRequestForLogsHasALimitOfBytes(t *testing.T) {
 	}
 	if got := admin.logsOf("blog/web").stdout; got != textOf(long) {
 		t.Errorf("app logs printed %d bytes, want every line", len(got))
+	}
+}
+
+// Anybody with the user of an app on the machine can write to its journal.
+func TestEntryThatNoAppWroteHidesNoLine(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, numbered(1, 5)...)
+	web.appWrites(created.ID, slices.Repeat([]written{{text: "strange", container: "none"}}, 4)...)
+
+	r := admin.logsOf("blog/web", "--lines", "3")
+	if want := textOf(numbered(3, 5)); r.stdout != want {
+		t.Errorf("app logs printed %q, want %q", r.stdout, want)
+	}
+	if r.stderr != saysThatThereAreOlderLines {
+		t.Errorf("app logs said %q, want %q", r.stderr, saysThatThereAreOlderLines)
 	}
 }
 
@@ -358,6 +377,32 @@ func TestLogsCannotControlTheTerminal(t *testing.T) {
 	}
 }
 
+// The package json leaves DEL, the controls of C1 and what turns the text around as they are.
+func TestLogsInJSONCannotControlTheTerminal(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	const text = "\x1b[2J \x7f \u0085 \u009b31m \u202e \u2028 end"
+	web.appWrites(created.ID, written{text: text})
+	following := admin.followsLogs("--json")
+	waitUntil(t, "the line is there", func() bool { return strings.HasSuffix(following.stdout.String(), "\n") })
+
+	for name, printed := range map[string]string{
+		"at once":       admin.logsOf("blog/web", "--json").stdout,
+		"with --follow": following.stdout.String(),
+	} {
+		if i := strings.IndexFunc(strings.TrimSuffix(printed, "\n"), func(r rune) bool { return !unicode.IsPrint(r) }); i >= 0 {
+			t.Errorf("%s, nori printed a character that is not printable: %q", name, printed[i:])
+		}
+	}
+	var line logLine
+	if err := json.Unmarshal([]byte(following.stdout.String()), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line.Text != text {
+		t.Errorf("with --follow, the line is %q, want exactly %q", line.Text, text)
+	}
+}
+
 func TestLogsInJSONAreExactlyWhatTheAppWrote(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
@@ -467,7 +512,7 @@ func TestLogsOfOneRevisionAreReadApart(t *testing.T) {
 	}
 }
 
-func TestEachLineIsOfTheRevisionThatWroteIt(t *testing.T) {
+func TestEachLineIsOfTheRevisionThatWroteIt(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
 	web.appWrites(created.ID, written{text: "of the first"})
@@ -477,10 +522,13 @@ func TestEachLineIsOfTheRevisionThatWroteIt(t *testing.T) {
 	undone := admin.change("change", "blog/web", "--variable", "BAD=1")
 	web.appWrites(created.ID, written{text: "after going back"})
 
-	for revision, want := range map[string]string{"1": "of the first\n", "2": "of the second\nafter going back\n"} {
-		if got := admin.logsOf("blog/web", "--revision", revision).stdout; got != want {
-			t.Errorf("app logs printed %q of the revision %s, want %q", got, revision, want)
-		}
+	for revision, want := range map[string]string{"1": "of the first\n", "2": "of the second\nafter going back\n"} { //nolint:paralleltest // the cases share a server
+		t.Run("the revision "+revision, func(t *testing.T) {
+			admin := admin.in(t)
+			if got := admin.logsOf("blog/web", "--revision", revision).stdout; got != want {
+				t.Errorf("app logs printed %q, want %q", got, want)
+			}
+		})
 	}
 	operation := admin.auditLog("--limit", "1")[0].Operation
 	if want := "To see what the app wrote: nori app logs blog/web --operation " + operation + "\n"; !strings.HasSuffix(undone.stderr, want) {

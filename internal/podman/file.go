@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -112,42 +113,46 @@ func compareFiles(appID, unit string) ([]app.Drift, error) {
 		if !ok || json.Unmarshal([]byte(text), &left) != nil || filepath.Dir(filepath.Dir(left.Path)) != folder {
 			continue
 		}
-		kind, err := left.compare()
-		if err != nil {
-			return nil, err
+		place := app.OptionName(left.Place)
+		if place == "" { // as above, and nobody can say that something without a name is different
+			continue
 		}
-		if kind != "" {
-			found = append(found, app.Drift{Kind: kind, File: app.Printable(left.Path), Options: []string{app.OptionName(left.Place)}})
+		if kind := left.compare(); kind != "" {
+			found = append(found, app.Drift{Kind: kind, File: app.Printable(left.Path), Options: []string{place}})
 		}
 	}
 	return found, nil
 }
 
 // compare returns how the file is different now, or nothing if it is the same one.
-func (f leftFile) compare() (app.DriftKind, error) {
+func (f leftFile) compare() app.DriftKind {
 	// Someone can have put something there that never ends, such as a named pipe, so this
 	// opens only a file that has the size.
 	now, err := os.Lstat(f.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return app.FileMissing, nil
-	}
 	if err != nil {
-		return "", err
+		return whyUnread(err)
 	}
 	if now.Mode() != f.Mode || now.Size() != f.Size { // a regular file has only its permissions there
-		return app.FileChanged, nil
+		return app.FileChanged
 	}
 	content, err := os.ReadFile(f.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return app.FileMissing, nil
-	}
 	if err != nil {
-		return "", err
+		return whyUnread(err)
 	}
 	if digestOf(string(content)) != f.Digest {
-		return app.FileChanged, nil
+		return app.FileChanged
 	}
-	return "", nil
+	return ""
+}
+
+// whyUnread returns how a config file is different that Nori cannot read with this error. It
+// could when it wrote the file, so someone did something there.
+func whyUnread(err error) app.DriftKind {
+	if errors.Is(err, fs.ErrNotExist) {
+		return app.FileMissing
+	}
+	slog.Warn("cannot read a config file of an app, so someone changed it", "error", err)
+	return app.FileChanged
 }
 
 // removeFiles removes the config files of an app and what Nori keeps of its unit, if any.

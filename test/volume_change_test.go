@@ -69,7 +69,7 @@ func TestVolumeThatAnAppDoesNotHaveIsNotTaken(t *testing.T) {
 	_, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/web", "--volume", "data:/data")
 	r := admin.change("change", "blog/web", "--remove-volume", "/other", "--json")
-	if want := `the app has no volume of its document in "/other"`; !strings.Contains(r.stderr, `"invalid-command"`) || !strings.Contains(parseFailure(t, r.stderr).Error, want) {
+	if want := "--remove-volume names a folder where the document of the app has no volume"; !strings.Contains(r.stderr, `"invalid-command"`) || !strings.Contains(parseFailure(t, r.stderr).Error, want) {
 		t.Errorf("printed %q, want invalid-command, saying %q", r.stderr, want)
 	}
 	if now := admin.appNow(); now.Revision.Number != 1 {

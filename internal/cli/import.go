@@ -2,11 +2,9 @@ package cli
 
 import (
 	"cmp"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"os"
 	"slices"
 	"strconv"
@@ -14,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/app"
@@ -160,16 +157,10 @@ func (f *importFlags) credentials(command *cobra.Command) ([]api.NewRegistryCred
 	return credentials, nil
 }
 
-// terminalOf returns the terminal of the command, if a person can answer there.
-func terminalOf(command *cobra.Command) (*os.File, bool) {
-	file, ok := command.InOrStdin().(*os.File)
-	return file, ok && term.IsTerminal(int(file.Fd()))
-}
-
 // run shows the plan, and starts the import of exactly that plan if the person says so.
 func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client.Change, args []string, source api.ImportSource) (imported, error) {
 	if f.plan != "" {
-		return startImport(command, with, source, f.plan)
+		return startImport(command, with, args, source, f.plan)
 	}
 	_, canAsk := terminalOf(command)
 	asks := canAsk && !f.yes && !answersInJSON(command)
@@ -187,7 +178,7 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 		}
 		if f.yes {
 			report(command, shownPlan(plan))
-			return startImport(command, with, source, plan.Mark)
+			return startImport(command, with, args, source, plan.Mark)
 		}
 		confirmed, err := confirm(command, shownPlan(plan)+"\nCreate this project?")
 		if err != nil {
@@ -200,7 +191,7 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 		if source, err = collectSource(args, source); err != nil {
 			return imported{}, err
 		}
-		started, err := startImport(command, with, source, plan.Mark)
+		started, err := startImport(command, with, args, source, plan.Mark)
 		if refused, ok := errors.AsType[*api.Error](err); !ok || refused.Code != "plan-changed" {
 			return started, err
 		}
@@ -208,8 +199,24 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 	}
 }
 
-func startImport(command *cobra.Command, with *client.Change, source api.ImportSource, plan string) (imported, error) {
-	started, err := with.Import(command.Context(), api.NewImport{ImportSource: source, Plan: plan})
+// startImport starts the import of a source. The request key becomes the one of that
+// source, because the files can be others than the command began with. Whoever repeats the
+// command with them finds what it did, also before typing the values again.
+func startImport(command *cobra.Command, with *client.Change, args []string, source api.ImportSource, plan string) (imported, error) {
+	repeated := source
+	if len(source.Values) != 0 {
+		repeated.Values = nil
+		var err error
+		// The values can be in the paths of the other files.
+		if repeated, err = collectSource(args, repeated); err != nil {
+			return imported{}, err
+		}
+	}
+	intent, err := intentOf(command, args, repeated)
+	if err != nil {
+		return imported{}, err
+	}
+	started, err := with.For(intent).Import(command.Context(), api.NewImport{ImportSource: source, Plan: plan})
 	if err != nil {
 		return imported{}, err
 	}
@@ -352,28 +359,10 @@ func askValue(command *cobra.Command, terminal *os.File, missing api.MissingValu
 	case !utf8.ValidString(given.Value):
 		return api.GivenValue{}, fmt.Errorf("the value of %s is not text in UTF-8", printable(missing.Name))
 	case missing.Secret && given.Value == "":
-		password, err := newPassword()
-		if err != nil {
-			return api.GivenValue{}, err
-		}
-		return api.GivenValue{Name: missing.Name, Value: password, Generated: true}, nil
+		return api.GivenValue{Name: missing.Name, Value: string(app.NewSecretValue()), Generated: true}, nil
 	default:
 		return given, nil
 	}
-}
-
-// newPassword returns 32 letters and digits, which is about 190 bits.
-func newPassword() (string, error) {
-	const characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	password := make([]byte, 32)
-	for i := range password {
-		chosen, err := rand.Int(rand.Reader, big.NewInt(int64(len(characters))))
-		if err != nil {
-			return "", err
-		}
-		password[i] = characters[chosen.Int64()]
-	}
-	return string(password), nil
 }
 
 func missingValues(missing []api.MissingValue) error {
