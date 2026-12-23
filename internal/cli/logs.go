@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 func newAppLogsCommand() *cobra.Command {
 	var lines int
 	var since sinceFlag
+	var source client.LogSource
 	command := &cobra.Command{
 		Use:   "logs <project>/<app>",
 		Short: "Show what an app wrote",
@@ -34,7 +36,10 @@ What could control your terminal is replaced, and colors are left out. With
 			if err != nil {
 				return err
 			}
-			found, err := c.Logs(command.Context(), project, name, client.LogQuery{Lines: lines, Since: since.time})
+			if err := checkSource(command, source); err != nil {
+				return err
+			}
+			found, err := c.Logs(command.Context(), project, name, client.LogQuery{Lines: lines, Since: since.time, LogSource: source})
 			if err != nil {
 				return err
 			}
@@ -54,7 +59,31 @@ What could control your terminal is replaced, and colors are left out. With
 	}
 	command.Flags().IntVar(&lines, "lines", 100, "how many lines to show, counted from the newest one")
 	command.Flags().Var(&since, "since", "show nothing older than this `time`, such as 10m, 2d or 2026-12-23T10:00:00Z")
+	command.Flags().Int64Var(&source.Revision, "revision", 0, "show only what the app wrote with this `number` of revision")
+	command.Flags().StringVar(&source.Operation, "operation", "", "show only what the app wrote with the configuration of the operation with this `ID`")
+	command.MarkFlagsMutuallyExclusive("revision", "operation")
 	return command
+}
+
+// checkSource refuses a revision or an operation that was given and is none.
+// Otherwise, the server would take it for one that was not given.
+func checkSource(command *cobra.Command, source client.LogSource) error {
+	if command.Flags().Changed("revision") && source.Revision < 1 {
+		return api.InvalidField("query.revision", errors.New("the revisions of an app count from 1"))
+	}
+	if command.Flags().Changed("operation") {
+		return api.InvalidField("query.operation", api.OperationID(source.Operation).Check())
+	}
+	return nil
+}
+
+// logCommand is how a person reads what an app wrote with the configuration of an
+// operation. It is empty if the operation started no container.
+func logCommand(o api.Operation) string {
+	if !startedContainer(o) {
+		return ""
+	}
+	return fmt.Sprintf("nori app logs %s --operation %s", fullName(o.Project, o.App), o.ID)
 }
 
 func printLog(out *bufio.Writer, lines []api.LogLine) error {

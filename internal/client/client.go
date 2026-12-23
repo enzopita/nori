@@ -259,10 +259,29 @@ func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery)
 type LogQuery struct {
 	Lines int       // at least 1
 	Since time.Time // none that is older, unless this is zero
+	LogSource
+}
+
+// LogSource says which part of the log of an app to read. The zero value is for all of
+// it.
+type LogSource struct {
+	Revision  int64  // only what the app wrote with this revision, unless it is 0
+	Operation string // only what it wrote with the configuration of this operation, unless it is empty
+}
+
+func (s LogSource) parameters() url.Values {
+	parameters := url.Values{}
+	if s.Revision != 0 {
+		parameters.Set("revision", strconv.FormatInt(s.Revision, 10))
+	}
+	if s.Operation != "" {
+		parameters.Set("operation", s.Operation)
+	}
+	return parameters
 }
 
 func (q LogQuery) parameters() url.Values {
-	parameters := url.Values{}
+	parameters := q.LogSource.parameters()
 	if !q.Since.IsZero() {
 		parameters.Set("since", q.Since.UTC().Format(time.RFC3339Nano))
 	}

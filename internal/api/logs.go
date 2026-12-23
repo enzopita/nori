@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/project"
 )
 
 // Limits of one request for a log.
@@ -58,6 +60,24 @@ type Logs struct {
 	Newest LogPosition `json:"newest" doc:"Value of after with which following the log goes on from these lines"`
 }
 
+// LogSource is what a request for a log says of whose log it is.
+type LogSource struct {
+	Project   ProjectName `path:"project" doc:"Name of the project"`
+	App       AppName     `path:"app" doc:"Name of the app"`
+	Revision  int64       `query:"revision" minimum:"1" doc:"Show only what the app wrote with this revision"`
+	Operation OperationID `query:"operation" doc:"Show only what the app wrote with the configuration that this operation gave to it, also if the operation failed"`
+}
+
+func (s LogSource) check() error {
+	if s.Revision != 0 && s.Operation != "" {
+		return InvalidField("query.operation", errors.New("a revision has the lines of its own operation, so only one of them can be chosen"))
+	}
+	return nil
+}
+
+// logFailures are the ways in which nobody gets a log.
+var logFailures = []failure{projectNotFound, appNotFound, revisionNotFound, operationNotFound, machineOffline, logsUnreadable}
+
 func (r routes) registerLogs() {
 	type response struct{ Body Logs }
 	register(r.api, huma.Operation{
@@ -66,15 +86,18 @@ func (r routes) registerLogs() {
 		Path:        ProjectsPath + "/{project}/apps/{app}/logs",
 		Summary:     "Show the newest lines that an app wrote",
 		Description: "The machine of the app keeps the lines, and the server does not. An app can write a secret, and whoever can read the project sees it here.",
-	}, []failure{projectNotFound, appNotFound, machineOffline, logsUnreadable}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-		Lines   int         `query:"lines" minimum:"1" maximum:"1000" default:"100" doc:"How many lines to show at most. The answer has fewer if they are long"`
-		Since   time.Time   `query:"since" doc:"Show no line that is older"`
-		Before  LogPosition `query:"before" doc:"Show only what comes before this position, which is the older of another answer"`
+	}, logFailures, func(ctx context.Context, request *struct {
+		LogSource
+		Lines  int         `query:"lines" minimum:"1" maximum:"1000" default:"100" doc:"How many lines to show at most. The answer has fewer if they are long"`
+		Since  time.Time   `query:"since" doc:"Show no line that is older"`
+		Before LogPosition `query:"before" doc:"Show only what comes before this position, which is the older of another answer"`
 	},
 	) (*response, error) {
-		found, err := r.projects.Logs(ctx, identityFrom(ctx), string(request.Project), string(request.App), app.LogQuery{
+		if err := request.check(); err != nil {
+			return nil, err
+		}
+		found, err := r.projects.Logs(ctx, identityFrom(ctx), string(request.Project), string(request.App), project.LogQuery{
+			Operation: string(request.Operation), Revision: request.Revision,
 			Since: request.Since, Before: app.LogPosition(request.Before), Lines: request.Lines,
 		})
 		if err != nil {

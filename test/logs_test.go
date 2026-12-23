@@ -432,3 +432,88 @@ func TestLogsShowALongLineAsOne(t *testing.T) {
 		})
 	}
 }
+
+func TestLogsOfOneRevisionAreReadApart(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	const another = "bbbbbbbbbbbb"
+	web.appWrites(created.ID, written{text: "of the first"}, written{text: "of another", operation: another}, written{text: "of the first again"})
+
+	const want = "of the first\nof the first again\n"
+	if got := admin.logsOf("blog/web", "--revision", "1").stdout; got != want {
+		t.Errorf("with the revision, app logs printed %q, want %q", got, want)
+	}
+	if got := admin.logsOf("blog/web", "--operation", created.Revision.Operation).stdout; got != want {
+		t.Errorf("with the operation, app logs printed %q, want %q", got, want)
+	}
+	if got, want := admin.logsOf("blog/web").stdout, "of the first\nof another\nof the first again\n"; got != want {
+		t.Errorf("without either, app logs printed %q, want %q", got, want)
+	}
+}
+
+func TestLogsNeedARevisionOfTheApp(t *testing.T) {
+	t.Parallel()
+	_, admin, _, _ := startServerWithApp(t)
+	other := admin.createdApp("blog/db")
+	for name, test := range map[string]struct {
+		args []string
+		code string
+	}{
+		"that exists":             {[]string{"--revision", "2"}, "revision-not-found"},
+		"that is a number":        {[]string{"--revision", "one"}, "invalid-command"},
+		"from 1 on":               {[]string{"--revision", "0"}, "invalid-request"},
+		"or an operation of it":   {[]string{"--operation", other.Revision.Operation}, "operation-not-found"},
+		"or one that is an ID":    {[]string{"--operation", "../x"}, "invalid-request"},
+		"and not both":            {[]string{"--revision", "1", "--operation", other.Revision.Operation}, "invalid-command"},
+		"or one that is not none": {[]string{"--operation", ""}, "invalid-request"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := admin.in(t).nori("", append([]string{"app", "logs", "blog/web", "--json"}, test.args...)...)
+			if got := parseFailure(t, r.stderr).Code; got != test.code {
+				t.Errorf("the code is %q, want %q", got, test.code)
+			}
+		})
+	}
+}
+
+// failedCreation creates an app that ends at once, and returns the operation.
+func failedCreation(t *testing.T, admin, web *computer) (result, appOperation) {
+	t.Helper()
+	web.failsToRunApps()
+	r := admin.createApp("blog/web", "--image", "nginx:1.29")
+	return r, admin.operation(admin.auditLog("--limit", "1")[0].Operation)
+}
+
+func TestFailedCreationLeadsToItsLog(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	r, failed := failedCreation(t, admin, web)
+	web.appWrites(failed.AppID, written{text: "no such file: config.yml", stderr: true})
+
+	logs := "nori app logs blog/web --operation " + failed.ID
+	if !strings.Contains(r.stderr, logs) {
+		t.Errorf("app create said %q, want it to lead to %q", r.stderr, logs)
+	}
+	shown := admin.nori("", "operation", "show", failed.ID).stdout
+	if want := "Log:     " + logs + "\n"; !strings.Contains(shown, want) {
+		t.Errorf("operation show printed %q, want it to have %q", shown, want)
+	}
+	if got, want := admin.logsOf(strings.Fields(logs)[3:]...).stdout, "no such file: config.yml\n"; got != want {
+		t.Errorf("that command printed %q, want %q", got, want)
+	}
+}
+
+func TestOperationThatStartedNothingHasNoLog(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.pullsWith("echo 'no such image' >&2; exit 1")
+	r := admin.createApp("blog/web", "--image", "nginx:1.29")
+	if strings.Contains(r.stderr, "app logs") {
+		t.Errorf("app create said %q, which leads to a log that does not exist", r.stderr)
+	}
+	shown := admin.nori("", "operation", "show", admin.auditLog("--limit", "1")[0].Operation).stdout
+	if want := "Log:     -\n"; !strings.Contains(shown, want) {
+		t.Errorf("operation show printed %q, want it to have %q", shown, want)
+	}
+}

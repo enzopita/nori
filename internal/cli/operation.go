@@ -35,9 +35,9 @@ func newOperationShowCommand() *cobra.Command {
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
-			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\nApp:     %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\n",
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\nApp:     %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
 				o.ID, o.Action, fullName(o.Project, o.App), o.Machine, o.Result, cmp.Or(o.Reason, "-"), cmp.Or(strings.Join(steps, ", "), "-"),
-				o.CreatedAt.UTC().Format(time.RFC3339), ended))
+				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
 		}),
 	}
 }
@@ -95,7 +95,11 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		case api.OperationSucceeded:
 			return answer(command, o, doneText(o))
 		case api.OperationFailed:
-			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
+			text := fmt.Sprintf("%s: %s", failedText(o), o.Reason)
+			if log := logCommand(o); log != "" {
+				text += ". To see what the app wrote: " + log
+			}
+			return operationError{api.Code(o.Result), o.ID, text}
 		default:
 			return fmt.Errorf("%w: the operation %s has a result that only a newer version of it knows", client.ErrUnexpectedAnswer, o.ID)
 		}
@@ -159,9 +163,14 @@ func doneText(o api.Operation) string {
 	return fmt.Sprintf("Created the app %s on %s, and it is running\n", fullName(o.Project, o.App), o.Machine)
 }
 
+// startedContainer reports whether an operation got as far as starting a container.
+func startedContainer(o api.Operation) bool {
+	return slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting })
+}
+
 func failedText(o api.Operation) string {
 	name := fullName(o.Project, o.App)
-	if slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting }) {
+	if startedContainer(o) {
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	}
 	return fmt.Sprintf("the app %s was not created", name)
