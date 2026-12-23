@@ -312,20 +312,15 @@ func (c *computer) hasReady(appID string) bool {
 	return strings.Contains(string(unit), "\n[Install]\n")
 }
 
-// authFile is what Podman reads the credential of a user of a registry from, as
-// containers-auth.json(5) describes it.
-func authFile(registry, user, password string) string {
-	return `{"auths":{"` + registry + `":{"auth":"` + base64.StdEncoding.EncodeToString([]byte(user+":"+password)) + `"}}}`
-}
-
-// hasPrivateImages makes the images of a registry private: only a user of it can
-// download them. The images of the others are public, and Podman fails if it gets a
-// credential for them.
-func (c *computer) hasPrivateImages(registry, user, password string) {
+// hasPrivateImages makes the images of ghcr.io private: only a user of it can download
+// them. The images of the others are public, and Podman fails if it gets a credential
+// for them. It reads one as containers-auth.json(5) describes.
+func (c *computer) hasPrivateImages(user, password string) {
 	c.t.Helper()
+	credential := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
 	c.pullsWith(`case "$5" in
-"` + registry + `"/*)
-	if [ "$(cat "$4")" != '` + authFile(registry, user, password) + `' ]; then
+ghcr.io/*)
+	if [ "$(cat "$4")" != '{"auths":{"ghcr.io":{"auth":"` + credential + `"}}}' ]; then
 		echo 'Error: unable to copy from source: reading manifest 1 in site: unauthorized' >&2; exit 125
 	fi ;;
 *)
