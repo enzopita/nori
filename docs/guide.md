@@ -107,9 +107,9 @@ Give the app variables with `--variable`, or `-e`, once for each one:
 nori app create blog/web --image nginx:1.29 -e TZ=America/Sao_Paulo -e 'GREETING=Hello, "world"'
 ```
 
-The app receives each value exactly as you wrote it, also with quotes, `%`, `$` or several lines. Only `${` is different, because it is kept for secrets: write `$${` where the app has to receive `${`, between single quotes so that your shell does not change it. A name has up to 255 letters, digits, `_`, `.` and `-`, and starts with a letter or `_`. A variable can have 128 KiB with its name, because Linux starts no program with a larger one. All of them together can have 1 MiB, and an app can have 1000.
+The app receives each value exactly as you wrote it, also with quotes, `%`, `$` or several lines. Only `${` is different, because it is for [secrets](#secrets): write `$${` where the app has to receive `${`, between single quotes so that your shell does not change it. A name has up to 255 letters, digits, `_`, `.` and `-`, and starts with a letter or `_`. A variable can have 128 KiB with its name, because Linux starts no program with a larger one. All of them together can have 1 MiB, and an app can have 1000.
 
-Do not put a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Nori has no secrets yet.
+Do not write a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Use a secret.
 
 The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready. If it does not, it is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
 
@@ -148,6 +148,50 @@ An app has one operation at a time. Another one is refused with the code `operat
 An app that ends by itself is `restarting`, and `nori app list` says how many times it failed. The machine starts it again after 1 second, then after about twice as long each time, up to 1 minute. It never gives up, so an app comes back by itself after a database that it needs does. Once the app ran for 10 minutes in a row, the count and the wait start over. `nori app start` tries again at once, and `nori app stop` ends the attempts.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Secrets
+
+A secret is a password, a key or a token that the apps of a project use by its name. Storing one needs `admin` over the project. `nori` asks for the value without showing it:
+
+```sh
+nori secret create blog/DB_PASSWORD
+nori app create blog/web --image ghcr.io/octocat/site:1 -e 'DB_URL=postgres://blog:${DB_PASSWORD}@db/blog'
+```
+
+The app receives the value in the place of `${DB_PASSWORD}`, exactly as it is. Nori does not encode it, so a password with an `@` or a `/` breaks an address like this one. Use single quotes, or your shell replaces `${DB_PASSWORD}` before `nori` sees it. A name that the project does not have is refused before anything changes, and so is any other use of `${`.
+
+In a script, send the value through the standard input: `nori secret create blog/TLS_KEY <key.pem`. A value of one line loses the line break at its end, which `echo` and most editors add. A value of several lines, such as a private key, stays exactly as it is. A secret is a text in UTF-8 of up to 256 KiB, and its name has up to 255 letters, digits and `_`, and starts with a letter or `_`.
+
+The server can also make the value, of 32 letters and digits. Nobody sees it, unless you add `--show`, which prints it only this once:
+
+```sh
+nori secret create blog/DB_PASSWORD --generate
+```
+
+For a program that reads a password, a key or a certificate from a file, give it the whole secret as one, with the user, the group and the mode that the program needs. Without them, the file is of root, and every user of the app can read it:
+
+```sh
+nori app create blog/db --image ghcr.io/octocat/db:1 -e PASSWORD_FILE=/run/secrets/password \
+  --secret-file DB_PASSWORD:/run/secrets/password \
+  --secret-file TLS_KEY:/run/secrets/tls.key:user=999,group=999,mode=0400
+```
+
+The user and the group are the numbers that they have in the image. An app can have 100 of these files, with 1 MiB together. A secret that is too large for a variable fits in a file.
+
+`nori secret list` shows which apps use each secret and when it changed, and needs only `read`. A secret that an app or an operation uses cannot be deleted, and storing one whose name exists is refused:
+
+```sh
+nori secret list blog
+nori secret delete blog/DB_PASSWORD
+```
+
+A new secret with the name of a deleted one is another secret.
+
+The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`. This has limits:
+
+- On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, but whoever can act as the user `nori` there can read them, because the apps need them.
+- An app can write a secret to its own log.
+- Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
 
 ### Private images
 
