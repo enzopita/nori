@@ -112,7 +112,7 @@ func runningApp(restarts int) appState {
 // endedApp is an app that ended by itself this many times, whose service says what
 // to do then.
 func (s systemd) endedApp(unit string, times, exitCode int) appState {
-	content, err := os.ReadFile(filepath.Join(s.state("loaded"), unit+".service"))
+	content, err := s.loadedUnit(unit)
 	if err != nil || !strings.Contains(string(content), "\nRestart=always\n") {
 		return appState{Active: "failed", Sub: "failed", ExitCode: exitCode}
 	}
@@ -146,7 +146,7 @@ func (s systemd) runForApp(command, unit string) error {
 	if properties, found := strings.CutPrefix(command, "show --property="); found {
 		return s.showApps(strings.Split(properties, ","), unit)
 	}
-	if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
+	if _, err := s.loadedUnit(unit); err != nil {
 		return fmt.Errorf("Failed to %s %s.service: Unit %[2]s.service not loaded", command, unit)
 	}
 	switch command {
