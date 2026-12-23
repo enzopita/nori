@@ -20,27 +20,27 @@ const (
 func (m *machine) contentOf(t *testing.T, shell, image string) []string {
 	t.Helper()
 	return strings.Split(m.must(t, shell+` -c 'cd "$(podman image mount `+image+`)" && find . -type f -exec sha256sum {} + && `+
-		`find . -type l -printf "%p -> %l\n" && find . -type d -printf "%p %m\n"'`), "\n")
+		`find . -type l -printf "%p -> %l\n" && find . -type d -printf "%p %m\n" && cd / && podman image unmount `+image+` >/dev/null'`), "\n")
 }
 
-// checkImage checks that the image of an app has all its files, by downloading it again
-// where Nori has no part.
-func (m *machine) checkImage(t *testing.T, name string) {
+// checkImage checks that the user nori has all the files of an image, by downloading it
+// again where Nori has no part.
+func (m *machine) checkImage(t *testing.T, image string) {
 	t.Helper()
-	exact := m.app(t, name).Image
+	image = "docker.io/library/" + image
 	got := map[string]bool{}
-	for _, file := range m.contentOf(t, "sudo -iu nori podman unshare sh", exact) {
+	for _, file := range m.contentOf(t, "sudo -iu nori podman unshare sh", image) {
 		got[file] = true
 	}
-	m.must(t, "sudo podman pull --quiet "+exact)
-	want := m.contentOf(t, "sudo sh", exact)
-	m.must(t, "sudo podman image unmount "+exact+" && sudo podman rmi "+exact)
+	m.must(t, "sudo podman pull --quiet "+image)
+	want := m.contentOf(t, "sudo sh", image)
+	m.must(t, "sudo podman rmi "+image)
 	if len(want) < 1000 {
-		t.Fatalf("the image %s has only these files:\n%s", exact, strings.Join(want, "\n"))
+		t.Fatalf("the image %s has only these files:\n%s", image, strings.Join(want, "\n"))
 	}
 	missing := slices.DeleteFunc(want, func(file string) bool { return got[file] })
 	if len(missing) > 0 {
-		t.Errorf("%d files of the image %s are not as the registry has them, such as:\n%s", len(missing), exact, strings.Join(missing[:min(len(missing), 5)], "\n"))
+		t.Errorf("%d files of the image %s are not as the registry has them, such as:\n%s", len(missing), image, strings.Join(missing[:min(len(missing), 5)], "\n"))
 	}
 }
 
@@ -60,9 +60,8 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 				return steps[len(steps)-1].Step
 			}
 		}
-		losePower := func(t *testing.T) {
+		waitForServer := func(t *testing.T) {
 			t.Helper()
-			m.losePower(t)
 			waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
 			i.waitForMachine(t, m, true)
 		}
@@ -72,13 +71,20 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 			// Podman writes nothing else: the operation waits for a job, whose web server never ends.
 			_, job := start(t, m.create("endless", webImage)+" --job")
 			waitUntil(t, "the job runs", func() bool { return job() == "running" })
+			// The agent does not come back by itself, or it could change the image before the test
+			// looks at it.
+			m.must(t, userSystemctl+"disable nori-agent")
 			waits, waiting := start(t, m.create("waits", largeImage)+password+" --depends-on "+m.system+"-endless=ended-well")
 			waitUntil(t, "the operation has the image", func() bool { return waiting() == "waiting" })
-			losePower(t)
-			i.wantEnd(t, waits, "failed") // because the job was interrupted
+			m.losePower(t)
+			m.checkImage(t, largeImage)
 
-			m.must(t, m.create("after", largeImage)+password)
-			m.checkImage(t, "after")
+			m.must(t, userSystemctl+"enable --now nori-agent")
+			waitForServer(t)
+			i.wantEnd(t, waits, "failed")
+			if reason := i.operation(t, waits.ID).Reason; !strings.Contains(reason, m.system+"-endless") {
+				t.Errorf("the operation failed because %s, and not because the job was interrupted", reason)
+			}
 		})
 		t.Run("while Podman downloads it", func(t *testing.T) {
 			layers := func() int {
@@ -95,9 +101,10 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 			if now := step(); now != "downloading" {
 				t.Fatalf("the operation is %s, want downloading", now)
 			}
-			losePower(t)
+			m.losePower(t)
+			waitForServer(t)
 			i.wantEnd(t, halfway, "succeeded")
-			m.checkImage(t, "halfway")
+			m.checkImage(t, otherLargeImage)
 		})
 	})
 }
