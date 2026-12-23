@@ -150,6 +150,30 @@ func TestWriteWaitsForTheOneThatIsOpenHoweverLongItTakes(t *testing.T) {
 	}
 }
 
+func TestWriteInsideAChangeFailsInsteadOfWaitingForIt(t *testing.T) {
+	t.Parallel()
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				d := newData(t)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				startedAt := time.Now()
+				err := d.ChangeInstallation(ctx, d.by, store.AuditEntry{Action: "outside", Result: "success"}, func(*store.InstallationChange) error {
+					return write(ctx, d)
+				})
+				if err == nil {
+					t.Error("it returned no error")
+				}
+				if waited := time.Since(startedAt); waited != 0 {
+					t.Errorf("it waited %v", waited)
+				}
+			})
+		})
+	}
+}
+
 func TestWritesGoOnAfterAChangeThatFails(t *testing.T) {
 	t.Parallel()
 	for name, fail := range map[string]func(cancel func()) error{

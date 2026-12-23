@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"runtime"
 )
 
 // database is the file with the data. SQLite writes one transaction at a time, and gives
@@ -15,7 +16,7 @@ import (
 //
 // Nothing else has the connections, so whatever writes has its turn. A transaction cannot
 // wait for anything but the database, because all the other writes wait for it. That is
-// also why it must not write in the database but through itself, which would never end.
+// also why it can only write through itself: another write inside it fails.
 type database struct {
 	reading *sql.DB       // SQLite refuses what would write through it, such as a query with RETURNING
 	writing *sql.DB       // has a single connection
@@ -88,13 +89,24 @@ func (d *database) ExecContext(ctx context.Context, statement string, args ...an
 	return result, nil
 }
 
+// errInside means that the code of a transaction asked for another one.
+var errInside = errors.New("a change of the database began another one, which would wait for the first one without end")
+
 // inTransaction waits for its turn to write, and calls do with a transaction. Nothing
-// changes if do fails, or if the context ends before that.
+// changes if do fails, or if the context ends before that. It returns errInside if do of
+// another call called it.
 func (d *database) inTransaction(ctx context.Context, do func(*sql.Tx) error) error {
 	select {
 	case d.turn <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	default:
+		if isInside() {
+			return errInside
+		}
+		select {
+		case d.turn <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	defer func() { <-d.turn }()
 	tx, err := d.writing.BeginTx(ctx, nil)
@@ -106,4 +118,18 @@ func (d *database) inTransaction(ctx context.Context, do func(*sql.Tx) error) er
 		return errors.Join(err, tx.Rollback())
 	}
 	return tx.Commit()
+}
+
+// isInside reports whether the function that calls it is also further up among its callers.
+func isInside() bool {
+	callers := make([]uintptr, 128) // the code of a transaction is much closer than that
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	caller, more := frames.Next()
+	for more {
+		var frame runtime.Frame
+		if frame, more = frames.Next(); frame.Function == caller.Function {
+			return true
+		}
+	}
+	return false
 }
