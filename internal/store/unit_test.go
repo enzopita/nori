@@ -38,8 +38,11 @@ func TestDataDoesNotRevealTheDigestOfAUnit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(content, []byte(unit.Digest)) || bytes.Contains(content, raw) {
-			t.Errorf("%s has the digest of the unit", file.Name())
+		if bytes.Contains(content, []byte(unit.Digest)) {
+			t.Errorf("%s has the digest of the unit as text", file.Name())
+		}
+		if bytes.Contains(content, raw) {
+			t.Errorf("%s has the bytes of the digest of the unit", file.Name())
 		}
 	}
 }

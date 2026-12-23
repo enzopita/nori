@@ -66,7 +66,10 @@ func TestLogIsReadAlthoughJournalctlKeepsItsErrorsOpen(t *testing.T) {
 	web.write(web.systemd().journalHeld(), "", 0o600)
 
 	r := admin.nori("", "app", "logs", "blog/web")
-	if r.exitCode != 0 || !strings.Contains(r.stdout, "one line") {
-		t.Errorf("app logs exited with %d and printed %q%q, want the line", r.exitCode, r.stdout, r.stderr)
+	if r.exitCode != 0 {
+		t.Errorf("app logs exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "one line"; !strings.Contains(r.stdout, want) {
+		t.Errorf("app logs printed %q, want it to say %q", r.stdout, want)
 	}
 }

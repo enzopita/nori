@@ -54,8 +54,11 @@ func TestAppThatCannotGoBackShowsWhatIsDifferent(t *testing.T) {
 			release()
 
 			o := admin.ended(operation)
-			if o.Result != "failed" || !strings.Contains(o.Reason, "Going back did not work either") {
-				t.Errorf("the operation has %s (%s), want it failed, also to go back", o.Result, o.Reason)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+			}
+			if want := "Going back did not work either"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 			}
 			admin.checkSaysUnrestored(o, "blog/web")
 			now := admin.appNow()
@@ -71,8 +74,12 @@ func TestAppThatCannotGoBackShowsWhatIsDifferent(t *testing.T) {
 
 			repair()
 			admin.changed("apply", "blog/web")
-			if now := admin.appNow(); now.State != "running" || len(now.Drift) != 0 {
-				t.Errorf("once it is applied again, the app is %s with the drift %+v, want it running as recorded", now.State, now.Drift)
+			applied := admin.appNow()
+			if applied.State != "running" {
+				t.Errorf("once it is applied again, the app is %s, want running", applied.State)
+			}
+			if len(applied.Drift) != 0 {
+				t.Errorf("once it is applied again, the app has the drift %+v, want none", applied.Drift)
 			}
 			if got := web.valuesInPodman(); !slices.Equal(got, []string{"x\uffff"}) {
 				t.Errorf("Podman has the values %q, want only the one of the revision", got)
@@ -97,8 +104,11 @@ func TestJobThatCannotGetItsUnitBackKeepsWhatItNeeds(t *testing.T) {
 			reads()
 
 			o := s.admin.ended(started.ID)
-			if o.Result != "failed" || !strings.Contains(o.Reason, endsUnclean) {
-				t.Errorf("the operation has %s (%s), want it failed without having cleaned up", o.Result, o.Reason)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+			}
+			if !strings.Contains(o.Reason, endsUnclean) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, endsUnclean)
 			}
 			if args[0] == "change" {
 				s.admin.checkSaysUnrestored(o, "blog/migrate")

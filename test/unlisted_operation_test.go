@@ -103,8 +103,11 @@ func TestOperationEndsBeforeItStopsTheAppIfPodmanDoesNotAnswer(t *testing.T) {
 			if got := web.unitOfApp(created.ID); got != unit {
 				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
 			}
-			if state := web.systemd().appState(appPrefix + created.ID); state.Active != "active" || web.containersOf(created.ID) != 1 {
-				t.Errorf("the service of the app is %s after %d containers, want it active with the first one", state.Active, web.containersOf(created.ID))
+			if state := web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
+				t.Errorf("the service of the app is %s, want active", state.Active)
+			}
+			if got := web.containersOf(created.ID); got != 1 {
+				t.Errorf("the app had %d containers, want only the first one", got)
 			}
 
 			repair()
@@ -331,8 +334,14 @@ func TestAppStartsAgainIfPodmanFailsOnceItIsStopped(t *testing.T) {
 				t.Errorf("the app receives %q, want %q", got, test.value)
 			}
 			now := readJSON[outdatedApp](admin, "app", "show", "blog/web")
-			if now.State != "running" || len(now.Drift) != 0 || len(now.Outdated) != 0 {
-				t.Errorf("the app is %s with the drift %+v and an older value of %v, want it only to run", now.State, now.Drift, now.Outdated)
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the app has the drift %+v, want none", now.Drift)
+			}
+			if len(now.Outdated) != 0 {
+				t.Errorf("the app has an older value of %q, want none", now.Outdated)
 			}
 		})
 	}

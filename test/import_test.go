@@ -897,8 +897,12 @@ func TestImportNamesAMissingPathWithoutATerminal(t *testing.T) {
 			t.Errorf("import printed %s, want it to have %s", inJSON.stdout, want)
 		}
 	}
-	if refused := parseFailure(t, inJSON.stderr); refused.Code != "missing-values" || refused.Error != names {
-		t.Errorf("import failed with %+v, want missing-values and %q", refused, names)
+	refused := parseFailure(t, inJSON.stderr)
+	if refused.Code != "missing-values" {
+		t.Errorf("import printed the code %q, want missing-values", refused.Code)
+	}
+	if refused.Error != names {
+		t.Errorf("import printed the error %q, want %q", refused.Error, names)
 	}
 	confirmed := admin.nori("", "import", path, "--yes")
 	if confirmed.exitCode != exitFailure {

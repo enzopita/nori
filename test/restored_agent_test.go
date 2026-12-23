@@ -188,8 +188,11 @@ func TestRestoredAgentKeepsTheSecretsThatWereReplacedSince(t *testing.T) {
 	i.server.stop()
 	i.web.startAgentOffline().waitForMessage("not connected to the server")
 	time.Sleep(500 * time.Millisecond) // time to go on, if it did not wait
-	if got := i.web.secretsOfPodman(); len(secrets) != 1 || !slices.Equal(got, secrets) {
-		t.Errorf("the machine has the secrets %v, want still the one that the app uses, %v", got, secrets)
+	if len(secrets) != 1 {
+		t.Errorf("before the backup was restored, the machine had the secrets %v, want only the one that the app uses", secrets)
+	}
+	if got := i.web.secretsOfPodman(); !slices.Equal(got, secrets) {
+		t.Errorf("the machine has the secrets %v, want still %v", got, secrets)
 	}
 	if got := i.web.unitOfApp(created.ID); got != unit {
 		t.Errorf("the unit of the app is\n%s\nwant the one from before the backup was restored:\n%s", got, unit)

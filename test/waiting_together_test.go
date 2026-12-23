@@ -26,8 +26,11 @@ func startsWaitingForTwo(t *testing.T, action, until string) (w *waiting, job ap
 func (w *waiting) checkDatabaseIsStopped(action, id string) {
 	w.t.Helper()
 	o := w.ends(id)
-	if want := "it depends on blog/db, which does not run, and nothing starts it. To start it: nori app start blog/db"; o.Result != "failed" || o.Reason != want {
-		w.t.Errorf("the operation has %s (%s), want failed (%s)", o.Result, o.Reason, want)
+	if o.Result != "failed" {
+		w.t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if want := "it depends on blog/db, which does not run, and nothing starts it. To start it: nori app start blog/db"; o.Reason != want {
+		w.t.Errorf("the reason is %q, want %q", o.Reason, want)
 	}
 	w.checkUntouched(action)
 }

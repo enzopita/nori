@@ -406,8 +406,11 @@ func TestAppWhoseImageIsGoneWaitsForItsCredential(t *testing.T) {
 			if want := "the server cannot read the credential of the project blog for ghcr.io, so the machine waits"; !strings.Contains(waits.Reason, want) {
 				t.Errorf("the reason is %q, want it to say %q", waits.Reason, want)
 			}
-			if waits.Result != "running" || !slices.Equal(waits.steps(), []string{"downloading"}) {
-				t.Errorf("the operation is %s with the steps %v, want it to be running, and only downloading", waits.Result, waits.steps())
+			if waits.Result != "running" {
+				t.Errorf("the operation has %s, want running", waits.Result)
+			}
+			if want := []string{"downloading"}; !slices.Equal(waits.steps(), want) {
+				t.Errorf("the steps are %q, want %q", waits.steps(), want)
 			}
 			if got := i.web.downloads(); got != 1 {
 				t.Errorf("without the credential, the machine downloaded the image %d times, want only the one from before", got)
@@ -420,8 +423,12 @@ func TestAppWhoseImageIsGoneWaitsForItsCredential(t *testing.T) {
 			if got := i.web.downloads(); got != test.downloads {
 				t.Errorf("the machine downloaded the image %d times, want %d", got, test.downloads)
 			}
-			if now := i.admin.appNow(); now.State != "running" || now.Image != created.Image {
-				t.Errorf("the app is %s with the image %s, want it to be running with %s", now.State, now.Image, created.Image)
+			now := i.admin.appNow()
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if now.Image != created.Image {
+				t.Errorf("the app has the image %s, want %s", now.Image, created.Image)
 			}
 		})
 	}
