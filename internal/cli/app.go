@@ -210,7 +210,10 @@ running. The machine does not restart an app because it is unhealthy.
 
 An app that ended by itself is restarting: the machine starts it again after 1 second,
 then after about twice as long each time, up to 1 minute. The number of times that it
-failed is forgotten once it ran for 10 minutes in a row.`,
+failed is forgotten once it ran for 10 minutes in a row.
+
+A job that does not run is finished if it ended well the last time that it ran, and
+failed if it did not.`,
 		Args: cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Apps(command.Context())

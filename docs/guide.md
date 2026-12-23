@@ -122,13 +122,13 @@ nori operation show <id>
 
 The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. If the agent or the machine stops in the middle, the operation goes on when they are back and the server says that it still counts. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
 
-While the image is still downloading, you can cancel the operation, with the permission that starting it needs:
+While the image is still downloading, or while the app waits for [others](#apps-that-need-others), you can cancel the operation, with the permission that starting it needs:
 
 ```sh
 nori operation cancel <id>
 ```
 
-Nothing of a new app stays, and its name is free again. An app that you were changing goes on as it was, without an interruption. Once Nori begins to change the container, or a stopped app, it is too late: the command exits with 8, and the operation goes on. Starting, stopping, restarting and removing an app, and deleting a volume, download nothing, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with the download.
+Nothing of a new app stays, and its name is free again. An app that you were changing goes on as it was, without an interruption. Once Nori begins to change the container, or a stopped app, it is too late: the command exits with 8, and the operation goes on. Stopping and removing an app, and deleting a volume, neither download nor wait, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with what it did not begin.
 
 The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address. Nothing outside the machine reaches an app yet.
 
@@ -249,11 +249,47 @@ nori app change blog/web --depends-on db --remove-dependency cache
 
 With `db=healthy`, the app waits until the health check of `db` passes, so `db` needs one. With `db=started`, or only `db`, it waits until the container of `db` runs. Both apps have to be in the same project and on the same machine. Nori refuses an app that depends on itself, on one that does not exist, or on others that already wait for it. Some health checks are in the image, and only the machine finds those out, once it has the image.
 
-Creating, starting, restarting and changing an app then wait for the others, each one for as long as it has to become ready. An app that you restart or change goes on running meanwhile, and one that already runs does not wait. If one of the others is stopped, keeps failing or takes too long, the operation fails, says which one it was, and leaves your app as it was. Nori never starts an app because another one needs it: start that one yourself.
+Creating, starting, restarting and changing an app then wait for the others, each one for as long as it has to become ready. An app that you restart or change goes on running meanwhile, and one that already runs does not wait. While it waits, you can cancel the operation, and the app goes on as it was. If one of the others is stopped, keeps failing or takes too long, the operation fails, says which one it was, and leaves your app as it was. Nori never starts an app because another one needs it: start that one yourself.
 
 What happens to the database later does not touch the app: stopping, restarting or changing `db` leaves `web` running. An app that ends by itself starts again without waiting. When the machine starts, it starts the apps in this order, also while the server and the agent are stopped. It does not wait until the others are healthy then, and it starts the app even if one of them is stopped or fails.
 
 An app that others depend on cannot be removed. The code is `in-use`, and the error names them: remove those first, or take the dependency from them.
+
+### Jobs
+
+An app that runs until it ends, instead of all the time, is a job. Use one for the migration of a database, for example:
+
+```sh
+nori app create blog/migrate --image ghcr.io/octocat/site:1 --job --depends-on db=healthy
+nori app create blog/web --image ghcr.io/octocat/site:1 --depends-on migrate=ended-well
+```
+
+A job runs when you create it, and the command waits until it ends, however long that takes. If it ends with the exit code 0, the job is `finished`. If not, it is `failed`, the command exits with 7, and nothing is repeated or undone: the job stays, so that you can read its log and run it again. Whether an app is a job never changes. A job has no health check, no time to become ready, and nothing to go back to, so those options are refused.
+
+Nori never runs a job by itself, also after its machine, the agent, the server or an app that needs it starts again. Only you do, with `operate`:
+
+```sh
+nori app run blog/migrate
+nori app change blog/migrate --image ghcr.io/octocat/site:2 --run
+```
+
+Without `--run`, a change only gives the job its new configuration for the next time. While a job runs, you can change the other apps of the project.
+
+With `migrate=ended-well`, an app waits while the job runs, without a time limit. What counts is the last time that the job ran, whichever configuration it had. If it did not end well, the operation on your app fails, and the app stays as it was. When the machine starts, the app starts without looking at its jobs.
+
+You can stop a job that runs with `operate`, also while an operation that you could not cancel holds it:
+
+```sh
+nori app stop blog/migrate
+```
+
+Only the job stops. An operation that does nothing but run the job ends as `cancelled`, and `nori operation cancel` does the same at any time. The creation or the change of a job goes on to its end, as if the job had not ended well. A job that was running when its machine went down is `failed` too, and the reason says that it was interrupted, because nobody knows how far it got. If you stop it, or if it is interrupted, look at what it left before you run it again.
+
+Each time that a job runs has a log of its own. `nori app show blog/migrate` prints the command that reads the last one, and `--revision` has every time that the job ran with one configuration, up to the last 1,000:
+
+```sh
+nori app logs blog/migrate --operation <id>
+```
 
 ### Private images
 
