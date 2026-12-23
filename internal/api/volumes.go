@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
 )
@@ -115,23 +116,19 @@ func (r routes) registerVolumes() {
 		return &response{Body: volumeOf(found)}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID:   "delete-volume",
 		Method:        http.MethodDelete,
 		Path:          ProjectsPath + "/{project}/volumes/{volume}",
 		Summary:       "Start the operation that deletes a volume with its data",
 		Description:   "Nothing brings the data back. A volume that an app uses is not deleted, also if the app is stopped or being created. The name is then free for another volume.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, volumeNotFound, volumeChanged, volumeInUse, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, volumeNotFound, volumeChanged, volumeInUse, operationRunning, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Volume  VolumeName  `path:"volume" doc:"Name of the volume"`
 		ID      VolumeID    `query:"id" required:"true" doc:"ID of the volume that was confirmed. If another volume has the name now, nothing is deleted"`
 	},
-	) (*operationResponse, error) {
-		started, err := r.projects.DeleteVolume(ctx, identityFrom(ctx), string(request.Project), string(request.Volume), string(request.ID))
-		if err != nil {
-			return nil, err
-		}
-		return &operationResponse{Body: operationOf(started)}, nil
+	) (project.Operation, error) {
+		return r.projects.DeleteVolume(ctx, by, string(request.Project), string(request.Volume), string(request.ID))
 	})
 }

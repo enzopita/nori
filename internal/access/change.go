@@ -83,9 +83,15 @@ func (c *Control) NotFound(ctx context.Context, by Identity, action, target stri
 // ChangeProject makes a change to the project with a name, for a module that
 // decides about what projects have. It needs a permission over that project. The
 // target is what the audit log says that the change is about. The function change
-// makes it, and it is added to the audit log in the same transaction, in which the
-// access token is checked too. If the change starts an operation, the audit log says
-// that it was accepted, and later how the operation ended.
+// makes it and returns what it did, and it is added to the audit log in the same
+// transaction, in which the access token is checked too. If the change starts an
+// operation, the audit log says that it was accepted, and later how the operation
+// ended.
+//
+// A request with a key makes the change only once. After that, change does not run,
+// and this returns a RepeatedError, once the permission was checked again. What change
+// returns is what the caller of the API receives, so whatever is shown only once
+// comes later.
 //
 // It returns ErrProjectNotFound if there is no such project that the access token
 // covers, a DeniedError if the permission is not enough, a BeingRemovedError or
@@ -94,23 +100,30 @@ func (c *Control) NotFound(ctx context.Context, by Identity, action, target stri
 // audit log, and also a RefusedError that change returns, of which it returns the
 // reason. It does not record ErrProjectNotFound for an access token that covers the
 // whole installation, because then nothing was denied.
-func (c *Control) ChangeProject(ctx context.Context, by Identity, needs Permission, action, name, target string, change func(*store.ProjectChange) error) error {
-	err := c.store.ChangeProject(ctx, by.accessTokenID, name, by.entry(action, target, resultSuccess), func(open *store.ProjectChange) error {
+func (c *Control) ChangeProject[T any](ctx context.Context, by Identity, needs Permission, action, name, target string, change func(*store.ProjectChange) (T, error)) (T, error) {
+	var result, nothing T
+	err := c.store.ChangeProject(ctx, by.accessTokenID, name, by.entry(action, target, resultSuccess), func(open *store.ProjectChange) (err error) {
 		if !by.Permission.includes(needs) {
 			return RefusedError{by.deniedOverProject(needs)}
 		}
-		if open.Project.Remover != "" {
-			return RefusedError{BeingRemovedError{open.Project.Remover}}
-		}
-		if open.Project.PartlyRemoved {
-			return RefusedError{ErrPartlyRemoved}
-		}
-		return change(open)
+		result, err = once(ctx, by, open, func() (T, error) {
+			if open.Project.Remover != "" {
+				return nothing, RefusedError{BeingRemovedError{open.Project.Remover}}
+			}
+			if open.Project.PartlyRemoved {
+				return nothing, RefusedError{ErrPartlyRemoved}
+			}
+			return change(open)
+		})
+		return err
 	})
 	if errors.Is(err, store.ErrProjectNotFound) {
-		return c.NotFound(ctx, by, action, target, ErrProjectNotFound)
+		return nothing, c.NotFound(ctx, by, action, target, ErrProjectNotFound)
 	}
-	return c.recordRefusal(ctx, by, action, target, err)
+	if err := c.recordRefusal(ctx, by, action, target, err); err != nil {
+		return nothing, err
+	}
+	return result, nil
 }
 
 // deniedOverProject says that the permission over a project is not enough.
@@ -121,13 +134,23 @@ func (i Identity) deniedOverProject(needs Permission) DeniedError {
 // ChangeInstallation makes a change to what belongs to no project, as
 // ChangeProject does to a project. It needs admin permission over the whole
 // installation.
-func (c *Control) ChangeInstallation(ctx context.Context, by Identity, action, target string, change func(*store.InstallationChange) error) error {
+func (c *Control) ChangeInstallation[T any](ctx context.Context, by Identity, action, target string, change func(*store.InstallationChange) (T, error)) (T, error) {
+	var result, nothing T
 	if err := c.requireAdmin(ctx, by, action, target); err != nil {
-		return err
+		return nothing, err
 	}
-	err := c.store.ChangeInstallation(ctx, by.accessTokenID, by.entry(action, target, resultSuccess), change)
-	return c.recordRefusal(ctx, by, action, target, err)
+	err := c.store.ChangeInstallation(ctx, by.accessTokenID, by.entry(action, target, resultSuccess), func(open *store.InstallationChange) (err error) {
+		result, err = once(ctx, by, open, func() (T, error) { return change(open) })
+		return err
+	})
+	if err := c.recordRefusal(ctx, by, action, target, err); err != nil {
+		return nothing, err
+	}
+	return result, nil
 }
+
+// Nothing is what a change returns if there is nothing to say of what it did.
+type Nothing struct{}
 
 // AskInstallation returns a DeniedError, and records it in the audit log, unless the
 // access token has admin permission over the whole installation. It is for what needs

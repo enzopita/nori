@@ -56,9 +56,10 @@ type appOperation struct {
 	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
-	Volumes []placedVolume `json:"volumes"`
-	EndedAt string         `json:"ended_at"`
-	Parts   []struct {
+	Volumes         []placedVolume `json:"volumes"`
+	EndedAt         string         `json:"ended_at"`
+	CancelRequested bool           `json:"cancel_requested"`
+	Parts           []struct {
 		Machine string `json:"machine"`
 		Result  string `json:"result"`
 		Reason  string `json:"reason"`

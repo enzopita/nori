@@ -2,6 +2,7 @@ package test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -24,6 +25,21 @@ func startServerWithTwoMachines(t *testing.T) (admin, db, web *computer) {
 func (c *computer) removeProject(args ...string) result {
 	c.t.Helper()
 	return c.operate(append([]string{"project", "remove"}, args...)...)
+}
+
+// removesProject is the request that removes the project blog with what it has now, unless
+// it has volumes.
+func (c *computer) removesProject() change {
+	c.t.Helper()
+	const blog = "/api/v1/projects/blog"
+	response := newTool(c.t, c.server).call("GET", blog+"/contents", "Bearer "+c.server.token())
+	var contents struct {
+		Seen string `json:"seen"`
+	}
+	if err := json.Unmarshal([]byte(readAll(c.t, response)), &contents); err != nil {
+		c.t.Fatal(err)
+	}
+	return change{"DELETE", blog + "?seen=" + contents.Seen, ""}
 }
 
 func TestRemovedProjectLeavesNothing(t *testing.T) {
@@ -395,6 +411,43 @@ func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
 	if !admin.removedAll(web) {
 		t.Error("the project was not removed")
 	}
+}
+
+func TestRemovalIsRepeatedAfterTheProjectIsGone(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	request, bearer := admin.removesProject(), "Bearer "+s.token()
+	first := newTool(t, s).changeWithKey(request, bearer)
+	admin.waitForEndOf(first)
+
+	if again := newTool(t, s).changeWithKey(request, bearer); again != first {
+		t.Errorf("without the project, the server answered\n%s\nwant\n%s", again, first)
+	}
+	admin.createProject("blog")
+	if again := newTool(t, s).changeWithKey(request, bearer); again != first {
+		t.Errorf("with a new project of the same name, the server answered\n%s\nwant\n%s", again, first)
+	}
+	if left := admin.projects(); len(left) != 1 {
+		t.Errorf("the server has the projects %+v, want the new one", left)
+	}
+}
+
+func TestRequestIsRepeatedWhileItsProjectIsBeingRemoved(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	create, bearer := change{"POST", "/api/v1/projects/blog/apps", `{"name":"db","document":{"image":"nginx","volumes":[{"name":"data","folder":"/data"}]}}`}, "Bearer "+s.token()
+	first := newTool(t, s).changeWithKey(create, bearer)
+	admin.waitForEndOf(first)
+	web.deletesVolumesWith(waitsToGoOn)
+	removing := readJSON[appOperation](admin, "project", "remove", "blog", "--yes", "--delete-volumes", "--no-wait")
+	admin.waitForPart(removing.ID, "web", "deleting")
+
+	if again := newTool(t, s).changeWithKey(create, bearer); again != first {
+		t.Errorf("the server answered\n%s\nwant\n%s", again, first)
+	}
+	web.goesOn()
+	waitUntil(t, "the removal ends", func() bool { return admin.operation(removing.ID).EndedAt != "" })
 }
 
 func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {

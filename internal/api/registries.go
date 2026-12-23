@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 )
@@ -103,68 +104,57 @@ func (r routes) registerRegistryCredentials() {
 		return &listResponse{Body: RegistryCredentials{RegistryCredentials: each(found, registryCredentialOf)}}, nil
 	})
 
-	type credentialResponse struct{ Body RegistryCredential }
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID:   "add-registry-credential",
 		Method:        http.MethodPost,
 		Path:          path,
 		Summary:       "Give a project the credential of a registry, for the private images of its apps",
 		Description:   "The server does not ask the registry whether the credential works. Each app that needs it does.",
 		DefaultStatus: http.StatusCreated,
-	}, []failure{permissionDenied, projectNotFound, registryCredentialExists}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, registryCredentialExists}, registryCredentialOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewRegistryCredential
 	},
-	) (*credentialResponse, error) {
+	) (project.RegistryCredential, error) {
 		if err := InvalidField("body.registry", request.Body.Registry.Check()); err != nil {
-			return nil, err
+			return project.RegistryCredential{}, err
 		}
 		added := project.RegistryCredential{Registry: string(request.Body.Registry), User: string(request.Body.User)}
-		if err := r.projects.AddRegistryCredential(ctx, identityFrom(ctx), string(request.Project), added, request.Body.Password); err != nil {
-			return nil, err
-		}
-		return &credentialResponse{Body: registryCredentialOf(added)}, nil
+		return r.projects.AddRegistryCredential(ctx, by, string(request.Project), added, request.Body.Password)
 	})
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID: "replace-registry-credential",
 		Method:      http.MethodPut,
 		Path:        path + "/{registry}",
 		Summary:     "Replace the credential of a project for a registry",
 		Description: "The apps that run go on as they are. The next download uses the new credential.",
-	}, []failure{permissionDenied, projectNotFound, registryCredentialNotFound}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, registryCredentialNotFound}, registryCredentialOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project  ProjectName  `path:"project" doc:"Name of the project"`
 		Registry RegistryName `path:"registry" doc:"Registry that the credential is for"`
 		Body     RegistryCredentialReplacement
 	},
-	) (*credentialResponse, error) {
+	) (project.RegistryCredential, error) {
 		if err := InvalidField("path.registry", request.Registry.Check()); err != nil {
-			return nil, err
+			return project.RegistryCredential{}, err
 		}
-		replaced, err := r.projects.ReplaceRegistryCredential(ctx, identityFrom(ctx), string(request.Project),
+		return r.projects.ReplaceRegistryCredential(ctx, by, string(request.Project),
 			project.RegistryCredential{Registry: string(request.Registry), User: string(request.Body.User)}, request.Body.Password)
-		if err != nil {
-			return nil, err
-		}
-		return &credentialResponse{Body: registryCredentialOf(replaced)}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChangeWithoutAnswer(r, huma.Operation{
 		OperationID: "remove-registry-credential",
 		Method:      http.MethodDelete,
 		Path:        path + "/{registry}",
 		Summary:     "Delete the credential of a project for a registry",
 		Description: "The apps that run go on as they are, and also start again without it.",
-	}, []failure{permissionDenied, projectNotFound, registryCredentialNotFound}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, registryCredentialNotFound}, func(ctx context.Context, by access.Identity, request *struct {
 		Project  ProjectName  `path:"project" doc:"Name of the project"`
 		Registry RegistryName `path:"registry" doc:"Registry that the credential is for"`
 	},
-	) (*struct{}, error) {
+	) error {
 		if err := InvalidField("path.registry", request.Registry.Check()); err != nil {
-			return nil, err
+			return err
 		}
-		if err := r.projects.RemoveRegistryCredential(ctx, identityFrom(ctx), string(request.Project), string(request.Registry)); err != nil {
-			return nil, err
-		}
-		return nil, nil //nolint:nilnil // Huma answers that there is no content
+		return r.projects.RemoveRegistryCredential(ctx, by, string(request.Project), string(request.Registry))
 	})
 }

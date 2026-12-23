@@ -40,8 +40,12 @@ const checkInterval = 500 * time.Millisecond
 // Journal is where an operation writes down how far it is, before it goes on. If Nori
 // stops in the middle, the operation goes on from there when it begins again.
 type Journal interface {
-	// Begin writes down that a step begins. It does nothing if the step began before.
+	// Begin writes down that a step begins. It does nothing if the step began before. If
+	// someone cancelled the operation, it fails, and the step must not happen.
 	Begin(step app.Step) error
+	// Commit does what Begin does for a step that replaces what runs, for an operation
+	// that changes an app without any such step: from here on, it is too late to cancel.
+	Commit() error
 	// Made returns what the operation did until now that its steps do not say.
 	Made() (Made, error)
 	// Keep changes what Made returns.
@@ -116,6 +120,21 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 		return outcomeOf(ctx, applied, err)
 	default:
 		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
+	}
+}
+
+// Undo makes the machine be as it was before an order that was cancelled, which began
+// no step that replaces what runs. It can run again after an interruption.
+func (a *Apps) Undo(ctx context.Context, order app.Order) error {
+	switch order.Action {
+	case app.Create:
+		return a.clear(ctx, order)
+	case app.Change:
+		return clearChange(ctx, order)
+	case app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume, app.RemoveProject:
+		return nil // they change nothing before a step that is too late to cancel
+	default:
+		return errors.New("the machine does not know the action of the operation")
 	}
 }
 
@@ -284,6 +303,13 @@ func start(ctx context.Context, order app.Order, journal Journal) (applied bool,
 		if now, err = look(ctx, appID); err != nil { // which can be long after the first time
 			return false, err
 		}
+	}
+	step := app.Starting
+	if now.phase == running {
+		step = app.Checking
+	}
+	if err := journal.Begin(step); err != nil { // from here on, it is too late to cancel
+		return false, err
 	}
 	if _, err := startWithMachine(ctx, appID, true); err != nil {
 		return false, err

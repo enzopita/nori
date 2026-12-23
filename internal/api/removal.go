@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
 )
@@ -87,7 +88,7 @@ func (r routes) registerProjectRemoval() {
 		return &contentsResponse{Body: projectContentsOf(found)}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID: "remove-project",
 		Method:      http.MethodDelete,
 		Path:        ProjectsPath + "/{project}",
@@ -95,18 +96,14 @@ func (r routes) registerProjectRemoval() {
 		Description: "Nothing brings it back. The operation has a part for each machine of the project, and each part ends separately. " +
 			"If one does not succeed, the project stays with what is left of it, and removing it again goes on from there.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, projectChanged, volumesNotConfirmed, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, projectChanged, volumesNotConfirmed, operationRunning, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project       ProjectName  `path:"project" doc:"Name of the project"`
 		Seen          SeenContents `query:"seen" required:"true" doc:"What the contents of the project had in seen when the removal was confirmed. If the project has something else now, nothing is removed"`
 		DeleteVolumes bool         `query:"delete_volumes" doc:"Whether it was confirmed that the volumes of the project are deleted, with all their data. Without it, a project that has volumes is not removed"`
 	},
-	) (*operationResponse, error) {
-		started, err := r.projects.Remove(ctx, identityFrom(ctx), string(request.Project), project.Confirmed{
+	) (project.Operation, error) {
+		return r.projects.Remove(ctx, by, string(request.Project), project.Confirmed{
 			Seen: string(request.Seen), DeleteVolumes: request.DeleteVolumes,
 		})
-		if err != nil {
-			return nil, err
-		}
-		return &operationResponse{Body: operationOf(started)}, nil
 	})
 }

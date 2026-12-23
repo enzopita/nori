@@ -100,14 +100,15 @@ const (
 	Deleting    Step = "deleting"
 )
 
-// Replaces reports whether an operation that begins the step changes what runs. Until
-// then, the app is as it was. A step that is not known counts as one that does.
+// Replaces reports whether an operation that begins the step changes what runs, so that
+// it cannot be cancelled anymore. Until then, the app is as it was. A step that is not
+// known counts as one that does.
 func (s Step) Replaces() bool { return s != Downloading && s != Waiting }
 
 // Result is how an operation ended, or that it did not.
 type Result string
 
-// The results. An agent says only Succeeded, Undone or Failed. The server finds the
+// The results. An agent says only Succeeded, Undone, Failed or Cancelled. The server finds the
 // others.
 const (
 	Running   Result = "running"
@@ -116,6 +117,9 @@ const (
 	// it was before, and ready.
 	Undone Result = "undone"
 	Failed Result = "failed"
+	// Cancelled means that someone cancelled the operation before it changed what runs,
+	// so everything is as it was before.
+	Cancelled Result = "cancelled"
 	// Unknown is while the server let the machine begin, and cannot ask it how the
 	// operation goes. It is not an end, and the server never keeps it.
 	Unknown Result = "unknown"
@@ -125,8 +129,8 @@ const (
 
 // Outcome is how the part of an agent in an operation ended.
 type Outcome struct {
-	Result Result `json:"result"`           // Succeeded, Undone or Failed
-	Reason string `json:"reason,omitempty"` // for a person, if it did not succeed
+	Result Result `json:"result"`           // Succeeded, Undone, Failed or Cancelled
+	Reason string `json:"reason,omitempty"` // for a person, if it failed or was undone
 	// Applied says that the app is as the order says from now on, also if it does not
 	// work like that, or that the volume is gone. Otherwise, what a person wanted before
 	// still holds.
@@ -195,6 +199,10 @@ func (p Progress) Check() error {
 	case Undone:
 		if p.Outcome.Applied {
 			return errors.New("the operation was undone, and changed the app")
+		}
+	case Cancelled:
+		if p.Outcome.Applied {
+			return errors.New("the operation was cancelled, and changed the app")
 		}
 	case Failed:
 	default:

@@ -105,20 +105,15 @@ func (m *Manager) Project(ctx context.Context, by access.Identity, name string) 
 // project has the name, and ErrTooMany if there is no range for it. It records in
 // the audit log what it did or denied.
 func (m *Manager) Create(ctx context.Context, by access.Identity, name string) (Project, error) {
-	var created store.Project
-	err := m.control.ChangeInstallation(ctx, by, access.ActionCreateProject, name, func(change *store.InstallationChange) (err error) {
-		created, err = change.CreateProject(ctx, name)
+	return m.control.ChangeInstallation(ctx, by, access.ActionCreateProject, name, func(change *store.InstallationChange) (Project, error) {
+		created, err := change.CreateProject(ctx, name)
 		switch {
 		case errors.Is(err, store.ErrNameTaken):
-			return access.RefusedError{Reason: ErrNameTaken}
+			return Project{}, access.RefusedError{Reason: ErrNameTaken}
 		case errors.Is(err, store.ErrNoIDRange):
-			return access.RefusedError{Reason: ErrTooMany}
+			return Project{}, access.RefusedError{Reason: ErrTooMany}
 		default:
-			return err
+			return Project{created, Active}, err
 		}
 	})
-	if err != nil {
-		return Project{}, err
-	}
-	return Project{created, Active}, nil
 }

@@ -27,7 +27,7 @@ func exitCode(code api.Code) int {
 		return exitNotReady
 	case "undone", "failed", "cancelled", "abandoned":
 		return exitNotDone
-	case "revision-changed", "operation-running", "drift", "plan-changed", "in-use", "refusal-changed", "project-partly-removed":
+	case "revision-changed", "operation-running", "drift", "plan-changed", "in-use", "refusal-changed", "project-partly-removed", "too-late-to-cancel":
 		return exitConflict
 	case "machine-offline":
 		return exitOffline
@@ -63,6 +63,7 @@ func codeOf(err error) api.Code {
 		{errMissingValues, "missing-values"},
 		{trust.ErrUntrustedServer, "server-untrusted"},
 		{errNotReady, "machine-not-ready"},
+		{errTokenLost, "token-lost"},
 		{errOutputNotRead, "too-slow"}, // as the server says it if it still can
 		{client.ErrAnswerLost, "answer-lost"},
 		{client.ErrUnreachable, "server-unreachable"},
@@ -81,6 +82,8 @@ type shownError struct {
 	Text      string   `json:"error"` // what a person reads
 	Code      api.Code `json:"code"`
 	Operation string   `json:"operation,omitempty"` // ID of the one that the error is about
+	// RequestKey is the one with which the same command says what it did.
+	RequestKey string `json:"request_key,omitempty"`
 	*api.Error
 }
 
@@ -90,6 +93,9 @@ func show(err error) shownError {
 	}
 	if e, ok := errors.AsType[operationError](err); ok {
 		return shownError{Text: err.Error(), Code: e.code, Operation: e.id}
+	}
+	if e, ok := errors.AsType[lostAnswerError](err); ok {
+		return shownError{Text: err.Error(), Code: codeOf(err), RequestKey: e.key}
 	}
 	return shownError{Text: err.Error(), Code: codeOf(err)}
 }

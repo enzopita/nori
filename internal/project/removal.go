@@ -93,35 +93,37 @@ type Confirmed struct {
 // are deleted, a BusyError if it has an operation that did not end, and ErrMachineOffline
 // if one of its machines is not connected. The audit log has what was accepted or denied.
 func (m *Manager) Remove(ctx context.Context, by access.Identity, name string, confirmed Confirmed) (Operation, error) {
-	if _, err := m.control.Project(ctx, by, access.ActionRemoveProject, name, name); err != nil {
-		return Operation{}, err
+	// The whole installation hears below whether the project exists, after whether the
+	// request was made before: the project can be gone because of that.
+	if !by.Scope.Installation {
+		if _, err := m.control.Project(ctx, by, access.ActionRemoveProject, name, name); err != nil {
+			return Operation{}, err
+		}
 	}
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return Operation{}, err
 	}
-	var started Operation
-	err = m.control.ChangeInstallation(ctx, by, access.ActionRemoveProject, name, func(change *store.InstallationChange) error {
+	started, err := m.control.ChangeInstallation(ctx, by, access.ActionRemoveProject, name, func(change *store.InstallationChange) (Operation, error) {
 		found, err := change.Project(ctx, name)
 		if errors.Is(err, store.ErrProjectNotFound) {
-			return access.ErrProjectNotFound
+			return Operation{}, access.ErrProjectNotFound
 		}
 		if err != nil {
-			return err
+			return Operation{}, err
 		}
 		stored, err := change.Contents(ctx, found)
 		if err != nil {
-			return err
+			return Operation{}, err
 		}
 		unfinished, err := change.UnfinishedOperation(ctx, found)
 		if err != nil {
-			return err
+			return Operation{}, err
 		}
 		if refused := refusal(contentsOf(found, stored, machines), confirmed, unfinished); refused != nil {
-			return access.RefusedError{Reason: refused}
+			return Operation{}, access.RefusedError{Reason: refused}
 		}
-		started, err = change.RemoveProject(ctx, found, stored.Machines, confirmed.DeleteVolumes)
-		return err
+		return change.RemoveProject(ctx, found, stored.Machines, confirmed.DeleteVolumes)
 	})
 	if err != nil {
 		return Operation{}, err

@@ -124,6 +124,14 @@ nori operation show <id>
 
 The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. If the agent or the machine stops in the middle, the operation goes on when they are back and the server says that it still counts. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
 
+While the image is still downloading, or while the app waits for [others that it needs](#apps-that-need-others), you can cancel the operation, with the permission that starting it needs:
+
+```sh
+nori operation cancel <id>
+```
+
+Nothing of a new app stays, and its name and its ports are free again. An app that you were changing or restarting goes on as it was, without an interruption, and one that you were starting stays stopped. Once Nori begins to change the container, or a stopped app, it is too late: the command exits with 8, and the operation goes on. Stopping and removing an app, and deleting a volume, neither download nor wait, so there is almost never time to cancel them. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with what it had not begun.
+
 The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address.
 
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
@@ -372,7 +380,7 @@ It sees the names and the state of all machines, but only the apps and the conta
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
-The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Nori offers no way to edit or delete its entries:
+The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Cancelling it adds another one, of whoever did it. Nori offers no way to edit or delete its entries:
 
 ```sh
 nori audit list
@@ -400,7 +408,15 @@ Your session has your access token, in `~/.config/nori/session.json`. If other u
 
 Every command answers in JSON with `--json`. There, only `nori login` and `nori whoami` have the warning about your session.
 
-When a command fails, its exit code says what a script can do about it, and `nori --help` lists them. With `--json`, the error also has a `code`, such as `machine-not-found`, which never changes, unlike its text. If the connection breaks before the answer to a change, the code is `answer-lost`, and `nori` exits with 10: the change may have been made, so look before you repeat it.
+When a command fails, its exit code says what a script can do about it, and `nori --help` lists them. With `--json`, the error also has a `code`, such as `machine-not-found`, which never changes, unlike its text.
+
+If the connection breaks before the answer to a change, the code is `answer-lost`, and `nori` exits with 10: the change may have been made or not. Each change has a key, which the error has too, as `request_key` in JSON. To find out, repeat the same command with the key:
+
+```sh
+nori app create blog/web --image nginx:1.29 --request-key <key>
+```
+
+It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token or a join token is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
 
 An error names the field that is wrong, and never repeats what you wrote there, because it can be a password in the wrong place.
 
@@ -428,6 +444,13 @@ Then call the API:
 
 ```sh
 curl --cacert nori-ca.pem --header @header.txt https://100.64.0.1:6674/api/v1/machines
+```
+
+A request that changes something can have a key too, in the header `Request-Key`: up to 64 letters, digits, dots, hyphens and underscores, and another one for each change. If the tool loses the answer, it sends the same request with the same key again. The server then gives the same answer and changes nothing, except for an access token or a join token, which only the first answer has. The same key with something else is refused with `request-key-reused`. `GET /api/v1/request-keys/<key>` says what the request did, and answers `request-key-not-found` if it changed nothing. A key belongs to the access token that used it, and lasts 7 days.
+
+```sh
+curl --cacert nori-ca.pem --header @header.txt --header 'Request-Key: shop-1' \
+  --json '{"name":"shop"}' https://100.64.0.1:6674/api/v1/projects
 ```
 
 This works at every address of the machine where the server listens. If a tool uses a name, or an address that belongs to something in front of the machine, such as a NAT, tell the server, as the user `nori`:

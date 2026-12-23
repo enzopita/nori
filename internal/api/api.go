@@ -44,6 +44,8 @@ const (
 	ImportPlansPath = "/api/v1/import-plans"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
+	// RequestKeysPath is where a caller learns what a request with a key did.
+	RequestKeysPath = "/api/v1/request-keys"
 	// JoinTokensPath is where join tokens are created.
 	JoinTokensPath = "/api/v1/join-tokens" //nolint:gosec // G101: a path, not a credential
 	// JoinPath is where a machine joins, with a join token.
@@ -71,6 +73,10 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 		"joinToken":   {Type: "http", Scheme: "bearer"},
 	}
 	config.Security = []map[string][]string{{"accessToken": {}}}
+	var operations []*huma.Operation
+	config.OnAddOperation = append(config.OnAddOperation, func(_ *huma.OpenAPI, added *huma.Operation) {
+		operations = append(operations, added)
+	})
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, config)
@@ -89,10 +95,16 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerOperations()
 	r.registerImports()
 	r.registerContainers()
+	r.registerRequestKeys()
 	r.registerCertificateAuthority()
 	document, err := json.Marshal(api.OpenAPI())
 	if err != nil {
 		return nil, err
+	}
+	// Only the document needs the description of each answer, and together they would take
+	// almost 1 MB for as long as the server runs.
+	for _, operation := range operations {
+		operation.Responses = nil
 	}
 	mux.HandleFunc("GET "+openAPIPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/openapi+json")

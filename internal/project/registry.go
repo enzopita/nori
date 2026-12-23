@@ -38,18 +38,18 @@ func (m *Manager) RegistryCredentials(ctx context.Context, by access.Identity, p
 }
 
 // AddRegistryCredential gives a project the credential of a registry, with which its
-// apps can have the private images there. It needs admin permission over the project.
-// It returns access.ErrProjectNotFound as above, and ErrRegistryCredentialExists if
-// the project has one for the registry. It records in the audit log what it did or
-// denied, as the functions below do.
-func (m *Manager) AddRegistryCredential(ctx context.Context, by access.Identity, project string, credential RegistryCredential, password app.Hidden) error {
+// apps can have the private images there, and returns it. It needs admin permission
+// over the project. It returns access.ErrProjectNotFound as above, and
+// ErrRegistryCredentialExists if the project has one for the registry. It records in
+// the audit log what it did or denied, as the functions below do.
+func (m *Manager) AddRegistryCredential(ctx context.Context, by access.Identity, project string, credential RegistryCredential, password app.Hidden) (RegistryCredential, error) {
 	return m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionAddRegistryCredential, project, credentialTarget(project, credential.Registry),
-		func(change *store.ProjectChange) error {
+		func(change *store.ProjectChange) (RegistryCredential, error) {
 			err := change.AddRegistryCredential(ctx, credential, password)
 			if errors.Is(err, store.ErrNameTaken) {
-				return access.RefusedError{Reason: ErrRegistryCredentialExists}
+				return RegistryCredential{}, access.RefusedError{Reason: ErrRegistryCredentialExists}
 			}
-			return err
+			return credential, err
 		})
 }
 
@@ -58,31 +58,27 @@ func (m *Manager) AddRegistryCredential(ctx context.Context, by access.Identity,
 // go on with the one before. It returns access.ErrProjectNotFound as above, and
 // ErrRegistryCredentialNotFound if the project has none for the registry.
 func (m *Manager) ReplaceRegistryCredential(ctx context.Context, by access.Identity, project string, credential RegistryCredential, password app.Hidden) (RegistryCredential, error) {
-	var replaced RegistryCredential
-	err := m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionReplaceRegistryCredential, project, credentialTarget(project, credential.Registry),
-		func(change *store.ProjectChange) (err error) {
-			replaced, err = change.ReplaceRegistryCredential(ctx, credential, password)
+	return m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionReplaceRegistryCredential, project, credentialTarget(project, credential.Registry),
+		func(change *store.ProjectChange) (RegistryCredential, error) {
+			replaced, err := change.ReplaceRegistryCredential(ctx, credential, password)
 			if errors.Is(err, store.ErrNotFound) {
-				return ErrRegistryCredentialNotFound
+				return RegistryCredential{}, ErrRegistryCredentialNotFound
 			}
-			return err
+			return replaced, err
 		})
-	if err != nil {
-		return RegistryCredential{}, err
-	}
-	return replaced, nil
 }
 
 // RemoveRegistryCredential deletes the credential of a project for a registry. The
 // apps that run go on. It returns access.ErrProjectNotFound as above, and
 // ErrRegistryCredentialNotFound if the project has none for the registry.
 func (m *Manager) RemoveRegistryCredential(ctx context.Context, by access.Identity, project, registry string) error {
-	return m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionRemoveRegistryCredential, project, credentialTarget(project, registry),
-		func(change *store.ProjectChange) error {
+	_, err := m.control.ChangeProject(ctx, by, access.PermissionAdmin, access.ActionRemoveRegistryCredential, project, credentialTarget(project, registry),
+		func(change *store.ProjectChange) (access.Nothing, error) {
 			err := change.RemoveRegistryCredential(ctx, registry)
 			if errors.Is(err, store.ErrNotFound) {
-				return ErrRegistryCredentialNotFound
+				return access.Nothing{}, ErrRegistryCredentialNotFound
 			}
-			return err
+			return access.Nothing{}, err
 		})
+	return err
 }

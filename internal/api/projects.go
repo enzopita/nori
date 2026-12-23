@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/project"
 )
 
@@ -87,18 +88,13 @@ func (r routes) registerProjects() {
 		return &showResponse{Body: projectOf(found)}, nil
 	})
 
-	type createResponse struct{ Body Project }
-	register(r.api, huma.Operation{
+	registerChange(r, huma.Operation{
 		OperationID:   "create-project",
 		Method:        http.MethodPost,
 		Path:          ProjectsPath,
 		Summary:       "Create a project",
 		DefaultStatus: http.StatusCreated,
-	}, []failure{permissionDenied, projectNameTaken, tooManyProjects}, func(ctx context.Context, request *struct{ Body NewProject }) (*createResponse, error) {
-		created, err := r.projects.Create(ctx, identityFrom(ctx), string(request.Body.Name))
-		if err != nil {
-			return nil, err
-		}
-		return &createResponse{Body: projectOf(created)}, nil
+	}, []failure{permissionDenied, projectNameTaken, tooManyProjects}, projectOf, func(ctx context.Context, by access.Identity, request *struct{ Body NewProject }) (project.Project, error) {
+		return r.projects.Create(ctx, by, string(request.Body.Name))
 	})
 }
