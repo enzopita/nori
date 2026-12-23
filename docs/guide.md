@@ -439,7 +439,10 @@ To stop an app that a forgotten machine still has, and to keep it from starting 
 systemctl --user stop nori-app-2cgli3qmgtzx
 rm ~/.config/containers/systemd/nori-app-2cgli3qmgtzx.container
 systemctl --user daemon-reload
+rm -rf ~/.local/share/nori-apps/2cgli3qmgtzx
 ```
+
+The last command deletes its config files. The machine also keeps the values of its [secrets](#secrets) until you delete them: `podman secret ls` shows them with names that begin with the one of the container, and `podman secret rm` deletes one.
 
 Its data stays in a volume, until you delete that too. `podman volume ls` shows the ones of Nori as `nori-volume-…`, and `podman volume rm` deletes one for good. The network of a project is `nori-project-…`, and `podman network rm` removes it.
 

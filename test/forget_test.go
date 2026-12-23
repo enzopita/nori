@@ -366,7 +366,7 @@ func TestMachineThatCameBackRefusesAnotherProjectWithTheSameRange(t *testing.T) 
 func TestRemovedProjectLeavesWhatAForgottenMachineHad(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
-	forgotten := i.admin.createdApp("blog/web", "--volume", "data:/data")
+	forgotten := i.admin.createdApp("blog/web", "--volume", "data:/data", "--file", i.admin.personFile("a.conf", "a", 0o600)+":/a.conf")
 	i.comesBack()
 	i.admin.createdApp("blog/web", "--volume", "data:/data")
 	before := slices.Concat(i.web.traces(), i.web.keptVolumes())
@@ -379,7 +379,7 @@ func TestRemovedProjectLeavesWhatAForgottenMachineHad(t *testing.T) {
 		t.Errorf("the machine has %v, want %v, as before", after, before)
 	}
 
-	i.web.removeUnit(forgotten.ID)
+	i.web.removesAsTheGuideSays(forgotten.ID)
 	if r := i.admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
 		t.Fatalf("without the container, project remove exited with %d: %s", r.exitCode, r.stderr)
 	}
@@ -388,10 +388,14 @@ func TestRemovedProjectLeavesWhatAForgottenMachineHad(t *testing.T) {
 	}
 }
 
-// removeUnit removes the unit of an app, as a person does on the machine.
-func (c *computer) removeUnit(id string) {
+// removesAsTheGuideSays removes the unit and the files of an app, as a person does on the
+// machine.
+func (c *computer) removesAsTheGuideSays(id string) {
 	c.t.Helper()
 	if err := os.Remove(filepath.Join(c.systemd().quadlets(), appPrefix+id+".container")); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(c.home, ".local", "share", "nori-apps", id)); err != nil {
 		c.t.Fatal(err)
 	}
 }
