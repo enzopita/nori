@@ -112,12 +112,16 @@ func compareFiles(appID, unit string) ([]app.Drift, error) {
 		if !ok || json.Unmarshal([]byte(text), &left) != nil || filepath.Dir(filepath.Dir(left.Path)) != folder {
 			continue
 		}
+		place := app.OptionName(left.Place)
+		if place == "" { // as above, and nobody can say that something without a name is different
+			continue
+		}
 		kind, err := left.compare()
 		if err != nil {
 			return nil, err
 		}
 		if kind != "" {
-			found = append(found, app.Drift{Kind: kind, File: app.Printable(left.Path), Options: []string{app.OptionName(left.Place)}})
+			found = append(found, app.Drift{Kind: kind, File: app.Printable(left.Path), Options: []string{place}})
 		}
 	}
 	return found, nil
