@@ -359,9 +359,9 @@ nori secret list blog
 nori secret delete blog/DB_PASSWORD
 ```
 
-A new secret with the name of a deleted one is another secret.
+A new secret with the name of a deleted one is another secret. To give a secret another value, [replace it](#replacing-a-secret).
 
-The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`. If that key or the database is damaged, an operation that needs a secret waits, and `nori operation show` says why. Then cancel the operation, delete the secret and store it again.
+The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`. If that key or the database is damaged, an operation that needs a secret waits, and `nori operation show` says why. Then cancel the operation and [replace the secret](#replacing-a-secret).
 
 This has limits:
 
@@ -369,6 +369,42 @@ This has limits:
 - An app can write a secret to its own log.
 - The journal of the machine keeps the arguments of the programs that write to it. Podman starts an app with a secret in its entrypoint, its command or its health check without writing there, but the error of a start that fails can still bring the secret with it.
 - Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
+
+### Replacing a secret
+
+Give a secret another value, in every app that uses it. It needs `admin` over the project:
+
+```sh
+nori secret replace blog/DB_PASSWORD
+nori secret replace blog/DB_PASSWORD --generate --show
+nori secret replace blog/TLS_KEY --yes <key.pem
+```
+
+`nori` asks for the new value as `nori secret create` does, shows the apps that use the secret, and asks before it changes anything. In a script, add `--yes`. If another app starts using the secret before you answer, or someone replaces it, nothing changes, and it asks again. With `--yes`, the code is `revision-changed`.
+
+**This does not change the password inside a database**, or in any other service that checks it. Change it there too, or the apps cannot connect.
+
+The apps that run get a new container with the new value, each one after the [others that it needs](#apps-that-need-others). The ones that are stopped get it the next time that they start, and are not started now. In the end, the command says what happened to each app:
+
+| Result | The app |
+| --- | --- |
+| `updated` | runs with the new value |
+| `prepared` | is stopped, and gets the new value once it starts |
+| `not-ready` | has the new value, and did not become ready with it. Its machine goes on starting it |
+| `outdated` | has the value from before |
+| `unknown` | nobody knows which value it has, because its machine did not say how it ended |
+
+If an app did not become ready or did not receive the value, the command exits with 7. **Nothing is undone**, because the old password may not work anymore: the secret keeps the new value.
+
+An outdated app goes on as it is, also after a restart. `nori app list`, `nori app show` and `nori secret list` say which ones are outdated. To give an app the new value, [apply it again](#an-app-that-is-not-as-nori-recorded-it):
+
+```sh
+nori app apply blog/web
+```
+
+All the machines of these apps have to be online. If one is not, nothing changes, the error names it, and the command exits with 9. With `--skip-offline`, the apps on those machines become outdated, and the others get the new value.
+
+It is also refused while one of the apps has a running operation, or has [drift](#an-app-that-is-not-as-nori-recorded-it). Until the replacement ends, nothing can start using the secret. If a machine stops answering in the middle, the others go on, and the result is `unknown` until it is back. A machine that never began receives nothing later, so its apps are outdated. `nori operation cancel` stops only what did not begin to change its app, and those apps are outdated too.
 
 ### An app that is not as Nori recorded it
 
@@ -391,7 +427,7 @@ nori app show blog/web
 nori app apply blog/web
 ```
 
-That gives the app its current revision with a new container, and loses what is different on the machine: what was changed by hand, or what an abandoned change did. It receives its [secrets](#secrets) again too, also if someone deleted them from Podman. Its volumes stay the same ones, with their data. If the machine does not have one of them anymore, nothing changes, and the error names it. Its ports stay the same ones too. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
+That gives the app its current revision with a new container, and loses what is different on the machine: what was changed by hand, or what an abandoned change did. It receives its [secrets](#secrets) again too, with the values of now, also if someone deleted them from Podman. Its volumes stay the same ones, with their data. If the machine does not have one of them anymore, nothing changes, and the error names it. Its ports stay the same ones too. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
 
 ### Private images
 
