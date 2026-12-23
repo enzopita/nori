@@ -100,4 +100,13 @@ func TestPodmanAppGoesBackToItsRelaxedProtections(t *testing.T) {
 	m.checkProtections(created, usualCapabilities, usualCapabilities, "1")
 	admin.changed("go-back", "blog/web", "1")
 	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
+	m.checkDrift(admin)
+
+	t.Log("someone changes the unit, and it is applied again")
+	m.edits(m.quadletOf(created), "AddCapability=NET_ADMIN", "AddCapability=SYS_TIME")
+	m.run("systemctl", "--user", "daemon-reload")
+	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
+	client.changed("apply", "blog/web")
+	m.checkProtections(created, withNetAdmin, withNetAdmin, "0")
+	m.checkDrift(admin)
 }
