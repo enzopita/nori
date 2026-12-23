@@ -188,8 +188,8 @@ func (s *machineStates) of(a store.App) app.Status {
 // that was chosen, ErrMachineRequired if none was chosen and the server has not
 // exactly one, ErrMachineOffline if the machine is not connected, ErrVolumeElsewhere
 // if a volume of the document is on another machine, and a BusyError if another
-// operation is creating or deleting one. The operation creates the volumes that the project does
-// not have. The audit log has what was accepted or denied.
+// operation is creating or deleting one. The operation creates the volumes that the
+// project does not have. The audit log has what was accepted or denied.
 func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project string, wanted NewApp) (Operation, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
