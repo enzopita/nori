@@ -45,6 +45,8 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 		i.admin.waitForStep(i.operation, "checking")
 	case "restart":
 		waitUntil(i.t, "the container stops", func() bool { return i.web.systemd().appState(appPrefix+appID).Active == "inactive" })
+	case "apply":
+		i.admin.waitForStep(i.operation, "checking")
 	case "remove":
 		i.admin.waitForStep(i.operation, "stopping")
 	}
@@ -81,9 +83,19 @@ func (c *computer) stateOfOnlyApp() string {
 	return apps[0].State
 }
 
+// driftOfOnlyApp returns what is different in the only app that there can be.
+func (c *computer) driftOfOnlyApp() []difference {
+	c.t.Helper()
+	apps := c.apps()
+	if len(apps) == 0 {
+		return nil
+	}
+	return apps[0].Drift
+}
+
 func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
-	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "remove": removed} {
+	for action, want := range map[string]string{"start": "running", "stop": "stopped", "restart": "running", "change": "running", "apply": "running", "remove": removed} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
@@ -138,16 +150,16 @@ func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
 		ended  bool     // whether the machine did all of it
 		state  string   // after the operation was abandoned
 		drift  []string // the kinds of it then
-		again  string   // the state after the same change once more, if it is not refused
+		again  string   // the state after the same change once more, or after apply if there is drift
 	}{
-		"a start that did not begin":        {"start", false, "stopped", []string{"stopped"}, ""},
+		"a start that did not begin":        {"start", false, "stopped", []string{"stopped"}, "running"},
 		"a start that ended":                {"start", true, "running", nil, "running"},
-		"a stop that began":                 {"stop", false, "running", []string{"started"}, ""},
+		"a stop that began":                 {"stop", false, "running", []string{"started"}, "stopped"},
 		"a stop that ended":                 {"stop", true, "stopped", nil, "stopped"},
-		"a restart that only stopped it":    {"restart", false, "stopped", []string{"stopped"}, ""},
+		"a restart that only stopped it":    {"restart", false, "stopped", []string{"stopped"}, "running"},
 		"a restart that ended":              {"restart", true, "running", nil, "running"},
-		"a change that was not ready yet":   {"change", false, "running", []string{"unit-changed"}, ""},
-		"a change that ended":               {"change", true, "running", []string{"unit-changed"}, ""},
+		"a change that was not ready yet":   {"change", false, "running", []string{"unit-changed"}, "running"},
+		"a change that ended":               {"change", true, "running", []string{"unit-changed"}, "running"},
 		"a removal that did not begin":      {"remove", false, "running", nil, removed},
 		"a removal that left nothing of it": {"remove", true, "stopped", []string{"unit-missing", "stopped"}, removed},
 	} {
@@ -187,18 +199,19 @@ func TestAppWhoseChangeWasAbandonedShowsWhatIsDifferent(t *testing.T) {
 				t.Errorf("the code of another app with the name is %q, want %q", got, want)
 			}
 
-			r := i.admin.change(test.action, "blog/web", argumentsOf[test.action]...)
-			if test.again == "" {
-				if r.exitCode != exitConflict {
-					t.Errorf("app %s once more exited with %d, want %d: %s", test.action, r.exitCode, exitConflict, r.stderr)
+			action := test.action
+			if test.drift != nil && action != "remove" {
+				if r := i.admin.change(action, "blog/web", argumentsOf[action]...); r.exitCode != exitConflict {
+					t.Errorf("app %s once more exited with %d, want %d: %s", action, r.exitCode, exitConflict, r.stderr)
 				}
-				return
+				action = "apply"
 			}
-			if r.exitCode != 0 {
-				t.Fatalf("app %s once more exited with %d: %s", test.action, r.exitCode, r.stderr)
+			i.admin.changed(action, "blog/web", argumentsOf[action]...)
+			if drift := i.admin.driftOfOnlyApp(); len(drift) != 0 {
+				t.Errorf("after app %s, the app has the drift %+v, want none", action, drift)
 			}
 			if state := i.admin.stateOfOnlyApp(); state != test.again {
-				t.Errorf("after app %s once more, the app is %s, want %s", test.action, state, test.again)
+				t.Errorf("after app %s, the app is %s, want %s", action, state, test.again)
 			}
 			if test.again != removed {
 				return

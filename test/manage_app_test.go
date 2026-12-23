@@ -226,7 +226,7 @@ func TestSecondOperationOnABusyAppIsRefused(t *testing.T) {
 	start := len(admin.auditLog())
 
 	var denied []entry
-	for _, action := range []string{"change", "start", "stop", "restart", "remove"} {
+	for _, action := range []string{"change", "start", "stop", "restart", "apply", "remove"} {
 		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
 		if r.exitCode != exitConflict {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitConflict)
@@ -314,11 +314,11 @@ func TestChangingAnAppNeedsPermission(t *testing.T) {
 		code                string
 		exitCode            int
 	}{
-		"read over the project":         {"read", "blog", []string{"change", "start", "stop", "restart"}, "permission-denied", exitDenied},
-		"operate over the project":      {"operate", "blog", []string{"start", "stop", "restart"}, "", 0},
+		"read over the project":         {"read", "blog", []string{"change", "start", "stop", "restart", "apply"}, "permission-denied", exitDenied},
+		"operate over the project":      {"operate", "blog", []string{"start", "stop", "restart", "apply"}, "", 0},
 		"operate, to change and remove": {"operate", "blog", []string{"change", "remove"}, "permission-denied", exitDenied},
-		"admin over the project":        {"admin", "blog", []string{"change", "stop", "start", "restart", "remove"}, "", 0},
-		"operate over another one":      {"operate", "shop", []string{"start", "stop", "restart"}, "project-not-found", exitFailure},
+		"admin over the project":        {"admin", "blog", []string{"change", "stop", "start", "restart", "apply", "remove"}, "", 0},
+		"operate over another one":      {"operate", "shop", []string{"start", "stop", "restart", "apply"}, "project-not-found", exitFailure},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -363,7 +363,7 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 	start := len(admin.auditLog())
 
 	var denied []entry
-	for _, action := range []string{"change", "start", "stop", "restart", "remove"} {
+	for _, action := range []string{"change", "start", "stop", "restart", "apply", "remove"} {
 		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
 		if r.exitCode != exitOffline {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitOffline)
@@ -387,7 +387,7 @@ func TestOfflineMachineRefusesToChangeAnApp(t *testing.T) {
 func TestMissingAppCannotBeChanged(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	for _, action := range []string{"change", "start", "stop", "restart", "remove"} {
+	for _, action := range []string{"change", "start", "stop", "restart", "apply", "remove"} {
 		if got, want := parseFailure(t, admin.change(action, "blog/nothing", append(argumentsOf[action], "--json")...).stderr).Code, "app-not-found"; got != want {
 			t.Errorf("the code of app %s is %q, want %q", action, got, want)
 		}
@@ -403,7 +403,7 @@ func TestAppDoesNotReplaceAContainerOfSomeoneElse(t *testing.T) {
 	admin.changed("stop", "blog/web")
 	web.podmanLists([]byte(`[{"Names":["` + appPrefix + created.ID + `"],"Image":"nginx","State":"exited","Labels":null}]`))
 
-	for _, action := range []string{"change", "start", "restart"} {
+	for _, action := range []string{"change", "start", "restart", "apply"} {
 		r := admin.change(action, "blog/web", append(argumentsOf[action], "--json")...)
 		if r.exitCode != exitNotDone {
 			t.Errorf("app %s exited with %d, want %d", action, r.exitCode, exitNotDone)

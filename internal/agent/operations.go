@@ -184,9 +184,9 @@ func (o *operations) Accept(order app.Order) error {
 // trusts nothing that the server says.
 func check(order app.Order) error {
 	switch order.Action {
-	case app.Create, app.Change:
+	case app.Create, app.Change, app.Apply:
 		if order.Document == nil {
-			return errors.New("the server sent an order to create or change an app without its configuration")
+			return errors.New("the server sent an order to create, change or apply an app without its configuration")
 		}
 		if err := order.Document.Check(); err != nil {
 			return err
@@ -198,8 +198,14 @@ func check(order app.Order) error {
 	default:
 		return errors.New("the server sent an order for an action that this agent does not know")
 	}
-	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
-		return errors.New("the server sent an order with what only a change of an app uses")
+	if order.Action != app.Change && order.Action != app.Apply && (order.Image != "" || order.Stopped) {
+		return errors.New("the server sent an order with what only a change of an app uses, or applying it again")
+	}
+	if (order.Action == app.Apply) != (order.Revision != "") {
+		return errors.New("the server sent an order that says which operation made the revision although its action does not need it, or the opposite")
+	}
+	if order.Revision != "" && !app.IsID(order.Revision) {
+		return errors.New("the server sent an order with an ID of a revision that it does not create")
 	}
 	if order.Action.NeedsNoDrift() != (order.Recorded != nil) {
 		return errors.New("the server sent an order that says how the app was recorded although its action does not need it, or the opposite")
@@ -236,7 +242,7 @@ func (o *operations) resume() error {
 		return err
 	}
 	for id, kept := range records {
-		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
+		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart || kept.Order.Action == app.Apply
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}

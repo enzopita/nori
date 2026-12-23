@@ -254,6 +254,9 @@ func (r routes) registerApps() {
 		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
 	r.registerAppChange("restart", "Start the operation that stops an app and starts it again",
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
+	r.registerAppChange("apply", "Start the operation that makes an app as Nori recorded it again",
+		"The app gets its current revision again with a new container, and loses what someone changed outside Nori. "+
+			"An app that should be stopped stays stopped. Otherwise, the operation ends as the one that starts an app does.", r.projects.ApplyApp)
 
 	register(r.api, huma.Operation{
 		OperationID:   "remove-app",

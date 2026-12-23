@@ -196,6 +196,11 @@ func doneText(o api.Operation) string {
 		return "Stopped " + where + ". It stays stopped until someone starts it\n"
 	case app.Restart:
 		return "Restarted " + where + ", and it is running\n"
+	case app.Apply:
+		if !began(o, api.StepStarting) {
+			return "Applied again what Nori recorded of " + where + ". It stays stopped until someone starts it\n"
+		}
+		return "Applied again what Nori recorded of " + where + ", and it is running\n"
 	case app.Remove:
 		return fmt.Sprintf("Removed the app %s from %s\n", fullName(o.Project, o.App), o.Machine)
 	default:
@@ -237,6 +242,10 @@ func failedText(o api.Operation) string {
 		return fmt.Sprintf("the app %s was not removed", name)
 	case (action == app.Start || action == app.Restart) && ranApp(o):
 		return fmt.Sprintf("the app %s did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Apply && ranApp(o):
+		return fmt.Sprintf("the app %s is as Nori recorded it again, but did not become ready. Its machine goes on starting it, which nori app stop %[1]s ends", name)
+	case action == app.Apply:
+		return fmt.Sprintf("the app %s could not be made as Nori recorded it", name)
 	case action == app.Start:
 		return fmt.Sprintf("the app %s was not started", name)
 	case action == app.Restart:

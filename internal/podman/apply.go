@@ -1,0 +1,103 @@
+package podman
+
+import (
+	"context"
+	"errors"
+
+	"github.com/enzopita/nori/internal/app"
+)
+
+// apply makes an app as its order says, whatever someone did to it outside Nori, and
+// waits until it is ready if someone wants it to run. The app gets everything again: its
+// unit, a new container and what it receives, which is as the order has it now.
+//
+// Until the unit is replaced, a failure leaves the app as it was. After that, the app is
+// as Nori recorded it, and there is nothing to go back to: if it does not become ready,
+// systemd goes on trying.
+func (a *Apps) apply(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
+	made, err := journal.Made()
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	if made.Image == "" {
+		if err := prepareAgain(ctx, order, confidential, journal); err != nil {
+			if interrupted(ctx) {
+				return app.Outcome{}, ErrInterrupted
+			}
+			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order))))
+		}
+		if made, err = journal.Made(); err != nil {
+			return app.Outcome{}, err
+		}
+	}
+	if !made.Replaced {
+		if err := a.replaceAll(ctx, order, made, journal); err != nil {
+			return outcomeOf(ctx, false, err)
+		}
+	}
+	if !order.Stopped {
+		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
+	}
+	outcome, err := outcomeOf(ctx, true, err)
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	outcome.Image = made.Image
+	cleanBefore(ctx, order)
+	return outcome, nil
+}
+
+// prepareAgain does all that comes before apply changes something that the app has. It
+// can run again after an interruption.
+func prepareAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
+		return err
+	}
+	prepared, err := obtain(ctx, order, confidential, journal)
+	if err != nil {
+		return err
+	}
+	return journal.Keep(func(m *Made) { m.Image = prepared.image })
+}
+
+// replaceAll gives a prepared app its unit again, and ends the container that it has.
+func (a *Apps) replaceAll(ctx context.Context, order app.Order, made Made, journal Journal) error {
+	variables, err := deliver(order)
+	if err != nil {
+		return err
+	}
+	content, err := configurationOf(order, made.Image, variables).unit()
+	if err != nil {
+		return err
+	}
+	if !order.Stopped {
+		content = startingWithMachine(string(content))
+	}
+	if err := a.replaceUnit(ctx, order, content, journal); err != nil {
+		return err
+	}
+	if err := stopUnit(ctx, order.App.ID); err != nil {
+		return err
+	}
+	if err := removeContainers(ctx, order.App.ID); err != nil {
+		return err
+	}
+	return journal.Keep(func(m *Made) { m.Replaced = true })
+}
+
+// replaceUnit replaces the unit of an app and what someone added to it. The app gets the
+// network of its project too, which goes with the last unit that uses it.
+func (a *Apps) replaceUnit(ctx context.Context, order app.Order, content []byte, journal Journal) error {
+	a.reserving.Lock()
+	defer a.reserving.Unlock()
+	if err := reserve(ctx, order.App, true); err != nil {
+		return err
+	}
+	if err := journal.Begin(app.Stopping); err != nil {
+		return err
+	}
+	if err := dropAdditions(ctx, order.App.ID); err != nil {
+		return err
+	}
+	return writeUnit(ctx, order.App.ID, content)
+}

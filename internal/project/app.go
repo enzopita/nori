@@ -262,7 +262,7 @@ func (s *machineStates) of(a store.App) app.Status {
 		return status
 	case a.Changing == app.Stop, a.Changing == app.Remove:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
-	case a.Changing == app.Start, a.Changing == app.Restart, a.Changing == app.Change && a.ShouldRun:
+	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing == app.Change || a.Changing == app.Apply) && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return app.Status{State: app.StateFailed}
@@ -336,6 +336,13 @@ func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name
 // again, as StartApp does.
 func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
 	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, project, name, plainly(app.Restart))
+}
+
+// ApplyApp starts the operation that makes an app as Nori recorded it again, as StartApp
+// does. It loses what someone changed outside Nori, and is the only way out of drift
+// besides removing the app. One that should be stopped stays stopped.
+func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionApplyApp, project, name, plainly(app.Apply))
 }
 
 // RemoveApp starts the operation that removes an app, as StartApp does. It needs

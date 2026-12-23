@@ -66,7 +66,7 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 		"before the app ended by itself":        {"checking", func(web *computer, id string) { web.endsApp(id, 1) }, "failed", 1},
 		"before the machine started again":      {"checking", (*computer).losesApp, "succeeded", 2},
 	} {
-		for _, action := range []string{"create", "start", "restart", "change"} {
+		for _, action := range []string{"create", "start", "restart", "change", "apply"} {
 			t.Run(action+" "+moment, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)

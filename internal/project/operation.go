@@ -197,6 +197,10 @@ func orderOf(operation Operation) app.Order {
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
+	case app.Apply:
+		current := operation.App.Revision
+		order.Document, order.Image, order.Revision = &operation.App.Document, current.Image, current.Operation
+		order.Stopped = !operation.App.ShouldRun
 	case app.Create, app.Stop, app.Remove: // no revision from before has to become ready
 	}
 	if operation.Action.NeedsNoDrift() {
@@ -230,7 +234,11 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 	if !change.Operation.Action.Downloads() {
 		return app.Confidential{}, nil
 	}
-	registry, err := app.RegistryOf(change.Operation.Document.Image)
+	document := change.Operation.Document
+	if document == nil { // the app gets again the one that it has
+		document = &change.Operation.App.Document
+	}
+	registry, err := app.RegistryOf(document.Image)
 	if err != nil {
 		return app.Confidential{}, err
 	}
@@ -316,7 +324,7 @@ func checkOutcome(action app.Action, outcome *app.Outcome) error {
 		return nil
 	case outcome.Result == app.Undone && action != app.Change:
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
-	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
+	case action.Downloads() && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
 	case action != app.Remove && outcome.Applied && outcome.Unit == nil:
 		return errors.New("the machine does not say how it left the unit of the app")
@@ -435,6 +443,17 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 			return nil
 		}
 		return change.SetShouldRun(ctx, false)
+	case app.Apply:
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // the machine shows whether the app is as it was recorded
+		}
+		if err := change.SetImage(ctx, outcome.Image); err != nil {
+			return err
+		}
+		if !change.Operation.App.ShouldRun {
+			return nil
+		}
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Remove:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // what is left of it, if anything, can be removed again

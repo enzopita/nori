@@ -196,9 +196,12 @@ func hostileMachine(t *testing.T, progress string, answers map[string]string) *c
 	return admin
 }
 
+// digestOfUnit is one that an honest machine could give.
+const digestOfUnit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 func TestStateThatAMachineCannotSayIsUnknown(t *testing.T) {
 	t.Parallel()
-	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
+	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`
 	for name, answer := range map[string]string{
 		"because it is not JSON":        `<html>`,
 		"because no state has the name": `{"aaaaaaaaaaaa":{"state":"\u001b[2J"}}`,
@@ -273,7 +276,7 @@ func TestChangeWithoutAnImageIsRefused(t *testing.T) {
 	machine := &hostile.Machine{
 		Certificate: admin.joinByHand(s, "web"),
 		Answers:     map[string]string{hostile.Description: hostile.HonestMachine},
-		Progress:    nameless + `,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`,
+		Progress:    nameless + `,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`,
 	}
 	leave := connectHostile(t, s, machine)
 	admin.waitForMachine("web", true)

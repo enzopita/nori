@@ -21,7 +21,7 @@ import (
 
 func newAppCommand() *cobra.Command {
 	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(), newAppLogsCommand(),
-		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppRemoveCommand())
+		newAppChangeCommand(), newAppStartCommand(), newAppStopCommand(), newAppRestartCommand(), newAppApplyCommand(), newAppRemoveCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -259,6 +259,15 @@ func newAppRestartCommand() *cobra.Command {
 starts. It ends as nori app start does.
 
 Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).RestartApp)
+}
+
+func newAppApplyCommand() *cobra.Command {
+	return newAppActionCommand("apply", "Make an app as Nori recorded it again, and wait until it is ready", `Make an app as Nori recorded it again, and wait until it is ready. The app gets its
+current revision again with a new container, and loses what someone changed on its
+machine outside Nori, which nori app show says. Its data stays.
+
+An app that should be stopped stays stopped. Any other one ends as with nori app start.
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).ApplyApp)
 }
 
 func newAppRemoveCommand() *cobra.Command {

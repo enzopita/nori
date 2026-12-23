@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -131,10 +132,17 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app       app.App
-	operation string // ID of the one that gives the app this configuration
+	operation string // ID of the one that first gave the app this configuration
 	image     string // exact version
 	variables []variable
 	document  app.Document // for the options that need nothing else
+}
+
+// configurationOf is what an order gives to its app, with an exact version of the image.
+func configurationOf(order app.Order, image string, variables []variable) configuration {
+	return configuration{
+		app: order.App, operation: cmp.Or(order.Revision, order.Operation), image: image, variables: variables, document: *order.Document,
+	}
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -354,6 +362,21 @@ func replace(path string, content []byte) error {
 		return err
 	}
 	return file.Replace(content)
+}
+
+// dropAdditions removes the files that change how systemd runs an app and that Nori did
+// not write, which are the ones that make drift besides its unit. systemd has to read
+// the units after that.
+func dropAdditions(ctx context.Context, appID string) error {
+	path, err := unitPath(appID)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(path + ".d"); err != nil {
+		return err
+	}
+	_, err = systemd.Control(ctx, "revert", service(appID)) // it does nothing if there are none
+	return err
 }
 
 // removeUnit undoes writeUnit, whether it worked or not. The container has to be

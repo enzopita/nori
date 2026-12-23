@@ -90,7 +90,7 @@ func TestFollowingHasNoTimeLimit(t *testing.T) {
 // the server takes it.
 func machineThatNeverStopsWriting(t *testing.T) (*server, *computer) {
 	t.Helper()
-	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
+	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","unit":{"digest":"` + digestOfUnit + `","starts":true}}}`
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
 	line := fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",

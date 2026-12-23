@@ -226,6 +226,14 @@ func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
 	return err
 }
 
+// SetImage records the exact version of the image that the app has, if nobody knew it,
+// because the operation that made the revision was abandoned.
+func (c *OperationChange) SetImage(ctx context.Context, image string) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET image = ?2
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1) AND image = ''`, c.Operation.App.ID, image)
+	return err
+}
+
 // MarkTried records that the app was started with its current revision, and whether it
 // became ready with it now. One that was ready before stays so.
 func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {

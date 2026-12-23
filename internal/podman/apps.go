@@ -154,6 +154,8 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Restart:
 		applied, err := restart(ctx, order, journal)
 		return outcomeOf(ctx, applied, err)
+	case app.Apply:
+		return a.apply(ctx, order, confidential, journal)
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
@@ -237,7 +239,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := reserve(ctx, order.App); err != nil {
+	if err := reserve(ctx, order.App, false); err != nil {
 		return "", err
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
@@ -246,13 +248,18 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	return made.image, journal.Keep(func(m *Made) { m.Image = made.image })
 }
 
-// obtain downloads the image of an order, and gives Podman what the unit of the app
+// obtain downloads the image of an order, if it has to, and gives Podman what the unit of the app
 // needs besides it. It changes nothing that runs, and can run again after an
 // interruption. If it fails, what is left are the image and secrets of the operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
 		return configuration{}, err
+	}
+	// An app that is applied again had this version in this project before, so nobody has
+	// to ask the registry whether the project can have it.
+	if order.Action == app.Apply && hasImage(ctx, order.Image) {
+		return configurationOf(order, order.Image, variables), createSecrets(ctx, order.App, variables)
 	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return configuration{}, err
@@ -263,7 +270,7 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	}
 	// The registry was asked whether the project can still have the version that the
 	// app keeps, which can have two digests.
-	c := configuration{app: order.App, operation: order.Operation, image: cmp.Or(order.Image, image), variables: variables, document: *order.Document}
+	c := configurationOf(order, cmp.Or(order.Image, image), variables)
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
@@ -380,18 +387,8 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 			return false, err
 		}
 	}
-	listed, err := listContainers(ctx)
-	if err != nil {
+	if err := removeContainers(ctx, of.ID); err != nil {
 		return false, err
-	}
-	for _, c := range listed {
-		if c.appID() != of.ID {
-			continue
-		}
-		// Podman removes it when it stops, unless something killed Podman first.
-		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
-			return false, fmt.Errorf("cannot remove the container of the app: %w", err)
-		}
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
@@ -405,6 +402,24 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 		return false, err
 	}
 	return true, nil
+}
+
+// removeContainers removes what is left of the containers of an app that is stopped.
+// Podman removes one when it stops, unless something killed Podman first.
+func removeContainers(ctx context.Context, appID string) error {
+	listed, err := listContainers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range listed {
+		if c.appID() != appID {
+			continue
+		}
+		if _, err := run(ctx, "rm", "--force", "--ignore", "--volumes", c.name()); err != nil {
+			return fmt.Errorf("cannot remove the container of the app: %w", err)
+		}
+	}
+	return nil
 }
 
 // refuseContainerOfOthers fails if the machine has a container with the name of the

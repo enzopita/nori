@@ -419,3 +419,184 @@ func TestSameDocumentForAnAppWithDriftRepairsNothing(t *testing.T) {
 		t.Errorf("the app had %d containers, want %d as before", now, containers)
 	}
 }
+
+// driftOfApp are the ways to change an app that runs outside Nori, by what they do.
+var driftOfApp = map[string]func(web *computer, id string){
+	"its unit was changed": func(web *computer, id string) { web.editsUnit(id, "LEVEL=info", "LEVEL=hunter2") },
+	"its unit was emptied": func(web *computer, id string) { web.writesUnit(id, "[Container]\nImage=alpine\n") },
+	"its unit was deleted": (*computer).deletesUnit,
+	"its unit was deleted and it was stopped": func(web *computer, id string) {
+		web.asksSystemd("stop", id)
+		web.deletesUnit(id)
+	},
+	"systemd stopped it": func(web *computer, id string) { web.asksSystemd("stop", id) },
+	"someone used systemctl edit": func(web *computer, id string) {
+		web.writes(filepath.Join(web.systemd().units(), appPrefix+id+".service.d", "override.conf"), "[Service]\nMemoryMax=1G\n")
+	},
+	"someone used systemctl edit --full": func(web *computer, id string) {
+		web.writes(filepath.Join(web.systemd().units(), appPrefix+id+".service"), "[Service]\nExecStart=/usr/bin/true\n")
+	},
+	"someone added a file for Quadlet": func(web *computer, id string) {
+		web.writes(filepath.Join(web.unitPath(id)+".d", "10-mine.conf"), "[Container]\nEnvironment=LEVEL=debug\n")
+	},
+}
+
+func TestAppIsAsRecordedOnceItIsAppliedAgain(t *testing.T) {
+	t.Parallel()
+	for name, happens := range driftOfApp {
+		t.Run("after "+name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web", "--variable", "LEVEL=info")
+			unit, traces, containers, downloads := web.unitOfApp(created.ID), web.traces(), web.containersOf(created.ID), web.downloads()
+			happens(web, created.ID)
+			if len(admin.appNow().Drift) == 0 {
+				t.Fatal("the app has no drift")
+			}
+			start := len(admin.auditLog())
+
+			r := admin.change("apply", "blog/web")
+			if r.exitCode != 0 {
+				t.Fatalf("app apply exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Applied again what Nori recorded of the app blog/web on web, and it is running\n"; r.stdout != want {
+				t.Errorf("app apply printed %q, want %q", r.stdout, want)
+			}
+			now := admin.appNow()
+			if len(now.Drift) != 0 {
+				t.Errorf("the app has the drift %+v, want none", now.Drift)
+			}
+			if now.State != "running" {
+				t.Errorf("the app is %s, want running", now.State)
+			}
+			if *now.Revision != *created.Revision {
+				t.Errorf("the app is at the revision %+v, want still %+v", *now.Revision, *created.Revision)
+			}
+			if got := web.unitOfApp(created.ID); got != unit {
+				t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
+			}
+			if got := web.traces(); !slices.Equal(got, traces) {
+				t.Errorf("the machine has %v, want %v", got, traces)
+			}
+			if got := web.containersOf(created.ID) - containers; got != 1 {
+				t.Errorf("the app has %d new containers, want 1", got)
+			}
+			if got := web.downloads(); got != downloads {
+				t.Errorf("the machine downloaded %d images, want none, because it has the version", got-downloads)
+			}
+			operation := admin.auditLog()[start].Operation
+			checkEntries(t, admin.auditLog()[start:], []entry{
+				{User: "admin", AccessTokenName: "first", Action: "apply-app", Target: "blog/web", Operation: operation, Result: "accepted"},
+				{User: "admin", AccessTokenName: "first", Action: "apply-app", Target: "blog/web", Operation: operation, Result: "succeeded"},
+			})
+		})
+	}
+}
+
+func TestStoppedAppStaysStoppedOnceItIsAppliedAgain(t *testing.T) {
+	t.Parallel()
+	for name, happens := range map[string]func(web *computer, id string){
+		"after systemd started it":   func(web *computer, id string) { web.asksSystemd("start", id) },
+		"after its unit was changed": func(web *computer, id string) { web.editsUnit(id, "RestartSec=1", "RestartSec=9") },
+		"after its unit was deleted": (*computer).deletesUnit,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			admin.changed("stop", "blog/web")
+			happens(web, created.ID)
+			containers := web.containersOf(created.ID)
+
+			r := admin.change("apply", "blog/web")
+			if r.exitCode != 0 {
+				t.Fatalf("app apply exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if want := "Applied again what Nori recorded of the app blog/web on web. It stays stopped until someone starts it\n"; r.stdout != want {
+				t.Errorf("app apply printed %q, want %q", r.stdout, want)
+			}
+			now := admin.appNow()
+			if len(now.Drift) != 0 {
+				t.Errorf("the app has the drift %+v, want none", now.Drift)
+			}
+			if now.State != "stopped" {
+				t.Errorf("the app is %s, want stopped", now.State)
+			}
+			if web.startsWithMachine(created.ID) {
+				t.Error("the app starts with the machine")
+			}
+			if got := web.containersOf(created.ID); got != containers {
+				t.Errorf("the app was started %d times, want none", got-containers)
+			}
+		})
+	}
+}
+
+func TestAppliedAppThatDoesNotBecomeReadyGoesOnBeingStarted(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+	web.failsToRunApps()
+
+	r := admin.change("apply", "blog/web")
+	if r.exitCode != exitNotDone {
+		t.Errorf("app apply exited with %d, want %d", r.exitCode, exitNotDone)
+	}
+	for _, want := range []string{"the app blog/web is as Nori recorded it again, but did not become ready", "nori app stop blog/web", "nori app logs blog/web"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("app apply printed %q, want it to have %q", r.stderr, want)
+		}
+	}
+	now := admin.appNow()
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
+	}
+	if now.State != "restarting" {
+		t.Errorf("the app is %s, want restarting", now.State)
+	}
+}
+
+func TestApplyingAgainDownloadsAnImageThatIsGone(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.keepsFile("images-gone", "")
+
+	admin.changed("apply", "blog/web")
+	downloaded := web.downloaded()
+	if got, want := downloaded[len(downloaded)-1], created.Image; len(downloaded) != 2 || got != want {
+		t.Errorf("the machine downloaded %v, want the version of the revision, %s, as the second one", downloaded, want)
+	}
+	if now := admin.appNow().Image; now != created.Image {
+		t.Errorf("the app has the image %s, want %s as before", now, created.Image)
+	}
+}
+
+// Podman keeps the values that a unit cannot have, and someone can delete them.
+func TestApplyingAgainGivesTheAppItsValuesAgain(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	const value = "first\r\nsecond"
+	created := admin.createdApp("blog/web", "--variable", "TEXT="+value)
+	before := web.secretsOfPodman()
+	if len(before) != 1 {
+		t.Fatalf("Podman has the secrets %v, want one", before)
+	}
+	if err := os.Remove(before[0]); err != nil {
+		t.Fatal(err)
+	}
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+
+	admin.changed("apply", "blog/web")
+	now := web.secretsOfPodman()
+	if len(now) != 1 {
+		t.Fatalf("Podman has the secrets %v, want one", now)
+	}
+	if got, err := os.ReadFile(now[0]); err != nil || string(got) != value {
+		t.Errorf("the secret has %q (%v), want %q", got, err, value)
+	}
+	if name := strings.TrimPrefix(filepath.Base(now[0]), "secret-"); !strings.Contains(web.unitOfApp(created.ID), "Secret="+name+",") {
+		t.Errorf("the unit does not use the secret %s:\n%s", name, web.unitOfApp(created.ID))
+	}
+}

@@ -81,6 +81,16 @@ func pull(ctx context.Context, from source) (id string, err error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
+// hasImage reports whether the machine has an exact version of an image. If Podman does
+// not say it, the download finds out.
+func hasImage(ctx context.Context, exact string) bool {
+	if exact == "" {
+		return false
+	}
+	_, err := run(ctx, "image", "exists", exact)
+	return err == nil
+}
+
 func noVersion(image string) error {
 	return fmt.Errorf("the image %s has no version for %s, which is the architecture of the machine", image, runtime.GOARCH)
 }

@@ -34,7 +34,9 @@ const askToDownload = "--events-backend none pull "
 const podmanForApps = `"` + askToDownload + `--quiet --authfile "*)
 	shift 2
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
+	rm -f "$HOME/images-gone"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
+"image exists "*) [ ! -e "$HOME/images-gone" ] ;;
 "image inspect "*)
 	cat "$HOME/image.json" 2>/dev/null ||
 	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$(cat "$HOME/volumes.json" 2>/dev/null || echo null)"'}}]' ;;
@@ -200,6 +202,9 @@ func (s systemd) runForApp(command, unit string) error {
 	if about, found := strings.CutPrefix(command, "show --property="); found {
 		properties, others, _ := strings.Cut(about, " ")
 		return s.showApps(strings.Split(properties, ","), append(strings.Fields(others), unit)...)
+	}
+	if command == "revert" { // which does nothing for a unit that nobody changed
+		return errors.Join(os.RemoveAll(filepath.Join(s.units(), unit+".service")), os.RemoveAll(filepath.Join(s.units(), unit+".service.d")), s.reload())
 	}
 	// The real one also knows a unit that is gone, for as long as it runs.
 	if _, err := s.loadedUnit(unit); err != nil && s.appState(unit).Active == "inactive" {
