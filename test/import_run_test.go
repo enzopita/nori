@@ -270,15 +270,18 @@ func TestInterruptedImportGoesOn(t *testing.T) {
 	}
 }
 
-// restartsAgent kills the agent, and starts it again once the server noticed.
-func (s *siteImport) restartsAgent() {
+// losesAgent kills the agent, and waits until the server noticed.
+func (s *siteImport) losesAgent() {
 	s.t.Helper()
 	kill(s.agent.cmd)
 	<-s.agent.exited
 	s.admin.waitForMachine("web", false)
-	if o := s.admin.importNow(s.id); o.Result != "unknown" {
-		s.t.Errorf("without the machine, the import has %s, want unknown", o.Result)
-	}
+}
+
+// restartsAgent kills the agent, and starts it again once the server noticed.
+func (s *siteImport) restartsAgent() {
+	s.t.Helper()
+	s.losesAgent()
 	s.agent = s.web.startAgent("agent")
 }
 
@@ -325,7 +328,11 @@ func TestImportGoesOnIfTheMachineLeftBetweenItsParts(t *testing.T) {
 	t.Parallel()
 	s := preparesSite(t)
 	s.downloadsEverything()
-	s.restartsAgent()
+	s.losesAgent()
+	if o := s.admin.importNow(s.id); o.Result != "unknown" {
+		t.Errorf("without the machine, the import has %s, want unknown", o.Result)
+	}
+	s.agent = s.web.startAgent("agent")
 
 	s.waitForStep("migrate", "running")
 	s.web.endsJob(s.app("migrate").ID, 0)

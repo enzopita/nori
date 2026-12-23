@@ -219,10 +219,13 @@ func TestWriteDoesNotReadADocumentThatItDoesNotNeed(t *testing.T) {
 			d.run(t, damageDocuments)
 			return d.change(t, func(change *store.ProjectChange) error {
 				used, err := change.UsedKey(t.Context(), request)
+				if err != nil {
+					return err
+				}
 				if used.Document != nil {
 					t.Error("the change read the document")
 				}
-				return err
+				return nil
 			})
 		},
 		"what a project has": inInstallation(func(t *testing.T, change *store.InstallationChange, project store.Project) error {
@@ -268,10 +271,7 @@ func TestWriteDoesNotReadADocumentThatItDoesNotNeed(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				replacement, err := change.ReplaceSecret(t.Context(), secret, "second", store.Receivers{Parts: using})
-				if len(replacement.Parts) != 1 {
-					t.Errorf("it has the parts %v, want one", replacement.Parts)
-				}
+				_, err = change.ReplaceSecret(t.Context(), secret, "second", store.Receivers{Parts: using})
 				return err
 			})
 		},

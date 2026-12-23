@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os/exec"
 	"reflect"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // followsLogs starts nori app logs --follow, which runs until the test ends it.
@@ -70,19 +68,19 @@ func TestFollowingBeginsWithTheLinesThatWereAskedFor(t *testing.T) {
 func TestFollowingMissesNothingAndRepeatsNothing(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
-	const last = 400
-	writing := make(chan struct{})
-	go func() {
-		defer close(writing)
-		for number := 1; number <= last; number++ {
-			web.appWrites(created.ID, numbered(number, number)...)
-			time.Sleep(2 * time.Millisecond) // so that the app writes while the command begins
+	last := 100
+	web.appWrites(created.ID, numbered(1, last)...)
+	following := admin.followsLogs("--lines", "100000")
+	// Some of these lines are between the ones that it asked for and the ones that it waits for.
+	waitUntil(t, "the command shows a line", func() bool {
+		for range 5 {
+			last++
+			web.appWrites(created.ID, numbered(last, last)...)
 		}
-	}()
-	waitUntil(t, "the app wrote something", func() bool { return admin.logsOf("blog/web").stdout != "" })
-	following := admin.followsLogs("--lines", fmt.Sprint(last))
-	<-writing
-	following.waitForOutput(textOf(numbered(1, last)))
+		return following.stdout.String() != ""
+	})
+	web.appWrites(created.ID, numbered(last+1, last+5)...)
+	following.waitForOutput(textOf(numbered(1, last+5)))
 }
 
 func TestFollowingGoesOnThroughAChange(t *testing.T) {
