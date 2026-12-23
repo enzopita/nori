@@ -224,6 +224,9 @@ func check(order app.Order) error {
 		if order.Document == nil {
 			return errors.New("the server sent an order to create or change an app without its configuration")
 		}
+		if slices.ContainsFunc(order.Document.Ports, func(p app.Port) bool { return p.Machine == 0 }) {
+			return errors.New("the server sent an order with a port that it did not choose")
+		}
 		return errors.Join(order.Document.Check(), order.CheckMounts())
 	case app.Start, app.Stop, app.Restart, app.Remove:
 		return nil
@@ -499,6 +502,10 @@ func (o *operations) forgetOld() error {
 	return nil
 }
 
+func (o *operations) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
+	return podman.UsedPorts(ctx, ports)
+}
+
 func (o *operations) States(ctx context.Context) (app.Statuses, error) { return podman.States(ctx) }
 
 // journal is where an operation that this process carries out writes down how far it
@@ -568,6 +575,10 @@ func (o onlyKept) Allow(string, app.Confidential) error { return errOnlyChecks }
 func (o onlyKept) Close(string) error                   { return errOnlyChecks }
 func (o onlyKept) Progress(context.Context, string, int) (app.Progress, error) {
 	return app.Progress{}, errOnlyChecks
+}
+
+func (o onlyKept) UsedPorts(context.Context, []int) ([]app.UsedPort, error) {
+	return nil, errOnlyChecks
 }
 func (o onlyKept) States(context.Context) (app.Statuses, error) { return nil, errOnlyChecks }
 func (o onlyKept) Logs(context.Context, app.LogQuery) (app.Logs, error) {

@@ -257,8 +257,11 @@ func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
 	return err
 }
 
-// RemoveApp removes the app, whose name another one can then have.
+// RemoveApp removes the app, whose name and ports others can then have.
 func (c *OperationChange) RemoveApp(ctx context.Context) error {
+	if _, err := c.tx.ExecContext(ctx, `DELETE FROM ports WHERE app_id = ?`, c.Operation.App.ID); err != nil {
+		return err
+	}
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET removed_at = unixepoch() WHERE id = ?`, c.Operation.App.ID)
 	return err
 }

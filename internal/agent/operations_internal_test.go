@@ -35,6 +35,8 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a line in the name of the app": func(o *app.Order) { o.App.Name = "web\nNetwork=host" },
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
+		"with a port that nobody chose":      func(o *app.Order) { o.Document = withPort(app.Port{Container: 80}) },
+		"with a port that root keeps":        func(o *app.Order) { o.Document = withPort(app.Port{Container: 80, Machine: 22}) },
 		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
 		"with a folder of the machine":       func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}} },
 		"with an option for a volume":        func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data:dev"}} },
@@ -127,6 +129,10 @@ func TestAgentAcceptsAnOrderThatWaitsForAnotherApp(t *testing.T) {
 	if err := check(order); err != nil {
 		t.Errorf("refuses an order that the server sends: %v", err)
 	}
+}
+
+func withPort(port app.Port) *app.Document {
+	return &app.Document{Image: "nginx:1.29", Ports: []app.Port{port}}
 }
 
 // The server refuses these credentials when a person writes them.

@@ -71,9 +71,11 @@ An app belongs to a project, so create one first:
 ```sh
 nori machine list
 nori project create blog
-nori app create blog/web --image nginx:1.29 --machine web
+nori app create blog/web --image nginx:1.29 --machine web --port 80
 nori app list
 ```
+
+It answers only on its own machine. The command prints how to [open it from your computer](#open-an-app-from-your-computer).
 
 ## Use it
 
@@ -122,7 +124,7 @@ nori operation show <id>
 
 The machine finishes an operation on its own, also while the connection or the server fails, and the server has the result once both are back. If the agent or the machine stops in the middle, the operation goes on when they are back and the server says that it still counts. While the server cannot ask the machine, the result is `unknown`, and a command that follows the operation exits with 10. It may be working, so do not repeat it: follow it again later. An operation that the machine never began ends as `failed`, changed nothing, and never happens later.
 
-The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address. Nothing outside the machine reaches an app yet.
+The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address.
 
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
 
@@ -151,7 +153,7 @@ nori app remove blog/web
 
 An app that you stopped stays stopped until someone starts it, also when its machine starts again. Starting and restarting end when the app is ready, as creating does. If it does not become ready in time, they fail, and the machine goes on starting the app until it works or you stop it.
 
-Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. The image stays on the machine too, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name.
+Removing an app removes its container and what Nori created for it, except its volumes, which stay with their data. The image stays on the machine too, and so do the containers that Nori did not create. It asks first, and in a script it needs `--yes`. If someone changed the app since you were asked, or another app got the name, nothing is removed, and it asks again. Another app can then have the name and the ports.
 
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
@@ -174,6 +176,43 @@ The logs stay in the journal of the machine, also after it restarts, for as long
 Everyone whose access token covers the project can read them, also with `read`. An app can write a secret to its own log, such as a password in an error, so look at what your app writes before you give someone access.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Open an app from your computer
+
+Nori does not publish apps yet. To see one, open a port of it on its own machine, and reach that port with an SSH tunnel:
+
+```sh
+nori app create blog/web --image nginx:1.29 --port 80
+```
+
+The number is the port where the app listens in its container, over TCP. Nori chooses a free port of the machine, from 20000 to 29999, and the app keeps it for as long as it exists. To choose it yourself, write it first, from 80 on, as in `--port 8080:80`. Repeat `--port` for each port that you need.
+
+The port is open only on `127.0.0.1` of the machine, and no option opens it on another address. So the network does not reach it, and neither do the apps of other projects, but every user and program of that machine does.
+
+The answer, and `nori app show blog/web`, have the command that opens it on another computer. Run it there, leave it running, and open `127.0.0.1:20123` in your browser:
+
+```sh
+ssh -N -L 20123:127.0.0.1:20123 web
+```
+
+Nori does not know how you sign in to your machines. If `ssh web` does not work on your computer, replace `web` with your user and the address of the machine, as in `you@100.64.0.2`. Any user who can sign in with SSH will do.
+
+A port that something else has is refused before anything changes, and the answer names the app or the container that has it, if your access token covers it. If a program that is not in a container has it, find out which one on the machine:
+
+```sh
+sudo ss -ltnp
+```
+
+An app keeps its ports until you change or remove it, also while it is stopped, so no other app gets them. If another program takes one meanwhile, the app does not start until the port is free again.
+
+A change can open a port, move one to another port of the machine, and close one, which you name as the app has it:
+
+```sh
+nori app change blog/web --port 443 --port 8080:80
+nori app change blog/web --remove-port 443
+```
+
+If the change does not work and Nori goes back, the app has the ports from before. Once the change works, another app can have the ones that you chose and the app does not use anymore. The ones that Nori chose stay with the app until you remove it, so opening the same port of the app later finds the same address. If a change ends as `abandoned`, nobody knows which ports the machine opens, so the app keeps all of them until a change works.
 
 ### Volumes
 
@@ -290,7 +329,7 @@ nori import --without traefik --folder conf=files --not-secret KEYBOARD
 - **Values:** they come only from the `.env`, and never from your shell or from the server. In a terminal, `nori import` asks for the ones that are missing, and can create a password where one looks like a secret. Elsewhere, it names them all and exits with 1.
 - **Secrets:** a variable becomes one if its name has `PASSWORD`, `PASSWD`, `SECRET`, `TOKEN`, `KEY` or `CREDENTIAL`. Change that with `--secret` and `--not-secret`. The plan never shows the value of a secret, or of anything that comes from the `.env`, also with `--json`: it shows the name, as in `${DB_PASSWORD}`. It points out each secret inside a command or a health check: every user of the machine who can list its processes can read it there, as with Docker.
 - **Files and folders:** a file becomes a configuration file, and a folder that is empty or not there becomes a volume. A folder with something in it stops the import until `--folder` says whether it becomes files or a volume. Every volume starts without the data that you have in Docker.
-- **Ports:** they open only on `127.0.0.1` of the machine. The plan keeps the port of the file if it is free, and shows the new one if it is not.
+- **Ports:** they open only on `127.0.0.1` of the machine. The plan keeps the port of the file if it is free, and shows the new one if it is not. An app opens each of its ports once, and only over TCP, so a port of UDP stops the import.
 - **Jobs:** a service that another one waits for until it ends well, or that has `restart: "no"`, becomes a job, which runs once. Change that with `--job` and `--not-job`.
 
 If something stops the import, the command exits with 1 after it shows the plan. With `--json`, the code is `import-stopped`, or `missing-values`.

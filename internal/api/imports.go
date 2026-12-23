@@ -204,9 +204,8 @@ type PlannedSecretFile struct {
 
 // PlannedPort is a port of an app that opens on 127.0.0.1 of its machine.
 type PlannedPort struct {
-	Machine  int    `json:"machine,omitempty" doc:"Port of 127.0.0.1 of the machine"`
-	App      int    `json:"app,omitempty" doc:"Port of the app"`
-	Protocol string `json:"protocol" enum:"tcp,udp" doc:"Protocol of both"`
+	Container int `json:"container,omitempty" doc:"Port where the app listens in its container, over TCP"`
+	Machine   int `json:"machine,omitempty" doc:"Port of 127.0.0.1 of the machine that leads there"`
 }
 
 // PlannedHealthCheck says how to find out whether an app works.
@@ -411,7 +410,7 @@ func plannedAppOf(a *compose.App) PlannedApp {
 	for i, p := range d.Ports {
 		at := "ports." + strconv.Itoa(i)
 		planned.Ports = append(planned.Ports, PlannedPort{
-			Machine: shownNumber(&hidden, at+".machine", p.Machine), App: shownNumber(&hidden, at+".app", p.App), Protocol: p.Protocol,
+			Container: shownNumber(&hidden, at+".container", p.Container), Machine: shownNumber(&hidden, at+".machine", p.Machine),
 		})
 	}
 	if h := d.HealthCheck; h != nil {
