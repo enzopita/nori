@@ -151,20 +151,24 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 	return found, nil
 }
 
+// operationsInOutline reads the operations and their parts at one moment, because an operation
+// ends together with its last part. The whole documents can come later: they never change.
 func operationsInOutline(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
-	found, err := operationsWithoutParts(ctx, db, condition, args...)
-	if err != nil {
-		return nil, err
-	}
-	for i := range found {
-		if found[i].hasMachine() {
-			continue
-		}
-		if found[i].Parts, err = operationsWithoutParts(ctx, db, `operations.part_of = ?`, found[i].ID); err != nil {
+	return atOneMoment(ctx, db, func(db querier) ([]Operation, error) {
+		found, err := operationsWithoutParts(ctx, db, condition, args...)
+		if err != nil {
 			return nil, err
 		}
-	}
-	return found, nil
+		for i := range found {
+			if found[i].hasMachine() {
+				continue
+			}
+			if found[i].Parts, err = operationsWithoutParts(ctx, db, `operations.part_of = ?`, found[i].ID); err != nil {
+				return nil, err
+			}
+		}
+		return found, nil
+	})
 }
 
 func operationsWithoutParts(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
