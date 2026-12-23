@@ -173,6 +173,8 @@ func stepText(o api.Operation, step api.OperationStep) string {
 		return "Starting the container"
 	case api.StepChecking:
 		return "Waiting until the app is ready"
+	case api.StepRunning:
+		return "Waiting until the job ends"
 	case api.StepGoingBack:
 		return "The app did not become ready. Going back to the revision that it had"
 	default:
@@ -186,6 +188,9 @@ func doneText(o api.Operation) string {
 	where := fmt.Sprintf("the app %s on %s", fullName(o.Project, o.App), o.Machine)
 	switch app.Action(o.Action) {
 	case app.Create:
+		if began(o, api.StepRunning) {
+			return fmt.Sprintf("Created the job %s on %s, and it ended well\n", fullName(o.Project, o.App), o.Machine)
+		}
 		return "Created " + where + ", and it is running\n"
 	case app.Change:
 		if o.Revision == 0 {
@@ -215,12 +220,14 @@ func began(o api.Operation, step api.OperationStep) bool {
 
 // ranApp reports whether an operation got as far as running the app.
 func ranApp(o api.Operation) bool {
-	return began(o, api.StepStarting) || began(o, api.StepChecking)
+	return began(o, api.StepStarting) || began(o, api.StepChecking) || began(o, api.StepRunning)
 }
 
 func failedText(o api.Operation) string {
 	name := fullName(o.Project, o.App)
 	switch action := app.Action(o.Action); {
+	case action == app.Create && began(o, api.StepRunning):
+		return fmt.Sprintf("the job %s was created, but it did not end well, and nothing runs it again by itself", name)
 	case action == app.Create && ranApp(o):
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	case action == app.Create:

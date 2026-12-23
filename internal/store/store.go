@@ -179,6 +179,17 @@ var migrations = []string{
 
 	// Whether the image of a revision has a health check, or NULL if nobody knows.
 	`ALTER TABLE revisions ADD COLUMN image_has_check INTEGER;`,
+
+	// Each time that a job ran, or may do so because of an operation that did not end. The
+	// ID grows with each one, and never comes back. The operation says how it ended. The
+	// revision is the one that the job had already, or NULL if the operation makes it.
+	`CREATE TABLE job_runs (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		app_id       TEXT NOT NULL REFERENCES apps (id),
+		operation_id TEXT NOT NULL UNIQUE REFERENCES operations (id),
+		revision     INTEGER
+	) STRICT;
+	CREATE INDEX job_runs_of_apps ON job_runs (app_id);`,
 }
 
 // Store is an open database.

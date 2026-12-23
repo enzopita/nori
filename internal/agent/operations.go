@@ -201,6 +201,9 @@ func check(order app.Order) error {
 	if order.Action != app.Change && (order.Image != "" || order.Stopped) {
 		return errors.New("the server sent an order with what only a change of an app uses")
 	}
+	if runs := order.Action == app.Create && order.Document.Job; runs != (order.Run > 0) || order.Run < 0 {
+		return errors.New("the server sent an order that does not say clearly whether a job runs")
+	}
 	if _, err := app.ReadyTime(order.ReadyTimeout); err != nil {
 		return fmt.Errorf("the server sent an order with a time to become ready that no app has: %w", err)
 	}

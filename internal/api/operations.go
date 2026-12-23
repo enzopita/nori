@@ -48,18 +48,19 @@ const (
 	StepStopping    OperationStep = OperationStep(app.Stopping)
 	StepStarting    OperationStep = OperationStep(app.Starting)
 	StepChecking    OperationStep = OperationStep(app.Checking)
+	StepRunning     OperationStep = OperationStep(app.RunningJob)
 	StepGoingBack   OperationStep = OperationStep(app.GoingBack)
 )
 
 // Schema lists the steps.
 func (OperationStep) Schema(huma.Registry) *huma.Schema {
-	return enumOf(StepDownloading, StepWaiting, StepStopping, StepStarting, StepChecking, StepGoingBack)
+	return enumOf(StepDownloading, StepWaiting, StepStopping, StepStarting, StepChecking, StepRunning, StepGoingBack)
 }
 
 // BegunStep is a step that an operation began. It ends when the next one begins, or
 // with the operation.
 type BegunStep struct {
-	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With waiting, it waits for the apps that this one depends on. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready"`
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With waiting, it waits for the apps that this one depends on. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With running, it waits until the job ends, however long that takes. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready"`
 	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
 }
 

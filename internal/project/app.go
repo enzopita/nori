@@ -44,6 +44,8 @@ var (
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
+
+	errOtherKind = errors.New("whether an app is a job cannot change. Create another app instead")
 )
 
 // BusyError is ErrBusy with the ID of the operation that did not end.
@@ -193,6 +195,10 @@ func (s *machineStates) of(a store.App) app.Status {
 	}
 	status, goesOn := s.statuses[a.ID]
 	switch {
+	case a.Document.Job && !goesOn:
+		return app.Status{State: stateOfJob(a)}
+	case a.Document.Job:
+		return status
 	case a.Revision == nil:
 		return app.Status{State: app.StateStarting} // the operation that creates it did not end
 	case goesOn:
@@ -205,6 +211,28 @@ func (s *machineStates) of(a store.App) app.Status {
 		return app.Status{State: app.StateFailed}
 	default:
 		return app.Status{State: app.StateStopped}
+	}
+}
+
+// stateOfJob is the state of a job that its machine does not run. The server knows how
+// the last time ended, and nothing runs the job again by itself.
+func stateOfJob(a store.App) app.State {
+	run := a.LastRun
+	if run == nil {
+		return app.StateStopped
+	}
+	switch run.Result {
+	case app.Running:
+		if run.Began {
+			return app.StateRunning // the server did not record the end yet
+		}
+		return app.StateStarting
+	case app.Succeeded:
+		return app.StateFinished
+	case app.Abandoned:
+		return app.StateUnknown
+	default:
+		return app.StateFailed
 	}
 }
 
@@ -238,6 +266,11 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 				return access.ErrMachineNotFound
 			case err != nil:
 				return err
+			}
+			if wanted.Document.Job {
+				if started, err = change.RunJob(ctx, started); err != nil {
+					return err
+				}
 			}
 			started.Awaited, err = awaitedBy(ctx, change, started)
 			return err
@@ -304,6 +337,9 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
+			}
+			if document.Job != found.Document.Job {
+				return Operation{}, app.InvalidError{Option: "job", Reason: errOtherKind}
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
 			if err == nil && document.Is(found.Document) {

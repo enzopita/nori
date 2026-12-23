@@ -203,6 +203,13 @@ func (c configuration) unit() ([]byte, error) {
 	// The first start copies the files of the image for the user IDs of the project,
 	// which takes minutes for a large image on a slow disk.
 	u.set("TimeoutStartSec", "900")
+	if c.document.Job {
+		// Nothing starts a job again, and it can run for as long as it wants. With the
+		// second line, systemd remembers that the job ended well until Nori knows it.
+		u.set("Restart", "no")
+		u.set("RemainAfterExit", "yes")
+		return u.content()
+	}
 	// An app that ends by itself starts again after 1 second, and then after about
 	// twice as long each time: 2, 4, 8, 15, 30 and 60 seconds, which is the longest.
 	// This needs systemd 254, which nori doctor checks.
@@ -217,6 +224,10 @@ func (c configuration) unit() ([]byte, error) {
 // Podman never does more than say what it found, because nobody asks it to do
 // something if the check fails.
 func (c configuration) writeHealthCheck(u *unit) error {
+	if c.document.Job {
+		u.set("HealthCmd", "none") // the one of the image is for an app that goes on
+		return nil
+	}
 	check := c.document.HealthCheck
 	if check == nil {
 		return nil

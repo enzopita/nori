@@ -25,6 +25,9 @@ type App struct {
 	// Changing is the action of the operation that did not end, or empty if there is
 	// none.
 	Changing app.Action
+	// LastRun is the last time that the job ran, or may be running, or nil if there is
+	// none.
+	LastRun *Run
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -40,30 +43,43 @@ type Revision struct {
 	CreatedAt       time.Time
 }
 
+// Run is a time that a job ran.
+type Run struct {
+	Operation string // ID of the one that ran it
+	Result    app.Result
+	Began     bool      // whether the job got as far as running
+	EndedAt   time.Time // zero while the operation runs
+}
+
 // appColumns are what scanApp reads, of appTables.
 const (
 	appColumns = `apps.id, apps.name, projects.id, projects.name, projects.id_range, machines.name, machines.fingerprint,
 		machines.architecture, apps.should_run,
 		coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1)),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.image_has_check IS FALSE, revisions.operation_id, revisions.created_at,
-		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), '')`
+		coalesce((SELECT action FROM operations WHERE app_id = apps.id AND ended_at IS NULL), ''),
+		last_run.id, last_run.result, last_run.ended_at,
+		EXISTS (SELECT 1 FROM json_each(last_run.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `')`
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
-		LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision`
+		LEFT JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
+		LEFT JOIN operations AS last_run ON last_run.id =
+			(SELECT operation_id FROM job_runs WHERE app_id = apps.id ORDER BY id DESC LIMIT 1)`
 )
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
 	var document string
 	var number, triedAt, createdAt sql.NullInt64
-	var image, operation sql.NullString
+	var image, operation, run, runResult sql.NullString
+	var runEndedAt sql.NullInt64
 	var ready sql.NullBool
-	var lacksCheck bool
+	var lacksCheck, runBegan bool
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &document, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
-		&a.Changing,
+		&a.Changing, &run, &runResult, &runEndedAt, &runBegan,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
@@ -74,6 +90,12 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 		a.Revision = &Revision{
 			Number: number.Int64, Image: image.String, Tried: triedAt.Valid, Ready: ready.Bool, ImageLacksCheck: lacksCheck,
 			Operation: operation.String, CreatedAt: time.Unix(createdAt.Int64, 0).UTC(),
+		}
+	}
+	if run.Valid {
+		a.LastRun = &Run{Operation: run.String, Result: app.Result(runResult.String), Began: runBegan}
+		if runEndedAt.Valid {
+			a.LastRun.EndedAt = time.Unix(runEndedAt.Int64, 0).UTC()
 		}
 	}
 	return a, nil
@@ -151,9 +173,9 @@ func apps(ctx context.Context, db querier, condition string, args ...any) ([]App
 
 // CreateApp reserves a name of the project for a new app on the machine whose
 // certificate has a fingerprint, and starts the operation that creates it. The
-// entry in the audit log has the ID of the operation. It returns ErrNameTaken if
-// another app of the project has the name, and ErrNotFound if the machine was
-// removed.
+// entry in the audit log has the ID of the operation. Nobody wants a job to run once it
+// ended. It returns ErrNameTaken if another app of the project has the name, and
+// ErrNotFound if the machine was removed.
 func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha256.Size]byte, document app.Document) (Operation, error) {
 	id := newID()
 	var machineID int64
@@ -164,8 +186,8 @@ func (c *ProjectChange) CreateApp(ctx context.Context, name string, machine [sha
 	if err != nil {
 		return Operation{}, err
 	}
-	added, err := changesRow(ctx, c.tx, `INSERT INTO apps (id, project_id, machine_id, name, should_run) VALUES (?, ?, ?, ?, TRUE)
-		ON CONFLICT (project_id, name) WHERE removed_at IS NULL DO NOTHING`, id, c.Project.ID, machineID, name)
+	added, err := changesRow(ctx, c.tx, `INSERT INTO apps (id, project_id, machine_id, name, should_run) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (project_id, name) WHERE removed_at IS NULL DO NOTHING`, id, c.Project.ID, machineID, name, !document.Job)
 	if err != nil {
 		return Operation{}, err
 	}

@@ -26,6 +26,7 @@ func newAppCommand() *cobra.Command {
 
 func newAppCreateCommand() *cobra.Command {
 	var machine string
+	var job bool
 	var options documentFlags
 	var following followFlags
 	command := &cobra.Command{
@@ -44,6 +45,10 @@ them does not get there, the app is not created.
 
 If the app does not become ready within 2 minutes, or within its --ready-timeout, it
 stays stopped, and the command exits with 7.
+
+With --job, the app runs once and ends, such as a migration. The command waits until it
+ends, however long that takes, and exits with 7 if it ends with an error. Nori never
+runs it again by itself.
 Ctrl+C stops only the watching: the operation goes on.`,
 		Example: "  nori app create blog/web --image nginx:1.29\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
 		Args:    cobra.ExactArgs(1),
@@ -58,7 +63,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 					return err
 				}
 			}
-			var document app.Document
+			document := app.Document{Job: job}
 			if err := options.change(&document); err != nil {
 				return err
 			}
@@ -74,6 +79,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
+	command.Flags().BoolVar(&job, "job", false, "run the app once, until it ends, and never again by itself. This cannot change later")
 	following.addTo(command)
 	return command
 }

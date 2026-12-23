@@ -193,7 +193,10 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 // orderOf is what the machine of an operation is asked to do. The app is still as it
 // was when the operation was accepted, because it has only one at a time.
 func orderOf(operation Operation) app.Order {
-	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document, Dependencies: operation.Awaited}
+	order := app.Order{
+		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document, Run: operation.Run,
+		Dependencies: operation.Awaited,
+	}
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
@@ -394,7 +397,14 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 // operation left, so its outcome says that it was applied, without an image. The server
 // then keeps what a person wanted, but it never forgets an app that a machine can still
 // have.
+//
+// An operation that was applied and that runs a job ran it.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	if change.Operation.Run != 0 && !outcome.Applied {
+		if err := change.ForgetRun(ctx); err != nil {
+			return err
+		}
+	}
 	switch action := change.Operation.Action; action {
 	case app.Create:
 		if !outcome.Applied {

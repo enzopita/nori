@@ -19,9 +19,12 @@ type Operation struct {
 	App      App           // as it is now
 	Document *app.Document // the one that the operation gives to the app, if it does
 	Revision int64         // number of the one that the operation made, or 0 if it made none
-	Steps    []BegunStep
-	Result   app.Result
-	Reason   string // why it did not succeed, if it ended like that
+	// Run is the number of the time that a job runs because of the operation, or 0 if no
+	// job does. A later one has a higher number.
+	Run    int64
+	Steps  []BegunStep
+	Result app.Result
+	Reason string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
 	Allowed bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
@@ -39,7 +42,8 @@ type BegunStep struct {
 }
 
 const operationColumns = appColumns + `, operations.id, operations.action, operations.document,
-	coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0), operations.steps, operations.result,
+	coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
+	coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0), operations.steps, operations.result,
 	operations.reason, operations.allowed_at IS NOT NULL, operations.created_at, operations.ended_at`
 
 const operationTables = appTables + ` JOIN operations ON operations.app_id = apps.id`
@@ -57,7 +61,7 @@ func operations(ctx context.Context, db querier, condition string, args ...any) 
 		var document, steps string
 		var createdAt int64
 		var endedAt sql.NullInt64
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &o.Revision, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &o.Revision, &o.Run, &steps, &o.Result, &o.Reason, &o.Allowed, &createdAt, &endedAt)
 		if err != nil {
 			return nil, err
 		}
@@ -145,6 +149,16 @@ func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action
 	}
 	c.entry.Operation, c.entry.Result = id, accepted
 	return findOperation(ctx, c.tx, `operations.id = ?`, id)
+}
+
+// RunJob records that an operation that this change started runs its app, which is a job.
+func (c *ProjectChange) RunJob(ctx context.Context, operation Operation) (Operation, error) {
+	if _, err := c.tx.ExecContext(ctx, `INSERT INTO job_runs (app_id, operation_id, revision)
+		SELECT apps.id, operations.id, iif(operations.document = 'null', apps.revision, NULL)
+		FROM operations JOIN apps ON apps.id = operations.app_id WHERE operations.id = ?`, operation.ID); err != nil {
+		return Operation{}, err
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
 // EndAtOnce ends an operation that this change started, because there is nothing to do.
@@ -236,6 +250,12 @@ func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) erro
 func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET tried_at = coalesce(tried_at, unixepoch()), ready = ready OR ?2
 		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID, ready)
+	return err
+}
+
+// ForgetRun records that the operation did not run the job after all.
+func (c *OperationChange) ForgetRun(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `DELETE FROM job_runs WHERE operation_id = ?`, c.Operation.ID)
 	return err
 }
 

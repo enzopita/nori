@@ -68,16 +68,20 @@ type Made struct {
 	Unit string `json:"unit,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
-	// Failure is why a change goes back, or empty if it does not.
+	// Failure is why a change goes back, or why a job did not end well. It is empty if
+	// that is not so.
 	Failure string `json:"failure,omitempty"`
 	// Restored says that the change stopped its own container for good.
 	Restored bool `json:"restored,omitempty"`
 	// Tried is when the first attempt to start the container ended, and TriedAgain is
 	// the same for the one that a change goes back to. From then on, systemd starts it
 	// again if it ends. The time that the app has to become ready counts from there,
-	// however often the operation is interrupted.
+	// however often the operation is interrupted. For a job, Tried is right before that
+	// attempt, and nothing starts the job again from then on.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
+	// Ended says that the job ended, whether well or not.
+	Ended bool `json:"ended,omitempty"`
 }
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
@@ -136,7 +140,7 @@ func interrupted(ctx context.Context) bool {
 	return state == "stopping" || ctx.Err() != nil
 }
 
-// create creates an app, and waits until it is ready.
+// create creates an app, and waits until it is ready, or until it ends if it is a job.
 //
 // Until the app exists, a failure leaves nothing of it. The app exists from just
 // before its container starts for the first time: if it does not become ready then, it
@@ -157,16 +161,20 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 			return app.Outcome{}, err
 		}
 	}
-	err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
-	if err == nil {
-		_, err = startWithMachine(ctx, order.App.ID, true)
+	if order.Document.Job {
+		err = runJob(ctx, order.App.ID, journal)
+	} else {
+		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
+		if err == nil {
+			_, err = startWithMachine(ctx, order.App.ID, true)
+		}
 	}
 	outcome, interruption := outcomeOf(ctx, true, err)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
 	outcome.Image, outcome.ImageHasCheck = made.Image, made.ImageHasCheck
-	if err != nil {
+	if err != nil && !order.Document.Job {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
 		}
@@ -332,23 +340,8 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err
 	}
-	now, err := look(ctx, of.ID)
-	if err != nil {
+	if err := stopForGood(ctx, of.ID); err != nil {
 		return false, err
-	}
-	if now.phase != ended {
-		if err := stopUnit(ctx, of.ID); err != nil {
-			return false, err
-		}
-		if now, err = look(ctx, of.ID); err != nil {
-			return false, err
-		}
-	}
-	if now.failed {
-		// systemd would go on listing the service, even without its unit.
-		if err := forgetFailures(ctx, of.ID); err != nil {
-			return false, err
-		}
 	}
 	listed, err := listContainers(ctx)
 	if err != nil {
@@ -513,7 +506,7 @@ func States(ctx context.Context) (app.Statuses, error) {
 	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
-		if now.phase != ended {
+		if now.phase != ended && now.phase != endedWell {
 			statuses[id] = now.status(ready, found[id])
 		}
 	}
