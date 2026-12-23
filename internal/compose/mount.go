@@ -231,15 +231,15 @@ func (s *service) pathMount(key string, loaded option, mount types.ServiceVolume
 		return
 	}
 	clean := path.Clean(mount.Source)
-	asVolume := func(text string, options ...string) {
+	asVolume := func() {
 		name := strings.ReplaceAll(clean, "/", "-")
 		if from.has(givenPart) {
 			name = s.name + mount.Target
 		}
 		s.addVolume(key, "folder "+clean, name, loaded, mount, from)
-		s.choose(s.name, key, text, options...)
 	}
-	const correctPath = "correct the path in volumes of the Compose file" // no option changes these
+	// There are no files that a folder like this could become, so it is no choice.
+	const correctPath = "correct the path in volumes of the Compose file"
 	use, hasUse := s.folderUse(from)
 	switch {
 	case found.Kind == FoundFile:
@@ -248,16 +248,19 @@ func (s *service) pathMount(key string, loaded option, mount types.ServiceVolume
 		}
 		s.addFile(key, File{Path: target, Content: found.Content, From: from, Executable: found.Executable})
 	case found.Kind == FoundNothing:
-		asVolume(fmt.Sprintf("%s does not exist, so it becomes a volume, as a folder. If the app needs a file or a folder of yours there, put it at that path, or %s", from, correctPath))
+		asVolume()
+		s.warn(s.name, key, fmt.Sprintf("%s does not exist, so it becomes a volume, as a folder. If the app needs a file or a folder of yours there, put it at that path, or %s", from, correctPath))
 	case found.Kind == FoundEmptyFolder:
-		asVolume(fmt.Sprintf("%s is an empty folder, so it becomes a volume. If the app needs files from it, put them there, or %s", from, correctPath))
+		asVolume()
+		s.warn(s.name, key, fmt.Sprintf("%s is an empty folder, so it becomes a volume. If the app needs files from it, put them there, or %s", from, correctPath))
 	case found.Kind == FoundFolder && !hasUse:
 		option := "--folder " + path.Clean(from.Shown())
 		s.stopAt(key, fmt.Sprintf(
 			"%s is a folder with something in it. Say whether it becomes configuration files, which the app can only read, or a new volume, which starts without what the folder has", from),
 			option+"=files", option+"=volume")
 	case found.Kind == FoundFolder && use == FolderAsVolume:
-		asVolume(fmt.Sprintf("%s becomes a new volume, without what the folder has", from), "--folder "+path.Clean(from.Shown())+"=files")
+		asVolume()
+		s.choose(s.name, key, fmt.Sprintf("%s becomes a new volume, without what the folder has", from), "--folder "+path.Clean(from.Shown())+"=files")
 	case found.Kind == FoundFolder:
 		s.folderFiles(key, clean, from, mount.Target)
 	default:

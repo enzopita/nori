@@ -108,6 +108,17 @@ func aboutKey(findings []compose.Finding, key string) []compose.Finding {
 	return found
 }
 
+// aboutService returns the findings about a service.
+func aboutService(findings []compose.Finding, service string) []compose.Finding {
+	var found []compose.Finding
+	for _, one := range findings {
+		if one.Service == service {
+			found = append(found, one)
+		}
+	}
+	return found
+}
+
 func TestDependencies(t *testing.T) {
 	t.Parallel()
 	const file = `

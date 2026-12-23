@@ -419,9 +419,9 @@ func (c *converter) nameSecrets() {
 		}
 		switch s.why {
 		case becauseOfFile:
-			c.choose("", "secrets", text+". If it is not, put it in configs of the Compose file")
+			c.warn("", "secrets", text+". If it is not, put it in configs of the Compose file")
 		case becauseOfDollar:
-			c.choose("", "secrets", text)
+			c.warn("", "secrets", text)
 		default:
 			c.choose("", "secrets", text, c.notSecret(s.variable)...)
 		}

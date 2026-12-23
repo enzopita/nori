@@ -116,7 +116,9 @@ type Plan struct {
 	Stops       []Finding // everything that keeps the file from being imported, besides Missing
 	Differences []Finding // everything that is not as in Docker
 	Warnings    []Finding
-	Choices     []Finding // everything that Nori decided. One without Options is of a person, or says in Text what to change instead
+	// Choices made by Nori or requested with an option. Each choice Nori makes lists the
+	// options that change it. Only a choice you supplied can omit that list.
+	Choices []Finding
 }
 
 // Finding says something about a Compose file.
