@@ -184,14 +184,16 @@ func (m *podmanMachine) journal(service string) string {
 }
 
 // leftovers lists what the test created and the machine still has: services,
-// containers, images, networks, units and the settings of its registry and of Podman.
+// containers, images, networks, volumes, units and the settings of its registry and of
+// Podman.
 func (m *podmanMachine) leftovers() string {
 	m.t.Helper()
 	name := m.name
 	found := m.run("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", name+"*") +
 		m.run("podman", "ps", "--all", "--filter", "name="+name, "--format", "container {{.Names}}") +
 		m.run("podman", "images", "--filter", "reference="+name+"*", "--format", "image {{.Repository}}") +
-		m.run("podman", "network", "ls", "--filter", "name="+name, "--format", "network {{.Name}}")
+		m.run("podman", "network", "ls", "--filter", "name="+name, "--format", "network {{.Name}}") +
+		m.run("podman", "volume", "ls", "--filter", "name="+name, "--format", "volume {{.Name}}")
 	for _, pattern := range []string{filepath.Join(m.units(), name+"*"), m.registrySettings(), m.podmanSettings()} {
 		files, err := filepath.Glob(pattern)
 		if err != nil {
@@ -211,11 +213,14 @@ func (m *podmanMachine) leftovers() string {
 }
 
 // traces lists what Nori created on the machine for the project with an ID: units,
-// containers, networks and secrets.
+// containers, networks, volumes and secrets.
 func (m *podmanMachine) traces(project string) string {
 	m.t.Helper()
 	found := m.run("podman", "ps", "--all", "--filter", "label=nori.project="+project, "--format", "container {{.Names}}") +
 		m.run("podman", "network", "ls", "--filter", "label=nori.project="+project, "--format", "network {{.Name}}")
+	for _, volume := range m.volumesOf(project) {
+		found += "volume " + volume + "\n"
+	}
 	for _, unit := range m.unitsOf(project) {
 		found += "unit " + unit + "\n"
 	}
@@ -240,6 +245,12 @@ func (m *podmanMachine) secretsOf(project string) []string {
 		}
 	}
 	return found
+}
+
+// volumesOf returns the names of the volumes that the machine has for a project.
+func (m *podmanMachine) volumesOf(project string) []string {
+	m.t.Helper()
+	return strings.Fields(m.run("podman", "volume", "ls", "--filter", "label=nori.project="+project, "--format", "{{.Name}}"))
 }
 
 // unitsOf returns the names of the units that Nori wrote for the apps of a project.
@@ -300,6 +311,9 @@ func (m *podmanMachine) clean() {
 	}
 	for _, project := range m.projects {
 		try("podman", "network", "rm", "--force", "nori-project-"+project)
+		for _, volume := range m.volumesOf(project) {
+			try("podman", "volume", "rm", volume)
+		}
 		for _, secret := range m.secretsOf(project) {
 			try("podman", "secret", "rm", "--ignore", secret)
 		}
@@ -406,7 +420,7 @@ func TestPodmanFailure(t *testing.T) {
 	takenRanges.Store(255) // the test that runs this one counts from the other end
 	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	if r := admin.createApp("blog/web", "--image", image, "-e", "SECRET=\uffff"); r.exitCode != 0 {
+	if r := admin.createApp("blog/web", "--image", image, "--volume", "data:/data", "-e", "SECRET=\uffff"); r.exitCode != 0 {
 		t.Fatal(r.stderr)
 	}
 	t.Fatalf("failed as asked, with the project %s, after\n%s", m.projects[0], m.leftovers())
@@ -428,7 +442,7 @@ func TestPodmanMachineIsCleanAfterATestFails(t *testing.T) {
 	}
 	failed.projects = []string{string(project[1])}
 	for _, created := range []string{
-		"container " + failed.name, "container " + appPrefix, "network nori-project-", "unit " + appPrefix, "secret " + appPrefix, "image localhost/" + failed.name, "image [0-9a-f]{64}\\n",
+		"container " + failed.name, "container " + appPrefix, "network nori-project-", "volume " + volumePrefix, "unit " + appPrefix, "secret " + appPrefix, "image localhost/" + failed.name, "image [0-9a-f]{64}\\n",
 	} {
 		if !regexp.MustCompile(created).Match(output) {
 			t.Errorf("the test did not create a %s:\n%s", created, output)
