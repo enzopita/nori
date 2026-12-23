@@ -26,7 +26,7 @@ const databaseName = "nori.db"
 
 // firstVersion is the version of the data that the first migration makes. Nori
 // does not read the ones before it, which no release had.
-const firstVersion = 40
+const firstVersion = 41
 
 // migrations bring a database from any version since the first one to the current
 // one. A released migration never changes: add a new one instead.

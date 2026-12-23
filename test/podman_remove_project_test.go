@@ -31,6 +31,7 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 		return m.container(other) + m.run("podman", "container", "inspect", "--format", "{{.Id}} {{.State.Pid}}", unmanaged)
 	}
 	before := running()
+	m.waitForImages(2)
 
 	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
 		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
@@ -47,6 +48,7 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 	if got := m.counted(other); got != "1" {
 		t.Errorf("the app of the other project started %s times, want 1", got)
 	}
+	m.waitForImages(1) // the one that the other project has too
 }
 
 func TestPodmanProjectStaysWhileSomeoneElseUsesItsNetwork(t *testing.T) {

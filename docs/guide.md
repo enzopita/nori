@@ -482,7 +482,7 @@ If the image cannot be downloaded, the error says whether the registry refused t
 
 ### Remove a project
 
-Removing a project removes all that it has, on each of its machines: the apps, the volumes with their data, the networks, and the secrets and the registry credentials that the server keeps. It needs `admin` over the whole installation. The command shows what the project has, and asks first:
+Removing a project removes all that it has, on each of its machines: the apps, the volumes with their data, the networks, the images that Nori downloaded and nothing else needs, and the secrets and the registry credentials that the server keeps. It needs `admin` over the whole installation. The command shows what the project has, and asks first:
 
 ```sh
 nori project remove blog

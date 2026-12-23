@@ -560,10 +560,10 @@ func (a *Apps) removeApp(ctx context.Context, appID string) error {
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	if err := removeUnit(ctx, appID); err != nil {
+	if err := removeUnit(ctx, appID); err != nil { // with its config files
 		return err
 	}
-	return errors.Join(removeSecrets(ctx, ofApp(appID)), removeFiles(appID))
+	return removeSecrets(ctx, ofApp(appID))
 }
 
 // removeContainers removes what is left of the containers of an app that is stopped.
