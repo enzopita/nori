@@ -223,6 +223,19 @@ func createMachine(ctx context.Context, b blueprint) (bool, error) {
 	return true, nil
 }
 
+// cloudConfig is how a machine starts for the first time. The key of who can sign
+// in comes at its end.
+//
+// Debian and Ubuntu update themselves each day, as soon as the clock of a new
+// machine is right. That can restart systemd-networkd, which takes away the address
+// in the private network, and it keeps apt busy. So the machines do not do it.
+const cloudConfig = `#cloud-config
+write_files:
+  - path: /etc/apt/apt.conf.d/99-no-daily-updates
+    content: APT::Periodic::Enable "0";
+ssh_authorized_keys:
+  - `
+
 // launch creates a machine, waits until it is ready, and returns what Multipass
 // said.
 func launch(ctx context.Context, b blueprint) ([]byte, error) {
@@ -244,7 +257,7 @@ func launch(ctx context.Context, b blueprint) ([]byte, error) {
 		}()
 	}
 	command := multipass(ctx, args...)
-	command.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + b.publicKey)
+	command.Stdin = strings.NewReader(cloudConfig + b.publicKey)
 	output, err := command.CombinedOutput()
 	if err != nil && errors.Is(context.Cause(ctx), errNoAddress) {
 		return output, errNoAddress
