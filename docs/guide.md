@@ -114,6 +114,14 @@ nori operation watch <id>
 nori operation show <id>
 ```
 
+While the image is still downloading, you can cancel the operation, with the permission that starting it needs:
+
+```sh
+nori operation cancel <id>
+```
+
+Nothing of the app stays, and its name is free again. Once the container starts, it is too late: the command exits with 8, and the operation goes on. If the machine does not answer, the command exits with 10. The machine is told once it is back, and does not go on with the download.
+
 The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address. Nothing outside the machine reaches an app yet.
 
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
@@ -138,7 +146,7 @@ It sees the names and the state of all machines, but only the apps and the conta
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
-The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Nori offers no way to edit or delete its entries:
+The audit log shows who did what, with which access token and when, including what was denied. An operation has two entries with its ID: one when it was accepted, and one with its result. Cancelling it adds another one, of whoever did it. Nori offers no way to edit or delete its entries:
 
 ```sh
 nori audit list
