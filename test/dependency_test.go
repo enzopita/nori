@@ -271,3 +271,25 @@ func TestStoppedAppDoesNotDependOnOneThatIsBeingCreated(t *testing.T) {
 	admin.waitForResult(creation.ID, "succeeded")
 	admin.changed("change", "blog/web", "--depends-on", "db")
 }
+
+// Only an operation that nobody knows the end of can leave an app like that, so the test
+// changes the data itself.
+func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.admin.createdApp("blog/db")
+	i.admin.createdApp("blog/web", "--depends-on", "db")
+	i.server.stop()
+	changeData(t, i.data, `UPDATE apps SET removed_at = 100 WHERE name = 'db'`)
+	i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.admin.waitForMachine("web", true)
+
+	for _, action := range []string{"start", "restart"} {
+		refused := parseFailure(t, i.admin.change(action, "blog/web", "--json").stderr)
+		if want := "dependency-gone"; refused.Code != want {
+			t.Errorf("%s: the code is %q, want %q", action, refused.Code, want)
+		}
+	}
+	i.admin.changed("change", "blog/web", "--remove-dependency", "db")
+	i.admin.changed("restart", "blog/web")
+}
