@@ -173,8 +173,20 @@ func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 			if made != 1 {
 				t.Errorf("the audit log has %d changes, want 1", made)
 			}
+			admin.waitForEndOf(first)
 		})
 	}
+}
+
+// waitForEndOf waits until the operation in an answer ends, if it has one. Otherwise, what
+// its machine still does would outlive the test.
+func (c *computer) waitForEndOf(answer string) {
+	c.t.Helper()
+	var started appOperation
+	if err := json.Unmarshal([]byte(answer), &started); err != nil || started.Result == "" {
+		return
+	}
+	waitUntil(c.t, "the operation ends", func() bool { return c.operation(started.ID).EndedAt != "" })
 }
 
 func withoutShownOnce(answer string) string { return shownOnce.ReplaceAllString(answer, "") }
@@ -186,8 +198,9 @@ func TestKeyIsRefusedToAnotherRequest(t *testing.T) {
 			t.Parallel()
 			s, admin, web := startServerWithMachine(t)
 			request, bearer := prepare(t, admin, web), "Bearer "+s.token()
-			if status, answer := newTool(t, s).sendWithKey(request, bearer, "key-1"); status >= 300 {
-				t.Fatalf("the server answered %d: %s", status, answer)
+			status, first := newTool(t, s).sendWithKey(request, bearer, "key-1")
+			if status >= 300 {
+				t.Fatalf("the server answered %d: %s", status, first)
 			}
 
 			other := change{"POST", "/api/v1/projects", `{"name":"another"}`}
@@ -204,6 +217,7 @@ func TestKeyIsRefusedToAnotherRequest(t *testing.T) {
 			if slices.ContainsFunc(admin.projects(), func(p project) bool { return p.Name == "another" }) {
 				t.Error("the project was created")
 			}
+			admin.waitForEndOf(first)
 		})
 	}
 }
