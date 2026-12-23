@@ -1,8 +1,6 @@
 package test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -31,7 +29,8 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 	case "start": // which has nothing to show yet
 		i.web.waitForRecord(i.operation, `"allowed":true`)
 	case "stop":
-		waitUntil(i.t, "the unit changes", func() bool { return !i.web.startsWithMachine(appID) })
+		// The agent asks for this right after it changed the unit. Without it, nothing reads the unit.
+		waitUntil(i.t, "the agent asks systemd to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
 	case "restart":
 		waitUntil(i.t, "the container stops", func() bool { return i.web.systemd().appState(appPrefix+appID).Active == "inactive" })
 	case "remove":
@@ -43,7 +42,7 @@ func (i *interruption) startsChange(action, appID string) (release func()) {
 // hasRead reports whether systemd read the unit of an app that does not start with the
 // machine.
 func (s systemd) hasRead(appID string) bool {
-	loaded, err := os.ReadFile(filepath.Join(s.state("loaded"), appPrefix+appID+".service"))
+	loaded, err := s.loadedUnit(appPrefix + appID)
 	return err == nil && len(loaded) > 0 && !strings.Contains(string(loaded), "\n[Install]\n")
 }
 

@@ -197,6 +197,58 @@ func (a *connectedAgent) States(ctx context.Context) (app.Statuses, error) {
 // CheckAgain ends the connection, which the agent then opens again.
 func (a *connectedAgent) CheckAgain(why error) { a.end(why) }
 
+// Logs asks the agent for lines of the log of an app.
+func (a *connectedAgent) Logs(ctx context.Context, query app.LogQuery) (app.Logs, error) {
+	logs, err := a.Agent.Logs(ctx, query)
+	if err != nil {
+		return app.Logs{}, logsFailure(ctx.Done(), a, err)
+	}
+	return logs, nil
+}
+
+// FollowLogs asks the agent for what an app writes from now on, or after a position.
+func (a *connectedAgent) FollowLogs(ctx context.Context, source app.LogSource, after app.LogPosition) (project.LogStream, error) {
+	stream, err := a.Agent.FollowLogs(ctx, source, after)
+	if err != nil {
+		return nil, logsFailure(ctx.Done(), a, err)
+	}
+	return logStream{stream, a, ctx.Done()}, nil
+}
+
+// logStream is a log that an agent follows.
+type logStream struct {
+	*link.LogStream
+	agent *connectedAgent
+	ended <-chan struct{} // closed once nobody wants the log anymore
+}
+
+func (s logStream) Next() (line app.LogLine, more bool, err error) {
+	line, more, err = s.LogStream.Next()
+	if err != nil {
+		return app.LogLine{}, false, logsFailure(s.ended, s.agent, err)
+	}
+	return line, more, nil
+}
+
+// logsFailure is why the agent of a machine did not give a log. It keeps what a
+// person can do something about. Nobody asks why once ended is closed.
+func logsFailure(ended <-chan struct{}, agent *connectedAgent, err error) error {
+	if errors.Is(err, app.ErrLogsUnreadable) {
+		return err
+	}
+	select {
+	case <-agent.Disconnected():
+		return project.ErrMachineOffline
+	case <-ended:
+	case <-time.After(endOfConnection):
+	}
+	return briefly(err)
+}
+
+// endOfConnection is more than it takes to notice that a connection ended, once what
+// went over it failed.
+const endOfConnection = time.Second
+
 // briefError says of another error what brief does.
 type briefError struct{ error }
 

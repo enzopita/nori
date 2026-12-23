@@ -19,17 +19,26 @@ run = ["golangci-lint run", "go mod tidy -diff"]
 description = "Drive the real nori command. Needs Linux"
 run = "go test -count=1 ./..." # Go's test cache does not see that the binary changed
 
+[tasks."test:part"]
+description = "Run one part of the tests: for the first of two, mise run test:part 1 2"
+run = "scripts/test-part.sh"
+
+[tasks."test:race:part"]
+description = "Run one part of test:race: for the first of four, mise run test:race:part 1 4"
+env = { NORI_TEST_RACE = "1" }
+run = "scripts/test-part.sh"
+
 [tasks."test:race"]
 description = "Run the tests on a nori that stops at a data race. Needs a C compiler"
 env = { NORI_TEST_RACE = "1" }
-run = "go test -count=1 ./..."
+run = "go test -count=1 -timeout 30m ./..." # it takes more than the default of 10 minutes on the machines of GitHub
 
 [tasks."test:memory"]
-description = "Check that an idle server and agent stay within the memory budget. Needs Linux"
+description = "Check that the server and the agent stay within the memory budget. Needs Linux"
 env = { NORI_TEST_RELEASE = "1" }
 run = [
   'mise run "build:$(go env GOARCH)"', # measure the binary that is released
-  "go test -count=1 -v -run '^TestIdleNoriStaysWithinTheMemoryBudget$' ./test",
+  "go test -count=1 -v -run 'StaysWithinTheMemoryBudget$' ./test",
 ]
 
 [tasks."test:podman"]

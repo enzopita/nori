@@ -19,10 +19,12 @@ const (
 	Containers  = "/v1/containers"
 	Apps        = "/v1/apps"
 	Ports       = "/v1/ports"
+	Logs        = "/logs" // of any app: only the end of the path
 
 	number     = "/v1/number"
 	kept       = "/v1/operations"
 	operations = kept + "/"
+	following  = "/logs/new"
 )
 
 // HonestMachine is what the agent of an ordinary machine says of it.
@@ -47,9 +49,12 @@ type Machine struct {
 	// Progress is what the machine says of every operation. It accepts them all, unless
 	// this is empty.
 	Progress string
-	HangsUp  HangsUp
-	Delay    func() // runs before the machine keeps a number, unless it is nil
-	Hesitate func() // runs before the machine accepts an order, unless it is nil
+	// WritesLog writes what the machine says while the server follows a log, until it
+	// returns. It is nil for a machine whose apps write nothing.
+	WritesLog func(server io.Writer)
+	HangsUp   HangsUp
+	Delay     func() // runs before the machine keeps a number, unless it is nil
+	Hesitate  func() // runs before the machine accepts an order, unless it is nil
 	// LastConnection is what the machine keeps of its last connection, as the file
 	// of an agent has it, or empty before the first one.
 	LastConnection string
@@ -66,6 +71,10 @@ func (m *Machine) Connect(server net.Conn) (stop func()) {
 	var answering sync.Mutex // Close does not wait for the answers
 	agent := &http.Server{Protocols: new(http.Protocols)}
 	agent.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, following) { // the others do not wait for its end
+			m.answer(w, r, agent)
+			return
+		}
 		answering.Lock()
 		defer answering.Unlock()
 		m.answer(w, r, agent)
@@ -115,6 +124,14 @@ func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Ser
 			m.Hesitate()
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case strings.HasSuffix(r.URL.Path, following):
+		http.NewResponseController(w).Flush() //nolint:errcheck // as above
+		if m.WritesLog != nil {
+			m.WritesLog(w)
+		}
+		<-r.Context().Done()
+	case strings.HasSuffix(r.URL.Path, Logs):
+		io.WriteString(w, m.Answers[Logs]) //nolint:errcheck // as above
 	default:
 		io.WriteString(w, m.Answers[r.URL.Path]) //nolint:errcheck // as above
 	}

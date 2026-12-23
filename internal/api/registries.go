@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -41,6 +43,15 @@ func (n RegistryUser) Check() error { return registryUserRule.check(string(n)) }
 // It is more than twice what the longest known ones have, which are keys of Google
 // Cloud.
 const RegistryPasswordMaxLength = 8192
+
+// CheckRegistryPassword returns why the API would refuse the password, if it would,
+// without the password. An agent checks it before it uses the credential.
+func CheckRegistryPassword(password app.Hidden) error {
+	if length := utf8.RuneCountInString(string(password)); length == 0 || length > RegistryPasswordMaxLength {
+		return fmt.Errorf("it cannot be the password of a registry: it needs to have from 1 to %d characters", RegistryPasswordMaxLength)
+	}
+	return nil
+}
 
 // RegistryCredential describes a registry credential, without its password, which
 // the API never shows.

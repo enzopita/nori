@@ -17,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 )
 
@@ -93,6 +94,8 @@ var (
 	appNameTaken               = failure{status: http.StatusConflict, code: "app-name-taken", cause: project.ErrAppNameTaken}
 	portInUse                  = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrPortInUse, detail: project.ErrPortInUse.Error()}
 	appChanged                 = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrOtherApp}
+	revisionNotFound           = failure{status: http.StatusNotFound, code: "revision-not-found", cause: project.ErrRevisionNotFound}
+	logsUnreadable             = failure{status: http.StatusServiceUnavailable, code: "logs-unreadable", cause: app.ErrLogsUnreadable}
 	registryCredentialExists   = failure{status: http.StatusConflict, code: "registry-credential-exists", cause: project.ErrRegistryCredentialExists}
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
