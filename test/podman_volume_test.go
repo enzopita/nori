@@ -108,19 +108,18 @@ func TestPodmanVolumesOfAnAppThatWasNotCreatedAreNotKept(t *testing.T) {
 func TestPodmanVolumeIsDeletedWithItsData(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
-	s, admin, _ := m.joinWithProjects("blog")
+	_, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}})
 	created := admin.createdApp("blog/db", "--image", image, "--volume", "data:/data")
 	name := volumePrefix + created.Volumes[0].ID
 	folder := strings.TrimSpace(m.run("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", name))
 
-	// No command removes an app yet.
-	m.run("systemctl", "--user", "stop", appPrefix+created.ID)
-	data := s.cmd.Args[slices.Index(s.cmd.Args, "--data")+1]
-	s.stop()
-	changeData(t, data, `UPDATE apps SET removed_at = 100 WHERE id = ?`, created.ID)
-	admin.startServer("--data", data, "--listen", s.address)
-	admin.waitForMachine("web", true)
+	admin.changed("remove", "blog/db")
+	again := admin.createdApp("blog/again", "--image", image, "--volume", "data:/data")
+	if got := m.starts(again); got != "2" {
+		t.Errorf("after the first app was removed, another one with its volume started %s times, want 2", got)
+	}
+	admin.changed("remove", "blog/again")
 
 	m.run("podman", "create", "--name", m.name, "--volume", name+":/data", m.createImage(), "sleep", "infinity")
 	r := admin.deleteVolume("blog/data", "--yes")

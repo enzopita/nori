@@ -115,7 +115,7 @@ func TestDeletingAVolumeAsksInATerminal(t *testing.T) {
 			_, admin, _, _ := startServerWithUnusedVolume(t)
 			term := admin.openTerminal("volume", "delete", "blog/data")
 			term.waitFor("[y/N] ")
-			for _, want := range []string{"the volume blog/data from web", "all its data", "Last used by: db, until 1970-01-01T00:01:40Z"} {
+			for _, want := range []string{"the volume blog/data from web", "all its data", "Last used by: db, until 2"} {
 				if screen := term.screen.String(); !strings.Contains(screen, want) {
 					t.Errorf("the terminal does not say %q:\n%s", want, screen)
 				}
@@ -292,16 +292,13 @@ func TestMissingVolumeIsNotFound(t *testing.T) {
 
 func TestVolumeOfAnOfflineMachineIsNotDeleted(t *testing.T) {
 	t.Parallel()
-	admin, web, data := newComputer(t), newMachine(t, "5.4.2"), t.TempDir()
-	s := admin.startServer("--data", data, "--listen", ownAddress())
-	admin.signIn(s)
-	agent := web.join(admin, "web")
+	_, admin := startServerAndSignIn(t)
+	agent := newMachine(t, "5.4.2").join(admin, "web")
 	admin.createProject("blog")
-	removed := admin.createdApp("blog/db", "--volume", "data:/data")
+	admin.createdApp("blog/db", "--volume", "data:/data")
+	admin.changed("remove", "blog/db")
 	agent.stop()
-	s.stop()
-	changeData(t, data, `UPDATE apps SET removed_at = 100 WHERE id = ?`, removed.ID)
-	admin.startServer("--data", data, "--listen", s.address)
+	admin.waitForMachine("web", false)
 
 	r := admin.deleteVolume("blog/data", "--yes", "--json")
 	if r.exitCode != exitOffline {

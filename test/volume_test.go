@@ -73,49 +73,68 @@ func (c *computer) keptVolumes() []string {
 }
 
 // startServerWithUnusedVolume starts a server with the machine web, whose volume
-// blog/data has no app. The app db used it until it was removed, which no command does
-// yet. The app web is another one, with a volume of its own. More volumes without an
-// app are written as for --volume.
+// blog/data has no app. The app db used it until it was removed. The app web is another
+// one, with a volume of its own. More volumes without an app are written as for
+// --volume.
 func startServerWithUnusedVolume(t *testing.T, more ...string) (s *server, admin, web *computer, removed app) {
 	t.Helper()
-	admin, web = newComputer(t), newMachine(t, "5.4.2")
-	data := t.TempDir()
-	s = admin.startServer("--data", data, "--listen", ownAddress())
-	admin.signIn(s)
-	web.join(admin, "web")
-	admin.createProject("blog")
+	s, admin, web = startServerWithMachine(t)
 	admin.createdApp("blog/web", "--volume", "pages:/pages")
 	args := []string{"--volume", "data:/data"}
 	for _, volume := range more {
 		args = append(args, "--volume", volume)
 	}
 	removed = admin.createdApp("blog/db", args...)
-	s.stop()
-	changeData(t, data, `UPDATE apps SET removed_at = 100 WHERE id = ?`, removed.ID)
-	s = admin.startServer("--data", data, "--listen", s.address)
-	admin.waitForMachine("web", true)
+	admin.changed("remove", "blog/db")
 	return s, admin, web, removed
 }
 
 func TestVolumeThatNoAppUsesShowsTheLastOne(t *testing.T) {
 	t.Parallel()
+	before := time.Now().Truncate(time.Second)
 	_, admin, _, removed := startServerWithUnusedVolume(t)
 	unused := admin.volumeNamed("blog/data")
 	if len(unused.Apps) != 0 {
 		t.Errorf("the apps %v use the volume, want none", unused.Apps)
 	}
-	want := volumeUse{App: "db", AppID: removed.ID, Until: time.Unix(100, 0).UTC()}
-	if unused.LastUse == nil || *unused.LastUse != want {
-		t.Errorf("the last use is %+v, want %+v", unused.LastUse, want)
+	switch last := unused.LastUse; {
+	case last == nil:
+		t.Error("the volume has no last use")
+	case last.App != "db" || last.AppID != removed.ID:
+		t.Errorf("the last use is of the app %s with the ID %s, want db and %s", last.App, last.AppID, removed.ID)
+	case last.Until.Before(before) || last.Until.After(time.Now()):
+		t.Errorf("the last use ended at %s, want when the app was removed", last.Until)
 	}
 	if used := admin.volumeNamed("blog/pages"); used.LastUse != nil {
 		t.Errorf("a volume that an app uses has the last use %+v", used.LastUse)
 	}
 	checkLines(t, admin.nori("", "volume", "list").stdout,
 		`^NAME +MACHINE +USED BY +LAST USED BY$`,
-		`^blog/data +web +- +db, until 1970-01-01T00:01:40Z$`,
+		`^blog/data +web +- +db, until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$`,
 		`^blog/pages +web +web +-$`,
 	)
+}
+
+func TestRemovingAnAppKeepsItsVolumes(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data")
+	removed := admin.createdApp("blog/db", "--volume", "files:/files")
+	kept := web.keptVolumes()
+
+	admin.changed("remove", "blog/db")
+	if got := web.keptVolumes(); len(got) != 2 || !slices.Equal(got, kept) {
+		t.Errorf("the machine has the volumes %v, want the two from before: %v", got, kept)
+	}
+	for _, v := range removed.Volumes {
+		if left := admin.volumeNamed("blog/" + v.Name); left.ID != v.ID {
+			t.Errorf("the volume %s has the ID %q, want %s", v.Name, left.ID, v.ID)
+		}
+	}
+	// Another app goes on with the data.
+	if got := admin.createdApp("blog/other", "--volume", "db-data:/data").Volumes; len(got) != 1 || !slices.Contains(kept, volumePrefix+got[0].ID) {
+		t.Errorf("the other app has the volumes %+v, want the one that the first app had in /data", got)
+	}
 }
 
 func TestVolumeIsCreatedWhenAnAppFirstNamesIt(t *testing.T) {
