@@ -15,7 +15,7 @@ func TestSecretIsReplacedOnceInAHealthCheck(t *testing.T) {
 	for name, test := range map[string]struct{ written, want []string }{
 		"in the text for the shell":    {[]string{"CMD-SHELL", "ask ${A}:${NESTED} $${A} $A"}, []string{"/bin/sh", "-c", `ask one:${A} $(id) "' ${A} $A`}},
 		"in one argument of a program": {[]string{"CMD", "/ask", "${NESTED}", "a${A}"}, []string{"/ask", `${A} $(id) "'`, "aone"}},
-		"as the program":               {[]string{"CMD", "${A}"}, []string{"one"}},
+		"after an escaped name":        {[]string{"CMD", "/$${A}/ask", "${A}"}, []string{"/${A}/ask", "one"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -34,34 +34,34 @@ func TestSecretIsReplacedOnceInAHealthCheck(t *testing.T) {
 	}
 }
 
-// Podman takes some programs for something else. The server cannot see that if a secret
-// has the name, so the machine looks once it has the value.
+// Podman takes some programs for something else, and writes the name of one that cannot
+// run to the journal. The machine does not trust that the server looked.
 func TestProgramOfAHealthCheckIsOneThatPodmanRuns(t *testing.T) {
 	t.Parallel()
-	secrets := map[string]app.Hidden{"WORD": "none", "SPACE": "/hunter2 b", "REST": "check"}
+	secrets := map[string]app.Hidden{"WORD": "none", "SPACE": "/hunter2 b"}
 	for name, test := range map[string]struct {
-		written                   []string
-		serverRefuses, agentTakes bool
+		written []string
+		refused bool
 	}{
-		"a word of Podman":                       {[]string{"CMD", "None", "a"}, true, false},
-		"a word of Podman in a secret":           {[]string{"CMD", "${WORD}", "a"}, false, false},
-		"a word of Podman before a secret":       {[]string{"CMD", "cmd${REST}"}, false, true},
-		"alone, with a space":                    {[]string{"CMD", "/a b"}, true, false},
-		"alone, with a space in a secret":        {[]string{"CMD", "${SPACE}"}, false, false},
-		"with an argument, and a space":          {[]string{"CMD", "/a b", "c"}, false, true},
-		"with an argument, a space and a secret": {[]string{"CMD", "${SPACE}", "c"}, false, true},
-		"the text for a shell":                   {[]string{"CMD-SHELL", "none ${WORD}"}, false, true},
+		"a word of Podman":              {[]string{"CMD", "None", "a"}, true},
+		"a word of Podman in an option": {[]string{"CMD", "/a", "${WORD}"}, false},
+		"alone, with a space":           {[]string{"CMD", "/a b"}, true},
+		"with an argument, and a space": {[]string{"CMD", "/a b", "${SPACE}"}, false},
+		"a secret":                      {[]string{"CMD", "${SPACE}", "c"}, true},
+		"alone, with a secret in it":    {[]string{"CMD", "/a/${WORD}"}, true},
+		"what looks like a secret":      {[]string{"CMD", "/a/$${WORD}"}, false},
+		"the text for a shell":          {[]string{"CMD-SHELL", "${WORD}"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			check := app.HealthCheck{Test: test.written}
 			err := app.Document{Image: "nginx", HealthCheck: &check}.Check()
-			if refused := err != nil; refused != test.serverRefuses {
-				t.Errorf("the server refuses it: %t (%v), want %t", refused, err, test.serverRefuses)
+			if refused := err != nil; refused != test.refused {
+				t.Errorf("the server refuses it: %t (%v), want %t", refused, err, test.refused)
 			}
 			command, err := check.Command(secrets)
-			if takes := err == nil; takes != test.agentTakes {
-				t.Errorf("the machine runs it: %t (%v), want %t", takes, err, test.agentTakes)
+			if refused := err != nil; refused != test.refused {
+				t.Errorf("the machine refuses it: %t (%v), want %t", refused, err, test.refused)
 			}
 			if err == nil {
 				return

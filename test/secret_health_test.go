@@ -56,23 +56,48 @@ func TestHealthCheckReceivesItsSecrets(t *testing.T) {
 	}
 }
 
-// The program of the app cannot. Nothing writes the one of a health check to a log.
-func TestHealthCheckCanHaveASecretInTheNameOfItsProgram(t *testing.T) {
+// If the program of a health check cannot run, some versions of Podman write its name to
+// the journal of the machine.
+func TestHealthCheckWithASecretInTheNameOfItsProgramIsRefused(t *testing.T) {
 	t.Parallel()
-	for name, options := range map[string]string{"of an app": "", "of an app with an entrypoint": `"entrypoint":["/bin/run"],`} {
+	s, admin, web := startServerWithMachine(t)
+	admin.createSecret("blog/PASSWORD", secretValue)
+	for name, test := range map[string]string{
+		"which is all of it":     `["CMD","${PASSWORD}"]`,
+		"which is a part of it":  `["CMD","/zebra/${PASSWORD}/check","x"]`,
+		"after an escaped one":   `["CMD","/zebra/$${PASSWORD}/${PASSWORD}","x"]`,
+		"that no project has it": `["CMD","/zebra/${NOBODY}","x"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			response := newTool(t, s).createWith("web", `{"image":"nginx:1.29","health_check":{"test":`+test+`}}`)
+			checkRefusedOption(t, response, "body.document.health_check.test", "Give it the secret in an argument", "zebra")
+			if apps := admin.in(t).apps(); len(apps) != 0 {
+				t.Errorf("the server has the apps %+v, want none", apps)
+			}
+			if traces := web.in(t).traces(); len(traces) != 0 {
+				t.Errorf("the machine has %v, want nothing", traces)
+			}
+		})
+	}
+}
+
+func TestArgumentsOfAHealthCheckCanHaveASecret(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ written, want string }{
+		"of a program":                         {`["CMD","/bin/check","${PASSWORD}"]`, `[\"/bin/check\",\"walrus-7\"]`},
+		"of a program that looks like it":      {`["CMD","/opt/$${PASSWORD}/check","${PASSWORD}"]`, `[\"/opt/$${PASSWORD}/check\",\"walrus-7\"]`},
+		"of the shell, also as the first word": {`["CMD-SHELL","${PASSWORD} x"]`, `[\"/bin/sh\",\"-c\",\"walrus-7 x\"]`},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, admin, web := startServerWithMachine(t)
 			web.checksAppsWith("")
 			admin.createSecret("blog/PASSWORD", "walrus-7")
-			document := `{"image":"nginx:1.29",` + options + `"health_check":{"test":["CMD","/opt/${PASSWORD}/check","x"]}}`
-			waitForSuccess(t, admin, readAll(t, newTool(t, s).createWith("web", document)))
+			waitForSuccess(t, admin, readAll(t, newTool(t, s).createWith("web", `{"image":"nginx:1.29","health_check":{"test":`+test.written+`}}`)))
 			created := admin.appNow()
 			exposesSecrets(t, created.ID)
-			checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--health-cmd=[\"/opt/walrus-7/check\",\"x\"]"`)
-			if got, want := admin.operation(created.Revision.Operation).Exposed, []string{"PASSWORD"}; !slices.Equal(got, want) {
-				t.Errorf("the operation says that it exposes %q, want %q", got, want)
-			}
+			checkUnitHas(t, web.unitOfApp(created.ID), `PodmanArgs="--health-cmd=`+test.want+`"`)
 			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
 		})
 	}
