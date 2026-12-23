@@ -177,13 +177,26 @@ func TestTheDocumentEscapesWhatTwoPartsMake(t *testing.T) {
 	}
 }
 
+// missingOf returns the names of the variables that have no value.
+func missingOf(plan compose.Plan) []string {
+	var names []string
+	for _, missing := range plan.Missing {
+		names = append(names, missing.Name)
+	}
+	return names
+}
+
 func TestASecretAfterADollar(t *testing.T) {
 	t.Parallel()
 	t.Run("is part of a larger secret in a variable", func(t *testing.T) {
 		t.Parallel()
 		plan := planOf(t, compose.Source{File: "services: {web: {image: x, environment: {A: '$$${PASSWORD}'}}}", Found: env("PASSWORD=x")}, compose.Choices{})
-		if got := variable(t, plan, "web", "A"); got.Document() != "${A}" || got.Value() != "$x" {
-			t.Errorf("the document has %q, want ${A}", got.Document())
+		got := variable(t, plan, "web", "A")
+		if want := "${A}"; got.Document() != want {
+			t.Errorf("the document has %q, want %q", got.Document(), want)
+		}
+		if want := "$x"; got.Value() != want {
+			t.Errorf("the app gets %q, want %q", got.Value(), want)
 		}
 	})
 	t.Run("stops the import in a command", func(t *testing.T) {
@@ -320,8 +333,8 @@ func TestMissingValuesOfEnvFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			plan := convert(t, source, compose.Choices{})
-			if len(plan.Missing) != 1 || plan.Missing[0].Name != "DOMAIN" {
-				t.Errorf("these have no value: %+v, want DOMAIN", plan.Missing)
+			if got, want := missingOf(plan), []string{"DOMAIN"}; !slices.Equal(got, want) {
+				t.Errorf("these have no value: %q, want %q", got, want)
 			}
 			source.Values = map[string]compose.Answer{"DOMAIN": {Value: "blog.example"}}
 			if got := variable(t, planOf(t, source, compose.Choices{}), "web", "A").Value(); got != "http://blog.example/" {
@@ -356,8 +369,8 @@ services:
     env_file: app.env
 `
 	plan := convert(t, source(file, map[string]string{"app.env": "B=${NORI_TEST_LEAK}"}), compose.Choices{})
-	if len(plan.Missing) != 1 || plan.Missing[0].Name != "NORI_TEST_LEAK" {
-		t.Errorf("these have no value: %+v, want NORI_TEST_LEAK", plan.Missing)
+	if got, want := missingOf(plan), []string{"NORI_TEST_LEAK"}; !slices.Equal(got, want) {
+		t.Errorf("these have no value: %q, want %q", got, want)
 	}
 	for _, v := range plan.Apps[0].Document.Variables {
 		if strings.Contains(v.Value.Value(), "leaked") {

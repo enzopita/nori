@@ -82,6 +82,15 @@ func TestFileThatTheAppCouldChangeIsADifference(t *testing.T) {
 	}
 }
 
+// volumesOf returns the names of the volumes of a plan.
+func volumesOf(plan compose.Plan) []string {
+	var names []string
+	for _, volume := range plan.Volumes {
+		names = append(names, volume.Name)
+	}
+	return names
+}
+
 func TestFolderWithoutAnythingBecomesAVolume(t *testing.T) {
 	t.Parallel()
 	for kind, text := range map[compose.FoundKind]string{
@@ -90,8 +99,8 @@ func TestFolderWithoutAnythingBecomesAVolume(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			plan := planOf(t, serviceWith("./data/db:/data", "data/db", compose.Found{Kind: kind}), compose.Choices{})
-			if len(plan.Volumes) != 1 || plan.Volumes[0].Name != "data-db" {
-				t.Errorf("the volumes are %+v, want data-db", plan.Volumes)
+			if got, want := volumesOf(plan), []string{"data-db"}; !slices.Equal(got, want) {
+				t.Errorf("the volumes are %q, want %q", got, want)
 			}
 			if want := (finding{"web", "volumes", text, ""}); !want.isIn(plan.Choices) {
 				t.Errorf("the choices are %+v, want %+v", plan.Choices, want)
@@ -134,8 +143,8 @@ func TestFolderWithSomethingInIt(t *testing.T) {
 	t.Run("becomes a volume", func(t *testing.T) {
 		t.Parallel()
 		plan := planOf(t, folder(), as(compose.FolderAsVolume))
-		if len(plan.Volumes) != 1 || plan.Volumes[0].Name != "conf" {
-			t.Errorf("the volumes are %+v, want conf", plan.Volumes)
+		if got, want := volumesOf(plan), []string{"conf"}; !slices.Equal(got, want) {
+			t.Errorf("the volumes are %q, want %q", got, want)
 		}
 		if want := (finding{"web", "volumes", "without what the folder has", "--folder conf=files"}); !want.isIn(plan.Choices) {
 			t.Errorf("the choices are %+v, want %+v", plan.Choices, want)
@@ -221,14 +230,9 @@ configs:
 	src := source(file, map[string]string{"app.conf": "a=${NOT_REPLACED}"})
 	src.Found[".env"] = envFile("HOST=blog")
 	files := appOf(t, planOf(t, src, compose.Choices{}), "web").Document.Files
-	if len(files) != 2 {
-		t.Fatalf("the app has %d files, want 2", len(files))
-	}
-	if got := files[0]; got.Path.Value() != "/inline" || got.Content != "host=blog ${KEPT}" {
-		t.Errorf("the first file is %s, with %q", got.Path, got.Content)
-	}
-	if got := files[1]; got.Path.Value() != "/etc/app.conf" || got.Content != "a=${NOT_REPLACED}" || !got.Executable {
-		t.Errorf("the second file is %s, with %q, executable: %t", got.Path, got.Content, got.Executable)
+	// The path, the content, where it comes from, and whether a program can run it.
+	if got, want := fmt.Sprintf("%+v", files), `[{Path:/inline Content:host=blog ${KEPT} From: Executable:false} {Path:/etc/app.conf Content:a=${NOT_REPLACED} From:./app.conf Executable:true}]`; got != want {
+		t.Errorf("the app has the files %s, want %s", got, want)
 	}
 }
 
@@ -260,11 +264,23 @@ secrets:
 	if got, want := fmt.Sprint(files), "[{db_password /run/secrets/db_password   {292 []}} {other /etc/key 70  {256 []}}]"; got != want {
 		t.Errorf("the app has %s, want %s", got, want)
 	}
-	if got := plan.Secrets[0]; got.Name != "db_password" || got.Value.Value() != "hunter2hunter2" || got.From != compose.FromFile {
-		t.Errorf("the secret is %s from %s", got.Name, got.From)
+	if len(plan.Secrets) != 2 {
+		t.Fatalf("the project has %d secrets, want 2", len(plan.Secrets))
 	}
-	if got := plan.Secrets[1]; got.Name != "other" || got.Value.Value() != "value" || got.From != compose.FromEnvFile {
-		t.Errorf("the secret is %s from %s", got.Name, got.From)
+	for i, want := range []struct {
+		name, value string
+		from        compose.Origin
+	}{{"db_password", "hunter2hunter2", compose.FromFile}, {"other", "value", compose.FromEnvFile}} {
+		got := plan.Secrets[i]
+		if got.Name != want.name {
+			t.Errorf("secret %d is %q, want %q", i, got.Name, want.name)
+		}
+		if got.Value.Value() != want.value {
+			t.Errorf("%s has the value %q, want %q", want.name, got.Value.Value(), want.value)
+		}
+		if got.From != want.from {
+			t.Errorf("%s is from %s, want %s", want.name, got.From, want.from)
+		}
 	}
 }
 

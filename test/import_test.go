@@ -905,8 +905,10 @@ func TestServerOpensNothingThatAComposeFileNames(t *testing.T) {
 				if got, want := response.StatusCode, http.StatusOK; got != want {
 					t.Fatalf("the status is %d, want %d: %s", got, want, answer)
 				}
-				if strings.Contains(answer, "correct-horse") || strings.Contains(answer, "PLANTED") {
-					t.Errorf("the plan has what the file of the server says: %s", answer)
+				for _, line := range []string{"PLANTED", "correct-horse"} {
+					if strings.Contains(answer, line) {
+						t.Errorf("the plan has %q from the file of the server: %s", line, answer)
+					}
 				}
 				var plan importPlan
 				if err := json.Unmarshal([]byte(answer), &plan); err != nil {
