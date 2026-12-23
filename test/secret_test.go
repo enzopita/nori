@@ -56,14 +56,14 @@ func (c *computer) createSecret(name, value string) {
 
 // createSecretExactly stores a value in the project blog with the API, which takes
 // nothing out of it.
-func (tool *tool) createSecretExactly(name, value string) {
+func (tool *tool) createSecretExactly(token, name, value string) {
 	tool.t.Helper()
 	searchFor(tool.t, value)
 	body, err := json.Marshal(map[string]string{"name": name, "value": value})
 	if err != nil {
 		tool.t.Fatal(err)
 	}
-	response := tool.send(http.MethodPost, "/api/v1/projects/blog/secrets", "Bearer "+tool.server.token(), bytes.NewReader(body))
+	response := tool.send(http.MethodPost, "/api/v1/projects/blog/secrets", "Bearer "+token, bytes.NewReader(body))
 	if response.StatusCode != http.StatusCreated {
 		tool.t.Fatalf("the server answered %s: %s", response.Status, readAll(tool.t, response))
 	}

@@ -37,7 +37,7 @@ func TestPodmanAppReceivesItsSecretsExactly(t *testing.T) {
 	m := newPodmanMachine(t)
 	s, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	tool := newTool(t, s)
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
 	arguments := []string{"--image", image}
 	variables, files := map[string]string{}, map[string]string{}
 	for name, value := range hostileValues {
@@ -45,7 +45,7 @@ func TestPodmanAppReceivesItsSecretsExactly(t *testing.T) {
 			continue // no secret is empty
 		}
 		value += " walrus-7 " + value // long enough to look for it
-		tool.createSecretExactly(name, value)
+		tool.createSecretExactly(token, name, value)
 		arguments = append(arguments, "-e", "WHOLE_"+name+"="+asSecret(name), "-e", "PART_"+name+"=a "+asSecret(name)+asSecret(name)+" b",
 			"--secret-file", name+":/run/secrets/"+name)
 		variables["WHOLE_"+name], variables["PART_"+name] = value, "a "+value+value+" b"
@@ -104,18 +104,18 @@ func TestPodmanAppReceivesAsManySecretsAsItCanHave(t *testing.T) {
 	m := newPodmanMachine(t)
 	s, admin, _ := m.joinWithProjects("blog")
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	tool := newTool(t, s)
+	tool, token := newTool(t, s), admin.createToken("tool", "admin")
 	arguments := []string{"--image", image}
 	want := largeVariables(growsInJSON, 0)
 	for _, name := range slices.Sorted(maps.Keys(want)) {
-		tool.createSecretExactly(name, want[name])
+		tool.createSecretExactly(token, name, want[name])
 		arguments = append(arguments, "-e", name+"="+asSecret(name))
 	}
 	files := map[string]string{}
 	for i := range 4 {
 		name, path := fmt.Sprintf("FILE_%d", i), fmt.Sprintf("/run/secrets/%d", i)
 		files[path] = strings.Repeat(growsInJSON, 256<<10-1) + fmt.Sprint(i)
-		tool.createSecretExactly(name, files[path])
+		tool.createSecretExactly(token, name, files[path])
 		arguments = append(arguments, "--secret-file", name+":"+path)
 	}
 
