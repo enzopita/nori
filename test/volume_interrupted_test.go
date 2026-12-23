@@ -71,14 +71,13 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		step   string
-		hold   func(*computer) (release func())
 		fails  bool
 		result string
 		want   []string // the volumes of the app
 	}{
-		"while downloading":             {"downloading", (*computer).holdsDownloads, false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
-		"while checking":                {"checking", (*computer).holdsChecks, false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
-		"while checking, and goes back": {"checking", (*computer).holdsChecks, true, "undone", []string{"/data web-data"}},
+		"while downloading":             {"downloading", false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
+		"while checking":                {"checking", false, "succeeded", []string{"/config web-config", "/data web-data", "/files files"}},
+		"while checking, and goes back": {"checking", true, "undone", []string{"/data web-data"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -89,8 +88,18 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			if test.fails {
 				i.web.failsToRunAppsWith("BAD=1")
 			}
-			release := test.hold(i.web)
+			hold := i.web.holdsStarts
+			if test.step == "downloading" {
+				hold = i.web.holdsDownloads
+			}
+			release := hold()
 			started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--volume", "files:/files", "--variable", "BAD=1", "--no-wait")
+			if test.step == "checking" { // the machine also checks the app before it begins
+				i.admin.waitForStep(started.ID, "starting")
+				letsStart := release
+				release = i.web.holdsChecks()
+				letsStart()
+			}
 			i.admin.waitForStep(started.ID, test.step)
 			kill(i.agent.cmd)
 			<-i.agent.exited
@@ -196,8 +205,11 @@ func TestVolumeOfAnAbandonedChangeIsNotDeletedWhileTheMachineHasIt(t *testing.T)
 	i.admin.changed("remove", "blog/db")
 	i.admin.createdApp("blog/web")
 	backup := i.web.backUpAgent()
-	release := i.web.holdsChecks()
+	letsStart := i.web.holdsStarts()
 	i.operation = readJSON[appOperation](i.admin, "app", "change", "blog/web", "--volume", "data:/data", "--no-wait").ID
+	i.admin.waitForStep(i.operation, "starting")
+	release := i.web.holdsChecks()
+	letsStart()
 	i.admin.waitForStep(i.operation, "checking") // the new container runs already
 	kill(i.agent.cmd)
 	<-i.agent.exited
@@ -217,10 +229,10 @@ func TestVolumeOfAnAbandonedChangeIsNotDeletedWhileTheMachineHasIt(t *testing.T)
 		t.Errorf("the machine has the volumes %v, and not the one that the app has", kept)
 	}
 
-	// After any other change, the server and the machine agree again.
-	i.admin.changed("change", "blog/web", "--variable", "A=1")
+	// Once the app is applied again, the server and the machine agree.
+	i.admin.changed("apply", "blog/web")
 	if r := i.admin.deleteVolume("blog/data", "--yes"); r.exitCode != 0 {
-		t.Errorf("after another change, volume delete exited with %d: %s", r.exitCode, r.stderr)
+		t.Errorf("after app apply, volume delete exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
 

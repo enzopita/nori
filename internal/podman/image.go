@@ -77,21 +77,27 @@ func (a *Apps) download(ctx context.Context, order app.Order, credential *app.Re
 	return got, nil
 }
 
-// keptImage returns the image of an order to go back, if the app itself keeps it on the
-// machine, because it is the one of its current or of its previous revision. The project
-// could have that image then, so nobody asks the registry again.
+// keptImage returns the image of an order, if it is on the machine and the project had it
+// for sure, so that nobody has to ask the registry again. Going back, that is one that the
+// app itself keeps, because it is the one of its current or of its previous revision.
+// Applying an app again, it is the one that the app has, whatever its unit says now.
 func keptImage(ctx context.Context, order app.Order) (kept image, found bool, err error) {
-	unit, err := readUnit(order.App.ID)
-	if err != nil {
-		return image{}, false, err
+	if order.Image == "" {
+		return image{}, false, nil
 	}
 	on, err := inspect(ctx, order.Image)
 	if err != nil {
 		return image{}, false, nil //nolint:nilerr // the machine does not have it, or the download says what is wrong
 	}
-	labels := labelsIn(unit)
-	if on.ID != labels[imageLabel] && on.ID != labels[previousImageLabel] {
-		return image{}, false, nil
+	if order.Action == app.GoBack {
+		unit, err := readUnit(order.App.ID)
+		if err != nil {
+			return image{}, false, err
+		}
+		labels := labelsIn(unit)
+		if on.ID != labels[imageLabel] && on.ID != labels[previousImageLabel] {
+			return image{}, false, nil
+		}
 	}
 	folders, err := on.dataFolders()
 	return image{on.ID, order.Image, on.program(), folders, on.Healthcheck.exists()}, err == nil, err

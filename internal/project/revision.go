@@ -133,7 +133,7 @@ func cannotGoBack(revision int64, reason error) error {
 // had, with the exact version of its image, as ChangeApp does. It makes a new revision.
 // It returns ErrRevisionNotFound if the app never had that one, and a CannotGoBackError
 // if the app cannot be like it again.
-func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name string, from Seen, to int64) (Operation, error) {
+func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name string, from Seen, to int64) (StartedChange, error) {
 	// As in CreateApp, the caller learns what this found only if they can change the app.
 	ports, unusable := m.portsForChange(ctx, by, project, name, func(found store.App) (app.Document, error) {
 		old, err := m.control.View(by).Revision(ctx, found.ID, to)
@@ -190,7 +190,7 @@ func whyNotItsPorts(refusal error) error {
 // UpdateImage starts the operation that gives an app the version that the name of its
 // image has now, as ChangeApp does. It makes a new revision, unless the app has that
 // version already, which only its machine finds out.
-func (m *Manager) UpdateImage(ctx context.Context, by access.Identity, project, name string, from Seen) (Operation, error) {
+func (m *Manager) UpdateImage(ctx context.Context, by access.Identity, project, name string, from Seen) (StartedChange, error) {
 	return m.changeApp(ctx, by, app.UpdateImage, access.ActionUpdateImage, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {

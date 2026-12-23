@@ -74,6 +74,42 @@ func TestRestoredAgentDoesNotRepeatAChange(t *testing.T) {
 	}
 }
 
+// The unit of an app that was applied again says only which operation made its revision, and
+// not that this one wrote it.
+func TestRestoredAgentDoesNotApplyAnAppAgain(t *testing.T) {
+	t.Parallel()
+	for moment, held := range moments {
+		for since, changes := range map[string]bool{"and nothing changed since": false, "and the app changed since": true} {
+			t.Run(moment+", "+since, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				created := i.admin.createdApp("blog/web")
+				release := i.web.makesSystemd(held)
+				first := readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait")
+				waitUntil(t, "systemd waits", func() bool { return i.web.systemd().makesWait(held) })
+				backup := i.web.backUpAgent()
+				release()
+				waitUntil(t, "the app is applied again", func() bool { return i.admin.operation(first.ID).Result == "succeeded" })
+				if changes {
+					i.admin.changed("change", "blog/web", "--variable", "A=1")
+				}
+				unit, containers := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID)
+
+				i.restoresAgent(backup)
+				i.server.stop()
+				i.web.startAgentOffline().waitForMessage("not connected to the server")
+				time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+				if got := i.web.containersOf(created.ID); got != containers {
+					t.Errorf("the app had %d containers, want the %d from before the backup was restored", got, containers)
+				}
+				if got := i.web.unitOfApp(created.ID); got != unit {
+					t.Errorf("the unit of the app is\n%s\nwant the one from before the backup was restored:\n%s", got, unit)
+				}
+			})
+		}
+	}
+}
+
 // Nothing on the machine tells this app from one whose change is in the middle. Only the
 // server knows.
 func TestRestoredAgentDoesNotUndoAChangeThatWorked(t *testing.T) {

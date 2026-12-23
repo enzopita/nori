@@ -238,7 +238,7 @@ The logs stay in the journal of the machine, also after it restarts, for as long
 
 Everyone whose access token covers the project can read them, also with `read`. An app can write a secret to its own log, such as a password in an error, so look at what your app writes before you give someone access.
 
-An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+An app starts with its machine, also when the server and the agent are stopped. Do not change its network or the service `nori-shared-network`, which keeps the apps connected, by hand. If you change the app itself, [Nori shows it](#an-app-that-is-not-as-nori-recorded-it). Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
 
 ### Open an app from your computer
 
@@ -312,7 +312,7 @@ A volume stays until someone deletes it, also when its app is removed. Deleting 
 nori volume delete blog/data
 ```
 
-It is refused while an app uses the volume, even if the app is stopped or still being created. The machine refuses it as well if an app still has the volume there, which can be after a change whose end nobody knows: change or remove that app first. A new volume with the same name is another one, and starts without the old data.
+It is refused while an app uses the volume, even if the app is stopped or still being created. The machine refuses it as well if an app still has the volume there, which can be after a change whose end nobody knows: apply that app again with `nori app apply`, or remove it first. A new volume with the same name is another one, and starts without the old data.
 
 ### Health checks
 
@@ -343,7 +343,7 @@ nori app change blog/web --depends-on db --remove-dependency cache
 
 With `db=healthy`, the app waits until the health check of `db` passes, so `db` needs one. With `db=started`, or only `db`, it waits until the container of `db` runs. Both apps have to be in the same project and on the same machine. Nori refuses an app that depends on itself, on one that does not exist, or on others that already wait for it. Some health checks are in the image, and only the machine finds those out, once it has the image.
 
-Creating, starting, restarting and changing an app then wait for the others, each one for as long as it has to become ready. An app that you restart or change goes on running meanwhile, and one that already runs does not wait. If one of the others is stopped, keeps failing or takes too long, the operation fails, says which one it was, and leaves your app as it was. Nori never starts an app because another one needs it: start that one yourself.
+Creating, starting, restarting and changing an app, and [applying it again](#an-app-that-is-not-as-nori-recorded-it), then wait for the others, each one for as long as it has to become ready. An app that you restart or change goes on running meanwhile, and one that already runs does not wait. If one of the others is stopped, keeps failing or takes too long, the operation fails, says which one it was, and leaves your app as it was. Nori never starts an app because another one needs it: start that one yourself.
 
 What happens to the database later does not touch the app: stopping, restarting or changing `db` leaves `web` running. An app that ends by itself starts again without waiting. When the machine starts, it starts the apps in this order, also while the server and the agent are stopped. It does not wait until the others are healthy then, and it starts the app even if one of them is stopped or fails.
 
@@ -397,6 +397,29 @@ This has limits:
 - An app can write a secret to its own log.
 - The journal of the machine keeps the arguments of the programs that write to it. Podman starts an app with a secret in its entrypoint, its command or its health check without writing there, but the error of a start that fails can still bring the secret with it.
 - Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
+
+### An app that is not as Nori recorded it
+
+The unit of an app is in `~/.config/containers/systemd` of the user `nori`, and `systemctl --user` and `podman` work on it, which can help in an emergency. Nori notices when an app is not as it recorded it, which is drift:
+
+- someone changed or deleted its unit, or added a file with `systemctl edit` or in the folder of the unit;
+- someone changed or deleted one of its config files;
+- its container is not the one of its revision, such as after `podman update`;
+- someone stopped or started it with `systemctl`. After `podman stop`, systemd starts the app again, so that is not drift;
+- an operation ended as `abandoned`, and the machine did more or less of it than the server knows.
+
+`nori app list` says which apps have drift, beside their state, and `nori app show` says what is different. It names an option, a variable or a file, and never shows a value. The same happens to an app of a machine that came back from a backup, if the app changed since.
+
+Nori never corrects drift by itself, also when the agent or the machine starts again. Until someone decides, it refuses to change, start, stop or restart the app, to take it back to a revision and to update its image, with the code `drift`, and what was done by hand stays. Removing the app still works. If you change the app to the options that it already has, or take it back to the revision that it has, that succeeds, says what is different, and repairs nothing.
+
+To make the app as Nori recorded it again, apply it again, which needs `operate`:
+
+```sh
+nori app show blog/web
+nori app apply blog/web
+```
+
+That gives the app its current revision with a new container, and loses what is different on the machine: what was changed by hand, or what an abandoned change did. It receives its [secrets](#secrets) again too, also if someone deleted them from Podman. Its volumes stay the same ones, with their data. If the machine does not have one of them anymore, nothing changes, and the error names it. Its ports stay the same ones too. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
 
 ### Private images
 

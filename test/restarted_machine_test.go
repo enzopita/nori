@@ -43,11 +43,10 @@ func TestAgentEndsAChangeWithoutTheServerAfterItsMachineRestarted(t *testing.T) 
 	}
 }
 
-// Going back and updating the image stop the app as a change does, so the app does not wait
-// for the server then either.
-func TestAgentMakesARevisionWithoutTheServerAfterItsMachineRestarted(t *testing.T) {
+// These stop the app as a change does, so the app does not wait for the server then either.
+func TestAgentEndsAnyReplacementWithoutTheServerAfterItsMachineRestarted(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"go-back", "update-image"} {
+	for _, action := range []string{"go-back", "update-image", "apply"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
@@ -126,20 +125,27 @@ func (i *interruption) checkEndsAlone(operation string, changed app, result stri
 
 func TestAgentWaitsForTheServerWhileTheAppFromBeforeRuns(t *testing.T) {
 	t.Parallel()
-	i := startsInterruption(t)
-	created := i.admin.createdApp("blog/web")
-	started, release := i.changesUntil("reloads-held", "--variable", "A=2")
-	i.web.waitForRecord(started.ID, `"stopping"`)
-	i.stopsBothSides()
-	release()
-	i.web.startAgentOffline().waitForMessage("not connected to the server")
-	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
-	if got := i.web.containersOf(created.ID); got != 1 {
-		t.Errorf("without the server, the app had %d containers, want only the one from before", got)
-	}
+	for _, action := range []string{"change", "apply"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web")
+			release := i.web.makesSystemd("reloads-held")
+			started := readJSON[appOperation](i.admin, append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)...)
+			waitUntil(t, "systemd waits", func() bool { return i.web.systemd().makesWait("reloads-held") })
+			i.web.waitForRecord(started.ID, `"stopping"`)
+			i.stopsBothSides()
+			release()
+			i.web.startAgentOffline().waitForMessage("not connected to the server")
+			time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+			if got := i.web.containersOf(created.ID); got != 1 {
+				t.Errorf("without the server, the app had %d containers, want only the one from before", got)
+			}
 
-	i.admin.startServer("--data", i.data, "--listen", i.server.address)
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).Result == "succeeded" })
+			i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).Result == "succeeded" })
+		})
+	}
 }
 
 // The app stops only after the agent is back, because systemd goes on stopping it.
@@ -148,6 +154,7 @@ func TestAgentFinishesAnOperationWhoseAppStopsLater(t *testing.T) {
 	for name, arguments := range map[string][]string{
 		"a change":  {"change", "blog/web", "--variable", "A=2"},
 		"a restart": {"restart", "blog/web"},
+		"applying":  {"apply", "blog/web"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

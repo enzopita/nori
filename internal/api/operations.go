@@ -18,7 +18,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Change, app.GoBack, app.UpdateImage, app.Start, app.Stop, app.Restart, app.Remove, app.DeleteVolume)
+	return enumOf(app.Create, app.Change, app.GoBack, app.UpdateImage, app.Start, app.Stop, app.Restart, app.Apply, app.Remove, app.DeleteVolume)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -86,8 +86,17 @@ type Operation struct {
 	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, or why it does not go on now while it runs, for a person"`
 	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order"`
+	Drift           []Drift           `json:"drift,omitempty" doc:"What is not as Nori recorded it in the app. Only the answer to a change that asks for what the app has already can have it, because that repairs nothing"`
 	CreatedAt       time.Time         `json:"created_at" doc:"When the operation was accepted"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty" doc:"When the server recorded the result. It is missing until then"`
+}
+
+// startedOf describes an operation on an app that existed, with what is not as Nori
+// recorded it in the app.
+func startedOf(started project.StartedChange) Operation {
+	described := operationOf(started.Operation)
+	described.Drift = driftOf(started.Drift)
+	return described
 }
 
 func operationOf(o project.Operation) Operation {

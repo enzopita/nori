@@ -243,7 +243,7 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app         app.App
-	operation   string // ID of the one that gives the app this configuration
+	operation   string // ID of the one that first gave the app this configuration
 	document    app.Document
 	image       image
 	previous    string       // ID of the image that the app had before, or empty if it is new
@@ -322,6 +322,11 @@ func (c configuration) unit() ([]byte, error) {
 	}
 	u.setOptions(c.document)
 	for i, file := range c.document.Files {
+		left, err := leftOn(c.files[i], file).comment()
+		if err != nil {
+			return nil, err
+		}
+		u.text.WriteString(left)
 		u.setText("PodmanArgs", bindFile(c.files[i], file.Path))
 	}
 	stopTime, err := c.document.StopTime()
@@ -544,6 +549,9 @@ func writeUnit(ctx context.Context, appID string, content []byte) error {
 	if err := replace(settings, []byte(firewallSettings)); err != nil {
 		return err
 	}
+	if err := keepWritten(appID, string(content)); err != nil {
+		return err
+	}
 	if err := removeUnfinishedUnit(appID); err != nil {
 		return err
 	}
@@ -563,14 +571,36 @@ func replace(path string, content []byte) error {
 	return file.Replace(content)
 }
 
-// removeUnit undoes writeUnit, whether it worked or not. The container has to be
-// stopped already. The settings and the service stay, because the other apps need them.
+// dropAdditions removes the files that change how systemd runs an app and that Nori did
+// not write, which are the ones that make drift besides its unit. systemd has to read
+// the units after that.
+func dropAdditions(ctx context.Context, appID string) error {
+	path, err := unitPath(appID)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(path + ".d"); err != nil {
+		return err
+	}
+	_, err = systemd.Control(ctx, "revert", service(appID)) // it does nothing if there are none
+	return err
+}
+
+// removeUnit undoes writeUnit, whether it worked or not, and what someone else added to
+// the unit. The container has to be stopped already. The settings and the service stay,
+// because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {
 		return err
 	}
 	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path)); err != nil {
+		return err
+	}
+	if err := dropAdditions(ctx, appID); err != nil {
+		return err
+	}
+	if err := removeFiles(appID); err != nil {
 		return err
 	}
 	_, err = systemd.Control(ctx, "daemon-reload")

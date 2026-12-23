@@ -74,6 +74,37 @@ func TestGoingBackOnceNeedsNoRegistry(t *testing.T) {
 	}
 }
 
+func TestAppliedAppKeepsTheImageThatItCanGoBackTo(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.updatesTo(admin, version2)
+	web.editsUnit(created.ID, "RestartSec=1", "RestartSec=9")
+
+	admin.changed("apply", "blog/web")
+	if now := admin.appNow().Image; now != movedImage {
+		t.Errorf("the app has the image %s, want %s as before", now, movedImage)
+	}
+	admin.createdApp("blog/other", "--image", "nginx:1.30") // after which Nori deletes what nothing needs
+	web.waitForImages(version1, version2)
+	web.pullsWith("echo 'Error: connection refused' >&2; exit 125")
+	admin.changed("go-back", "blog/web", "1")
+}
+
+// Someone can write anything in a unit, and that must not keep the app from being repaired.
+func TestAppWhoseUnitNamesNoPreviousImageIsAppliedAgain(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	created := admin.createdApp("blog/web")
+	web.updatesTo(admin, version2)
+	web.editsUnit(created.ID, "nori.previous-image=", `nori.previous-image=%h "`)
+
+	admin.changed("apply", "blog/web")
+	if now := admin.appNow(); now.State != "running" || len(now.Drift) != 0 {
+		t.Errorf("the app is %+v, want it running and without drift", now)
+	}
+}
+
 func TestGoingBackFurtherAsksTheRegistry(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

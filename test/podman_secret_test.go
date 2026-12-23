@@ -82,6 +82,14 @@ func TestPodmanAppReceivesItsSecretsExactly(t *testing.T) {
 	check()
 	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
 	check()
+
+	// Without them, the app cannot start again.
+	m.run("podman", append([]string{"secret", "rm"}, m.secretsOf(m.projects[0])...)...)
+	admin.changed("apply", "blog/web")
+	check()
+	if drift := admin.appNow().Drift; len(drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", drift)
+	}
 }
 
 func TestPodmanSecretFileHasItsOwnerAndMode(t *testing.T) {
@@ -184,8 +192,13 @@ func TestPodmanHealthCheckReceivesItsSecretsExactly(t *testing.T) {
 	created := admin.appNow()
 	m.run("systemctl", "--user", "restart", appPrefix+created.ID)
 	admin.changed("change", "blog/web", "-e", "LEVEL=debug")
-	if got := admin.appNow().State; got != "healthy" {
-		t.Errorf("the app is %s, want healthy", got)
+	admin.changed("apply", "blog/web")
+	now := admin.appNow()
+	if now.State != "healthy" {
+		t.Errorf("the app is %s, want healthy", now.State)
+	}
+	if len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
 	}
 	var test []string
 	inspected := m.run("podman", "container", "inspect", "--format", "{{json .Config.Healthcheck.Test}}", appPrefix+created.ID)

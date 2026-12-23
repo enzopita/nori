@@ -48,7 +48,7 @@ func TestAppKeepsItsPortsWhileItExists(t *testing.T) {
 	if len(created.Ports) != 2 {
 		t.Fatalf("the app has the ports %+v, want two", created.Ports)
 	}
-	for _, action := range []string{"stop", "start", "restart", "change"} {
+	for _, action := range []string{"stop", "apply", "start", "restart", "change", "apply"} {
 		i.admin.changed(action, "blog/web", argumentsOf[action]...)
 		i.admin.checkPorts(i.web, created.Ports, "app "+action)
 	}

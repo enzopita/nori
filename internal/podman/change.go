@@ -102,6 +102,11 @@ func (a *Apps) prepareChange(ctx context.Context, order app.Order, confidential 
 			return err
 		}
 	}
+	// The download and the other apps can take minutes, and the change would lose what
+	// someone did meanwhile.
+	if err := refuseDrift(ctx, order); err != nil {
+		return err
+	}
 	unit, err := readUnit(order.App.ID)
 	if err != nil {
 		return err
@@ -209,6 +214,7 @@ func StoppedBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	}
 	wrote := order.Action == app.Restart || // which writes none
 		isOfOperation(unit, order.Operation) ||
+		order.Action == app.Apply && unit == string(startingWithMachine(made.Next)) || // which says the operation of the revision
 		made.Failure != "" && unit == string(startingWithMachine(made.Unit))
 	if !wrote || !strings.HasSuffix(unit, installSection) {
 		return false, nil
