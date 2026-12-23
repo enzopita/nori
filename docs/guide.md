@@ -71,9 +71,11 @@ An app belongs to a project, so create one first:
 ```sh
 nori machine list
 nori project create blog
-nori app create blog/web --image nginx:1.29 --machine web
+nori app create blog/web --image nginx:1.29 --machine web --port 80
 nori app list
 ```
+
+It answers only on its own machine. The command prints how to [open it from your computer](#open-an-app-from-your-computer).
 
 ## Use it
 
@@ -114,11 +116,41 @@ nori operation watch <id>
 nori operation show <id>
 ```
 
-The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address. Nothing outside the machine reaches an app yet.
+The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address.
 
 `nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container or its network by hand. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
+
+### Open an app from your computer
+
+Nori does not publish apps yet. To see one, open a port of it on its own machine, and reach that port with an SSH tunnel:
+
+```sh
+nori app create blog/web --image nginx:1.29 --port 80
+```
+
+The number is the port where the app listens in its container, over TCP. Nori chooses a free port of the machine, from 20000 to 29999, and the app keeps it for as long as it exists. To choose it yourself, write it first, from 80 on, as in `--port 8080:80`. Repeat `--port` for each port that you need.
+
+The port is open only on `127.0.0.1` of the machine, and no option opens it on another address. So the network does not reach it, and neither do the apps of other projects, but every user and program of that machine does.
+
+The answer, and `nori app show blog/web`, have the command that opens it on another computer. Run it there, leave it running, and open `127.0.0.1:20123` in your browser:
+
+```sh
+ssh -N -L 20123:127.0.0.1:20123 web
+```
+
+Nori does not know how you sign in to your machines. If `ssh web` does not work on your computer, replace `web` with your user and the address of the machine, as in `you@100.64.0.2`. Any user who can sign in with SSH will do.
+
+A port that something else has is refused before anything changes, and the answer names the app or the container that has it, if your access token covers it. If a program that is not in a container has it, find out which one on the machine:
+
+```sh
+sudo ss -ltnp
+```
+
+An app has its ports also while it is stopped. If something else takes one meanwhile, the app cannot start.
+
+### Access and machines
 
 Give each person or tool an access token of its own, with only the permission it needs: `read`, `operate` or `admin`. Each token is shown once, and stops working as soon as you revoke it:
 

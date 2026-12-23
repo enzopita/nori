@@ -31,9 +31,12 @@ func newAppCreateCommand() *cobra.Command {
 The name of the app is also the host name that the other apps of the project use
 to reach it on the same machine.
 
+A port of the app opens only on 127.0.0.1 of its machine, and the answer has the
+command that opens it on another computer.
+
 If the app does not become ready, it stays stopped, and the command exits with 7.
 Ctrl+C stops only the watching: the operation goes on.`,
-		Example: "  nori app create blog/web --image nginx:1.29\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
+		Example: "  nori app create blog/web --image nginx:1.29 --port 80\n  nori app create blog/db --image ghcr.io/owner/db:2 --machine web",
 		Args:    cobra.ExactArgs(1),
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
 			project, name, err := splitFullName(args[0])
@@ -60,7 +63,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
-	command.Flags().StringArrayVarP(&ports, "port", "p", nil, "port of the app to open on 127.0.0.1 of its machine, such as 80, or 8080:80 to choose the one of the machine (repeat it for each one)")
+	command.Flags().StringArrayVarP(&ports, "port", "p", nil, "port of the app to open on its machine, such as 80, or 8080:80 to choose the one of the machine (repeat it for each one)")
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
 	return command
