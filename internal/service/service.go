@@ -162,7 +162,8 @@ func (s Service) write(command []string) error {
 		started = "notify"
 	}
 	// The network that the service needs can appear long after the machine
-	// started, so systemd never stops trying.
+	// started, so systemd never stops trying. It tells only nori to stop, and not the
+	// commands that nori runs: one that ended by itself would look like a failure.
 	unit := fmt.Sprintf(`# Written by nori, which replaces it. Add changes of your own with:
 # systemctl --user edit %s
 
@@ -176,6 +177,7 @@ Type=%s
 Restart=always
 RestartSec=2
 RestartPreventExitStatus=%d
+KillMode=mixed
 
 [Install]
 WantedBy=default.target

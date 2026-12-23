@@ -283,7 +283,7 @@ func TestAcceptAsksAgainWhenAnotherAgentWasRefusedSince(t *testing.T) {
 	term.typeKeys("yes\n")
 	asks := regexp.MustCompile(`(?s)\[y/N\] .*another.*\[y/N\] `)
 	waitUntil(t, "it asks again", func() bool { return asks.MatchString(term.screen.String()) })
-	if now := admin.machines()[0].Refusal; now == nil || *now != *second {
+	if now := admin.machines()[0].Refusal; now == nil || now.ID != second.ID {
 		t.Errorf("the refusal is %+v, want %+v", now, second)
 	}
 	term.typeKeys("yes\n")
@@ -350,7 +350,7 @@ func TestRefusalStaysAfterTheServerRestarts(t *testing.T) {
 	s.stop()
 	admin.startServer("--data", data, "--listen", s.address)
 
-	if now := admin.machines()[0].Refusal; now == nil || *now != *before {
+	if now := admin.machines()[0].Refusal; now == nil || now.ID != before.ID {
 		t.Errorf("the refusal is %+v, want %+v", now, before)
 	}
 }

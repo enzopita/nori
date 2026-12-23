@@ -67,7 +67,7 @@ type File struct {
 // Create prepares a file, and its directory if there is none. The file that was
 // there stays as it was until Replace.
 func Create(path string) (*File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := makeDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	// A temporary file is readable only by its owner, and renaming it never
@@ -77,6 +77,24 @@ func Create(path string) (*File, error) {
 		return nil, err
 	}
 	return &File{path: path, temporary: temporary}, nil
+}
+
+// makeDirectory creates a directory, and the ones on the way to it, unless it is
+// there. Once it returns, not even a loss of power removes it.
+func makeDirectory(path string) error {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return nil
+	}
+	parent := filepath.Dir(path)
+	if parent != path {
+		if err := makeDirectory(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return syncDirectory(parent)
 }
 
 // Replace writes the content, and replaces the file that was there as a whole.

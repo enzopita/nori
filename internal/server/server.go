@@ -122,7 +122,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		}
 	}
 
-	m := machines{control, agents}
+	m := machines{control, projects, agents}
 	// Naming a protocol of our own would otherwise turn off HTTP/2.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)

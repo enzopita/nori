@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/background"
@@ -14,12 +18,8 @@ import (
 // else can control the server.
 func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 	t.Parallel()
-	valid := app.Order{
-		Operation: "abcdefghijkl",
-		Action:    app.Create,
-		App:       app.App{ID: "mnopqrstuvwx", Name: "web", Project: app.Project{ID: "yz234567abcd", Name: "blog", IDRange: podman.LastIDRange}},
-		Document:  &app.Document{Image: "nginx:1.29"},
-	}
+	valid := validOrder
+	valid.App.Project.IDRange = podman.LastIDRange
 	if err := check(valid); err != nil {
 		t.Fatalf("refuses an order that the server sends: %v", err)
 	}
@@ -40,10 +40,7 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			o, err := openOperations(t.TempDir(), background.NewGroup(t.Context()))
-			if err != nil {
-				t.Fatal(err)
-			}
+			o, _ := openNew(t)
 			order := valid
 			change(&order)
 			if err := o.Accept(order); err == nil {
@@ -56,32 +53,130 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 	}
 }
 
-func TestAgentKeepsTheFirstOrderOfAnOperation(t *testing.T) {
-	t.Parallel()
-	data := t.TempDir()
+// validOrder is one that a server sends.
+var validOrder = app.Order{
+	Operation: "abcdefghijkl",
+	Action:    app.Create,
+	App:       app.App{ID: "mnopqrstuvwx", Name: "web", Project: app.Project{ID: "yz234567abcd", Name: "blog"}},
+	Document:  &app.Document{Image: "nginx:1.29"},
+}
+
+// openNew opens the operations of an agent that has none yet.
+func openNew(t *testing.T) (o *operations, data string) {
+	t.Helper()
+	data = t.TempDir()
+	return reopen(t, data), data
+}
+
+// reopen opens the operations that an agent kept, as after it started again.
+func reopen(t *testing.T, data string) *operations {
+	t.Helper()
 	o, err := openOperations(data, background.NewGroup(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	order := app.Order{
-		Operation: "abcdefghijkl",
-		Action:    app.Create,
-		App:       app.App{ID: "mnopqrstuvwx", Name: "web", Project: app.Project{ID: "yz234567abcd", Name: "blog"}},
-		Document:  &app.Document{Image: "nginx:1.29"},
-	}
-	if err := o.Accept(order); err != nil {
+	return o
+}
+
+func TestAgentKeepsTheFirstOrderOfAnOperation(t *testing.T) {
+	t.Parallel()
+	o, data := openNew(t)
+	if err := o.Accept(validOrder); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.Accept(order); err != nil {
+	if err := o.Accept(validOrder); err != nil {
 		t.Errorf("refuses the same order again: %v", err)
 	}
-	reopened, err := openOperations(data, background.NewGroup(t.Context()))
+	other := validOrder
+	other.Document = &app.Document{Image: "nginx:1.30"}
+	if err := reopen(t, data).Accept(other); err == nil || !strings.Contains(err.Error(), "another order") {
+		t.Errorf("the answer to another order with the same ID is %v", err)
+	}
+}
+
+func TestLateCopyOfAnOperationThatWasClosedDoesNothing(t *testing.T) {
+	t.Parallel()
+	for name, accepted := range map[string]bool{"after the agent accepted it": true, "before the agent heard of it": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			o, data := openNew(t)
+			if accepted {
+				if err := o.Accept(validOrder); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := o.Close(validOrder.Operation); err != nil {
+				t.Fatal(err)
+			}
+			o = reopen(t, data)
+			if err := o.Accept(validOrder); err == nil {
+				t.Error("the agent accepts the operation again")
+			}
+			if err := o.Allow(validOrder.Operation); !errors.Is(err, app.ErrUnknownOperation) {
+				t.Errorf("the answer to its permission is %v, want %v", err, app.ErrUnknownOperation)
+			}
+			kept, err := o.Kept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(kept) != 0 {
+				t.Errorf("the agent still offers %v to the server", kept)
+			}
+		})
+	}
+}
+
+func TestAgentForgetsTheOperationsThatWereClosedLongAgo(t *testing.T) {
+	t.Parallel()
+	o, _ := openNew(t)
+	open := validOrder
+	open.Operation = "bbbbbbbbbbbb"
+	if err := o.Accept(open); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cccccccccccc", "dddddddddddd"} {
+		if err := o.Close(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-closedTime - time.Hour)
+	for _, id := range []string{"bbbbbbbbbbbb", "cccccccccccc"} {
+		if err := os.Chtimes(filepath.Join(o.folder(id), recordName), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := o.Close("eeeeeeeeeeee"); err != nil {
+		t.Fatal(err)
+	}
+	folders, err := os.ReadDir(o.directory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := order
-	other.Document = &app.Document{Image: "nginx:1.30"}
-	if err := reopened.Accept(other); err == nil || !strings.Contains(err.Error(), "another order") {
-		t.Errorf("the answer to another order with the same ID is %v", err)
+	var left []string
+	for _, folder := range folders {
+		left = append(left, folder.Name())
+	}
+	if want := []string{"bbbbbbbbbbbb", "dddddddddddd", "eeeeeeeeeeee"}; !slices.Equal(left, want) {
+		t.Errorf("the agent has %v, want %v", left, want)
+	}
+}
+
+func TestDamagedRecordOfAnOperationSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	o, data := openNew(t)
+	if err := o.Accept(validOrder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(o.folder(validOrder.Operation), recordName), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := openOperations(data, background.NewGroup(t.Context()))
+	if err == nil {
+		t.Fatal("the agent starts with a damaged record")
+	}
+	for _, want := range []string{"Delete " + o.folder(validOrder.Operation), "nori machine accept"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the agent says %q, want it to say %q", err, want)
+		}
 	}
 }

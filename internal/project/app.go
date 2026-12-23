@@ -140,9 +140,13 @@ type machineStates struct {
 }
 
 func (s *machineStates) ask(ctx context.Context, agents Agents) {
-	statuses, err := agents.States(ctx, s.machine.Fingerprint)
+	agent, err := agents.Of(s.machine.Fingerprint)
 	if err != nil {
-		if ctx.Err() == nil && !errors.Is(err, ErrMachineOffline) { // otherwise, whoever asked hung up
+		return // it is offline
+	}
+	statuses, err := agent.States(ctx)
+	if err != nil {
+		if ctx.Err() == nil { // otherwise, whoever asked hung up
 			slog.Error("could not ask a machine for the states of its apps", "machine", s.machine.Name, "error", err)
 		}
 		return

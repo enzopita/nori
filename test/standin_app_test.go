@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -117,6 +118,13 @@ func (s systemd) keepAppState(unit string, state appState) error {
 	return os.WriteFile(s.state(unit), content, 0o600)
 }
 
+// waitWhile waits as long as a test makes systemd behave in a way.
+func (s systemd) waitWhile(behavior string) {
+	for _, err := os.Stat(s.state(behavior)); err == nil; _, err = os.Stat(s.state(behavior)) {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func (s systemd) runForApp(command, unit string) error {
 	if properties, found := strings.CutPrefix(command, "show --property="); found {
 		return s.showApps(strings.Split(properties, ","), unit)
@@ -126,6 +134,7 @@ func (s systemd) runForApp(command, unit string) error {
 	}
 	switch command {
 	case "start":
+		s.waitWhile("starts-held")
 		if s.appState(unit).Active == "active" {
 			return nil
 		}
@@ -152,6 +161,7 @@ func (s systemd) showApps(properties []string, unit string) error {
 	}
 	isPattern := strings.Contains(unit, "*")
 	if !isPattern {
+		s.waitWhile("checks-held")
 		files = []string{s.state(unit)}
 	}
 	var shown []string
@@ -178,15 +188,52 @@ func (s systemd) showApps(properties []string, unit string) error {
 	return nil
 }
 
+// makesSystemd changes how the stand-in for systemd behaves, until the test calls
+// undo.
+func (c *computer) makesSystemd(behavior string) (undo func()) {
+	c.t.Helper()
+	path := c.systemd().state(behavior)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	return func() {
+		c.t.Helper()
+		if err := os.Remove(path); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+}
+
 // failsToRunApps makes every app that starts from now on end at once.
 func (c *computer) failsToRunApps() {
 	c.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(c.systemd().state("apps-fail")), 0o700); err != nil {
+	c.makesSystemd("apps-fail")
+}
+
+// holdsStarts makes every start of an app wait until the test calls release.
+func (c *computer) holdsStarts() (release func()) {
+	c.t.Helper()
+	return c.makesSystemd("starts-held")
+}
+
+// holdsChecks makes nori wait to learn whether an app runs until the test calls
+// release.
+func (c *computer) holdsChecks() (release func()) {
+	c.t.Helper()
+	return c.makesSystemd("checks-held")
+}
+
+// downloads returns how many times nori asked Podman to download an image.
+func (c *computer) downloads() int {
+	c.t.Helper()
+	asked, err := os.ReadFile(filepath.Join(c.home, "asked-of-podman"))
+	if err != nil {
 		c.t.Fatal(err)
 	}
-	if err := os.WriteFile(c.systemd().state("apps-fail"), nil, 0o600); err != nil {
-		c.t.Fatal(err)
-	}
+	return strings.Count(string(asked), "\npull ")
 }
 
 // runsAppsAgain undoes failsToRunApps, for the next time that an app starts.

@@ -254,3 +254,26 @@ func TestOrderThatTheMachineDoesNotAcceptFails(t *testing.T) {
 		t.Errorf("the server has the apps %+v, want none", apps)
 	}
 }
+
+func TestMachineThatSaysItHasAnImpossibleOperationIsNotAccepted(t *testing.T) {
+	t.Parallel()
+	for name, kept := range map[string]string{
+		"because its ID is a path": `{"../../etc":true}`,
+		"because it is not JSON":   `<html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			t.Cleanup(connectHostile(t, s, &hostile.Machine{
+				Certificate: admin.joinByHand(s, "web"), Answers: map[string]string{hostile.Description: hostile.HonestMachine}, Kept: kept,
+			}))
+			s.waitForMessage("an agent was disconnected")
+			if admin.machines()[0].Online {
+				t.Error("the machine is online")
+			}
+			if strings.Contains(s.stderr.String(), "../../etc") {
+				t.Errorf("the log of the server repeats what the machine said:\n%s", s.stderr.String())
+			}
+		})
+	}
+}
