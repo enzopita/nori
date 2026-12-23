@@ -4,6 +4,23 @@
 
 Run it where Multipass is installed. It works from Windows and from WSL, which has no route to the machines: from there, the run uses the Multipass of Windows, and a small program of Windows, `test/machines/relay`, carries each connection. For the apps on one machine, `docs/agents/real-podman.md` has a faster one.
 
+## Runs at the same time, on Windows
+
+- **Each run uses a zone of Multipass that no other run uses**, because Windows cuts the network of a whole zone for a moment after a machine is created in it. The runs use `zone2` and `zone3`, so two of them fit at a time. A third one stops at once, and says which machines are in each zone.
+- **No run uses `zone1`, unless `NORI_TEST_ZONES` names it**, as in `NORI_TEST_ZONES=zone1,zone2,zone3`. Multipass creates the machines of people there, such as `primary`, and each run would cut their network. Ask those people before you set the variable. Three runs also need more memory: they take 9 GB.
+- **Each machine takes an address for 7 days**, even if it lives for a minute, and a zone has 253 of them. The run says how many are free, and stops before it creates anything if they are too few.
+- For the same reason, a run prefers a zone without machines of people.
+
+## When no machine gets an address
+
+On Windows, a run gives up on a machine that has no address after 2 minutes, and creates it again once. If the second one has none either, the service of Windows that gives the addresses, `SharedAccess`, probably stopped working, as it did on 2026-12-23 after many runs at the same time. Nothing but starting it again helps, and that needs an administrator, so ask the person, and create no machines until then:
+
+```powershell
+Restart-Service SharedAccess -Force
+```
+
+The machines that run lose their network for some seconds. PowerShell can say that the service did not stop although it did, so judge only by whether a new machine gets an address: `mise run test:podman:machine -run TestNothing` creates one and deletes it, in about a minute.
+
 ## Steps
 
 1. **Add a test** in `test/machines` for every behavior that the change adds or alters between machines, and for the failures it handles: a server or an agent that stops, a machine that restarts, a network that drops. Done when each one has a test.
