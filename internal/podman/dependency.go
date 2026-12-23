@@ -258,6 +258,9 @@ func (a *awaited) whyStopped(journal Journal) error {
 
 // whyNotThere says why an app did not get there in time. It ended by itself some times.
 func (a *awaited) whyNotThere(failures int) error {
+	if a.check.isDamaged() {
+		return a.check.err
+	}
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "it depends on %s, ", a.fullName)
 	switch {

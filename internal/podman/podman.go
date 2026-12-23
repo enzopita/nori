@@ -62,7 +62,7 @@ func (c listedContainer) appID() string {
 func listContainers(ctx context.Context) ([]listedContainer, error) {
 	var listed []listedContainer
 	if err := list(ctx, &listed, "ps", "--all", "--format", "json"); err != nil {
-		return nil, fmt.Errorf("cannot list the containers: %w", err)
+		return nil, ListingError{CauseOf(ctx, err), err}
 	}
 	for _, container := range listed {
 		if len(container.Names) == 0 {

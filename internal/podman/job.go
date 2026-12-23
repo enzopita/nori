@@ -110,7 +110,7 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 	if made.Image == "" {
 		if err := a.prepareAgain(ctx, order, confidential, journal); err != nil {
 			if !interrupted(ctx) {
-				err = errors.Join(err, clearAgain(ctx, order))
+				err = withCleanup(err, clearAgain(ctx, order))
 			}
 			return err
 		}
@@ -131,7 +131,7 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
 		if !interrupted(ctx) {
-			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(before)), clearAgain(ctx, order))
+			err = withCleanup(err, errors.Join(writeUnit(ctx, order.App.ID, []byte(before)), clearAgain(ctx, order)))
 		}
 		return err
 	}
@@ -167,7 +167,7 @@ func configureJob(ctx context.Context, order app.Order, made Made, journal Journ
 	}
 	if err := writeUnit(ctx, order.App.ID, []byte(made.Next)); err != nil {
 		if !interrupted(ctx) {
-			err = errors.Join(err, writeUnit(ctx, order.App.ID, []byte(made.Unit)), clearChange(ctx, order))
+			err = withCleanup(err, errors.Join(writeUnit(ctx, order.App.ID, []byte(made.Unit)), clearChange(ctx, order)))
 		}
 		return err
 	}

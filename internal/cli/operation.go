@@ -211,7 +211,7 @@ func resultError(command *cobra.Command, o api.Operation) error {
 		}
 		text := fmt.Sprintf("%s: %s", failedText(o), o.Reason)
 		if log := logCommand(o); log != "" {
-			text += ". To see what the app wrote: " + log
+			text = strings.TrimSuffix(text, ".") + ". To see what the app wrote: " + log
 		}
 		return operationError{api.Code(o.Result), o.ID, text}
 	}

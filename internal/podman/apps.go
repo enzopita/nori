@@ -271,7 +271,7 @@ func outcomeOf(ctx context.Context, applied bool, err error) (app.Outcome, error
 	if interrupted(ctx) {
 		return app.Outcome{}, ErrInterrupted
 	}
-	return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error()), Applied: applied}, nil
+	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(err)), Applied: applied}, nil
 }
 
 // interrupted reports whether Nori or the machine is stopping. systemd stops the apps
@@ -304,7 +304,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 				return app.Outcome{}, ErrInterrupted
 			}
 			a.letGoImage(order)
-			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order)))
+			return outcomeOf(ctx, false, withCleanup(err, a.clear(ctx, order)))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -562,7 +562,7 @@ func stop(ctx context.Context, appID string, journal Journal) (applied bool, err
 	if err := stopUnit(ctx, appID); err != nil {
 		if changed && !interrupted(ctx) {
 			_, undoErr := startWithMachine(ctx, appID, true)
-			err = errors.Join(err, undoErr)
+			err = withCleanup(err, undoErr)
 		}
 		return false, err
 	}

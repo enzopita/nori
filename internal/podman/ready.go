@@ -106,6 +106,10 @@ func (c *appCheck) find(ctx context.Context) {
 	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
 }
 
+// isDamaged reports whether nobody knows if the app has a health check because the database
+// of Podman is damaged.
+func (c *appCheck) isDamaged() bool { return !c.isKnown && causeIn(c.err) == Damaged }
+
 // healthcheck is what Podman says of the health check of an image or of a container.
 type healthcheck struct {
 	Test []string `json:"Test"`
@@ -138,6 +142,9 @@ func (c *appCheck) passes(ctx context.Context) bool {
 // whyNotReady says why the app did not become ready in time. It ended by itself some
 // times, the last one with an exit code, or never.
 func (c *appCheck) whyNotReady(failures int, exitCode string) error {
+	if c.isDamaged() {
+		return c.err
+	}
 	var reason strings.Builder
 	switch {
 	case c.exists:
@@ -179,7 +186,7 @@ func healthOfApps(ctx context.Context) (map[string]health, error) {
 		Status string            `json:"Status"` // such as Up 3 seconds (healthy)
 	}
 	if err := list(ctx, &listed, "ps", "--filter", "label="+appLabel, "--format", "json"); err != nil {
-		return nil, ListingError{CauseOf(ctx, err)}
+		return nil, ListingError{CauseOf(ctx, err), err}
 	}
 	found := map[string]health{}
 	for _, container := range listed {

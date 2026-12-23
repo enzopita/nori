@@ -26,16 +26,16 @@ const (
 )
 
 // ListingError means that Podman cannot list the containers, which whatever Nori does with
-// an app needs. It has nothing of what Podman said, which can name anything that the
-// machine has.
-type ListingError struct{ Cause ListingCause }
-
-func (e ListingError) Error() string {
-	if e.Cause == Damaged {
-		return "Podman reports database damage. See “If Podman reports database damage” in the Nori guide."
-	}
-	return "Podman could not list containers. Run nori doctor as nori on the machine that runs the app."
+// an app needs. Its text has what Podman said, which can name anything that the machine has,
+// so it is only for whoever is there. The others get the cause.
+type ListingError struct {
+	Cause ListingCause
+	err   error
 }
+
+func (e ListingError) Error() string { return "cannot list the containers: " + e.err.Error() }
+
+func (e ListingError) Unwrap() error { return e.err }
 
 // CheckListing returns a ListingError if Podman cannot list the containers of the user who
 // runs nori. It opens no file of Podman itself. Podman creates its storage if there is none.
@@ -55,7 +55,7 @@ func checkListingWithin(ctx context.Context, limit time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if _, err := run(ctx, "ps", "--all", "--quiet"); err != nil {
-		return ListingError{CauseOf(ctx, err)}
+		return ListingError{CauseOf(ctx, err), err}
 	}
 	return nil
 }
@@ -75,11 +75,12 @@ func CauseOf(ctx context.Context, err error) ListingCause {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return TimedOut // whatever it said until then
 	}
-	failed, ok := errors.AsType[commandError](err)
-	if !ok {
-		return UnknownCause
-	}
-	for line := range strings.Lines(failed.said) {
+	return causeIn(err)
+}
+
+// causeIn is CauseOf for a command that had all the time that it wanted.
+func causeIn(err error) ListingCause {
+	for line := range strings.Lines(saidIn(err)) {
 		// The log of Podman has what it went past, before the error that ended it.
 		if strings.HasPrefix(line, "time=") {
 			continue
