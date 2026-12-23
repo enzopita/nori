@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/private"
@@ -38,8 +39,8 @@ const LastIDRange = 255
 // idsPerRange is how many user IDs a project has.
 const idsPerRange = 65536
 
-// unit is a file of Quadlet that is being written. Every value goes through set, so
-// that none can add a line or an option.
+// unit is a file of Quadlet that is being written. Every value goes through set or
+// setText, so that none can add a line or an option.
 type unit struct {
 	text strings.Builder
 	err  error // of the first value that a unit cannot have
@@ -47,8 +48,8 @@ type unit struct {
 
 func (u *unit) section(name string) { fmt.Fprintf(&u.text, "\n[%s]\n", name) }
 
-// set gives an option a value, exactly as it is. An option that takes several
-// values is set once for each.
+// set gives an option a value that Nori chose or that has a strict format, exactly as
+// it is. An option that takes several values is set once for each.
 func (u *unit) set(option, value string) {
 	// Quadlet would cut a value at a space or a quote, systemd would replace what
 	// follows a percent sign, and a backslash can join two lines.
@@ -61,6 +62,50 @@ func (u *unit) set(option, value string) {
 	fmt.Fprintf(&u.text, "%s=%s\n", option, value)
 }
 
+// setText gives an option a text that can have anything, exactly as it is, if holds
+// says that a unit can have it.
+func (u *unit) setText(option, text string) {
+	if u.err == nil && !holds(text) {
+		u.err = fmt.Errorf("a unit cannot have this text of %s", option)
+	}
+	fmt.Fprintf(&u.text, "%s=%s\n", option, quote(text))
+}
+
+// holds reports whether a unit can have a text exactly. It cannot have NUL, which
+// ends a text for Linux. Quadlet writes U+0080 as a byte that is not UTF-8, and
+// systemd ignores a line that has one, or that has a noncharacter of Unicode.
+func holds(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool {
+		return r == 0 || r == 0x80 || unicode.Is(unicode.Noncharacter_Code_Point, r)
+	})
+}
+
+// quote writes a text as one word of a unit. Quadlet reads the word and writes it
+// again for systemd, which then replaces what follows a percent or a dollar sign,
+// unless there are two of them.
+func quote(text string) string {
+	var quoted strings.Builder
+	quoted.WriteByte('"')
+	for _, r := range text {
+		switch {
+		case r == '"' || r == '\\':
+			quoted.WriteRune('\\')
+			quoted.WriteRune(r)
+		case r == '%' || r == '$':
+			quoted.WriteRune(r)
+			quoted.WriteRune(r)
+		case unicode.IsPrint(r):
+			quoted.WriteRune(r)
+		case r < 0x80:
+			fmt.Fprintf(&quoted, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&quoted, `\U%08x`, r)
+		}
+	}
+	quoted.WriteByte('"')
+	return quoted.String()
+}
+
 // content returns the file, unless a value cannot be in it.
 func (u *unit) content() ([]byte, error) {
 	if u.err != nil {
@@ -69,9 +114,18 @@ func (u *unit) content() ([]byte, error) {
 	return []byte(u.text.String()), nil
 }
 
-// appUnit returns the unit of an app that runs the exact version of an image. If it
-// starts with the machine, systemd starts it without the help of Nori (ADR 0003).
-func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
+// configuration is all that the unit of an app says: what the document asks for, once
+// the machine has it.
+type configuration struct {
+	app       app.App
+	image     string // exact version
+	variables []variable
+}
+
+// unit returns the unit of the app. If the app starts with the machine, systemd starts
+// it without the help of Nori (ADR 0003).
+func (c configuration) unit(startsWithMachine bool) ([]byte, error) {
+	of := c.app
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
@@ -80,7 +134,7 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 
 	u.section("Container")
 	u.set("ContainerName", name)
-	u.set("Image", image)
+	u.set("Image", c.image)
 	u.set("Label", appLabel+"="+of.ID)
 	u.set("Label", projectLabel+"="+of.Project.ID)
 	u.set("Label", rangeLabel+"="+ids)
@@ -92,6 +146,13 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
+	for _, v := range c.variables {
+		if v.secret != "" {
+			u.set("Secret", v.secret+",type=env,target="+v.name)
+			continue
+		}
+		u.setText("Environment", v.name+"="+v.value)
+	}
 
 	u.section("Service")
 	// The first start copies the files of the image for the user IDs of the project,

@@ -34,12 +34,12 @@ const checkInterval = 500 * time.Millisecond
 // on the app exists: if it does not become ready, it stays stopped, also when the
 // machine starts again.
 func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
-	image, err := a.prepare(ctx, order, begin)
+	prepared, err := a.prepare(ctx, order, begin)
 	if err != nil {
 		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
 	}
-	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: image}
-	if err := a.startFirst(ctx, order.App, image, begin); err != nil {
+	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: prepared.image}
+	if err := a.startFirst(ctx, prepared, begin); err != nil {
 		outcome.Result, outcome.Reason = app.Failed, app.Printable(err.Error())
 		if ctx.Err() != nil {
 			return outcome // the agent is stopping, and the app can still become ready
@@ -51,42 +51,60 @@ func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step)
 	return outcome
 }
 
-// prepare does all that comes before the container, and returns the exact version of
-// the image. If it fails, the machine is as it was, except for the image.
-func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (image string, err error) {
+// prepare does all that comes before the container, and returns what the unit of the
+// app says. If it fails, the machine is as it was, except for the image.
+func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (configuration, error) {
+	variables, err := deliver(order)
+	if err != nil {
+		return configuration{}, err
+	}
 	if err := begin(app.Downloading); err != nil {
-		return "", err
+		return configuration{}, err
 	}
-	image, err = download(ctx, order.Document.Image)
+	image, err := download(ctx, order.Document.Image)
 	if err != nil {
-		return "", err
+		return configuration{}, err
 	}
-	content, err := appUnit(order.App, image, false)
+	prepared := configuration{app: order.App, image: image, variables: variables}
+	content, err := prepared.unit(false)
 	if err != nil {
-		return "", err
+		return configuration{}, err
 	}
+	if err := createSecrets(ctx, order.App, variables); err != nil {
+		return configuration{}, err
+	}
+	if err := a.install(ctx, order.App, content); err != nil {
+		return configuration{}, errors.Join(err, removeSecrets(context.WithoutCancel(ctx), variables))
+	}
+	return prepared, nil
+}
+
+// install writes the unit of a new app, once the machine has a place for the app. If
+// it fails, the machine is as it was.
+func (a *Apps) install(ctx context.Context, of app.App, unit []byte) error {
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
-	created, err := reserve(ctx, order.App)
+	created, err := reserve(ctx, of)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if err := writeUnit(ctx, order.App.ID, content); err != nil {
+	if err := writeUnit(ctx, of.ID, unit); err != nil {
 		// Whatever stopped the agent must not leave half of an app.
 		unstoppable := context.WithoutCancel(ctx)
-		err = errors.Join(err, removeUnit(unstoppable, order.App.ID))
+		err = errors.Join(err, removeUnit(unstoppable, of.ID))
 		if created {
-			_, removeErr := run(unstoppable, "network", "rm", networkName(order.App.Project.ID))
+			_, removeErr := run(unstoppable, "network", "rm", networkName(of.Project.ID))
 			err = errors.Join(err, removeErr)
 		}
-		return "", err
+		return err
 	}
-	return image, nil
+	return nil
 }
 
 // startFirst starts the container of a new app, and returns why the app did not
 // become ready, if it did not. The app starts with the machine only once it is.
-func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin func(app.Step) error) error {
+func (a *Apps) startFirst(ctx context.Context, prepared configuration, begin func(app.Step) error) error {
+	of := prepared.app
 	if err := begin(app.Starting); err != nil {
 		return err
 	}
@@ -100,7 +118,7 @@ func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin f
 	if err := waitUntilReady(ctx, of.ID); err != nil {
 		return err
 	}
-	content, err := appUnit(of, image, true)
+	content, err := prepared.unit(true)
 	if err != nil {
 		return err
 	}

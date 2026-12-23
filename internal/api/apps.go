@@ -149,6 +149,7 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that creates an app",
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
+		MaxBodyBytes:  app.MaxDocument,
 	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp

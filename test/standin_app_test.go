@@ -26,10 +26,18 @@ const podmanForApps = `"pull --quiet "*)
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
 	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":null}}]' ;;
+"secret create --replace --label "*)
+	[ -e "$HOME/secret.sh" ] && . "$HOME/secret.sh"
+	shift 9
+	cat >"$HOME/secret-$1" ;;
+"secret rm --ignore "*)
+	shift 3
+	for name; do rm -f "$HOME/secret-$name"; done ;;
 "volume ls --format json") echo "[]" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
+"network rm "*) rm -f "$HOME/network-$3" ;;
 "network create --opt isolate=strict --label "*)
 	echo "{\"name\":\"$9\",\"labels\":{\"${6%%=*}\":\"${6#*=}\",\"${8%%=*}\":\"${8#*=}\"},\"options\":{\"isolate\":\"strict\"}}" >"$HOME/network-$9" ;;`
 
@@ -144,8 +152,26 @@ func (c *computer) pullsWith(script string) {
 	}
 }
 
-// traces returns what Nori created on the computer for its apps: units and
-// networks.
+// keepsSecretsWith runs a script each time that Podman creates a secret.
+func (c *computer) keepsSecretsWith(script string) {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "secret.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// secretsOfPodman returns the names of the secrets that Podman has.
+func (c *computer) secretsOfPodman() []string {
+	c.t.Helper()
+	found, err := filepath.Glob(filepath.Join(c.home, "secret-*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return found
+}
+
+// traces returns what Nori created on the computer for its apps: units, networks
+// and secrets.
 func (c *computer) traces() []string {
 	c.t.Helper()
 	units, err := os.ReadDir(c.systemd().quadlets())
@@ -156,6 +182,7 @@ func (c *computer) traces() []string {
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	found = append(found, c.secretsOfPodman()...)
 	for _, unit := range units {
 		found = append(found, unit.Name())
 	}

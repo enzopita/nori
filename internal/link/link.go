@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/app"
 )
 
 // What an agent offers. The list is fixed: nothing in it runs a command that the
@@ -40,6 +41,12 @@ const (
 	// maxAnswer is far more than an answer takes, and far less than what would
 	// fill the memory of the server.
 	maxAnswer = 1 << 20
+	// maxOrder is more than an order takes, which has a document. The package json can
+	// write one in more bytes than the API received.
+	maxOrder = 2 * app.MaxDocument
+	// orderTimeout is how long an order has to arrive, which has megabytes if the
+	// document does. Nobody waits for it: the operation runs on its own.
+	orderTimeout = time.Minute
 	// refusalTimeout is how long an agent that is refused can take to hear it.
 	refusalTimeout = 2 * time.Second
 	// silence is how long one side lets the other be silent before it asks for a

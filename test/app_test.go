@@ -21,7 +21,8 @@ type app struct {
 	Machine  string `json:"machine"`
 	State    string `json:"state"`
 	Document struct {
-		Image string `json:"image"`
+		Image     string            `json:"image"`
+		Variables map[string]string `json:"variables"`
 	} `json:"document"`
 	Image    string `json:"image"`
 	Revision *struct {

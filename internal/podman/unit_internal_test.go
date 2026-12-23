@@ -25,7 +25,7 @@ func TestUnitHasNoValueThatCouldSayMore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			of := app.App{ID: "abcdefghijkl", Name: "web", Project: app.Project{ID: "mnopqrstuvwx", Name: "blog"}}
-			if content, err := appUnit(of, value, true); err == nil {
+			if content, err := (configuration{app: of, image: value}).unit(true); err == nil {
 				t.Errorf("wrote this unit, want it to be refused:\n%s", content)
 			} else if value != "" && strings.Contains(err.Error(), value) {
 				t.Errorf("the error repeats the value: %v", err)

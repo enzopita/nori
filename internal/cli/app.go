@@ -4,7 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -20,6 +24,7 @@ func newAppCommand() *cobra.Command {
 func newAppCreateCommand() *cobra.Command {
 	var document app.Document
 	var machine string
+	var variables []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "create <project>/<app>",
@@ -45,6 +50,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 					return err
 				}
 			}
+			if document.Variables, err = readVariables(variables); err != nil {
+				return err
+			}
 			started, err := c.CreateApp(command.Context(), project, api.NewApp{
 				Name: api.AppName(name), Machine: api.MachineName(machine), Document: document,
 			})
@@ -56,6 +64,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	command.Flags().StringVar(&document.Image, "image", "", "image of the app, such as nginx:1.29")
 	_ = command.MarkFlagRequired("image") //nolint:errcheck // it fails only if there is no such flag
+	command.Flags().StringArrayVarP(&variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	command.Flags().StringVar(&machine, "machine", "", "name of the machine for the app (not needed if there is only one)")
 	following.addTo(command)
 	return command
@@ -76,7 +85,8 @@ not answer. An app that nobody stopped, and that ended, is failed.`,
 				return err
 			}
 			rows := [][]string{{"NAME", "MACHINE", "STATE", "IMAGE"}}
-			for _, a := range list.Apps {
+			for i := range list.Apps {
+				a := &list.Apps[i]
 				rows = append(rows, []string{fullName(a.Project, a.Name), string(a.Machine), string(a.State), a.Document.Image})
 			}
 			return answer(command, list, table(rows))
@@ -106,10 +116,49 @@ func newAppShowCommand() *cobra.Command {
 					revision += " (not ready)"
 				}
 			}
-			return answer(command, found, fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
-				fullName(found.Project, found.Name), found.ID, found.Machine, found.State, found.Document.Image, cmp.Or(found.Image, "-"), revision))
+			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
+				fullName(found.Project, found.Name), found.ID, found.Machine, found.State, found.Document.Image, cmp.Or(found.Image, "-"), revision)
+			return answer(command, found, text+shownVariables(found.Document.Variables))
 		}),
 	}
+}
+
+// readVariables reads the variables of a command, each one as NAME=value. A mistake
+// names a variable only if it has a name, because the text can be a password.
+func readVariables(texts []string) (map[string]string, error) {
+	variables := make(map[string]string, len(texts))
+	for _, text := range texts {
+		name, value, found := strings.Cut(text, "=")
+		if !found {
+			return nil, usageError{errors.New("a variable needs its name and its value, as in --variable NAME=value")}
+		}
+		if _, repeated := variables[name]; repeated {
+			return nil, usageError{fmt.Errorf("the variable %q is there twice, and an app can have only one with each name", name)}
+		}
+		if !utf8.ValidString(text) {
+			return nil, api.InvalidField("body.document.variables."+name, app.ErrNotUnicode)
+		}
+		variables[name] = value
+	}
+	return variables, nil
+}
+
+// shownVariables is how a person reads the variables of an app, one in each line. A
+// value that a line cannot show exactly is between quotes, as in Go.
+func shownVariables(variables map[string]string) string {
+	if len(variables) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	text.WriteString("Variables:\n")
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		value := variables[name]
+		if quoted := strconv.Quote(value); quoted != `"`+value+`"` || strings.TrimSpace(value) != value {
+			value = quoted
+		}
+		fmt.Fprintf(&text, "  %s=%s\n", name, value)
+	}
+	return text.String()
 }
 
 // splitFullName splits the name of an app, such as blog/web, into the one of its
