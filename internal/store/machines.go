@@ -202,7 +202,7 @@ var (
 func (s *Store) OfferNumber(ctx context.Context, fingerprint [sha256.Size]byte, shown, next int64, kept app.Kept) (without []string, err error) {
 	without = []string{}
 	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
-		unfinished, err := unfinishedOperationsOf(ctx, tx, fingerprint)
+		unfinished, err := operationsInOutline(ctx, tx, unfinishedOfMachine, fingerprint[:])
 		if err != nil {
 			return err
 		}

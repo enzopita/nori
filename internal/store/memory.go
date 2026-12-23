@@ -19,10 +19,6 @@ const (
 	keptRegions    = 4 << 20
 )
 
-// idleConnections is how many connections to the database can rest, which is what Go
-// starts with too.
-const idleConnections = 2
-
 // giveBackMemory gives back to the system what SQLite freed. The library has no way to ask
 // for that. But whoever allocates as much gets those regions, and can say that nobody needs
 // what they have. It only empties what it allocated itself, so if another version of the
@@ -31,8 +27,7 @@ const idleConnections = 2
 // The connections that rest go first. What they keep is small, but it is all over the
 // regions that the others left. The next query connects again.
 func (s *Store) giveBackMemory() {
-	s.db.SetMaxIdleConns(0)
-	s.db.SetMaxIdleConns(idleConnections)
+	s.db.closeIdle()
 	tls := libc.NewTLS()
 	defer tls.Close()
 	for size := libc.Tsize_t(smallestRegion); size <= largestRegion; size *= 2 {

@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +25,7 @@ const databaseName = "nori.db"
 
 // firstVersion is the version of the data that the first migration makes. Nori
 // does not read the ones before it, which no release had.
-const firstVersion = 41
+const firstVersion = 80
 
 // migrations bring a database from any version since the first one to the current
 // one. A released migration never changes: add a new one instead.
@@ -121,10 +120,18 @@ var migrations = []string{
 		removed_at INTEGER
 	) STRICT;
 	CREATE UNIQUE INDEX volume_names ON volumes (project_id, name) WHERE removed_at IS NULL;
+	-- A document never changes, and an operation and the revision that it makes have the
+	-- same one. The outline is the document without what can be large. Both are in JSON.
+	-- The content is the last column, because SQLite reads all that comes before a column.
+	CREATE TABLE documents (
+		id      INTEGER PRIMARY KEY,
+		outline TEXT NOT NULL,
+		content TEXT NOT NULL
+	) STRICT;
 	-- An operation is about an app, about the volume that it deletes, or about a project.
 	-- It is allowed once its machine wrote it down, and only from then on can the machine
-	-- change anything. The document is null if the operation gives none to the app. The
-	-- steps are a list. Both are in JSON.
+	-- change anything. The document is NULL if the operation gives none to the app. The
+	-- steps are a list in JSON.
 	--
 	-- An operation that covers several machines is about a project, has no machine, and is
 	-- never allowed. Each of its parts is an operation too, which one machine carries out.
@@ -137,7 +144,7 @@ var migrations = []string{
 		machine_id INTEGER REFERENCES machines (id), -- only of a part that is about a project
 		deletes_volumes INTEGER, -- only of one that removes a project: whether a person confirmed that
 		action     TEXT NOT NULL,
-		document   TEXT NOT NULL,
+		document_id INTEGER REFERENCES documents (id),
 		steps      TEXT NOT NULL,
 		result     TEXT NOT NULL,
 		reason     TEXT NOT NULL,
@@ -169,7 +176,7 @@ var migrations = []string{
 		app_id       TEXT NOT NULL REFERENCES apps (id),
 		number       INTEGER NOT NULL,
 		operation_id TEXT NOT NULL REFERENCES operations (id),
-		document     TEXT NOT NULL,
+		document_id  INTEGER NOT NULL REFERENCES documents (id),
 		image        TEXT NOT NULL,
 		ready        INTEGER NOT NULL,
 		created_at   INTEGER NOT NULL,
@@ -344,7 +351,7 @@ var migrations = []string{
 
 // Store is an open database.
 type Store struct {
-	db     *sql.DB
+	db     *database
 	sealer sealer
 	files  []string // where the data and its key are
 }
@@ -375,13 +382,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 
-	// The cache is 256 KiB for each connection. With the 2 MB of SQLite, an app with large
-	// files would leave the server with 6 MB more for good.
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: url.Values{
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)", "cache_size(-256)"},
-		"_txlock": {"immediate"},
-	}.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := openDatabase(path)
 	if err != nil {
 		return nil, err
 	}
@@ -439,15 +440,11 @@ func (s *Store) migrate(ctx context.Context, dir string) error {
 // not tell how many others there are.
 func newID() string { return strings.ToLower(rand.Text()[:12]) }
 
+// inTransaction calls do with a transaction once it is its turn to write. No other write
+// can begin until do returns, so do must not wait for anything outside the store, nor use
+// the store but through the transaction.
 func (s *Store) inTransaction(ctx context.Context, do func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	if err := do(tx); err != nil {
-		return errors.Join(err, tx.Rollback())
-	}
-	return tx.Commit()
+	return s.db.inTransaction(ctx, do)
 }
 
 // changesRow runs a statement, and reports whether it changed any row.

@@ -19,11 +19,12 @@ func (c *ProjectChange) Dependents(ctx context.Context) ([]Dependent, error) {
 	rows, err := c.tx.QueryContext(ctx, `SELECT DISTINCT apps.name, needed.value ->> 'app', needed.value ->> 'until'
 		FROM apps
 		JOIN (
-			SELECT apps.id AS app_id, revisions.document FROM apps JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
+			SELECT apps.id AS app_id, revisions.document_id FROM apps JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
 			UNION ALL
-			SELECT app_id, document FROM operations WHERE ended_at IS NULL
-		) AS documents ON documents.app_id = apps.id
-		JOIN json_each(documents.document, '$.dependencies') AS needed
+			SELECT app_id, document_id FROM operations WHERE ended_at IS NULL
+		) AS counted ON counted.app_id = apps.id
+		JOIN documents ON documents.id = counted.document_id
+		JOIN json_each(documents.outline, '$.dependencies') AS needed
 		WHERE apps.project_id = ? AND apps.removed_at IS NULL
 		ORDER BY 1, 2, 3`, c.Project.ID)
 	if err != nil {
@@ -44,8 +45,8 @@ func (c *ProjectChange) Dependents(ctx context.Context) ([]Dependent, error) {
 	return found, nil
 }
 
-// UnfinishedOperation returns the operation of the app with an ID that did not end, or
-// ErrNotFound if there is none.
+// UnfinishedOperation returns the operation of the app with an ID that did not end, with its
+// documents in outline, or ErrNotFound if there is none.
 func (c *ProjectChange) UnfinishedOperation(ctx context.Context, appID string) (Operation, error) {
-	return findOperation(ctx, c.tx, `operations.app_id = ? AND operations.ended_at IS NULL`, appID)
+	return findOperationInOutline(ctx, c.tx, `operations.app_id = ? AND operations.ended_at IS NULL`, appID)
 }

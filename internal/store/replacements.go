@@ -29,16 +29,17 @@ const (
 )
 
 // AppsUsing returns the apps that use the secret with a name of the project with a name, by
-// name. There is none if the project is not covered or has no such secret.
+// name and with their documents in outline. There is none if the project is not covered or
+// has no such secret.
 func (v View) AppsUsing(ctx context.Context, project, secret string) ([]App, error) {
-	return apps(ctx, v.db, `apps.removed_at IS NULL AND projects.removed_at IS NULL AND projects.name = ?2
+	return appsInOutline(ctx, v.db, `apps.removed_at IS NULL AND projects.removed_at IS NULL AND projects.name = ?2
 		AND EXISTS (SELECT 1 FROM secrets WHERE secrets.project_id = projects.id AND secrets.name = ?3 AND secrets.removed_at IS NULL AND `+usesSecretOfRow+`)
 		AND `+coveredByToken, v.by, project, secret)
 }
 
-// AppsUsing returns the apps that use the secret with an ID, by name.
+// AppsUsing returns the apps that use the secret with an ID, by name, as App does.
 func (c *ProjectChange) AppsUsing(ctx context.Context, secret string) ([]App, error) {
-	return apps(ctx, c.tx, `apps.removed_at IS NULL AND projects.id = ?
+	return appsInOutline(ctx, c.tx, `apps.removed_at IS NULL AND projects.id = ?
 		AND EXISTS (SELECT 1 FROM secrets WHERE secrets.id = ? AND `+usesSecretOfRow+`)`, c.Project.ID, secret)
 }
 
@@ -91,8 +92,8 @@ type Receivers struct {
 // the version of the one that is given.
 func (c *ProjectChange) ReplaceSecret(ctx context.Context, secret Secret, value app.Hidden, to Receivers) (Operation, error) {
 	whole := newID()
-	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, project_id, secret_id, action, document, steps, result, reason, created_at)
-		VALUES (?, ?, ?, ?, 'null', '[]', ?, '', unixepoch()) ON CONFLICT (secret_id) WHERE ended_at IS NULL DO NOTHING`,
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, project_id, secret_id, action, steps, result, reason, created_at)
+		VALUES (?, ?, ?, ?, '[]', ?, '', unixepoch()) ON CONFLICT (secret_id) WHERE ended_at IS NULL DO NOTHING`,
 		whole, c.Project.ID, secret.ID, app.ReplaceSecret, app.Running)
 	if err != nil {
 		return Operation{}, err

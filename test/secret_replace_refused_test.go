@@ -235,6 +235,24 @@ func TestValueThatAnAppCannotHaveReplacesNothing(t *testing.T) {
 	}
 }
 
+// A job that runs gets the value the next time, and then with what the change gives it.
+func TestValueThatAJobThatRunsCannotHaveReplacesNothing(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"run", "change"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			admin.createSecret("blog/PASSWORD", secretValue)
+			admin.startsJobWithSecret(web, action)
+
+			refused := parseFailure(t, admin.replaceSecret("PASSWORD", argumentOf("x", largestVariable+1), "--json").stderr)
+			if refused.Code != "invalid-request" || !strings.Contains(refused.Error, "the app blog/migrate cannot have it") {
+				t.Errorf("the code is %q and the text %q, want invalid-request, and blog/migrate to be named", refused.Code, refused.Error)
+			}
+		})
+	}
+}
+
 // Each app starts only once the ones that it needs work with the new value.
 func TestAppsReceiveANewValueInTheOrderOfTheirDependencies(t *testing.T) {
 	t.Parallel()

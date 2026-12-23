@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -23,6 +22,7 @@ type MadeRevision struct {
 type WholeRevision struct {
 	MadeRevision
 	Document app.Document
+	document int64            // ID of the document
 	Volumes  []RevisionVolume // by folder
 	Secrets  []RevisionSecret // by name
 }
@@ -84,13 +84,14 @@ func wholeRevision(ctx context.Context, db querier, condition string, value any,
 		return WholeRevision{}, ErrNotFound
 	}
 	whole := WholeRevision{MadeRevision: found[0]}
-	var document string
-	if err := db.QueryRowContext(ctx, `SELECT document FROM revisions WHERE app_id = ? AND number = ?`, appID, number).Scan(&document); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT document_id FROM revisions WHERE app_id = ? AND number = ?`, appID, number).Scan(&whole.document); err != nil {
 		return WholeRevision{}, err
 	}
-	if err := json.Unmarshal([]byte(document), &whole.Document); err != nil {
-		return WholeRevision{}, fmt.Errorf("the revision %d of the app %s is damaged: %w", number, appID, err)
+	documents, err := wholeDocuments(ctx, db, whole.document)
+	if err != nil {
+		return WholeRevision{}, fmt.Errorf("the revision %d of the app %s: %w", number, appID, err)
 	}
+	whole.Document = documents[whole.document]
 	if whole.Volumes, err = volumesOfRevision(ctx, db, whole.Operation); err != nil {
 		return WholeRevision{}, err
 	}

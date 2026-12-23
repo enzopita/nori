@@ -21,6 +21,7 @@ type App struct {
 	// Document is the one of the current revision. While the app is being created, it
 	// is the one that the app will have.
 	Document app.Document
+	document int64 // ID of the document
 	// ChosenPorts are the ports of the machine that Nori chose for the app, by the one
 	// of the container. The app has them until it is removed.
 	ChosenPorts map[int]int
@@ -70,17 +71,14 @@ func (a *App) RunsJob() bool {
 	return a.LastRun != nil && a.LastRun.Began && a.LastRun.EndedAt.IsZero()
 }
 
-// appColumns are what scanApp reads, of appTables. There is no app if they are of an
-// operation that is not about one, and no machine if it covers several. The config files of
-// a document can have megabytes, and appWithoutFiles leaves them out.
+// appColumns are what scanApp reads, of appTables, with the document in outline. There is
+// no app if they are of an operation that is not about one, and no machine if it covers
+// several.
 const (
-	appColumns            = columnsBeforeDocument + documentOfApp + columnsAfterDocument
-	appWithoutFiles       = columnsBeforeDocument + `json_remove(` + documentOfApp + `, '$.files')` + columnsAfterDocument
-	documentOfApp         = `coalesce(revisions.document, (SELECT document FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1), 'null')`
-	columnsBeforeDocument = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range,
+	documentOfApp = `coalesce(revisions.document_id, (SELECT document_id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))`
+	appColumns    = `coalesce(apps.id, ''), coalesce(apps.name, ''), projects.id, projects.name, projects.id_range,
 		coalesce(machines.name, ''), coalesce(machines.fingerprint, zeroblob(32)), coalesce(machines.architecture, ''), coalesce(apps.should_run, FALSE),
-		`
-	columnsAfterDocument = `,
+		coalesce(` + documentOfApp + `, 0), coalesce((SELECT outline FROM documents WHERE id = ` + documentOfApp + `), 'null'),
 		(SELECT json_group_object(container_port, port) FROM ports WHERE app_id = apps.id AND chosen_by_nori),
 		(` + placedVolumes + `coalesce(revisions.operation_id, (SELECT id FROM operations WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1))),
 		revisions.number, revisions.image, revisions.tried_at, revisions.ready, revisions.image_has_check IS FALSE, revisions.operation_id, revisions.created_at,
@@ -103,7 +101,7 @@ const (
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
-	var document, ports, volumes, outdated string
+	var outline, ports, volumes, outdated string
 	var number, triedAt, createdAt sql.NullInt64
 	var image, operation, run, runResult sql.NullString
 	var runEndedAt sql.NullInt64
@@ -111,12 +109,12 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var lacksCheck, runBegan bool
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
-		&a.Machine.Architecture, &a.ShouldRun, &document, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
+		&a.Machine.Architecture, &a.ShouldRun, &a.document, &outline, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
 		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation, &run, &runResult, &runEndedAt, &runBegan, &a.Removing, &outdated,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
-	if err := errors.Join(json.Unmarshal([]byte(document), &a.Document), json.Unmarshal([]byte(volumes), &a.Volumes)); err != nil {
+	if err := errors.Join(json.Unmarshal([]byte(outline), &a.Document), json.Unmarshal([]byte(volumes), &a.Volumes)); err != nil {
 		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
 	}
 	if err := json.Unmarshal([]byte(outdated), &a.Outdated); err != nil {
@@ -166,20 +164,35 @@ func (v View) App(ctx context.Context, project, name string) (App, error) {
 	return findApp(ctx, v.db, `apps.removed_at IS NULL AND projects.id = ?2 AND apps.name = ?3 AND `+coveredByToken, v.by, project, name)
 }
 
-// App returns the app of the project with a name, or ErrNotFound if there is none.
+// App returns the app of the project with a name, or ErrNotFound if there is none. Its
+// document is in outline: without the config files, the variables, the entrypoint and the
+// command. Document returns the whole one.
 func (c *ProjectChange) App(ctx context.Context, name string) (App, error) {
-	return findApp(ctx, c.tx, `apps.removed_at IS NULL AND projects.id = ? AND apps.name = ?`, c.Project.ID, name)
+	return first(appsInOutline(ctx, c.tx, `apps.removed_at IS NULL AND projects.id = ? AND apps.name = ?`, c.Project.ID, name))
+}
+
+// Document returns the whole document of an app. It can take a while, and no other change
+// can begin before this one ends.
+func (c *ProjectChange) Document(ctx context.Context, of App) (app.Document, error) {
+	return c.document(ctx, of.document)
+}
+
+// GivenDocument returns the whole document that an operation gives to its app, as Document
+// does.
+func (c *ProjectChange) GivenDocument(ctx context.Context, by Operation) (app.Document, error) {
+	return c.document(ctx, by.document)
+}
+
+func (c *change) document(ctx context.Context, id int64) (app.Document, error) {
+	documents, err := wholeDocuments(ctx, c.tx, id)
+	if err != nil {
+		return app.Document{}, err
+	}
+	return documents[id], nil
 }
 
 func findApp(ctx context.Context, db querier, condition string, args ...any) (App, error) {
-	found, err := apps(ctx, db, condition, args...)
-	if err != nil {
-		return App{}, err
-	}
-	if len(found) == 0 {
-		return App{}, ErrNotFound
-	}
-	return found[0], nil
+	return first(apps(ctx, db, condition, args...))
 }
 
 // OperationsOfRevision returns the IDs of the operations with which an app ran a revision:
@@ -216,7 +229,24 @@ func (v View) OperationsOfRevision(ctx context.Context, appID string, number int
 	return found, nil
 }
 
+// apps returns the ones of a condition, by project and by name, with their whole
+// documents.
 func apps(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {
+	found, err := appsInOutline(ctx, db, condition, args...)
+	if err != nil {
+		return nil, err
+	}
+	for i := range found { // each one has a document of its own
+		documents, err := wholeDocuments(ctx, db, found[i].document)
+		if err != nil {
+			return nil, err
+		}
+		found[i].Document = documents[found[i].document]
+	}
+	return found, nil
+}
+
+func appsInOutline(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+appColumns+` FROM `+appTables+` WHERE `+condition+` ORDER BY projects.name, apps.name`, args...)
 	if err != nil {
 		return nil, err

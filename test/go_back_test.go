@@ -123,7 +123,7 @@ func TestGoingBackIsRefused(t *testing.T) {
 		"to a revision with a configuration that Nori does not accept anymore": {
 			func(t *testing.T, data string) {
 				t.Helper()
-				changeData(t, data, `UPDATE revisions SET document = '{"image":"NGINX"}' WHERE number = 1`)
+				changeData(t, data, `UPDATE documents SET content = '{"image":"NGINX"}' WHERE id = (SELECT document_id FROM revisions WHERE number = 1)`)
 			},
 			"1", "cannot-go-back", "the app cannot go back to its revision 1, and nothing changed: image: it is not the name of an image", exitFailure,
 		},

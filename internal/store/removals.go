@@ -21,7 +21,7 @@ const (
 
 // Contents are what a project has, which goes with it when it is removed.
 type Contents struct {
-	Apps       []App    // by name
+	Apps       []App    // by name, with their documents in outline
 	Volumes    []Volume // by name
 	Secrets    []Secret // by name
 	Registries []string // the ones that it has a credential for, in order
@@ -42,7 +42,7 @@ func (v View) Contents(ctx context.Context, project Project) (Contents, error) {
 func contentsOf(ctx context.Context, db querier, project Project) (Contents, error) {
 	var found Contents
 	var err error
-	if found.Apps, err = apps(ctx, db, `apps.removed_at IS NULL AND projects.id = ?`, project.ID); err != nil {
+	if found.Apps, err = appsInOutline(ctx, db, `apps.removed_at IS NULL AND projects.id = ?`, project.ID); err != nil {
 		return Contents{}, err
 	}
 	if found.Volumes, err = volumes(ctx, db, `projects.id = ?`, project.ID); err != nil {
@@ -107,7 +107,7 @@ func registriesOf(ctx context.Context, db querier, project string) ([]string, er
 // UnfinishedOperation returns the ID of an operation of the project that did not end, or
 // nothing if every one did.
 func (c *InstallationChange) UnfinishedOperation(ctx context.Context, project Project) (string, error) {
-	unfinished, err := operations(ctx, c.tx, `operations.ended_at IS NULL AND operations.part_of IS NULL AND projects.id = ?`, project.ID)
+	unfinished, err := operationsInOutline(ctx, c.tx, `operations.ended_at IS NULL AND operations.part_of IS NULL AND projects.id = ?`, project.ID)
 	if err != nil || len(unfinished) == 0 {
 		return "", err
 	}
@@ -118,8 +118,8 @@ func (c *InstallationChange) UnfinishedOperation(ctx context.Context, project Pr
 // these machines. If there is none, the project is removed when it returns, and the
 // operation ended.
 func (c *InstallationChange) RemoveProject(ctx context.Context, project Project, machines []Machine, deletesVolumes bool) (Operation, error) {
-	const start = `INSERT INTO operations (id, part_of, project_id, machine_id, deletes_volumes, action, document, steps, result, reason, created_at)
-		VALUES (?, ?, ?, (SELECT id FROM machines WHERE fingerprint = ?), ?, ` + removeProject + `, 'null', '[]', ?, '', unixepoch())`
+	const start = `INSERT INTO operations (id, part_of, project_id, machine_id, deletes_volumes, action, steps, result, reason, created_at)
+		VALUES (?, ?, ?, (SELECT id FROM machines WHERE fingerprint = ?), ?, ` + removeProject + `, '[]', ?, '', unixepoch())`
 	whole := newID()
 	if _, err := c.tx.ExecContext(ctx, start, whole, nil, project.ID, nil, deletesVolumes, app.Running); err != nil {
 		return Operation{}, err
@@ -172,7 +172,7 @@ func forgetProject(ctx context.Context, tx *sql.Tx, id string) error {
 	return err
 }
 
-// MachineContents are what projects have on a machine.
+// MachineContents are what projects have on a machine. Every document is in outline.
 type MachineContents struct {
 	Machine    Machine
 	Apps       []App       // by project and by name
@@ -198,13 +198,13 @@ func machineContentsOf(ctx context.Context, db querier, name string) (MachineCon
 		return MachineContents{}, err
 	}
 	found := MachineContents{Machine: machine}
-	if found.Apps, err = apps(ctx, db, `apps.removed_at IS NULL AND machines.fingerprint = ?`, machine.Fingerprint[:]); err != nil {
+	if found.Apps, err = appsInOutline(ctx, db, `apps.removed_at IS NULL AND machines.fingerprint = ?`, machine.Fingerprint[:]); err != nil {
 		return MachineContents{}, err
 	}
 	if found.Volumes, err = volumes(ctx, db, `machines.fingerprint = ?`, machine.Fingerprint[:]); err != nil {
 		return MachineContents{}, err
 	}
-	if found.Unfinished, err = unfinishedOperationsOf(ctx, db, machine.Fingerprint); err != nil {
+	if found.Unfinished, err = operationsInOutline(ctx, db, unfinishedOfMachine, machine.Fingerprint[:]); err != nil {
 		return MachineContents{}, err
 	}
 	return found, nil

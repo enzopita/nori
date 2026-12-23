@@ -88,7 +88,7 @@ func (c *ProjectChange) ReservePorts(ctx context.Context, started Operation, fre
 			free = free[1:]
 		}
 	}
-	return findOperation(ctx, c.tx, `operations.id = ?`, started.ID)
+	return c.again(ctx, started)
 }
 
 // whoHasPort returns a PortTakenError for a port of the document of an operation that

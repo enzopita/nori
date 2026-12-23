@@ -284,7 +284,7 @@ func TestDamagedRevisionIsAnError(t *testing.T) {
 	_, admin, _ := startServerWithMachine(t)
 	admin.createdApp("blog/web")
 	admin.changed("change", "blog/web", "--variable", "A=1")
-	changeData(t, filepath.Join(admin.home, ".local", "share", "nori"), `UPDATE revisions SET document = '{' WHERE number = 1`)
+	changeData(t, filepath.Join(admin.home, ".local", "share", "nori"), `UPDATE documents SET content = '{' WHERE id = (SELECT document_id FROM revisions WHERE number = 1)`)
 	if got := parseFailure(t, admin.nori("", "app", "revision", "show", "blog/web", "1", "--json").stderr).Code; got != "internal-error" {
 		t.Errorf("the code is %q, want internal-error", got)
 	}

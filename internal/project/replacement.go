@@ -166,10 +166,7 @@ func (m *Manager) replaceAsSeen(ctx context.Context, by access.Identity, project
 				return StartedReplacement{}, err
 			}
 			for i := range started.Parts {
-				part := &started.Parts[i]
-				of := slices.IndexFunc(using, func(a store.App) bool { return a.ID == part.App.ID })
-				part.App.Document = using[of].Document // the one of a part has no config files, and its machine needs them
-				if part.Awaited, err = awaitedBy(ctx, change, *part); err != nil {
+				if started.Parts[i].Awaited, err = awaitedBy(ctx, change, started.Parts[i]); err != nil {
 					return StartedReplacement{}, err
 				}
 			}
@@ -263,18 +260,9 @@ func (e ValueForAppError) Unwrap() error { return e.err }
 // one of the apps that use it.
 func checkFits(ctx context.Context, change *store.ProjectChange, using []store.App) error {
 	for i := range using {
-		document, operation := &using[i].Document, ""
-		if using[i].Revision != nil {
-			operation = using[i].Revision.Operation
-		}
-		if using[i].RunsJob() {
-			running, err := change.UnfinishedOperation(ctx, using[i].ID)
-			if err != nil {
-				return err
-			}
-			if running.Document != nil { // which is the revision that the job has from then on
-				document, operation = running.Document, running.ID
-			}
+		document, operation, err := nextOf(ctx, change, using[i])
+		if err != nil {
+			return err
 		}
 		sizes, err := change.SizesOfSecrets(ctx, operation)
 		if err != nil {
@@ -289,6 +277,32 @@ func checkFits(ctx context.Context, change *store.ProjectChange, using []store.A
 		}
 	}
 	return nil
+}
+
+// nextOf returns the whole document with which an app starts the next time, and the ID of
+// the operation that gave it to the app.
+func nextOf(ctx context.Context, change *store.ProjectChange, a store.App) (document app.Document, operation string, err error) {
+	if a.RunsJob() {
+		running, err := change.UnfinishedOperation(ctx, a.ID)
+		if err != nil {
+			return app.Document{}, "", err
+		}
+		if running.Document != nil { // which is the revision that the job has from then on
+			document, err = change.GivenDocument(ctx, running)
+			if err != nil {
+				return app.Document{}, "", err
+			}
+			return document, running.ID, nil
+		}
+	}
+	if a.Revision != nil {
+		operation = a.Revision.Operation
+	}
+	document, err = change.Document(ctx, a)
+	if err != nil {
+		return app.Document{}, "", err
+	}
+	return document, operation, nil
 }
 
 // SecretResult is what the replacement of a secret did to an app that uses it.
