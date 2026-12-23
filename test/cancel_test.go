@@ -168,8 +168,15 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	<-agent.exited
 	admin.waitForMachine("web", false)
 
-	if r := admin.cancel(started.ID, "--no-wait"); r.exitCode != 0 {
+	r := admin.cancel(started.ID, "--no-wait")
+	if r.exitCode != 0 {
 		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "the machine web does not answer. Once it is back, it is told to cancel the operation " + started.ID; !strings.Contains(r.stdout, want) {
+		t.Errorf("printed %q, want it to say %q", r.stdout, want)
+	}
+	if o := readJSON[appOperation](admin, "operation", "cancel", started.ID, "--no-wait"); o.Result != "unknown" {
+		t.Errorf("the answer says that the operation is %s, want unknown", o.Result)
 	}
 	o := admin.operation(started.ID)
 	if o.EndedAt != "" {
@@ -178,7 +185,7 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	if !o.CancelRequested {
 		t.Error("the operation does not say that someone cancelled it")
 	}
-	r := admin.cancel(started.ID)
+	r = admin.cancel(started.ID)
 	if r.exitCode != exitNotKnown {
 		t.Errorf("waiting for a machine that is away exited with %d, want %d: %s", r.exitCode, exitNotKnown, r.stderr)
 	}
@@ -734,8 +741,8 @@ func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
 		t.Errorf("with operate, operation cancel exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
-		{User: "admin", AccessTokenName: "first", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
-		{User: "admin", AccessTokenName: "operator", Action: "cancel-operation", Target: "blog/data", Result: "denied"},
+		{User: "admin", AccessTokenName: "first", Action: "cancel-operation", Target: "blog/data", Operation: started.ID, Result: "denied"},
+		{User: "admin", AccessTokenName: "operator", Action: "cancel-operation", Target: "blog/data", Operation: started.ID, Result: "denied"},
 	})
 	if err := os.Remove(held); err != nil {
 		t.Fatal(err)

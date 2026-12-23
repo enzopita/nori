@@ -16,7 +16,8 @@ var (
 	// depend on it.
 	ErrAppInUse = errors.New("other apps depend on the app, and nothing changed")
 	// ErrDependencyGone means that an app depends on one that its project does not have
-	// anymore. That can only be so after an operation was abandoned.
+	// anymore. That can be so after an operation was abandoned, or after an import could not
+	// create all of its apps.
 	ErrDependencyGone = errors.New("the app depends on one that the project does not have anymore, and nothing changed. Create an app with that name, or change what this one depends on")
 
 	errDependsOnItself  = errors.New("an app cannot depend on itself")

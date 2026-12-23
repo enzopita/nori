@@ -104,7 +104,11 @@ machine is told once it is back, and cancels what it did not begin meanwhile.`,
 		return r.change.CancelOperation(r.command.Context(), args[0])
 	}, func(command *cobra.Command, c *client.Client, _ []string, o api.Operation) error {
 		if following.noWait && o.EndedAt == nil {
-			return answer(command, o, fmt.Sprintf("The machine is told to cancel the operation %s. To follow it: %s\n", o.ID, watchCommand(o)))
+			told := "The machine is told to cancel the operation "
+			if o.Result == api.OperationUnknown {
+				told = "This is recorded, but " + silenceText(o) + ". Once it is back, it is told to cancel the operation "
+			}
+			return answer(command, o, fmt.Sprintf("%s%s. To follow it: %s\n", told, o.ID, watchCommand(o)))
 		}
 		o, err := waitForEnd(command, c, o)
 		if err != nil {

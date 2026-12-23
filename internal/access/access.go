@@ -90,6 +90,14 @@ type Identity struct {
 	AccessTokenName string
 	accessTokenID   int64
 	request         *Request // the one that it makes, or nil if that has no key
+	operation       string   // ID of the one that it wants to change, or empty
+}
+
+// Changing returns the identity as the one that wants to change an operation, which the
+// audit log then names also if that is denied.
+func (i Identity) Changing(operation string) Identity {
+	i.operation = operation
+	return i
 }
 
 // nobody acts without an access token: the server itself, or a caller that could
@@ -189,7 +197,7 @@ func (c *Control) deny(ctx context.Context, by Identity, action, target string, 
 
 // entry is what the audit log says about an action of this identity.
 func (i Identity) entry(action, target, result string) store.AuditEntry {
-	entry := store.AuditEntry{User: i.User, Action: action, Target: target, Result: result}
+	entry := store.AuditEntry{User: i.User, Action: action, Target: target, Operation: i.operation, Result: result}
 	if i.accessTokenID != nobody.accessTokenID {
 		entry.AccessTokenName, entry.AccessTokenID, entry.AccessTokenScope = i.AccessTokenName, i.accessTokenID, i.Scope.Written()
 	}

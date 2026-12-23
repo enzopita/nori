@@ -307,21 +307,29 @@ func TestStoppedAppDoesNotDependOnOneThatIsBeingCreated(t *testing.T) {
 	admin.changed("change", "blog/web", "--depends-on", "db")
 }
 
-// Only an operation that nobody knows the end of can leave an app like that, so the test
-// changes the data itself.
+// Only an operation that nobody knows the end of, or an import that failed, can leave an app
+// like that, so the test changes the data itself.
 func TestAppWhoseDependencyIsGoneCanStopDependingOnIt(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	i := startsInterruption(t)
 	i.admin.createdApp("blog/db")
 	i.admin.createdApp("blog/web", "--depends-on", "db")
+	i.admin.createdApp("blog/migrate", "--job", "--depends-on", "db")
 	i.server.stop()
 	changeData(t, i.data, `UPDATE apps SET removed_at = 100 WHERE name = 'db'`)
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	i.admin.waitForMachine("web", true)
 
-	for _, action := range []string{"start", "restart", "update-image", "apply"} { //nolint:paralleltest // the cases share a server
-		t.Run(action, func(t *testing.T) {
-			refused := parseFailure(t, i.admin.in(t).change(action, "blog/web", "--json").stderr)
+	for _, args := range [][]string{ //nolint:paralleltest // the cases share a server
+		{"start", "blog/web"},
+		{"restart", "blog/web"},
+		{"update-image", "blog/web"},
+		{"apply", "blog/web"},
+		{"run", "blog/migrate"},
+		{"change", "blog/migrate", "--run"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			refused := parseFailure(t, i.admin.in(t).change(args[0], args[1], append(args[2:], "--json")...).stderr)
 			if want := "dependency-gone"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)
 			}

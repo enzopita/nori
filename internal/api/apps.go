@@ -153,8 +153,9 @@ const (
 	// maxWithDocument is how many bytes a request with the document of an app can have:
 	// a whole document, and room for what is beside it.
 	maxWithDocument = app.MaxDocument + 16<<10
-	// documentTimeout is how long a document can take to arrive. The server ends the
-	// connection 30 seconds after the request began, and has to answer before that.
+	// documentTimeout is how long a document, or the files of an import, can take to arrive.
+	// The server ends the connection 30 seconds after the request began, and has to answer
+	// before that.
 	documentTimeout = 20 * time.Second
 )
 
@@ -297,7 +298,7 @@ func (r routes) registerApps() {
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, appOutdated, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, dependencyGone, appOutdated, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp

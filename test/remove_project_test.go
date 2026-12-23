@@ -554,6 +554,35 @@ func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {
 	}
 }
 
+func TestOperationThatEndedIsTooLateToCancelWhateverItsProjectIs(t *testing.T) {
+	t.Parallel()
+	for name, remove := range map[string]func(admin, web *computer){
+		"while the project is being removed": func(admin, web *computer) {
+			web.deletesVolumesWith(waitsToGoOn)
+			admin.waitForPart(admin.noWait("project", "remove", "blog", "--yes", "--delete-volumes"), "web", "deleting")
+		},
+		"once the project was removed in part": func(admin, web *computer) {
+			web.deletesVolumesWith("exit 125")
+			if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != exitNotDone {
+				admin.t.Fatalf("project remove exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			admin, web := startServerWithFullProject(t)
+			ended := readJSON[appOperation](admin, "app", "restart", "blog/web")
+			remove(admin, web)
+
+			r := admin.cancel(ended.ID, "--json")
+			if r.exitCode != exitConflict {
+				t.Errorf("operation cancel exited with %d, want %d", r.exitCode, exitConflict)
+			}
+			checkFailureSays(t, r, "too-late-to-cancel", "it ended already, and its result is succeeded")
+		})
+	}
+}
+
 func TestRemovalSaysWhatEachMachineDoes(t *testing.T) {
 	t.Parallel()
 	admin, _, _ := startServerWithTwoMachines(t)

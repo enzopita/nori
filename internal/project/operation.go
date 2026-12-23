@@ -102,6 +102,7 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	if err != nil {
 		return Operation{}, err
 	}
+	by = by.Changing(cmp.Or(found.PartOf, found.ID))
 	if found.Action == app.RemoveProject {
 		return Operation{}, m.refuseToCancelRemoval(ctx, by, found)
 	}
@@ -122,14 +123,14 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 			}
 			return cancelled, err
 		})
-	if errors.Is(err, ErrTooLate) {
-		return Operation{}, m.whyTooLate(ctx, by, id, err)
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrTooLate), errors.Is(err, access.ErrReserved), errors.Is(err, access.ErrPartlyRemoved):
+		return Operation{}, m.whyTooLate(ctx, by, id, err) // every operation ends before the removal of its project begins
+	case err != nil:
 		return Operation{}, err
 	}
 	m.tell(cancelled)
-	return cancelled, nil
+	return m.now(cancelled), nil
 }
 
 // refuseToCancelRemoval returns why the removal of a project is not cancelled, as Cancel

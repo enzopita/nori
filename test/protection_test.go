@@ -464,7 +464,7 @@ func TestCancelOfAnOperationThatRelaxesAProtectionNeedsAdminOverTheInstallation(
 		t.Errorf("printed %q, want it to end with %q", refused.Error, want)
 	}
 	checkEntries(t, admin.auditLog()[start:], []entry{
-		{User: "admin", AccessTokenName: "client", Action: "cancel-operation", Target: "blog/web", Result: "denied"},
+		{User: "admin", AccessTokenName: "client", Action: "cancel-operation", Target: "blog/web", Operation: started.ID, Result: "denied"},
 	})
 	o := admin.operation(started.ID)
 	if o.Result != "running" {

@@ -131,6 +131,9 @@ func (m *Manager) Import(ctx context.Context, by access.Identity, wanted NewImpo
 		target = wanted.Choices.Project
 	}
 	started, err := m.control.ChangeInstallation(ctx, by, access.ActionImportProject, target, func(change *store.InstallationChange) (Operation, error) {
+		if errors.Is(unusable, ErrMachineOffline) {
+			return Operation{}, access.RefusedError{Reason: unusable}
+		}
 		if unusable != nil {
 			return Operation{}, unusable
 		}

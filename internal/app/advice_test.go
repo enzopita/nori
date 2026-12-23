@@ -29,3 +29,12 @@ func TestAdviceIsDroppedOnlyForWhatIsGone(t *testing.T) {
 		})
 	}
 }
+
+// It is how a person repeats an import, whose project is always gone.
+func TestAdviceWithoutAnAppOrAProjectStays(t *testing.T) {
+	t.Parallel()
+	const reason = "the import has no credential for ghcr.io. To give one: nori import --registry ghcr.io=<user>"
+	if got := app.WithoutAdvice(reason, func(string) bool { return false }); got != reason {
+		t.Errorf("the reason is %q, want %q", got, reason)
+	}
+}
