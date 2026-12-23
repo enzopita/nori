@@ -1,0 +1,135 @@
+package compose_test
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/enzopita/nori/internal/compose"
+)
+
+// jobsOf returns the names of the apps of a plan that are jobs.
+func jobsOf(plan compose.Plan) []string {
+	var names []string
+	for i := range plan.Apps {
+		if plan.Apps[i].Document.Job {
+			names = append(names, plan.Apps[i].Name)
+		}
+	}
+	return names
+}
+
+func TestJobs(t *testing.T) {
+	t.Parallel()
+	const waits = "services: {web: {image: web, depends_on: {init: {condition: service_completed_successfully}}}, init: {image: init}}"
+	for name, test := range map[string]struct {
+		file    string
+		choices compose.Choices
+		want    []string
+		choice  finding
+	}{
+		"a service that another one waits to end": {waits, compose.Choices{}, []string{"init"}, finding{"init", "", "web waits for it", "--not-job init"}},
+		"a service that does not start again": {
+			`services: {init: {image: init, restart: "no"}}`, compose.Choices{}, []string{"init"}, finding{"init", "", "restart says", "--not-job init"},
+		},
+		"the same, as Swarm says it": {
+			"services: {init: {image: init, deploy: {restart_policy: {condition: none}}}}",
+			compose.Choices{},
+			[]string{"init"},
+			finding{"init", "", "deploy.restart_policy says", "--not-job init"},
+		},
+		"a service that a person chose": {
+			"services: {init: {image: init}}", compose.Choices{Jobs: []string{"init"}}, []string{"init"}, finding{"init", "", "--job", "--not-job init"},
+		},
+		"not one that a person corrected": {`services: {init: {image: init, restart: "no"}}`, compose.Choices{NotJobs: []string{"init"}}, nil, finding{}},
+		"not one that starts again":       {"services: {web: {image: web, restart: always}}", compose.Choices{}, nil, finding{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, source(test.file, nil), test.choices)
+			if got := jobsOf(plan); !slices.Equal(got, test.want) {
+				t.Errorf("the jobs are %q, want %q", got, test.want)
+			}
+			if test.choice.text != "" && !test.choice.isIn(plan.Choices) {
+				t.Errorf("the choices are %+v, want %+v", plan.Choices, test.choice)
+			}
+		})
+	}
+	t.Run("not one that others wait for", func(t *testing.T) {
+		t.Parallel()
+		plan := convert(t, source(waits, nil), compose.Choices{NotJobs: []string{"init"}})
+		if want := (finding{"web", "depends_on", "only a job ends", "--job init"}); !want.isIn(plan.Stops) {
+			t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+		}
+	})
+}
+
+func TestDependencies(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  a-web:
+    image: web
+    depends_on: {db: {condition: service_healthy, restart: true}, migrate: {condition: service_completed_successfully}, redis: {condition: service_started}}
+  migrate: {image: web, depends_on: [db]}
+  db: {image: postgres, healthcheck: {test: pg_isready}}
+  redis: {image: redis}
+`
+	plan := planOf(t, source(file, nil), compose.Choices{})
+	if got, want := fmt.Sprint(appOf(t, plan, "a-web").Document.Dependencies), "[{db healthy} {migrate ended-well} {redis started}]"; got != want {
+		t.Errorf("web waits for %s, want %s", got, want)
+	}
+	var order []string
+	for i := range plan.Apps {
+		order = append(order, plan.Apps[i].Name)
+	}
+	if want := []string{"db", "migrate", "redis", "a-web"}; !slices.Equal(order, want) {
+		t.Errorf("the apps are in the order %q, want %q", order, want)
+	}
+	if want := (finding{"a-web", "depends_on", "restart of db", ""}); !want.isIn(plan.Differences) {
+		t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+	}
+}
+
+func TestWithout(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  proxy: {image: traefik, network_mode: host, ports: ["${PROXY_PORT}:80"]}
+  web: {image: web, depends_on: {db: {condition: service_started}, proxy: {condition: service_started, required: false}}}
+  db: {image: postgres}
+`
+	t.Run("leaves a service out", func(t *testing.T) {
+		t.Parallel()
+		plan := planOf(t, source(file, nil), compose.Choices{Without: []string{"proxy"}})
+		if len(plan.Apps) != 2 {
+			t.Errorf("the plan has %d apps, want 2", len(plan.Apps))
+		}
+	})
+	t.Run("not one that another one needs", func(t *testing.T) {
+		t.Parallel()
+		plan := convert(t, source(file, nil), compose.Choices{Without: []string{"proxy", "db"}})
+		if want := (finding{"web", "depends_on", "--without leaves out", "--without web"}); !want.isIn(plan.Stops) {
+			t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+		}
+	})
+}
+
+// Whoever shows a plan and then imports it compares both.
+func TestThePlanOfTheSameFileIsTheSame(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  a: {image: a, environment: {KEY: one, B: "${B}"}, volumes: ["xx:/x", "./y:/y"], ports: ["80", "81"], depends_on: [c, b]}
+  b: {image: b, environment: {KEY: two, C: "${B}"}, volumes: ["xx:/x", "zz:/z"], ports: ["80", "81"]}
+  c: {image: c, environment: {KEY: three}, networks: {n: {aliases: [d, e]}, m: }}
+volumes: {xx: , zz: {labels: {a: b}, external: true}}
+`
+	src := compose.Source{File: file, Found: envAnd("B=1", "y", compose.FoundNothing)}
+	first := fmt.Sprintf("%+v", planOf(t, src, compose.Choices{}))
+	for range 50 {
+		if again := fmt.Sprintf("%+v", planOf(t, src, compose.Choices{})); again != first {
+			t.Fatalf("the plan was\n%s\nand is\n%s", first, again)
+		}
+	}
+}
