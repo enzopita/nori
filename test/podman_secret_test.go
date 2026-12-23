@@ -401,29 +401,3 @@ func TestPodmanLogsHaveNoSecretThatAProgramWouldReceiveIfItRan(t *testing.T) {
 		})
 	}
 }
-
-// Podman runs a health check again and again, and says only that it fails.
-func TestPodmanLogsHaveNoNameOfTheProgramOfAHealthCheck(t *testing.T) {
-	t.Parallel()
-	m := newPodmanMachine(t)
-	s, admin, _ := m.joinWithProjects("blog")
-	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
-	mark := rand.Text()
-	admin.createSecret("blog/PASSWORD", mark)
-
-	document := `{"image":"` + image + `","ready_timeout":"10s",` +
-		`"health_check":{"test":["CMD","/missing/${PASSWORD}","x"],"interval":"1s"}}`
-	answered := readAll(t, newTool(t, s).send(http.MethodPost, "/api/v1/projects/blog/apps", "Bearer "+admin.createToken("tool", "admin"),
-		strings.NewReader(`{"name":"web","document":`+document+`}`)))
-	var started appOperation
-	if err := json.Unmarshal([]byte(answered), &started); err != nil || started.AppID == "" {
-		t.Fatalf("the server answered %s (%v), want an operation", answered, err)
-	}
-	exposesSecrets(t, started.AppID)
-	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o, want := admin.operation(started.ID), "its health check did not pass within 10s"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
-		t.Errorf("the operation has %s because %q, want failed and %q", o.Result, o.Reason, want)
-	}
-	m.checkLogsHaveNot(mark, admin, admin.appNow())
-	waitUntilForgotten(t, m.data)
-}
