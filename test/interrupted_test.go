@@ -263,9 +263,7 @@ func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
 			watching := start(t, i.admin.command(t.Context(), "operation", "watch", i.operation))
 			watching.waitForMessage(waits.Reason)
 
-			if r := i.admin.nori(registryPassword, "registry", test.repair, "blog", "ghcr.io"); r.exitCode != 0 {
-				t.Fatalf("registry %s exited with %d: %s", test.repair, r.exitCode, r.stderr)
-			}
+			i.admin.changeCredential(test.repair, "blog", "ghcr.io", registryPassword)
 			if code := watching.exitCode(); code != 0 {
 				t.Errorf("operation watch exited with %d: %s", code, watching.stderr.String())
 			}

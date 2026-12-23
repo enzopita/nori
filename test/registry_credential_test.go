@@ -611,6 +611,77 @@ func TestCredentialOfAProjectGivesNothingToAnother(t *testing.T) {
 	}
 }
 
+// changeCredential replaces or removes the credential of a project for a registry.
+func (c *computer) changeCredential(action, project, registry, password string) {
+	c.t.Helper()
+	if r := c.nori(password, "registry", action, project, registry); r.exitCode != 0 {
+		c.t.Fatalf("registry %s exited with %d: %s", action, r.exitCode, r.stderr)
+	}
+}
+
+func TestChangeThatTheRegistryRefusesLeavesTheAppAsItWas(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		breaks func(admin, web *computer)
+		reason string
+	}{
+		"because it refuses the credential": {
+			func(admin, _ *computer) { admin.changeCredential("replace", "blog", "ghcr.io", "another password") },
+			"the registry ghcr.io refused the credential of the project blog",
+		},
+		"because the project has no credential": {
+			func(admin, _ *computer) { admin.changeCredential("remove", "blog", "ghcr.io", "") },
+			"the project blog has no credential for ghcr.io",
+		},
+		"because it does not answer": {
+			func(_, web *computer) { web.pullsWith("echo 'Error: connect: connection refused' >&2; exit 125") },
+			"the registry ghcr.io does not answer",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+			admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			before := admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+			unit := web.unitOfApp(before.ID)
+			test.breaks(admin, web)
+
+			// The machine has the image, which the change keeps.
+			r := admin.change("change", "blog/web", "--variable", "A=1", "--json")
+			checkFailure(t, r, "failed", "the app blog/web was not changed, and is as it was", test.reason)
+			if now := admin.appNow(); now.State != "running" || now.Image != before.Image || *now.Revision != *before.Revision {
+				t.Errorf("the app is %+v, want %+v", now, before)
+			}
+			if got := web.containersOf(before.ID); got != 1 {
+				t.Errorf("the app had %d containers, want the one from before", got)
+			}
+			if got := web.unitOfApp(before.ID); got != unit {
+				t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
+			}
+		})
+	}
+}
+
+func TestAppIsStoppedAndStartedWithoutItsRegistryAndItsCredential(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+	admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+	admin.changeCredential("remove", "blog", "ghcr.io", "")
+
+	for _, action := range []string{"stop", "start", "restart"} {
+		admin.changed(action, "blog/web")
+	}
+	if now := admin.appNow().State; now != "running" {
+		t.Errorf("the app is %s, want running", now)
+	}
+	if got := web.downloads(); got != 1 {
+		t.Errorf("Podman was asked for the image %d times, want only for the creation", got)
+	}
+}
+
 func TestDownloadUsesTheCredentialThatTheProjectHasAtThatMoment(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
