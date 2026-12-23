@@ -40,8 +40,8 @@ func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appea
 	return drift, nil
 }
 
-// compareUnit returns, with room for one more difference, how the unit of an app, and whether the app runs, are not as the
-// server recorded them.
+// compareUnit returns how the unit of an app, and whether the app runs, are not as the
+// server recorded them. It leaves room for what is different in the container.
 func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, error) {
 	path, err := unitPath(appID)
 	if err != nil {

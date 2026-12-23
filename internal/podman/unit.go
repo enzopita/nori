@@ -384,7 +384,8 @@ func dropAdditions(ctx context.Context, appID string) error {
 }
 
 // removeUnit undoes writeUnit, whether it worked or not, and what someone else added to
-// the unit. The container has to be stopped already. The settings and the service stay, because the other apps need them.
+// the unit. The container has to be stopped already. The settings and the service stay,
+// because the other apps need them.
 func removeUnit(ctx context.Context, appID string) error {
 	path, err := unitPath(appID)
 	if err != nil {

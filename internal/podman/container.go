@@ -11,8 +11,8 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// madeContainer is what the machine keeps of the container that an operation gave to an app, to
-// notice that the one that it has now is another one.
+// madeContainer is what the machine keeps of the container that an operation gave to an
+// app, to notice that the one that it has now is different.
 type madeContainer struct {
 	// Podman is the version that made it. Another one can describe the same container in
 	// other words.
