@@ -239,7 +239,7 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
-	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID, ofApp(of.ID)), removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -355,7 +355,7 @@ func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied
 	if err := removeUnit(ctx, of.ID); err != nil {
 		return false, err
 	}
-	if err := errors.Join(removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID)); err != nil {
+	if err := errors.Join(removeSecrets(ctx, ofApp(of.ID)), removeFiles(of.ID, ofApp(of.ID))); err != nil {
 		return false, err
 	}
 	if err := removeUnusedNetwork(ctx, of.Project); err != nil {

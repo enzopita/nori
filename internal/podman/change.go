@@ -28,7 +28,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order))))
+			return outcomeOf(ctx, false, errors.Join(err, removeSecrets(ctx, ofOperation(order)), removeFiles(order.App.ID, ofOperation(order))))
 		}
 		if made, err = journal.Made(); err != nil {
 			return app.Outcome{}, err
@@ -67,7 +67,7 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 
 // prepareChange does all that comes before the container of an app is replaced. It
 // changes nothing that the app has, and can run again after an interruption. If it
-// fails, what is left are the image and the secrets of the operation.
+// fails, what is left are the image, and the config files and secrets of the operation.
 func prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
@@ -164,15 +164,15 @@ func startingWithMachine(unit string) []byte {
 	return []byte(unit)
 }
 
-// cleanBefore is cleanAfter for a change that stays: the secrets from before it go.
+// cleanBefore is cleanAfter for a change that stays: what the app had before it goes.
 func cleanBefore(ctx context.Context, order app.Order) {
 	cleanAfter(ctx, order, func(name string) bool { return ofApp(order.App.ID)(name) && !ofOperation(order)(name) })
 }
 
-// cleanAfter removes the secrets that the app does not need after a change. If that
-// fails, they stay until the app is changed again or removed.
+// cleanAfter removes the secrets and the config files that the app does not need after a
+// change. If that fails, they stay until the app is changed again or removed.
 func cleanAfter(ctx context.Context, order app.Order, doomed func(name string) bool) {
-	if err := removeSecrets(ctx, doomed); err != nil {
-		slog.Error("could not remove the secrets that an app does not need anymore", "app", order.App.ID, "error", err)
+	if err := errors.Join(removeSecrets(ctx, doomed), removeFiles(order.App.ID, doomed)); err != nil {
+		slog.Error("could not remove the secrets and the config files that an app does not need anymore", "app", order.App.ID, "error", err)
 	}
 }

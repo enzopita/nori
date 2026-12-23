@@ -2,6 +2,7 @@ package podman
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,6 +44,10 @@ func writeFiles(order app.Order) ([]string, error) {
 			mode = 0o555
 		}
 		path := filepath.Join(folder, order.Operation, strconv.Itoa(i+1))
+		// An agent that something killed in the middle of this operation can have left one.
+		if err := private.RemoveUnfinished(path); err != nil {
+			return nil, err
+		}
 		written, err := private.Create(path)
 		if err != nil {
 			return nil, err
@@ -58,13 +63,32 @@ func writeFiles(order app.Order) ([]string, error) {
 	return paths, nil
 }
 
-// removeFiles removes the config files that an app has on the machine, if any.
-func removeFiles(appID string) error {
+// removeFiles removes the config files that operations with a doomed name gave to an app.
+// The name of an operation is how the ones of its secrets begin.
+func removeFiles(appID string, doomed func(name string) bool) error {
 	folder, err := filesOf(appID)
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(folder)
+	operations, err := os.ReadDir(folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	kept := false
+	for _, operation := range operations {
+		if !doomed(secretsOf(appID) + operation.Name() + "-") {
+			kept = true
+			continue
+		}
+		err = errors.Join(err, os.RemoveAll(filepath.Join(folder, operation.Name())))
+	}
+	if kept || err != nil {
+		return err
+	}
+	return os.Remove(folder)
 }
 
 // bindFile is how Podman reads that a container has a file of the machine, which it can
