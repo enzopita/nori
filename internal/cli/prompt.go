@@ -86,51 +86,67 @@ func confirm(command *cobra.Command, question string) (bool, error) {
 	if !ok || !term.IsTerminal(int(file.Fd())) {
 		return false, errNeedsYes
 	}
-	if _, err := fmt.Fprintf(command.ErrOrStderr(), "%s [y/N] ", question); err != nil {
-		return false, err
-	}
-	line, err := waitFor(command.Context(), func() ([]byte, error) {
-		line := make([]byte, 4096) // the terminal gives no more at a time
-		n, err := file.Read(line)  // a terminal gives one line at a time
-		return line[:n], err
-	})
+	line, err := readLine(command, file, question+" [y/N] ")
 	if errors.Is(err, io.EOF) {
-		line, err = nil, nil // Ctrl+D
+		line, err = "", nil // Ctrl+D
 	}
 	if err != nil {
 		return false, err
 	}
-	answer := strings.ToLower(strings.TrimSpace(string(line)))
+	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes", nil
 }
 
-// typedLimit is how many characters a terminal takes. It drops the ones after them
-// without a word.
+// typedLimit is how many characters a terminal takes, with the end of the line. It drops
+// the ones after them without a word.
 const typedLimit = 4096
+
+// checkTyped returns errTooLong if the terminal may have dropped a part of a line.
+func checkTyped(line string) error {
+	if utf8.RuneCountInString(line) >= typedLimit-1 {
+		return fmt.Errorf("%w to type it", errTooLong)
+	}
+	return nil
+}
 
 // readInput returns what a person types after a question, or the standard input if
 // it is not a terminal. If that has more bytes than the limit, it returns one more
 // than the limit.
 func readInput(command *cobra.Command, question string, limit int) ([]byte, error) {
-	ctx, stdin := command.Context(), command.InOrStdin()
+	stdin := command.InOrStdin()
 	file, ok := stdin.(*os.File)
 	if !ok || !term.IsTerminal(int(file.Fd())) {
-		return waitFor(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, int64(limit)+1)) })
+		return waitFor(command.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, int64(limit)+1)) })
 	}
+	line, err := readHiddenLine(command, file, question)
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil, errNothingGiven // Ctrl+C or Ctrl+D
+	case errors.Is(err, errTooLong):
+		return nil, fmt.Errorf("%w: use standard input", err)
+	case err != nil:
+		return nil, err
+	default:
+		return []byte(line), nil
+	}
+}
 
+// readHiddenLine asks the person at a terminal for a line, without showing it. It returns
+// io.EOF if they gave up, with Ctrl+C or Ctrl+D, or errTooLong.
+func readHiddenLine(command *cobra.Command, file *os.File, question string) (string, error) {
 	// The terminal stops showing what is typed before it asks, and shows it
 	// again however the reading ends.
 	terminal := int(file.Fd())
 	before, err := term.MakeRaw(terminal)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	stderr := command.ErrOrStderr()
 	prompt := term.NewTerminal(struct {
 		io.Reader
 		io.Writer
 	}{file, stderr}, "")
-	input, err := waitFor(ctx, func() ([]byte, error) {
+	input, err := waitFor(command.Context(), func() ([]byte, error) {
 		// The terminal would not say that it could not ask.
 		if _, err := io.WriteString(stderr, question); err != nil {
 			return nil, err
@@ -140,23 +156,41 @@ func readInput(command *cobra.Command, question string, limit int) ([]byte, erro
 		if err != nil && !errors.Is(err, term.ErrPasteIndicator) {
 			return nil, err
 		}
-		if utf8.RuneCountInString(line) >= typedLimit {
-			return nil, fmt.Errorf("%w to type it: use standard input", errTooLong)
+		if err := checkTyped(line); err != nil {
+			return nil, err
 		}
 		return []byte(line), nil
 	})
 	if restoreErr := term.Restore(terminal, before); restoreErr != nil {
-		return nil, errors.Join(err, restoreErr)
+		return "", errors.Join(err, restoreErr)
 	}
 	if err != nil {
 		// The error goes below what was asked, and matters more than this line.
 		fmt.Fprintln(stderr) //nolint:errcheck // see above
-		if errors.Is(err, io.EOF) {
-			return nil, errNothingGiven // Ctrl+C or Ctrl+D
-		}
-		return nil, err
+		return "", err
 	}
-	return input, nil
+	return string(input), nil
+}
+
+// readLine asks the person at a terminal for a line, which it shows. It returns io.EOF if
+// they gave up, with Ctrl+D, or errTooLong.
+func readLine(command *cobra.Command, file *os.File, question string) (string, error) {
+	if _, err := io.WriteString(command.ErrOrStderr(), question); err != nil {
+		return "", err
+	}
+	input, err := waitFor(command.Context(), func() ([]byte, error) {
+		line := make([]byte, 4*typedLimit) // each character has up to 4 bytes
+		n, err := file.Read(line)          // a terminal gives one line at a time
+		return line[:n], err
+	})
+	if err != nil {
+		return "", err
+	}
+	line := strings.TrimRight(string(input), "\r\n")
+	if err := checkTyped(line); err != nil {
+		return "", err
+	}
+	return line, nil
 }
 
 // waitFor returns what read returns, or why ctx ended before it did. A read

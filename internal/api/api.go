@@ -37,6 +37,8 @@ const (
 	AppsPath = "/api/v1/apps"
 	// OperationsPath is where operations are followed.
 	OperationsPath = "/api/v1/operations"
+	// ImportPlansPath is where a Compose file becomes a plan. It creates nothing.
+	ImportPlansPath = "/api/v1/import-plans"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
 	// RequestKeysPath is where a caller learns what a request with a key did.
@@ -82,6 +84,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerFollowLogs()
 	r.registerRegistryCredentials()
 	r.registerOperations()
+	r.registerImports()
 	r.registerContainers()
 	r.registerRequestKeys()
 	r.registerCertificateAuthority()

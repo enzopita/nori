@@ -99,7 +99,8 @@ func changeOfApp(action string) func(*testing.T, *computer, *computer) change {
 
 // changesWithoutKey are the ones that take no key, with the reason.
 var changesWithoutKey = map[string]string{
-	"post /api/v1/join": "a key belongs to an access token, and a machine joins with a join token, which works once",
+	"post /api/v1/import-plans": "it changes nothing, and is a post only because it takes files",
+	"post /api/v1/join":         "a key belongs to an access token, and a machine joins with a join token, which works once",
 }
 
 func TestEveryRequestThatChangesSomethingTakesAKey(t *testing.T) {

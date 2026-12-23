@@ -32,6 +32,7 @@ const (
 	ActionReadLogs        = "read-logs"
 	ActionReadOperation   = "read-operation"
 	ActionCancelOperation = "cancel-operation"
+	ActionPlanImport      = "plan-import"
 
 	ActionAddRegistryCredential     = "add-registry-credential" //nolint:gosec // G101: an action, not a credential
 	ActionListRegistryCredentials   = "list-registry-credentials"
