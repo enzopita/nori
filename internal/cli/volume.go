@@ -62,7 +62,10 @@ func readVolumes(texts []string) ([]app.UsedVolume, error) {
 func createdVolumesText(o api.Operation) string {
 	var text strings.Builder
 	for _, v := range o.Volumes {
-		if v.Created {
+		switch {
+		case v.Created && v.FromImage:
+			fmt.Fprintf(&text, "Created the volume %s for %s, where the image keeps data\n", v.Name, v.Folder)
+		case v.Created:
 			fmt.Fprintf(&text, "Created the volume %s for %s\n", v.Name, v.Folder)
 		}
 	}

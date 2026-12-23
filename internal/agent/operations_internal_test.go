@@ -35,6 +35,15 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
 		"with an image that is a flag":       func(o *app.Order) { o.Document.Image = "--root=/" },
+		"with a folder of the machine":       func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}} },
+		"with an option for a volume":        func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data:dev"}} },
+		"with a volume over the whole app":   func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/"}} },
+		"with two volumes in one folder": func(o *app.Order) {
+			o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data"}, {Volume: "mnopqrstuvwx", Folder: "/data"}}
+		},
+		"without a volume of its document": func(o *app.Order) {
+			o.Document.Volumes = []app.UsedVolume{{Name: "data", Folder: "/data"}}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

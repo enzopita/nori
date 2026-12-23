@@ -45,6 +45,9 @@ type Order struct {
 	Volumes   []Mount  `json:"volumes,omitempty"` // the ones that the app has, in every folder that the server knows
 }
 
+// idLength is how many characters an ID has.
+const idLength = 12
+
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
 
 // IsID reports whether a text can be the ID of something that the server created.
@@ -79,6 +82,9 @@ type Outcome struct {
 	// if it does not work with it. Otherwise, the machine is as it was before.
 	Applied bool   `json:"applied"`
 	Image   string `json:"image,omitempty"` // exact version that the app has, if it was applied
+	// DataFolders are the ones where the image keeps data, and where the order had no
+	// volume. The agent created the DataVolume of each one, if the order was applied.
+	DataFolders []string `json:"data_folders,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.
@@ -121,7 +127,7 @@ func (p Progress) Check() error {
 	if full, err := FullImage(p.Outcome.Image); err != nil || full != p.Outcome.Image {
 		return errors.New("the operation ended without the exact version of the image")
 	}
-	return nil
+	return checkDataFolders(p.Outcome.DataFolders)
 }
 
 // maxReason is how many characters the reason of a result can have.

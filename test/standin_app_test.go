@@ -20,12 +20,14 @@ import (
 const digestOfImage = "sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 
 // podmanForApps is the part of the stand-in for Podman that creates apps. A test
-// changes what a download does with pull.sh.
+// changes what a download does with pull.sh, and says with image-volumes in which
+// folders the images keep data.
 const podmanForApps = `"pull --quiet "*)
 	[ -e "$HOME/pull.sh" ] && . "$HOME/pull.sh"
 	echo 6829467b9c16a1c6e24da47133fdfd63f0a297a39d39e3d642c3454b2d03ceb2 ;;
 "image inspect "*)
-	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":null}}]' ;;
+	folders=$(cat "$HOME/image-volumes" 2>/dev/null || echo null)
+	echo '[{"Digest":"` + digestOfImage + `","Os":"linux","Architecture":"` + runtime.GOARCH + `","Config":{"Volumes":'"$folders"'}}]' ;;
 "volume ls --format json")
 	list=$(cat "$HOME"/volume-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -149,6 +151,23 @@ func (c *computer) endsApp(id string) {
 func (c *computer) pullsWith(script string) {
 	c.t.Helper()
 	if err := os.WriteFile(filepath.Join(c.home, "pull.sh"), []byte(script), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// keepsDataIn makes every image that Podman downloads declare a volume for these
+// folders.
+func (c *computer) keepsDataIn(folders ...string) {
+	c.t.Helper()
+	declared := map[string]struct{}{}
+	for _, folder := range folders {
+		declared[folder] = struct{}{}
+	}
+	content, err := json.Marshal(declared)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.home, "image-volumes"), content, 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 }

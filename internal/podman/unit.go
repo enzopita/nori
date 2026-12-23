@@ -71,10 +71,9 @@ func (u *unit) content() ([]byte, error) {
 	return []byte(u.text.String()), nil
 }
 
-// appUnit returns the unit of an app that runs the exact version of an image, with
-// these volumes. If it starts with the machine, systemd starts it without the help of
-// Nori (ADR 0003).
-func appUnit(of app.App, image string, mounts []app.Mount, startsWithMachine bool) ([]byte, error) {
+// appUnit returns the unit of an app. If it starts with the machine, systemd starts it
+// without the help of Nori (ADR 0003).
+func appUnit(of app.App, runs configuration, startsWithMachine bool) ([]byte, error) {
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
@@ -83,7 +82,7 @@ func appUnit(of app.App, image string, mounts []app.Mount, startsWithMachine boo
 
 	u.section("Container")
 	u.set("ContainerName", name)
-	u.set("Image", image)
+	u.set("Image", runs.image)
 	u.set("Label", appLabel+"="+of.ID)
 	u.set("Label", projectLabel+"="+of.Project.ID)
 	u.set("Label", rangeLabel+"="+ids)
@@ -95,7 +94,7 @@ func appUnit(of app.App, image string, mounts []app.Mount, startsWithMachine boo
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
-	for _, mount := range mounts {
+	for _, mount := range runs.mounts {
 		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
 	}
 

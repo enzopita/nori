@@ -174,10 +174,9 @@ func TestPodmanImageThatAnAppCannotUseIsRefused(t *testing.T) {
 		image  *appImage // nil if the registry does not have it
 		reason string
 	}{
-		"because it does not exist":                    {nil, "does not exist"},
-		"because it is for another architecture":       {&appImage{architecture: other}, "has no version for " + runtime.GOARCH},
-		"because no version is for this architecture":  {&appImage{architecture: other, inIndex: true}, "has no version for " + runtime.GOARCH},
-		"because it keeps data, and nori has no place": {&appImage{volume: "/data"}, "keeps data in /data"},
+		"because it does not exist":                   {nil, "does not exist"},
+		"because it is for another architecture":      {&appImage{architecture: other}, "has no version for " + runtime.GOARCH},
+		"because no version is for this architecture": {&appImage{architecture: other, inIndex: true}, "has no version for " + runtime.GOARCH},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

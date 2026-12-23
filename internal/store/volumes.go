@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"regexp"
+	"slices"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -162,4 +165,54 @@ func (c *OperationChange) RemoveCreatedVolumes(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE volumes SET removed_at = unixepoch()
 		WHERE id IN (SELECT volume_id FROM operation_volumes WHERE operation_id = ? AND created)`, c.Operation.ID)
 	return err
+}
+
+// AddDataVolumes records the volumes that the machine created because the image keeps
+// data in these folders. A folder where the operation already has a volume is not one
+// of them.
+func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) error {
+	of := c.Operation.App
+	for _, folder := range folders {
+		if slices.ContainsFunc(c.Operation.Volumes, func(v PlacedVolume) bool { return v.Folder == folder }) {
+			continue
+		}
+		volume := PlacedVolume{ID: app.DataVolume(c.Operation.ID, folder), Folder: folder, Created: true, FromImage: true}
+		var err error
+		if volume.Name, err = c.freeVolumeName(ctx, of.Name+"-"+path.Base(folder)); err != nil {
+			return err
+		}
+		if _, err := c.tx.ExecContext(ctx, `INSERT INTO volumes (id, project_id, machine_id, name)
+			SELECT ?, project_id, machine_id, ? FROM apps WHERE id = ?`, volume.ID, volume.Name, of.ID); err != nil {
+			return err
+		}
+		if err := useVolume(ctx, c.tx, c.Operation.ID, volume); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// notInVolumeNames are the characters that a folder can have, and the name of a volume
+// cannot.
+var notInVolumeNames = regexp.MustCompile("[^A-Za-z0-9._-]+")
+
+// freeVolumeName returns the first name that no volume of the project of the operation
+// has: the one that is wanted, or one like it with a number.
+func (c *OperationChange) freeVolumeName(ctx context.Context, wanted string) (string, error) {
+	wanted = notInVolumeNames.ReplaceAllString(wanted, "-")
+	for number := 1; ; number++ {
+		suffix := ""
+		if number > 1 {
+			suffix = fmt.Sprintf("-%d", number)
+		}
+		name := wanted[:min(len(wanted), app.VolumeNameMaxLength-len(suffix))] + suffix
+		var taken bool
+		if err := c.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM volumes WHERE project_id = ? AND name = ? AND removed_at IS NULL)`,
+			c.Operation.App.Project.ID, name).Scan(&taken); err != nil {
+			return "", err
+		}
+		if !taken {
+			return name, nil
+		}
+	}
 }

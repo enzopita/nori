@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -12,20 +11,25 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// download downloads an image and returns the exact version that the machine got.
-// It fails if an app cannot run it here.
-func download(ctx context.Context, image string) (exact string, err error) {
+// downloaded is an image that the machine has.
+type downloaded struct {
+	exact   string   // the version that the machine got
+	folders []string // where it keeps data, in order
+}
+
+// download downloads an image. It fails if an app cannot run it here.
+func download(ctx context.Context, image string) (downloaded, error) {
 	full, err := app.FullImage(image)
 	if err != nil {
-		return "", err
+		return downloaded{}, err
 	}
 	id, err := run(ctx, "pull", "--quiet", full)
 	if err != nil {
-		return "", whyNotDownloaded(full, err)
+		return downloaded{}, whyNotDownloaded(full, err)
 	}
 	output, err := run(ctx, "image", "inspect", strings.TrimSpace(string(id)))
 	if err != nil {
-		return "", fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
+		return downloaded{}, fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
 	}
 	var found []struct {
 		Digest       string `json:"Digest"`
@@ -36,23 +40,32 @@ func download(ctx context.Context, image string) (exact string, err error) {
 		} `json:"Config"`
 	}
 	if err := json.Unmarshal(output, &found); err != nil {
-		return "", fmt.Errorf("cannot read what Podman says of the image %s: %w", full, err)
+		return downloaded{}, fmt.Errorf("cannot read what Podman says of the image %s: %w", full, err)
 	}
 	if len(found) != 1 {
-		return "", fmt.Errorf("the image %s was downloaded, and Podman does not have it", full)
+		return downloaded{}, fmt.Errorf("the image %s was downloaded, and Podman does not have it", full)
 	}
 	// Podman downloads an image that has only one version whatever that one is for.
 	if found[0].OS != runtime.GOOS || found[0].Architecture != runtime.GOARCH {
-		return "", noVersion(full)
+		return downloaded{}, noVersion(full)
 	}
-	if folders := slices.Sorted(maps.Keys(found[0].Config.Volumes)); len(folders) > 0 {
-		return "", fmt.Errorf("the image %s keeps data in %s, and Nori has no volumes yet: the app would lose that data each time that it starts",
-			full, strings.Join(folders, ", "))
+	var folders []string
+	for written := range found[0].Config.Volumes {
+		folder, err := app.DataFolder(written)
+		if err != nil {
+			return downloaded{}, err
+		}
+		folders = append(folders, folder)
 	}
+	slices.Sort(folders)
 	// An image for several architectures has a digest, and each of its versions has
 	// another. This is one of the two, as the version of Podman prefers. Neither ever
 	// means another image, but two digests can mean the same one.
-	return app.ExactImage(full, found[0].Digest)
+	exact, err := app.ExactImage(full, found[0].Digest)
+	if err != nil {
+		return downloaded{}, err
+	}
+	return downloaded{exact: exact, folders: slices.Compact(folders)}, nil
 }
 
 func noVersion(image string) error {

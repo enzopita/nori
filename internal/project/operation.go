@@ -176,7 +176,7 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
 			return errors.Join(change.RemoveApp(ctx), change.RemoveCreatedVolumes(ctx))
 		}
-		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
+		return errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded))
 	default:
 		return errors.New("nobody knows what the action of the operation leaves")
 	}

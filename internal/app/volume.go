@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"path"
@@ -73,6 +75,41 @@ func isFolder(text string) bool {
 		return unicode.IsSpace(r) || !unicode.IsPrint(r) || strings.ContainsRune(`"'\%$:`, r)
 	})
 	return !unsafe && len(text) <= maxFolder && path.IsAbs(text) && path.Clean(text) == text && text != "/"
+}
+
+// DataFolder returns a folder where an image keeps data, as the image writes it, in
+// the form of the folder of a volume. It fails if no volume can be there.
+func DataFolder(written string) (string, error) {
+	folder := path.Clean(written)
+	if !isFolder(folder) {
+		return "", fmt.Errorf("the image keeps data in %s, where Nori cannot put a volume", written)
+	}
+	return folder, nil
+}
+
+// DataVolume returns the ID of the volume that an operation creates for a folder where
+// the image keeps data. Only the agent learns which folders those are, and only the
+// server decides which volumes exist. So both of them make the same ID, from one that
+// the server chose, and an operation that begins again finds the volume that it made.
+func DataVolume(operation, folder string) string {
+	sum := sha256.Sum256([]byte(operation + ":" + folder))
+	return strings.ToLower(base32.StdEncoding.EncodeToString(sum[:]))[:idLength]
+}
+
+// checkDataFolders returns why an agent cannot have created volumes for these folders,
+// if it cannot.
+func checkDataFolders(folders []string) error {
+	if len(folders) > maxVolumes {
+		return errTooManyVolumes
+	}
+	taken := map[string]bool{}
+	for _, folder := range folders {
+		if !isFolder(folder) || taken[folder] {
+			return errors.New("the operation created a volume where none can be")
+		}
+		taken[folder] = true
+	}
+	return nil
 }
 
 // CheckMounts returns why the volumes of an order are not the ones that its document

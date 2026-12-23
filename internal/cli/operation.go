@@ -95,6 +95,9 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 		case api.OperationSucceeded:
 			return answer(command, o, doneText(o))
 		case api.OperationFailed:
+			if appExists(o) {
+				report(command, strings.TrimSuffix(createdVolumesText(o), "\n"))
+			}
 			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
 		default:
 			return fmt.Errorf("%w: the operation %s has a result that only a newer version of it knows", client.ErrUnexpectedAnswer, o.ID)
@@ -161,8 +164,13 @@ func doneText(o api.Operation) string {
 
 func failedText(o api.Operation) string {
 	name := fullName(o.Project, o.App)
-	if slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting }) {
+	if appExists(o) {
 		return fmt.Sprintf("the app %s was created, but did not become ready, so it is stopped", name)
 	}
 	return fmt.Sprintf("the app %s was not created", name)
+}
+
+// appExists reports whether an operation that creates an app, and that failed, left it.
+func appExists(o api.Operation) bool {
+	return slices.ContainsFunc(o.Steps, func(s api.BegunStep) bool { return s.Step == api.StepStarting })
 }

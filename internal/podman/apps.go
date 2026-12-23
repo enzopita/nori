@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,12 +35,12 @@ const checkInterval = 500 * time.Millisecond
 // on the app exists: if it does not become ready, it stays stopped, also when the
 // machine starts again.
 func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
-	image, err := a.prepare(ctx, order, begin)
+	runs, err := a.prepare(ctx, order, begin)
 	if err != nil {
 		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
 	}
-	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: image}
-	if err := a.startFirst(ctx, order, image, begin); err != nil {
+	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: runs.image, DataFolders: runs.dataFolders}
+	if err := a.startFirst(ctx, order.App, runs, begin); err != nil {
 		outcome.Result, outcome.Reason = app.Failed, app.Printable(err.Error())
 		if ctx.Err() != nil {
 			return outcome // the agent is stopping, and the app can still become ready
@@ -51,31 +52,54 @@ func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step)
 	return outcome
 }
 
-// prepare does all that comes before the container, and returns the exact version of
-// the image. If it fails, the machine is as it was, except for the image.
-func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (image string, err error) {
+// configuration is what an app runs, once the machine knows its image.
+type configuration struct {
+	image       string // exact version
+	mounts      []app.Mount
+	dataFolders []string // the ones whose mounts are there only because of the image
+}
+
+// configure adds what the image says to what an order says. The app would lose what it
+// keeps in a folder of the image each time that it starts, so each one of them has a
+// volume.
+func configure(order app.Order, image downloaded) configuration {
+	c := configuration{image: image.exact, mounts: slices.Clone(order.Volumes)}
+	for _, folder := range image.folders {
+		if slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder }) {
+			continue
+		}
+		c.mounts = append(c.mounts, app.Mount{Volume: app.DataVolume(order.Operation, folder), Folder: folder, New: true})
+		c.dataFolders = append(c.dataFolders, folder)
+	}
+	return c
+}
+
+// prepare does all that comes before the container, and returns what the container
+// will run. If it fails, the machine is as it was, except for the image.
+func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step) error) (configuration, error) {
 	if err := begin(app.Downloading); err != nil {
-		return "", err
+		return configuration{}, err
 	}
-	image, err = download(ctx, order.Document.Image)
+	image, err := download(ctx, order.Document.Image)
 	if err != nil {
-		return "", err
+		return configuration{}, err
 	}
-	content, err := appUnit(order.App, image, order.Volumes, false)
+	runs := configure(order, image)
+	content, err := appUnit(order.App, runs, false)
 	if err != nil {
-		return "", err
+		return configuration{}, err
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
 	kept, err := volumes(ctx)
 	if err != nil {
-		return "", err
+		return configuration{}, err
 	}
 	created, err := reserve(ctx, order.App, kept)
 	if err != nil {
-		return "", err
+		return configuration{}, err
 	}
-	err = createVolumes(ctx, order, order.Volumes, kept)
+	err = createVolumes(ctx, order, runs.mounts, kept)
 	if err == nil {
 		err = writeUnit(ctx, order.App.ID, content)
 	}
@@ -87,18 +111,17 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 			_, removeErr := run(unstoppable, "network", "rm", networkName(order.App.Project.ID))
 			err = errors.Join(err, removeErr)
 		}
-		return "", err
+		return configuration{}, err
 	}
-	return image, nil
+	return runs, nil
 }
 
 // startFirst starts the container of a new app, and returns why the app did not
 // become ready, if it did not. The app starts with the machine only once it is.
-func (a *Apps) startFirst(ctx context.Context, order app.Order, image string, begin func(app.Step) error) error {
+func (a *Apps) startFirst(ctx context.Context, of app.App, runs configuration, begin func(app.Step) error) error {
 	if err := begin(app.Starting); err != nil {
 		return err
 	}
-	of := order.App
 	if _, err := systemd.Control(ctx, "start", service(of.ID)); err != nil {
 		slog.Error("could not start the container of an app", "app", of.ID, "error", err)
 		return fmt.Errorf("the container could not start, and the machine says why: journalctl --user --unit %s", service(of.ID))
@@ -109,7 +132,7 @@ func (a *Apps) startFirst(ctx context.Context, order app.Order, image string, be
 	if err := waitUntilReady(ctx, of.ID); err != nil {
 		return err
 	}
-	content, err := appUnit(of, image, order.Volumes, true)
+	content, err := appUnit(of, runs, true)
 	if err != nil {
 		return err
 	}

@@ -286,3 +286,124 @@ func TestVolumeThatAnOperationIsCreatingIsRefused(t *testing.T) {
 	}
 	admin.createdApp("blog/db", "--volume", "data:/data")
 }
+
+func TestFolderWhereTheImageKeepsDataGetsAVolume(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data", "/etc/db/")
+
+	r := admin.createApp("blog/db", "--image", "redis:8", "--volume", "settings:/etc/db", "--volume", "more:/more")
+	if r.exitCode != 0 {
+		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+	}
+	checkLines(t, r.stdout,
+		`^Created the app blog/db on web, and it is running$`,
+		`^Created the volume db-data for /data, where the image keeps data$`,
+		`^Created the volume settings for /etc/db$`,
+		`^Created the volume more for /more$`,
+	)
+	created := admin.volumeNamed("blog/db-data")
+	if created.Machine != "web" || !slices.Equal(created.Apps, []string{"db"}) {
+		t.Errorf("the volume is %+v, want it on web and only the app db to use it", created)
+	}
+	shown := readJSON[app](admin, "app", "show", "blog/db")
+	want := []placedVolume{
+		{ID: created.ID, Name: "db-data", Folder: "/data", FromImage: true},
+		{ID: admin.volumeNamed("blog/settings").ID, Name: "settings", Folder: "/etc/db"},
+		{ID: admin.volumeNamed("blog/more").ID, Name: "more", Folder: "/more"},
+	}
+	if !slices.Equal(shown.Volumes, want) {
+		t.Errorf("the app has the volumes %+v, want %+v", shown.Volumes, want)
+	}
+	kept := web.keptVolumes()
+	for _, volume := range want {
+		if !slices.Contains(kept, volumePrefix+volume.ID) {
+			t.Errorf("the machine has the volumes %v, which do not have %s", kept, volume.Name)
+		}
+	}
+	if len(kept) != len(want) {
+		t.Errorf("the machine has the volumes %v, want %d", kept, len(want))
+	}
+}
+
+func TestVolumeForTheImageGetsANameThatIsFree(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/first", "--volume", "db-data:/data")
+	long := strings.Repeat("a", 70)
+	web.keepsDataIn("/data", "/var/lib/data", "/a+b", "/"+long)
+	var names []string
+	for _, volume := range admin.createdApp("blog/db").Volumes {
+		names = append(names, volume.Folder+" "+volume.Name)
+	}
+	want := []string{"/a+b db-a-b", "/" + long + " db-" + long[:61], "/data db-data-2", "/var/lib/data db-data-3"}
+	if !slices.Equal(names, want) {
+		t.Errorf("the app has the volumes %q, want %q", names, want)
+	}
+}
+
+func TestImageWithAFolderThatNoVolumeCanHaveIsRefused(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.keepsDataIn("/data", "/my data")
+	r := admin.createApp("blog/db", "--image", "redis:8")
+	if r.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if want := "keeps data in /my data, where nori cannot put a volume"; !strings.Contains(strings.ToLower(r.stderr), want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	if kept := web.keptVolumes(); len(kept) != 0 {
+		t.Errorf("the machine has the volumes %v, want none", kept)
+	}
+}
+
+func TestVolumesOfAnAppThatDidNotBecomeReadyAreKept(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.failsToRunApps()
+	web.keepsDataIn("/data")
+	r := admin.createApp("blog/db", "--image", "redis:8")
+	if r.exitCode != exitNotDone {
+		t.Errorf("app create exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
+	if want := "Created the volume db-data for /data, where the image keeps data\n"; !strings.Contains(r.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", r.stderr, want)
+	}
+	created := admin.volumeNamed("blog/db-data")
+	if want := []string{"db"}; !slices.Equal(created.Apps, want) {
+		t.Errorf("the apps %v use the volume, want %v", created.Apps, want)
+	}
+	if got, want := web.keptVolumes(), []string{volumePrefix + created.ID}; !slices.Equal(got, want) {
+		t.Errorf("the machine has the volumes %v, want %v", got, want)
+	}
+}
+
+// Someone else can control the machine, which then says that it created volumes where
+// the app has one already, or where none can be.
+func TestVolumesThatAMachineCannotHaveCreatedAreNotKept(t *testing.T) {
+	t.Parallel()
+	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `","data_folders":`
+	t.Run("where the document has one", func(t *testing.T) {
+		t.Parallel()
+		admin := hostileMachine(t, created+`["/data","/more"]}}`, nil)
+		var names []string
+		for _, volume := range admin.createdApp("blog/web", "--volume", "data:/data").Volumes {
+			names = append(names, volume.Folder+" "+volume.Name)
+		}
+		if want := []string{"/data data", "/more web-more"}; !slices.Equal(names, want) {
+			t.Errorf("the app has the volumes %q, want %q", names, want)
+		}
+	})
+	t.Run("where none can be", func(t *testing.T) {
+		t.Parallel()
+		admin := hostileMachine(t, created+`["/\u001b[2J"]}}`, nil)
+		started := admin.startsApp()
+		for range 5 { // a server that believes it would show it by then
+			time.Sleep(100 * time.Millisecond)
+			if o := admin.operation(started.ID); o.Result != "running" || len(o.Volumes) != 0 {
+				t.Fatalf("the operation is %+v, want it to be running and to say nothing", o)
+			}
+		}
+	})
+}
