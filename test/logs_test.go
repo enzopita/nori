@@ -150,8 +150,9 @@ func TestLogsShowOnlyWhatIsNotTooOld(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)
 	web.appWrites(created.ID, written{text: "days ago", age: 50 * time.Hour}, written{text: "hours ago", age: 3 * time.Hour}, written{text: "now"})
+	// Each case waits for the tests that wait already, so "now" can be many minutes ago.
 	for name, test := range map[string]struct{ since, want string }{
-		"of some minutes":   {"10m", "now\n"},
+		"of minutes":        {"90m", "now\n"},
 		"of hours":          {"4h30m", "hours ago\nnow\n"},
 		"of days":           {"2d", "hours ago\nnow\n"},
 		"of more days":      {"3d", "days ago\nhours ago\nnow\n"},
