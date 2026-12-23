@@ -63,6 +63,17 @@ func runAsApp(args []string) int {
 		}
 		fmt.Println("ended")
 		return 3
+	case "signal": // ends some time after any signal, with an exit code that says which one
+		after, err := time.ParseDuration(args[1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		received := make(chan os.Signal, 1)
+		signal.Notify(received, syscall.SIGINT, syscall.SIGTERM, syscall.Signal(37)) // SIGRTMIN+3
+		got := <-received
+		time.Sleep(after)
+		return 100 + int(got.(syscall.Signal)) //nolint:forcetypeassert // Linux has no others
 	case "read": // prints a file, such as what Linux says of the first program of the container
 		content, err := os.ReadFile(args[1])
 		if err != nil {

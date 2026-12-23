@@ -22,8 +22,8 @@ const (
 	// limit everywhere.
 	maxText = 128 << 10
 	// maxTexts is what Nori takes for all of them together, each one with the pointer
-	// that Linux also counts. Linux takes a quarter of the limit of the stack, which is
-	// 2 MiB by default. The other half is for what the image has.
+	// that Linux also counts, unless the app has a smaller stack. Linux takes 2 MiB with
+	// the stack that systems give, and the other half is for what the image has.
 	maxTexts = 1 << 20
 	// pointer is how many bytes one has on every architecture that Nori runs on.
 	pointer = 8
@@ -67,9 +67,22 @@ func (d Document) Environment() (map[string]string, error) {
 	return received, nil
 }
 
+// roomForTexts returns how many bytes the variables and the arguments can have together.
+// Linux gives them a quarter of the limit of the stack, or 128 KiB if that is more, and
+// half of it is for what the image has.
+func (d Document) roomForTexts() int64 {
+	const least = 128 << 10
+	for _, limit := range d.Ulimits {
+		if limit.Name == "stack" && limit.Soft != Unlimited {
+			return min(maxTexts, max(limit.Soft/4, least)/2)
+		}
+	}
+	return maxTexts
+}
+
 // checkSizes returns an InvalidError if Linux could refuse to start a program with
 // these variables and arguments, as the program receives them.
-func checkSizes(variables map[string]string, program Program) error {
+func (d Document) checkSizes(variables map[string]string, program Program) error {
 	arguments, all := 0, 0
 	blamed := "entrypoint"
 	for _, part := range []struct {
@@ -98,10 +111,15 @@ func checkSizes(variables map[string]string, program Program) error {
 		}
 		all += size + pointer
 	}
-	if all > maxTexts {
+	switch room := d.roomForTexts(); {
+	case int64(all) <= room:
+		return nil
+	case room < maxTexts:
+		return InvalidError{"variables", fmt.Errorf("the variables have more than %d KiB together, with the entrypoint and the command, "+
+			"which is what the limit of the stack in ulimits leaves for them. Larger values have to be files", room>>10)}
+	default:
 		return InvalidError{"variables", errTooLargeAll}
 	}
-	return nil
 }
 
 // unescape returns the text that a person wrote in a document for a program: $${ is

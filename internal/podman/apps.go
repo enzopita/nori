@@ -143,6 +143,9 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 	if err != nil {
 		return "", err
 	}
+	if err := checkLimits(ctx, *order.Document); err != nil {
+		return "", err
+	}
 	if err := journal.Begin(app.Downloading); err != nil {
 		return "", err
 	}
@@ -154,7 +157,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (i
 	if err != nil {
 		return "", err
 	}
-	content, err := configuration{app: order.App, image: got.exact, arguments: arguments, variables: variables}.unit()
+	content, err := configuration{app: order.App, document: *order.Document, image: got.exact, arguments: arguments, variables: variables}.unit()
 	if err != nil {
 		return "", err
 	}

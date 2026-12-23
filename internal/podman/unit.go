@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -120,6 +121,64 @@ func (u *unit) setArguments(arguments []string) error {
 	return nil
 }
 
+// setOptions writes the options about how an app runs, which were checked. Podman has a
+// value of its own for each one that the document does not have.
+func (u *unit) setOptions(d app.Document) {
+	if d.User != "" {
+		u.set("User", d.User)
+	}
+	if d.WorkingDirectory != "" {
+		u.set("WorkingDir", d.WorkingDirectory)
+	}
+	// Quadlet has an option for the memory only since Podman 5.5, and none for the CPUs.
+	if d.Memory != 0 {
+		u.set("PodmanArgs", fmt.Sprintf("--memory=%d", d.Memory))
+	}
+	if d.CPUs != 0 {
+		// --cpus would cut a part of a CPU: 0.29 becomes 0.28999.
+		const period = 100000
+		u.set("PodmanArgs", fmt.Sprintf("--cpu-period=%d", period))
+		u.set("PodmanArgs", fmt.Sprintf("--cpu-quota=%.0f", d.CPUs*period))
+	}
+	if d.Processes != 0 {
+		u.set("PidsLimit", strconv.FormatInt(d.Processes, 10))
+	}
+	if d.ShmSize != 0 {
+		u.set("ShmSize", strconv.FormatInt(d.ShmSize, 10))
+	}
+	for _, folder := range d.Tmpfs {
+		options := []string{}
+		if folder.Size != 0 {
+			options = append(options, fmt.Sprintf("size=%d", folder.Size))
+		}
+		if folder.Mode != "" {
+			options = append(options, "mode="+folder.Mode)
+		}
+		value := folder.Folder
+		if len(options) > 0 {
+			value += ":" + strings.Join(options, ",")
+		}
+		u.set("Tmpfs", value)
+	}
+	for _, limit := range d.Ulimits {
+		u.set("Ulimit", fmt.Sprintf("%s=%d:%d", limit.Name, limit.Soft, limit.Hard))
+	}
+	if d.Init {
+		u.set("RunInit", "true")
+	}
+	if d.ReadOnly {
+		u.set("ReadOnly", "true")
+	}
+	for _, host := range d.ExtraHosts {
+		u.set("AddHost", host.Name+":"+host.Address)
+	}
+	if d.StopSignal != "" {
+		u.set("StopSignal", d.StopSignal)
+	}
+}
+
+func seconds(d time.Duration) string { return strconv.FormatInt(int64(d/time.Second), 10) }
+
 // holds reports whether a unit can have a text exactly. It cannot have NUL, which
 // ends a text for Linux. Quadlet writes U+0080 as a byte that is not UTF-8, and
 // systemd ignores a line that has one, or that has a noncharacter of Unicode.
@@ -167,6 +226,7 @@ func (u *unit) content() ([]byte, error) {
 // the machine has it.
 type configuration struct {
 	app       app.App
+	document  app.Document
 	image     string   // exact version
 	arguments []string // of the container, with its program first, or none for the ones of the image
 	variables []variable
@@ -208,6 +268,14 @@ func (c configuration) unit() ([]byte, error) {
 	if err := u.setArguments(c.arguments); err != nil {
 		return nil, err
 	}
+	u.setOptions(c.document)
+	stopTime, err := c.document.StopTime()
+	if err != nil {
+		return nil, err
+	}
+	if stopTime != 0 {
+		u.set("StopTimeout", seconds(stopTime))
+	}
 
 	u.section("Service")
 	// %E is the folder of the configuration of the user.
@@ -225,6 +293,11 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("RestartSec", "1")
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
+	if stopTime != 0 {
+		// systemd would end the container after a time of its own, which can be shorter.
+		// Podman needs a while after the app ended.
+		u.set("TimeoutStopSec", seconds(stopTime+time.Minute))
+	}
 	return u.content()
 }
 

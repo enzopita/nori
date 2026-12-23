@@ -41,6 +41,8 @@ const podmanForApps = `"pull --quiet "*)
 "secret rm --ignore "*)
 	shift 3
 	for name; do rm -f "$HOME/secret-$name"; done ;;
+"info --format json")
+	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
 "volume ls --format json") echo "[]" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
