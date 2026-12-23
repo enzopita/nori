@@ -4,6 +4,7 @@ package test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,6 +140,7 @@ type computer struct {
 	t       *testing.T
 	home    string
 	path    string   // where it finds programs
+	binary  string   // the nori that it runs, or empty for the one of the tests
 	network *network // the one that it is in, or nil for the one of the tests
 	openSSL string   // file with the settings of OpenSSL, or empty for the ones of the tests
 	real    bool     // whether it is the one that runs the tests, as it is
@@ -161,7 +163,7 @@ func (c *computer) in(t *testing.T) *computer {
 }
 
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
-	command := append([]string{noriBinary}, args...)
+	command := append([]string{cmp.Or(c.binary, noriBinary)}, args...)
 	if c.network != nil {
 		// Only root can enter the network, and nori does not run as root.
 		command = c.network.inside(append(asOrdinaryUser(), command...)...)
