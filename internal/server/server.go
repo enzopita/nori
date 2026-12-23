@@ -53,9 +53,9 @@ type Started struct {
 }
 
 // garbagePercent is how much garbage the server lets pile up, compared with the memory
-// that it uses. That is half of what Go does by itself: the server has little to do and
-// a budget of memory, which the garbage of many callers would exceed.
-const garbagePercent = 50
+// that it uses. Go lets it reach 100 by itself, and then the garbage of many callers
+// exceeds the budget of memory. The server has little to do, so it can look more often.
+const garbagePercent = 30
 
 // Run serves until ctx is done. It calls started once, when it is ready to
 // answer, and gives up if started fails.

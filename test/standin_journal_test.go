@@ -2,6 +2,7 @@ package test
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -56,7 +57,7 @@ func (s systemd) addToJournal(entries ...journalEntry) error {
 		}
 		lines = append(append(lines, line...), '\n')
 	}
-	_, err = file.Write(lines) // all at once, so that nobody reads half of an entry
+	_, err = file.Write(lines)
 	return err
 }
 
@@ -78,6 +79,7 @@ func (s systemd) readJournal(from int64) (entries []journalEntry, next int64, er
 	if err != nil {
 		return nil, 0, err
 	}
+	content = content[:bytes.LastIndexByte(content, '\n')+1] // the rest is still being written
 	for line := range strings.Lines(string(content)) {
 		var entry journalEntry
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
