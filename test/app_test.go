@@ -175,6 +175,22 @@ func (c *computer) waitForStep(id, step string) {
 	waitUntil(c.t, "the operation is "+step, func() bool { return slices.Contains(c.operation(id).steps(), step) })
 }
 
+// waitLongerForStep does what waitForStep does, for a step that the real Podman first has to
+// download an image for, however busy the machine is.
+func (c *computer) waitLongerForStep(id, step string) {
+	c.t.Helper()
+	waitAtMost(c.t, operationPatience, "the operation is "+step, func() bool {
+		now := c.operation(id)
+		if slices.Contains(now.steps(), step) {
+			return true
+		}
+		if now.EndedAt != "" {
+			c.t.Fatalf("the operation ended before it was %s: %s (%s)", step, now.Result, now.Reason)
+		}
+		return false
+	})
+}
+
 // startServerWithMachine starts a server that has the machine web and the project
 // blog, and returns it with the person who is signed in and the machine.
 func startServerWithMachine(t *testing.T) (s *server, admin, web *computer) {

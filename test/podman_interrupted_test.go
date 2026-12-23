@@ -34,7 +34,7 @@ func TestPodmanOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			}
 			defer release()
 			started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-			admin.waitForStep(started.ID, step)
+			admin.waitLongerForStep(started.ID, step)
 			startOf := func() string { return m.property(app{ID: started.AppID}, "InvocationID") }
 			before := startOf()
 
@@ -189,7 +189,7 @@ func TestPodmanOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) 
 	release := registry.hold()
 	defer release()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", image, "--no-wait")
-	admin.waitForStep(started.ID, "downloading")
+	admin.waitLongerForStep(started.ID, "downloading")
 
 	// What an agent leaves if it stops right before it writes down that the app exists.
 	project, idRange := m.projects[0], strconv.Itoa(admin.projects()[0].IDRange)

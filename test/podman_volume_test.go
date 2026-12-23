@@ -242,7 +242,7 @@ func TestPodmanVolumesOfAnAppThatWasNotCreatedAreNotKept(t *testing.T) {
 	})
 
 	release()
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
+	waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).Result != "running" })
 	ended := admin.operation(started.ID)
 	if ended.Result != "failed" {
 		t.Errorf("the operation has %s (%s), want failed", ended.Result, ended.Reason)
@@ -313,7 +313,7 @@ func TestPodmanVolumeInTheUnitOfAnAppIsNotDeleted(t *testing.T) {
 	web := admin.createdApp("blog/web", "--image", registry.push("2", appImage{command: []string{"serve", "hello"}}))
 
 	started := readJSON[appOperation](admin, "app", "change", "blog/web", "--image", counts, "--volume", "data:/data", "--no-wait")
-	admin.waitForStep(started.ID, "checking") // the new container runs already
+	admin.waitLongerForStep(started.ID, "checking") // the new container runs already
 	m.losesOperation(admin, agent, started.ID)
 	if o := admin.operation(started.ID); o.Result != "abandoned" {
 		t.Fatalf("the operation has %s (%s), want abandoned", o.Result, o.Reason)

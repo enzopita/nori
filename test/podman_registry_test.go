@@ -272,7 +272,7 @@ func TestPodmanAppsKeepTheDigestThatTheirRegistryHas(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		order []string
-		waits bool // whether the first download ends before the other one begins
+		waits bool // whether the first app runs before the other one is created
 	}{
 		"the public image first":  {[]string{"public", "private"}, true},
 		"the private image first": {[]string{"private", "public"}, true},
@@ -292,18 +292,22 @@ func TestPodmanAppsKeepTheDigestThatTheirRegistryHas(t *testing.T) {
 			digests := map[string]string{"public": public.digestOf("1"), "private": private.digestOf("1")}
 			admin.addRegistryCredential("blog", private.host(), "octocat", asks.password)
 
+			watches := func(operation string) {
+				t.Helper()
+				if r := admin.operate("operation", "watch", operation); r.exitCode != 0 {
+					t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
+				}
+			}
 			var started []string
 			for _, name := range test.order {
 				operation := readJSON[appOperation](admin, "app", "create", "blog/"+name, "--image", images[name], "--no-wait")
 				if test.waits {
-					admin.waitForStep(operation.ID, "starting")
+					watches(operation.ID)
 				}
 				started = append(started, operation.ID)
 			}
 			for _, id := range started {
-				if r := admin.operate("operation", "watch", id); r.exitCode != 0 {
-					t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
-				}
+				watches(id)
 			}
 			if images := m.images(); len(images) != 1 {
 				t.Fatalf("the machine has the images %v, want one for both apps", images)
@@ -436,7 +440,7 @@ func TestPodmanKeepsNothingOfACredentialWhenTheAgentIsKilled(t *testing.T) {
 	if r := admin.createApp("blog/web", "--image", image, "--no-wait"); r.exitCode != 0 {
 		t.Fatalf("app create exited with %d: %s", r.exitCode, r.stderr)
 	}
-	waitUntil(t, "Podman downloads", registry.makesWait)
+	registry.waitForDownload()
 	for line := range strings.Lines(m.findPassword(asks.password)) {
 		if !strings.Contains(line, "/fd/") {
 			t.Errorf("while it downloads, the machine has the password in %s", line)
@@ -447,7 +451,7 @@ func TestPodmanKeepsNothingOfACredentialWhenTheAgentIsKilled(t *testing.T) {
 	<-agent.exited
 	release()
 	// Here nothing ends what the agent started, as systemd does for a service.
-	waitUntil(t, "Podman ends", func() bool {
+	waitAtMost(t, operationPatience, "Podman ends", func() bool {
 		_, err := m.try("pgrep", "--full", "podman .*pull .*"+image)
 		return err != nil
 	})

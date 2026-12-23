@@ -273,7 +273,7 @@ func TestPodmanAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
 		m.run("podman", "exec", appPrefix+db.ID, "/"+appProgram, "break")
 		started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", plain, "--depends-on", "db=healthy",
 			"-e", "PASSWORD="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/secrets/password", "--no-wait")
-		admin.waitForStep(started.ID, "waiting")
+		admin.waitLongerForStep(started.ID, "waiting")
 		if secrets := m.secretsOf(m.projects[0]); len(secrets) != 0 {
 			t.Errorf("while the app waits, Podman has the secrets %v, want none", secrets)
 		}

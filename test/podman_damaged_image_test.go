@@ -88,7 +88,7 @@ func TestPodmanInterruptedDownloadBeginsAgain(t *testing.T) { //nolint:parallelt
 	release := registry.holdLayer(registry.ownLayer(2))
 	defer release()
 	started := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", name, "--no-wait")
-	waitUntil(t, "Podman has the layers before the last one", func() bool { return m.layerOf(registry.ownLayer(1)) != "" })
+	waitAtMost(t, operationPatience, "Podman has the layers before the last one", func() bool { return m.layerOf(registry.ownLayer(1)) != "" })
 	kill(agent.cmd)
 	<-agent.exited
 	m.run("pkill", "--signal", "KILL", "--full", "podman .*pull .*"+name)
