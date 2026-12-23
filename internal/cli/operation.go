@@ -33,15 +33,15 @@ func newOperationShowCommand() *cobra.Command {
 			if o.EndedAt != nil {
 				ended = o.EndedAt.UTC().Format(time.RFC3339)
 			}
-			kind := "App:   "
+			kind := "App:    "
 			switch {
 			case o.Volume != "":
-				kind = "Volume:"
+				kind = "Volume: "
 			case o.App == "":
 				kind = "Project:"
 			}
 			machines, steps := partsText(o)
-			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s  %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
+			return answer(command, o, fmt.Sprintf("ID:      %s\nAction:  %s\n%s %s\nMachine: %s\nResult:  %s\nReason:  %s\nSteps:   %s\nBegan:   %s\nEnded:   %s\nLog:     %s\n",
 				o.ID, o.Action, kind, subject(o), machines, o.Result, cmp.Or(o.Reason, "-"), steps,
 				o.CreatedAt.UTC().Format(time.RFC3339), ended, cmp.Or(logCommand(o), "-")))
 		}),
