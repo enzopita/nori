@@ -26,7 +26,7 @@ func (m *machine) download(t *testing.T, command string) listedOperation {
 	t.Helper()
 	started := answerOf[listedOperation](t, m, strings.TrimPrefix(command, "nori ")+" --no-wait")
 	waitUntil(t, m.system+" downloads the image", func() bool {
-		return m.run(t, "pgrep --uid nori --full 'podman pull.*"+stuckImage+"'").exitCode == 0
+		return m.run(t, "pgrep --uid nori --full 'podman .*pull .*"+stuckImage+"'").exitCode == 0
 	})
 	return started
 }
@@ -38,7 +38,7 @@ func (m *machine) checkNothingWasCreated(t *testing.T, cancelled listedOperation
 	if now := answerOf[listedOperation](t, m, "operation show "+cancelled.ID); now.Result != "cancelled" {
 		t.Errorf("the operation has %s (%s), want cancelled", now.Result, now.Reason)
 	}
-	if r := m.run(t, "pgrep --uid nori --full --list-full 'podman pull'"); r.exitCode == 0 {
+	if r := m.run(t, "pgrep --uid nori --full --list-full 'podman .*pull '"); r.exitCode == 0 {
 		t.Errorf("%s still downloads: %s", m.system, r.stdout)
 	}
 	// The folder of the units is only there once Nori wrote one.
