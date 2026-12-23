@@ -69,7 +69,7 @@ func TestPodmanJobRunsOnlyWhenSomeoneAsks(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
-	job := admin.createdApp("blog/migrate", "--job", "--variable", "TO=1", "--image", m.startRegistry().push("1", appImage{command: []string{"environment"}}))
+	job := admin.createdApp("blog/migrate", "--job", "--variable", "TO=1", "--image", m.startRegistry().push("1", appImage{command: []string{"read", "/proc/1/environ"}}))
 	ran := map[string]string{job.LastRun.Operation: "TO=1"} // by operation
 	runs := func(to, action string, args ...string) {
 		t.Helper()
@@ -301,10 +301,11 @@ func TestPodmanJobDoesNotEndWellOnlyBecauseSystemdSaysSo(t *testing.T) { //nolin
 	for range 5 {
 		heard := strings.Count(m.journal(appPrefix+job.ID), code)
 		started := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
-		waitAtMost(t, operationPatience, "systemd starts the container", func() bool { return isStarting(t, appPrefix+job.ID) })
+		waitAtMost(t, operationPatience, "systemd starts the container", func() bool { return hasProgram(t, "podman", appPrefix+job.ID) })
 		m.withoutSystemd(func() {
+			// Podman itself would wait for systemd to answer anything about the container.
 			waitAtMost(t, 20*time.Second, "the container ends", func() bool {
-				return strings.TrimSpace(m.run("podman", "ps", "--all", "--filter", "name=^"+appPrefix+job.ID+"$", "--format", "{{.Exited}}")) == "true"
+				return !hasProgram(t, "podman", appPrefix+job.ID) && !hasProgram(t, "conmon", appPrefix+job.ID)
 			})
 		})
 		waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
@@ -342,17 +343,18 @@ func (m *podmanMachine) withoutSystemd(do func()) {
 	do()
 }
 
-// isStarting reports whether a podman run creates or starts the container with a name.
-func isStarting(t *testing.T, container string) bool {
+// hasProgram reports whether a program runs that has the name of a container in its command.
+// podman runs until the container started, and conmon until the container ended.
+func hasProgram(t *testing.T, program, container string) bool {
 	t.Helper()
 	commands, err := filepath.Glob("/proc/[0-9]*/cmdline")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return slices.ContainsFunc(commands, func(file string) bool {
-		content, err := os.ReadFile(file)
+		content, err := os.ReadFile(file) // which is empty once the program ended
 		words := strings.Split(string(content), "\x00")
-		return err == nil && filepath.Base(words[0]) == "podman" && slices.Contains(words, "run") && slices.ContainsFunc(words, func(word string) bool {
+		return err == nil && filepath.Base(words[0]) == program && slices.ContainsFunc(words, func(word string) bool {
 			return strings.TrimPrefix(word, "--name=") == container
 		})
 	})
