@@ -331,8 +331,11 @@ func TestImportEndsIfTheMachineDoesNotSayWhichImagesItGot(t *testing.T) {
 	t.Parallel()
 	admin := hostileMachine(t, saysCreated, nil)
 	o := admin.endedImport(admin.startsImport("services: {web: {image: nginx}}", nil).ID)
-	if o.Result != "abandoned" || o.Reason != refusedResult {
-		t.Errorf("the import has %s (%s), want abandoned (%s)", o.Result, o.Reason, refusedResult)
+	if o.Result != "abandoned" {
+		t.Errorf("the import has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.Reason != refusedResult {
+		t.Errorf("the reason of the import is %q, want %q", o.Reason, refusedResult)
 	}
 	if projects := admin.projects(); len(projects) != 1 {
 		t.Errorf("the projects are %+v, want only blog", projects)
@@ -344,8 +347,12 @@ func TestImportEndsIfTheMachineDoesNotSayWhichImagesItGot(t *testing.T) {
 func (c *computer) checkImageIsMissing(s *server, id string) {
 	c.t.Helper()
 	waitUntil(c.t, "the operation ends", func() bool { return c.operation(id).EndedAt != "" })
-	if o := c.operation(id); o.Result != "abandoned" || o.Reason != refusedResult {
-		c.t.Errorf("the operation has %s (%s), want abandoned (%s)", o.Result, o.Reason, refusedResult)
+	o := c.operation(id)
+	if o.Result != "abandoned" {
+		c.t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
+	}
+	if o.Reason != refusedResult {
+		c.t.Errorf("the reason is %q, want %q", o.Reason, refusedResult)
 	}
 	if want := "the machine does not say which version of the image the app has"; !strings.Contains(s.stderr.String(), want) {
 		c.t.Errorf("the log is\n%s\nwant it to say %q", s.stderr.String(), want)

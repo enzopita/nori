@@ -305,8 +305,11 @@ func TestRunThatIsCancelledBeforeItsJobStartsNeverRuns(t *testing.T) {
 				t.Errorf("the job ran %d times after someone cancelled that, want none", got)
 			}
 			now := i.admin.jobNow()
-			if now.State != "finished" || *now.LastRun != *before {
-				t.Errorf("the job is %s with the last run %+v, want finished with still %+v", now.State, now.LastRun, before)
+			if now.State != "finished" {
+				t.Errorf("the job is %s, want finished", now.State)
+			}
+			if *now.LastRun != *before {
+				t.Errorf("the job has the last run %+v, want still %+v", *now.LastRun, *before)
 			}
 			if len(now.Drift) != 0 {
 				t.Errorf("the job has the drift %+v, want none", now.Drift)

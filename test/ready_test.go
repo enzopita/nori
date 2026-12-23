@@ -134,8 +134,12 @@ func TestTimeToBecomeReadyGoesOnAfterAnInterruptionOfTheFirstStart(t *testing.T)
 				}
 				i.web.checksAppsWith(check)
 				i.web.startAgent("agent")
-				if o := i.admin.ended(started.ID); o.Result != want || !strings.Contains(o.Reason, "within 1m") {
-					t.Errorf("the operation has %s (%s), want %s because the minute was over", o.Result, o.Reason, want)
+				o := i.admin.ended(started.ID)
+				if o.Result != want {
+					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, want)
+				}
+				if want := "within 1m"; !strings.Contains(o.Reason, want) {
+					t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 				}
 			})
 		}
