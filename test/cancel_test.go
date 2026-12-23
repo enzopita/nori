@@ -132,6 +132,9 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	if o := admin.operation(started.ID); o.EndedAt != "" || !o.CancelRequested {
 		t.Errorf("the operation is %+v before the machine said how it ended, want it to say that someone cancelled it", o)
 	}
+	if r := admin.cancel(started.ID); r.exitCode != exitNotKnown || !strings.Contains(r.stderr, "nori operation watch "+started.ID) {
+		t.Errorf("waiting for a machine that is away exited with %d: %s, want %d and how to follow the operation", r.exitCode, r.stderr, exitNotKnown)
+	}
 	release()
 	web.startAgent("agent")
 	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })

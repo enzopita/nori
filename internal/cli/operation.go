@@ -50,7 +50,10 @@ func newOperationWatchCommand() *cobra.Command {
 		Use:   "watch <id>",
 		Short: "Follow an operation until it ends",
 		Long: `Follow an operation until it ends. It exits as the command that started the
-operation would. Ctrl+C stops only the watching: the operation goes on.`,
+operation would. Ctrl+C stops only the watching: the operation goes on.
+
+If the machine does not answer, it stops with the exit code 10. The machine
+finishes the operation on its own, and the server has the result once it is back.`,
 		Args: cobra.ExactArgs(1),
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
 			o, err := c.Operation(command.Context(), args[0])
@@ -73,8 +76,8 @@ An operation can be cancelled until it begins to replace the container of the ap
 After that, it goes on, and the command exits with 8. It needs the permission that
 starting the operation needs.
 
-If the machine is offline, it hears that when it is back, and does not go on with
-the operation.`,
+If the machine does not answer, the command stops with the exit code 10. The
+machine is told once it is back, and cancels what it did not begin meanwhile.`,
 		Args: cobra.ExactArgs(1),
 	}
 	following.addTo(command)
@@ -88,10 +91,17 @@ the operation.`,
 		if err != nil {
 			return err
 		}
-		if o.Result != api.OperationCancelled {
+		switch o.Result {
+		case api.OperationCancelled:
+			return answer(command, o, fmt.Sprintf("Cancelled the operation %s, and %s\n", o.ID, failedText(o)))
+		case api.OperationUnknown:
+			return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer. Once it is back, it is told to cancel the operation %s, "+
+				"which works unless the operation went on meanwhile. To see how it ends: %s", o.Machine, o.ID, watchCommand(o))}
+		case api.OperationAbandoned:
+			return answerWithResult(command, o)
+		default:
 			return operationError{"too-late-to-cancel", o.ID, fmt.Sprintf("it was too late to cancel the operation %s, and its result is %s", o.ID, o.Result)}
 		}
-		return answer(command, o, fmt.Sprintf("Cancelled the operation %s, and %s\n", o.ID, failedText(o)))
 	})
 }
 
@@ -124,17 +134,29 @@ func watch(command *cobra.Command, c *client.Client, o api.Operation) error {
 	if err != nil {
 		return err
 	}
+	return answerWithResult(command, o)
+}
+
+// answerWithResult answers a command that waited for an operation.
+func answerWithResult(command *cobra.Command, o api.Operation) error {
 	switch o.Result {
 	case api.OperationSucceeded:
 		return answer(command, o, doneText(o))
 	case api.OperationCancelled:
 		return operationError{api.Code(o.Result), o.ID, failedText(o) + ": someone cancelled the operation"}
+	case api.OperationUnknown:
+		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("the machine %s does not answer, so nobody knows how the operation goes, and it may go on there. "+
+			"To follow it once the machine is back: %s", o.Machine, watchCommand(o))}
+	case api.OperationAbandoned:
+		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("nobody will ever know how the operation ended, because %s. "+
+			"To see what the app is now: nori app show %s", o.Reason, fullName(o.Project, o.App))}
 	default:
 		return operationError{api.Code(o.Result), o.ID, fmt.Sprintf("%s: %s", failedText(o), o.Reason)}
 	}
 }
 
-// waitForEnd shows the progress of an operation until it ends, and returns it then.
+// waitForEnd shows the progress of an operation until it ends, or until nobody can say
+// how it goes, and returns it then.
 func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.Operation, error) {
 	ctx, shown := command.Context(), 0
 	for {
@@ -144,7 +166,7 @@ func waitForEnd(command *cobra.Command, c *client.Client, o api.Operation) (api.
 		shown = max(shown, len(o.Steps))
 		switch o.Result {
 		case api.OperationRunning:
-		case api.OperationSucceeded, api.OperationFailed, api.OperationCancelled:
+		case api.OperationSucceeded, api.OperationFailed, api.OperationCancelled, api.OperationUnknown, api.OperationAbandoned:
 			return o, nil
 		default:
 			return api.Operation{}, fmt.Errorf("%w: the operation %s has a result that only a newer version of it knows", client.ErrUnexpectedAnswer, o.ID)

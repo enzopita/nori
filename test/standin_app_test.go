@@ -82,15 +82,20 @@ func (s systemd) keepAppState(unit string, state appState) error {
 	return os.WriteFile(s.state(unit), content, 0o600)
 }
 
+// waitWhile waits as long as a test makes systemd behave in a way.
+func (s systemd) waitWhile(behavior string) {
+	for _, err := os.Stat(s.state(behavior)); err == nil; _, err = os.Stat(s.state(behavior)) {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func (s systemd) runForApp(command, unit string) error {
 	switch command {
 	case "start":
 		if _, err := os.Stat(filepath.Join(s.state("loaded"), unit+".service")); err != nil {
 			return fmt.Errorf("Failed to start %s.service: Unit %[1]s.service not found", unit)
 		}
-		for _, err := os.Stat(s.state("starts-held")); err == nil; _, err = os.Stat(s.state("starts-held")) {
-			time.Sleep(20 * time.Millisecond)
-		}
+		s.waitWhile("starts-held")
 		state := appState{Active: "active"}
 		if _, err := os.Stat(s.state("apps-fail")); err == nil {
 			state = appState{Active: "failed", ExitCode: 3}
@@ -102,6 +107,7 @@ func (s systemd) runForApp(command, unit string) error {
 		}
 		return s.keepAppState(unit, appState{Active: "inactive"})
 	case "show --property=ActiveState,InvocationID,ExecMainStatus":
+		s.waitWhile("checks-held")
 		state := s.appState(unit)
 		fmt.Printf("ExecMainStatus=%d\nActiveState=%s\nInvocationID=1\n", state.ExitCode, state.Active)
 		return nil
@@ -151,6 +157,13 @@ func (c *computer) failsToRunApps() {
 func (c *computer) holdsStarts() (release func()) {
 	c.t.Helper()
 	return c.makesSystemd("starts-held")
+}
+
+// holdsChecks makes nori wait to learn whether an app runs until the test calls
+// release.
+func (c *computer) holdsChecks() (release func()) {
+	c.t.Helper()
+	return c.makesSystemd("checks-held")
 }
 
 // downloads returns how many times nori asked Podman to download an image.

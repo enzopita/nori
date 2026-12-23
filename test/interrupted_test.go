@@ -1,6 +1,18 @@
 package test
 
-import "testing"
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
 
 func TestOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	t.Parallel()
@@ -11,7 +23,7 @@ func TestOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 	}{
 		"while it downloads":                    {"downloading", (*computer).holdsDownloads, 2},
 		"while the container starts":            {"starting", (*computer).holdsStarts, 1},
-		"while it waits until the app is ready": {"checking", func(*computer) func() { return func() {} }, 1},
+		"while it waits until the app is ready": {"checking", (*computer).holdsChecks, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -38,5 +50,449 @@ func TestOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 				t.Errorf("the machine downloaded the image %d times, want %d", downloads, test.downloads)
 			}
 		})
+	}
+}
+
+func TestOperationIsUnknownUntilItsMachineIsBack(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	web := newMachine(t, "5.4.2")
+	agent := web.join(admin, "web")
+	admin.createProject("blog")
+	release := web.holdsDownloads()
+	defer release()
+	started := admin.startsApp()
+	admin.waitForStep(started.ID, "downloading")
+	kill(agent.cmd)
+	admin.waitForMachine("web", false)
+
+	if o := admin.operation(started.ID); o.Result != "unknown" || o.EndedAt != "" {
+		t.Errorf("while the machine is offline, the operation is %+v, want it to be unknown and not to have ended", o)
+	}
+	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "unknown" {
+		t.Errorf("while the machine is offline, the app is %s, want unknown", state)
+	}
+	watched := admin.nori("", "operation", "watch", started.ID)
+	if watched.exitCode != exitNotKnown {
+		t.Errorf("operation watch exited with %d, want %d", watched.exitCode, exitNotKnown)
+	}
+	if want := "nori operation watch " + started.ID; !strings.Contains(watched.stderr, want) {
+		t.Errorf("operation watch printed %q, want it to say how to go back: %q", watched.stderr, want)
+	}
+	failure := parseFailure(t, admin.nori("", "operation", "watch", started.ID, "--json").stderr)
+	if failure.Code != "unknown" {
+		t.Errorf("in JSON, the error has the code %q, want unknown", failure.Code)
+	}
+	if failure.Operation != started.ID {
+		t.Errorf("in JSON, the error has the operation %q, want %s", failure.Operation, started.ID)
+	}
+
+	release()
+	web.startAgent("agent")
+	if r := admin.nori("", "operation", "watch", started.ID); r.exitCode != 0 {
+		t.Errorf("once the machine is back, operation watch exited with %d: %s", r.exitCode, r.stderr)
+	}
+}
+
+// saysMissingOperation is what the agent writes when the server refuses it because it
+// has no permission for an operation that the server let it begin.
+const saysMissingOperation = "no record of an operation that the server let it begin"
+
+func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	web := newMachine(t, "5.4.2")
+	agent := web.join(admin, "web")
+	admin.createProject("blog")
+	backup := web.backUpAgent()
+	release := web.holdsDownloads()
+	defer release()
+	started := admin.startsApp()
+	admin.waitForStep(started.ID, "downloading")
+	kill(agent.cmd)
+	<-agent.exited
+	web.restoreAgent(backup)
+	web.startAgentOffline().waitForMessage(saysMissingOperation)
+
+	refused := admin.machines()[0]
+	if refused.Online {
+		t.Error("the machine is online, want its agent to be refused")
+	}
+	if refused.Refusal == nil {
+		t.Fatal("the machine has no refusal")
+	}
+	if refused.Refusal.Reason != "missing-operation" {
+		t.Errorf("the agent was refused because of %s, want missing-operation", refused.Refusal.Reason)
+	}
+	if got := refused.Refusal.Operations; len(got) != 1 || got[0] != started.ID {
+		t.Errorf("the refusal is about the operations %v, want %s", got, started.ID)
+	}
+	if warning := admin.nori("", "machine", "list").stderr; !strings.Contains(warning, started.ID) {
+		t.Errorf("machine list warned %q, want it to name the operation %s", warning, started.ID)
+	}
+	if o := admin.operation(started.ID); o.Result != "unknown" {
+		t.Errorf("before anyone accepts the agent, the operation is %s, want unknown", o.Result)
+	}
+
+	start := len(admin.auditLog())
+	accepted := admin.nori("", "machine", "accept", "web", "--yes")
+	if accepted.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", accepted.exitCode, accepted.stderr)
+	}
+	if !strings.Contains(accepted.stderr, started.ID) {
+		t.Errorf("machine accept warned %q, want it to name the operation %s", accepted.stderr, started.ID)
+	}
+	if o := admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
+		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	}
+	watched := admin.nori("", "operation", "watch", started.ID)
+	if watched.exitCode != exitNotDone {
+		t.Errorf("operation watch exited with %d, want %d", watched.exitCode, exitNotDone)
+	}
+	if want := "nori app show blog/web"; !strings.Contains(watched.stderr, want) {
+		t.Errorf("operation watch printed %q, want it to say how to look at the app: %q", watched.stderr, want)
+	}
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "create-app", Target: "blog/web", Operation: started.ID, Result: "abandoned"},
+		{User: "admin", AccessTokenName: "first", Action: "accept-machine", Target: "web", Result: "success"},
+	})
+	admin.waitLongerForMachine(lettingIn, "web", true)
+	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "failed" {
+		t.Errorf("the app is %s, want failed, because it does not run", state)
+	}
+}
+
+// holdsData keeps a server from recording anything until the test calls release. It
+// can still read what it has.
+func holdsData(t *testing.T, dir string) (release func()) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nori.db")+"?_txlock=immediate&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sync.OnceFunc(func() {
+		if err := errors.Join(held.Rollback(), db.Close()); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// waitForRecord waits until the agent of a machine wrote something down about an
+// operation.
+func (c *computer) waitForRecord(id, what string) {
+	c.t.Helper()
+	waitUntil(c.t, "the agent writes "+what, func() bool {
+		content, err := os.ReadFile(filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json"))
+		return err == nil && strings.Contains(string(content), what)
+	})
+}
+
+// interruption is an operation that stopped between two moments that the server and
+// the agent record.
+type interruption struct {
+	t           *testing.T
+	admin, web  *computer
+	server      *server
+	data        string // of the server
+	agent       *process
+	releaseData func()
+	operation   string
+}
+
+// startsInterruption starts a server with the machine web, which stays connected.
+func startsInterruption(t *testing.T) *interruption {
+	t.Helper()
+	i := &interruption{t: t, admin: newComputer(t), web: newMachine(t, "5.4.2"), data: t.TempDir()}
+	i.server = i.admin.startServer("--data", i.data, "--listen", ownAddress())
+	i.admin.signIn(i.server)
+	i.agent = i.web.join(i.admin, "web")
+	i.admin.createProject("blog")
+	return i
+}
+
+// accepted stops once the agent wrote the order down, and before the server records
+// that it can begin.
+func (i *interruption) accepted() {
+	i.t.Helper()
+	i.agent.signal(syscall.SIGSTOP)
+	i.operation = i.admin.startsApp().ID
+	i.releaseData = holdsData(i.t, i.data)
+	i.agent.signal(syscall.SIGCONT)
+	i.web.waitForRecord(i.operation, `"allowed":false`)
+}
+
+// ended stops once the agent has the result, and before the server records it.
+func (i *interruption) ended() {
+	i.t.Helper()
+	release := i.web.holdsChecks()
+	i.operation = i.admin.startsApp().ID
+	i.admin.waitForStep(i.operation, "checking")
+	i.releaseData = holdsData(i.t, i.data)
+	release()
+	i.web.waitForRecord(i.operation, `"outcome"`)
+}
+
+// recorded stops once the server recorded the result, and before the agent hears it.
+func (i *interruption) recorded() {
+	i.t.Helper()
+	i.ended()
+	i.server.waitForMessage("could not record how an operation goes") // so it has the result
+	i.agent.signal(syscall.SIGSTOP)
+	i.releaseData()
+	waitUntil(i.t, "the server records the result", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+}
+
+func (i *interruption) killAgent() {
+	i.t.Helper()
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	waitUntil(i.t, "the server notices", func() bool {
+		return !slices.ContainsFunc(i.admin.apps(), func(a app) bool { return a.State != "unknown" })
+	})
+	i.releaseData()
+	i.agent = i.web.startAgent("agent")
+}
+
+func (i *interruption) killServer() {
+	i.t.Helper()
+	kill(i.server.cmd)
+	<-i.server.exited
+	i.releaseData()
+	i.agent.signal(syscall.SIGCONT)
+	i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	i.admin.waitForMachine("web", true)
+}
+
+func TestOperationEndsAsItWasAfterAFailureAtAnyMoment(t *testing.T) {
+	t.Parallel()
+	for moment, test := range map[string]struct {
+		stop   func(*interruption)
+		result string
+		apps   int
+	}{
+		"before it can begin":                  {(*interruption).accepted, "failed", 0},
+		"before the server records the result": {(*interruption).ended, "succeeded", 1},
+		"before the agent hears that it ended": {(*interruption).recorded, "succeeded", 1},
+	} {
+		for failure, fail := range map[string]func(*interruption){
+			"the agent fails":  (*interruption).killAgent,
+			"the server fails": (*interruption).killServer,
+		} {
+			t.Run(failure+" "+moment, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				test.stop(i)
+				fail(i)
+				waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+				// Whatever the server or the agent would still do about it, they do after this.
+				i.admin.waitForMachine("web", true)
+				if o := i.admin.operation(i.operation); o.Result != test.result {
+					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+				}
+				if apps := i.admin.apps(); len(apps) != test.apps {
+					t.Errorf("the server has the apps %+v, want %d", apps, test.apps)
+				}
+				i.web.waitForRecord(i.operation, `"closed":true`)
+				if downloads := i.web.downloads(); downloads != test.apps {
+					t.Errorf("the machine downloaded the image %d times, want %d", downloads, test.apps)
+				}
+				if traces := i.web.traces(); (len(traces) > 0) != (test.apps > 0) {
+					t.Errorf("the machine has %v", traces)
+				}
+			})
+		}
+	}
+}
+
+func TestAgentRestoredFromBeforeItsPermissionIsRefused(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	release := i.web.holdsDownloads()
+	i.accepted()
+	backup := i.web.backUpAgent() // has the order, and not that it can begin
+	i.releaseData()
+	i.admin.waitForStep(i.operation, "downloading")
+	original := i.web.backUpAgent()
+	kill(i.agent.cmd)
+	<-i.agent.exited
+
+	restored := newCopy(t, backup)
+	agent := restored.startAgentOffline()
+	agent.waitForMessage(saysMissingOperation)
+	if o := i.admin.operation(i.operation); o.Result != "unknown" {
+		t.Errorf("the operation is %s, want unknown", o.Result)
+	}
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.admin.waitLongerForMachine(lettingIn, "web", true)
+	if o := i.admin.operation(i.operation); o.Result != "abandoned" {
+		t.Errorf("once the agent is accepted, the operation is %s, want abandoned", o.Result)
+	}
+	restored.waitForRecord(i.operation, `"closed":true`)
+	if traces := restored.traces(); len(traces) > 0 {
+		t.Errorf("the restored agent did the operation, which left %v", traces)
+	}
+
+	// The agent that could begin comes back, and the server lets it in.
+	agent.stop()
+	i.web.restoreAgent(original)
+	release()
+	i.web.startAgentOffline().waitForMessage(saysOldNumber)
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
+		t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
+	}
+	i.admin.waitLongerForMachine(lettingIn, "web", true)
+	i.web.waitForRecord(i.operation, `"closed":true`)
+	if downloads := i.web.downloads(); downloads != 1 {
+		t.Errorf("the machine downloaded the image %d times, want only the one from before the operation was abandoned", downloads)
+	}
+	if o := i.admin.operation(i.operation); o.Result != "abandoned" {
+		t.Errorf("once the first agent is back, the operation is %s, want abandoned", o.Result)
+	}
+}
+
+func TestAcceptingAnAgentWithAnOldNumberAbandonsWhatItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	backup := i.web.backUpAgent()
+	i.agent.stop()
+	i.agent = i.web.startAgent("agent") // which gets a new number
+	defer i.web.holdsDownloads()()
+	started := i.admin.startsApp()
+	i.admin.waitForStep(started.ID, "downloading")
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.web.restoreAgent(backup)
+	i.web.startAgentOffline().waitForMessage(saysOldNumber)
+
+	if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 || !strings.Contains(r.stderr, started.ID) {
+		t.Fatalf("machine accept exited with %d and warned %q, want it to name the operation %s", r.exitCode, r.stderr, started.ID)
+	}
+	if o := i.admin.operation(started.ID); o.Result != "abandoned" {
+		t.Errorf("the operation is %s, want abandoned", o.Result)
+	}
+	i.admin.waitLongerForMachine(lettingIn, "web", true) // accepting it once is enough
+}
+
+func TestAgentWaitsForTheServerBeforeItGoesOn(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	release := i.web.holdsDownloads()
+	started := i.admin.startsApp()
+	i.admin.waitForStep(started.ID, "downloading")
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.server.stop()
+	release()
+	agent := i.web.startAgentOffline()
+	agent.waitForMessage("not connected to the server")
+	time.Sleep(500 * time.Millisecond) // time to begin again, if it did not wait
+	if downloads := i.web.downloads(); downloads != 1 {
+		t.Errorf("without the server, the machine downloaded the image %d times, want only the one from before", downloads)
+	}
+
+	i.admin.startServer("--data", i.data, "--listen", i.server.address)
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).Result == "succeeded" })
+}
+
+func TestMachineThatStopsInterruptsAnOperation(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	// systemd stops the commands of a machine that stops, and nori does not know yet.
+	starts := i.web.makesSystemd("stopping")
+	i.web.pullsWith("echo 'Error: interrupted' >&2; exit 125")
+	started := i.admin.startsApp()
+	i.agent.waitForMessage("an operation was interrupted")
+	if o := i.admin.operation(started.ID); o.Result != "running" {
+		t.Errorf("while the machine stops, the operation is %s (%s), want running", o.Result, o.Reason)
+	}
+	i.agent.stop()
+	starts()
+	i.web.pullsWith("")
+	i.web.startAgent("agent")
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+	if o := i.admin.operation(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}
+
+func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	// The agent stops after it wrote the unit, and before it knows that the app exists.
+	release := i.web.makesSystemd("reloads-held")
+	started := i.admin.startsApp()
+	waitUntil(t, "the machine has the app", func() bool { return len(i.web.traces()) == 2 })
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	release()
+	i.web.pullsWith("echo 'Error: the registry is gone' >&2; exit 125")
+	i.web.startAgent("agent")
+
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+	if o := i.admin.operation(started.ID); o.Result != "failed" || !strings.Contains(o.Reason, "the registry is gone") {
+		t.Errorf("the operation has %s (%s), want failed because the registry is gone", o.Result, o.Reason)
+	}
+	if traces := i.web.traces(); len(traces) > 0 {
+		t.Errorf("the machine still has %v", traces)
+	}
+	i.web.pullsWith("")
+	i.admin.createdApp("blog/web") // the name is free
+}
+
+func TestRemovingAMachineEndsItsOperation(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	defer i.web.holdsDownloads()()
+	started := i.admin.startsApp()
+	i.admin.waitForStep(started.ID, "downloading")
+
+	if r := i.admin.nori("", "machine", "remove", "web"); r.exitCode != 0 {
+		t.Fatalf("machine remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if o := i.admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
+		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	}
+}
+
+func TestListShowsTheAppsOfAMachineThatDoesNotAnswerAsUnknown(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	newMachine(t, "5.4.2").join(i.admin, "other")
+	i.admin.createdApp("blog/web", "--machine", "web")
+	i.admin.createdApp("blog/api", "--machine", "other")
+
+	i.agent.signal(syscall.SIGSTOP)
+	defer i.agent.signal(syscall.SIGCONT)
+	for _, a := range i.admin.apps() {
+		if want := map[string]string{"web": "unknown", "api": "running"}[a.Name]; a.State != want {
+			t.Errorf("the app %s is %s, want %s", a.Name, a.State, want)
+		}
+	}
+}
+
+func TestSecondAgentInTheSameFolderDoesNotRepeatAnOperation(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	release := i.web.holdsDownloads()
+	started := i.admin.startsApp()
+	i.admin.waitForStep(started.ID, "downloading")
+
+	i.agent.signal(syscall.SIGSTOP) // the server uses the second one, because this one does not answer
+	i.web.startAgent("agent")
+	i.server.waitForMessage("does not say how an operation goes")
+	i.agent.signal(syscall.SIGCONT)
+	release()
+	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+	if o := i.admin.operation(started.ID); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if downloads := i.web.downloads(); downloads != 1 {
+		t.Errorf("the machine downloaded the image %d times, want 1", downloads)
 	}
 }

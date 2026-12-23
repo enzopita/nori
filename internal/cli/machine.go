@@ -113,10 +113,19 @@ func newMachineListCommand() *cobra.Command {
 // refusalText says why the server refused the agent of a machine that has a
 // refusal.
 func refusalText(machine api.Machine) string {
-	why := "for a reason that only a newer version of Nori knows: " + string(machine.Refusal.Reason)
-	if machine.Refusal.Reason == api.ReasonOldNumber {
+	var why string
+	switch machine.Refusal.Reason {
+	case api.ReasonOldNumber:
 		why = "because it does not have the number of the last connection of the machine. " +
 			"It is a copy, or the machine or the server was restored from a backup"
+	case api.ReasonMissingOperation:
+		why = "because it has no record of an operation that the server let it begin. " +
+			"It is a copy, or the machine was restored from a backup, or the connection failed just then"
+	default:
+		why = "for a reason that only a newer version of Nori knows: " + string(machine.Refusal.Reason)
+	}
+	if missing := machine.Refusal.Operations; len(missing) > 0 {
+		why += fmt.Sprintf(". Accepting it ends what nobody can know the result of anymore, as abandoned: %s", strings.Join(missing, ", "))
 	}
 	return fmt.Sprintf("the server refused the agent of %s, %s", machine.Name, why)
 }
@@ -133,6 +142,10 @@ The server refuses an agent that does not have the number of the last connection
 of its machine. It is a copy, or the machine or the server was restored from a
 backup. Accept it only if you know that it is the right one: from then on, the
 server refuses the agent that was connected before.
+
+It also refuses an agent that has no record of an operation that the server let it
+begin. Accepting it ends the operation as abandoned: the machine may have done it
+or not, so look at the app.
 
 It shows the reason and asks first. If the agent or the reason changes meanwhile,
 it accepts nothing, and asks again.`,
