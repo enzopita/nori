@@ -128,3 +128,31 @@ func TestChangeOfAContainerIsSeenAlthoughPodmanFailedOnceAfterItStarted(t *testi
 		t.Errorf("the app has the drift %v, want its container to be different", got)
 	}
 }
+
+// What a person reads is a fixed text, because what Podman says can name anything that the
+// machine has. Without the log, nobody could find out what went wrong once it is over.
+func TestLogOfTheAgentHasWhyPodmanFailed(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		commands string // the ones of Podman that fail
+		args     []string
+	}{
+		"to list the containers for an operation":  {`ps\ *`, []string{"app", "restart", "blog/web"}},
+		"to list the containers for the states":    {`ps\ *`, []string{"app", "list"}},
+		"to check the image for an operation":      {`image\ inspect\ *`, []string{"app", "restart", "blog/web"}},
+		"to check the container for an operation":  {`container\ inspect\ *`, []string{"app", "restart", "blog/web"}},
+		"to check the containers for their states": {`container\ inspect\ *`, []string{"app", "list"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.createdApp("blog/web")
+			i.web.breaksPodmanFor(test.commands, failsWith(saysPrivate, 125))
+
+			if r := i.admin.nori("", test.args...); strings.Contains(r.stdout+r.stderr, privateName) {
+				t.Errorf("nori %v printed what Podman said: %s%s", test.args, r.stdout, r.stderr)
+			}
+			i.agent.waitForMessage(privateName)
+		})
+	}
+}

@@ -868,6 +868,9 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	if err != nil && !isUnlisted {
 		return nil, err
 	}
+	if isUnlisted {
+		slog.Error("could not find out how the apps are", "error", err)
+	}
 	statuses := app.Statuses{}
 	for id, now := range seen {
 		goesOn := now.phase != ended && now.phase != endedWell

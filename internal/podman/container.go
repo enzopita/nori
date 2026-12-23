@@ -179,6 +179,7 @@ func compareContainers(ctx context.Context, recorded app.Recorded, seen map[stri
 	}
 	found, err := inspectContainers(ctx, ids)
 	if err != nil {
+		slog.Error("could not check the containers of apps", "error", err)
 		return nil, uncheckedContainerError{err}
 	}
 	version := ""
@@ -189,6 +190,7 @@ func compareContainers(ctx context.Context, recorded app.Recorded, seen map[stri
 		}
 		if version == "" { // most of the time, nobody needs it
 			if version, err = Version(ctx); err != nil {
+				slog.Error("could not check the containers of apps", "error", err)
 				return nil, uncheckedContainerError{err}
 			}
 		}

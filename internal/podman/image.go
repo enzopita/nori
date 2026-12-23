@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -210,6 +211,9 @@ func checkImage(ctx context.Context, of app.App) error {
 	limited, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	_, err = inspect(limited, imageIn(unit))
+	if err != nil && ctx.Err() == nil {
+		slog.Error("could not check the image of an app", "app", of.ID, "error", err)
+	}
 	_, hasRun := errors.AsType[*exec.ExitError](err)
 	switch {
 	case err == nil:
