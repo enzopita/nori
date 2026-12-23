@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -46,7 +47,7 @@ func TestRemovedProjectLeavesNothing(t *testing.T) {
 	t.Parallel()
 	admin, db, web := startServerWithTwoMachines(t)
 	admin.createSecret("blog/PASSWORD", secretValue)
-	admin.createdApp("blog/web", "--machine", "web", "--variable", "PASSWORD=${PASSWORD}")
+	admin.createdApp("blog/web", "--machine", "web", "--variable", "PASSWORD=${PASSWORD}", "--file", admin.personFile("a.conf", "a", 0o600)+":/a.conf")
 	admin.createdApp("blog/api", "--machine", "web")
 	admin.changed("stop", "blog/api")
 	admin.createdApp("blog/db", "--machine", "db")
@@ -343,6 +344,10 @@ var changesToAProject = map[string][]string{
 	"starting an app":        {"app", "start", "blog/web"},
 	"stopping an app":        {"app", "stop", "blog/web"},
 	"restarting an app":      {"app", "restart", "blog/web"},
+	"running a job":          {"app", "run", "blog/web"}, // also for an app that is none
+	"updating an image":      {"app", "update-image", "blog/web"},
+	"going back":             {"app", "go-back", "blog/web", "1"},
+	"applying an app again":  {"app", "apply", "blog/web"},
 	"removing an app":        {"app", "remove", "blog/web", "--yes"},
 	"deleting a volume":      {"volume", "delete", "blog/data", "--yes"},
 	"creating a secret":      {"secret", "create", "blog/TOKEN"},
@@ -365,6 +370,15 @@ func (c *computer) checkUnchangeable(code, operation string) {
 		if refused.Code != code || refused.Operation != operation {
 			c.t.Errorf("%s: the code is %q and the operation %q, want %q and %q", name, refused.Code, refused.Operation, code, operation)
 		}
+	}
+}
+
+// checkAppIsOnlyStopped checks that blog/web, which its machine does not have anymore, is
+// stopped and has no drift: Nori itself removed it, and nobody can apply it again.
+func (c *computer) checkAppIsOnlyStopped() {
+	c.t.Helper()
+	if now := c.appNow(); now.State != "stopped" || len(now.Drift) > 0 {
+		c.t.Errorf("the app is %s, with the drift %+v, want it stopped and without drift", now.State, now.Drift)
 	}
 }
 
@@ -406,9 +420,7 @@ func TestProjectDoesNotChangeWhileItIsBeingRemoved(t *testing.T) {
 	if state := admin.projects()[0].State; state != "removing" {
 		t.Errorf("the project is %s, want removing", state)
 	}
-	if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "stopped" {
-		t.Errorf("the app is %s, want stopped", state)
-	}
+	admin.checkAppIsOnlyStopped()
 	if again := readJSON[appOperation](admin, "project", "remove", "blog", "--no-wait"); again.ID != removing.ID {
 		t.Errorf("removing it again gave the operation %s, want %s, which goes on", again.ID, removing.ID)
 	}
@@ -519,6 +531,7 @@ func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {
 		t.Errorf("the machine has %v, want only the network", traces)
 	}
 	admin.checkUnchangeable("project-partly-removed", "")
+	admin.checkAppIsOnlyStopped()
 
 	web.deletesVolumesWith("")
 	if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
@@ -696,5 +709,103 @@ func TestProjectIsEitherRemovedOrChanged(t *testing.T) {
 				t.Errorf("the change was refused with %s", refused)
 			}
 		})
+	}
+}
+
+func TestImagesThatOnlyARemovedProjectNeedsAreDeleted(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	web.updatesTo(admin, version2)
+	admin.createProject("shop")
+	admin.createdApp("shop/web") // with the version that the tag has now
+	web.waitForImages(version1, version2)
+
+	if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Fatalf("project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	web.waitForImages(version2)
+}
+
+func TestProjectWhoseAppHasDriftIsRemoved(t *testing.T) {
+	t.Parallel()
+	for name, happens := range driftOfApp {
+		t.Run("after "+name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			happens(web, admin.createdApp("blog/web", "--variable", "LEVEL=info").ID)
+
+			if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+				t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if !admin.removedAll(web) {
+				t.Error("the project was not removed")
+			}
+			if left, err := filepath.Glob(filepath.Join(web.systemd().units(), appPrefix+"*")); err != nil || len(left) != 0 {
+				t.Errorf("systemd still has %v (%v), want nothing of the app", left, err)
+			}
+		})
+	}
+}
+
+// Each kind of thing that a project can have leaves something else on the machine.
+func TestProjectWithAJobAndOldRevisionsIsRemoved(t *testing.T) {
+	t.Parallel()
+	for name, happens := range map[string]func(web *computer, job, app string){
+		"as Nori recorded it":              func(*computer, string, string) {},
+		"while systemd runs the job":       func(web *computer, job, _ string) { web.holdsJobs(); web.asksSystemd("start", job) },
+		"after someone deleted both units": func(web *computer, job, app string) { web.deletesUnit(job); web.deletesUnit(app) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			admin.createSecret("blog/OLD", secretValue)
+			admin.createSecret("blog/NEW", "another "+secretValue)
+			old := []string{"-e", "A=" + asSecret("OLD"), "--volume", "data:/data", "--file", admin.personFile("a.conf", "a", 0o600) + ":/a.conf"}
+			job := admin.createdApp("blog/migrate", append(old, "--job", "--add-capability", "NET_ADMIN")...)
+			site := admin.createdApp("blog/web", append(old, "--depends-on", "migrate=ended-well")...)
+			admin.changed("change", "blog/migrate", "-e", "A="+asSecret("NEW"), "--run")
+			admin.changed("change", "blog/web", "-e", "A="+asSecret("NEW"))
+			admin.changed("go-back", "blog/web", "1")
+			happens(web, job.ID, site.ID)
+
+			if r := admin.removeProject("blog", "--yes", "--delete-volumes"); r.exitCode != 0 {
+				t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
+			}
+			if !admin.removedAll(web) {
+				t.Error("the project was not removed")
+			}
+			for name, id := range map[string]string{"job": job.ID, "app": site.ID} {
+				if state := web.systemd().appState(appPrefix + id).Active; state == "active" {
+					t.Errorf("the %s still runs", name)
+				}
+			}
+		})
+	}
+}
+
+// A job has no time limit, so whoever wants the project gone has to stop it first.
+func TestProjectIsNotRemovedWhileItsJobRuns(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/migrate", "--job")
+	web.holdsJobs()
+	running := readJSON[appOperation](admin, "app", "run", "blog/migrate", "--no-wait")
+	admin.waitForStep(running.ID, "running")
+
+	refused := parseFailure(t, admin.removeProject("blog", "--yes", "--json").stderr)
+	if refused.Code != "operation-running" || refused.Operation != running.ID {
+		t.Errorf("the code is %q and the operation %q, want operation-running and %q", refused.Code, refused.Operation, running.ID)
+	}
+	if state := admin.jobNow().State; state != "running" {
+		t.Errorf("the job is %s, want running", state)
+	}
+
+	admin.changed("stop", "blog/migrate")
+	if r := admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Errorf("after the job was stopped, project remove exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if !admin.removedAll(web) {
+		t.Error("the project was not removed")
 	}
 }

@@ -33,10 +33,9 @@ func isOfImport(operation Operation) bool {
 // goOnWithImport lets the machine begin the parts of an import that can begin now.
 func (m *Manager) goOnWithImport(ctx context.Context, id string) {
 	for complained := false; ; wait(ctx, retryInterval) {
-		whole, err := m.control.UnfinishedOperation(ctx, id)
+		err := m.beginReady(ctx, id)
 		switch {
 		case err == nil:
-			m.beginReady(ctx, whole)
 			return
 		case errors.Is(err, store.ErrNotFound) || ctx.Err() != nil:
 			return // it ended
@@ -48,19 +47,32 @@ func (m *Manager) goOnWithImport(ctx context.Context, id string) {
 }
 
 // beginReady lets the machine begin the parts of an import that can begin now, one after
-// the other, so that an app never waits for one whose part the machine does not have.
-func (m *Manager) beginReady(ctx context.Context, whole Operation) {
+// the other, so that an app never waits for one whose part the machine does not have. It
+// can be called again if it fails, and returns store.ErrNotFound if the import ended.
+func (m *Manager) beginReady(ctx context.Context, id string) error {
+	whole, err := m.control.UnfinishedOperation(ctx, id)
+	if err != nil {
+		return err
+	}
 	ready := readyParts(whole)
 	for i := range ready {
 		part := ready[i]
-		agent, allowed := m.allow(ctx, part)
+		alone, err := m.control.UnfinishedOperation(ctx, part.ID) // which has the config files too
+		if errors.Is(err, store.ErrNotFound) {
+			continue // it ended
+		}
+		if err != nil {
+			return err
+		}
+		offered := part
+		offered.Document = alone.Document
+		agent, allowed := m.allow(ctx, offered)
 		if !allowed {
 			continue
 		}
-		if err := m.work.Go(func(ctx context.Context) { m.follow(ctx, agent, part) }); err != nil {
-			return // the next connection follows it
-		}
+		_ = m.work.Go(func(ctx context.Context) { m.follow(ctx, agent, part) }) //nolint:errcheck // the next connection follows it if the server is stopping
 	}
+	return nil
 }
 
 // readyParts returns the parts of an import that can begin now, each app after the ones

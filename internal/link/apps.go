@@ -33,9 +33,10 @@ import (
 // is a copy, or it never heard. The server then refuses it. Otherwise it calls Allow
 // again for each operation that still counts, and Close for the others. Before it calls
 // Allow for one that someone cancelled meanwhile, it calls Cancel, and StopJob for one
-// whose job someone stopped. An operation that the
-// agent stopped in the middle of goes on only after that, unless it had stopped the
-// container of an app to replace it: that app does not wait for the server.
+// whose job someone stopped. An operation that the agent stopped in the middle of goes on
+// only after that. The exceptions are one that had stopped the container of an app to
+// replace it and one whose job began, as the machine still shows: if the agent cannot
+// connect, neither waits for the server.
 type Apps interface {
 	// Kept returns the operations that the server did not close.
 	Kept() (app.Kept, error)
@@ -69,8 +70,9 @@ type Apps interface {
 	// UsedPorts returns which of these ports of app.Loopback something of the machine
 	// has now.
 	UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error)
-	// States returns the status of each app that did not end for good.
-	States(ctx context.Context) (app.Statuses, error)
+	// States returns the status of each app that did not end for good, or that is not as
+	// the server recorded it. It changes nothing.
+	States(ctx context.Context, recorded app.Recorded) (app.Statuses, error)
 	// Logs returns the newest lines that a query allows, or app.ErrLogsUnreadable.
 	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
 	// FollowLogs gives what an app writes after a position to each, until ctx is done
@@ -154,7 +156,15 @@ func offerApps(mux *http.ServeMux, apps Apps, connection *gate) {
 		}
 		answer(w, r, func(ctx context.Context) ([]app.UsedPort, error) { return apps.UsedPorts(ctx, ports) })
 	})
-	mux.HandleFunc("GET "+appsPath, func(w http.ResponseWriter, r *http.Request) { answer(w, r, apps.States) })
+	mux.HandleFunc("POST "+appsPath, func(w http.ResponseWriter, r *http.Request) {
+		recorded, err := readKnown[app.Recorded](r.Body)
+		if err != nil {
+			slog.Error("the server asked about the apps in a way that this agent does not understand. A newer version of Nori may")
+			http.Error(w, "what the server recorded is not clear", http.StatusBadRequest)
+			return
+		}
+		answer(w, r, func(ctx context.Context) (app.Statuses, error) { return apps.States(ctx, recorded) })
+	})
 	offerLogs(mux, apps)
 }
 
@@ -263,10 +273,11 @@ func (a *Agent) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, err
 	return used, nil
 }
 
-// States asks the agent for the status of each app that did not end for good. The
-// answer is safe to show, even if someone else controls the machine.
-func (a *Agent) States(ctx context.Context) (app.Statuses, error) {
-	statuses, err := ask[app.Statuses](ctx, a, appsPath)
+// States asks the agent for the status of each app that did not end for good, or that is
+// not as the server recorded it. The answer is safe to show, even if someone else
+// controls the machine.
+func (a *Agent) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
+	statuses, err := askAbout[app.Statuses](ctx, a, appsPath, recorded)
 	if err != nil {
 		return nil, err
 	}

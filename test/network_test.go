@@ -18,11 +18,11 @@ import (
 // lack the tools to do it.
 func needNamespaces(t *testing.T) {
 	t.Helper()
-	if err := exec.Command("unshare", "--map-root-user", "--net", "--mount", "ip", "link", "set", "lo", "up").Run(); err != nil {
+	if said, err := exec.Command("unshare", "--map-root-user", "--net", "--mount", "ip", "link", "set", "lo", "up").CombinedOutput(); err != nil {
 		if os.Getenv("CI") != "" {
-			t.Fatalf("this computer cannot create namespaces: %v", err)
+			t.Fatalf("this computer cannot create namespaces: %v: %s", err, said)
 		}
-		t.Skipf("this computer cannot create namespaces: %v", err)
+		t.Skipf("this computer cannot create namespaces: %v: %s", err, said)
 	}
 }
 

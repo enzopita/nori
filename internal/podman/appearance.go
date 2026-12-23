@@ -3,6 +3,7 @@ package podman
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ type appearance struct {
 	ran      time.Duration // for how long it is running in a row
 	exitCode string        // of the last time that it ended, unless it started again
 	failed   bool          // whether systemd remembers that it ended with an error, and does not start it again
+	changes  []string      // files that change its service, besides its unit
 }
 
 // phase is where an app is between one start and the next.
@@ -52,7 +54,7 @@ func (a appearance) status(ready time.Duration, found health) app.Status {
 }
 
 // propertiesOfApps are the ones that appearanceOf reads.
-const propertiesOfApps = "--property=Id,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus,Restart"
+const propertiesOfApps = "--property=Id,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus,Restart,FragmentPath,DropInPaths"
 
 func look(ctx context.Context, appID string) (appearance, error) {
 	output, err := systemd.Control(ctx, "show", propertiesOfApps, service(appID))
@@ -62,9 +64,14 @@ func look(ctx context.Context, appID string) (appearance, error) {
 	return appearanceOf(readProperties(output))
 }
 
-// lookAtAll returns how each app that systemd has in memory is, by its ID.
-func lookAtAll(ctx context.Context) (map[string]appearance, error) {
-	output, err := systemd.Control(ctx, "show", propertiesOfApps, containerPrefix+"*.service")
+// lookAtAll returns how each app that systemd has in memory is, by its ID, and also the
+// ones with these IDs. systemd forgets a service that ended well.
+func lookAtAll(ctx context.Context, ids ...string) (map[string]appearance, error) {
+	command := []string{"show", propertiesOfApps, containerPrefix + "*.service"}
+	for _, id := range ids {
+		command = append(command, service(id))
+	}
+	output, err := systemd.Control(ctx, command...)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +95,7 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 	if err != nil {
 		return appearance{}, fmt.Errorf("systemd does not say how many times it started an app again: %w", err)
 	}
-	seen := appearance{failures: restarts, exitCode: properties["ExecMainStatus"]}
+	seen := appearance{failures: restarts, exitCode: properties["ExecMainStatus"], changes: changesOf(properties)}
 	switch properties["ActiveState"] {
 	case "active", "reloading", "refreshing":
 		if properties["SubState"] == "exited" {
@@ -128,6 +135,23 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 		seen.failed = true
 	}
 	return seen, nil
+}
+
+// changesOf returns the files that change the service of an app and that systemd read,
+// besides the one that Quadlet made from its unit: a service that replaces that one, and
+// what systemctl edit and systemctl set-property write. Files that change the services
+// of others too do not count, because they say nothing about this app. Fedora has some.
+func changesOf(properties map[string]string) []string {
+	var changes []string
+	if file := properties["FragmentPath"]; file != "" && !strings.HasPrefix(filepath.Base(filepath.Dir(file)), "generator") {
+		changes = append(changes, file)
+	}
+	for file := range strings.FieldsSeq(properties["DropInPaths"]) {
+		if filepath.Base(filepath.Dir(file)) == properties["Id"]+".d" {
+			changes = append(changes, file)
+		}
+	}
+	return changes
 }
 
 // readProperties reads what systemctl show says of one unit.

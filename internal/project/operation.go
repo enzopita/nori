@@ -45,7 +45,7 @@ type Agent interface {
 	// UsedPorts returns which of these ports of app.Loopback something of the machine
 	// has now.
 	UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error)
-	States(ctx context.Context) (app.Statuses, error)
+	States(ctx context.Context, recorded app.Recorded) (app.Statuses, error)
 	// Logs returns lines of the log of an app of the machine. It returns
 	// app.ErrLogsUnreadable if the machine cannot read them.
 	Logs(ctx context.Context, query app.LogQuery) (app.Logs, error)
@@ -111,6 +111,9 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name))
 	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
 		func(change *store.ProjectChange) (Operation, error) {
+			if err := by.MayCancel(found.Document); err != nil {
+				return Operation{}, err
+			}
 			cancelled, err := cancel(ctx, change, id)
 			if errors.Is(err, store.ErrNotFound) {
 				return Operation{}, access.RefusedError{Reason: ErrTooLate} // it ended
@@ -207,15 +210,19 @@ func tellAgent(ctx context.Context, agent Agent, operation Operation) error {
 }
 
 // permissions are the ones over its project that starting each action needs, and so does
-// canceling it. Removing a project is missing, because nobody can cancel it, and so are an
-// import and its parts, which need admin permission over the installation.
+// canceling it. If the operation relaxes a protection, both need more (access.Identity).
+// Removing a project is missing, because nobody can cancel it, and so are an import and its
+// parts, which need admin permission over the installation.
 var permissions = map[app.Action]access.Permission{
 	app.Create:       access.PermissionAdmin,
 	app.Change:       access.PermissionAdmin,
+	app.GoBack:       access.PermissionAdmin,
+	app.UpdateImage:  access.PermissionAdmin,
 	app.Start:        access.PermissionOperate,
 	app.Stop:         access.PermissionOperate,
 	app.Restart:      access.PermissionOperate,
 	app.Run:          access.PermissionOperate,
+	app.Apply:        access.PermissionOperate,
 	app.Remove:       access.PermissionAdmin,
 	app.DeleteVolume: access.PermissionAdmin,
 }
@@ -377,15 +384,28 @@ func orderOf(operation Operation) app.Order {
 		order.Document = &document
 	}
 	switch operation.Action {
-	case app.Start, app.Restart, app.Change:
+	case app.Start, app.Restart, app.Change, app.GoBack, app.UpdateImage:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
+	case app.Apply: // it runs no job
+		of := operation.App
+		document := of.Document.WithPorts(of.ChosenPorts)
+		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
+		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
+		order.Stopped = !of.ShouldRun
 	case app.Create, app.Run, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject, app.Import, app.Download: // no revision from before has to become ready
 	}
-	if operation.Action == app.Change {
-		order.Stopped = !operation.App.ShouldRun && operation.Run == 0
-		if app.IsSameImage(operation.Document.Image, operation.App.Document.Image) {
-			order.Image = operation.App.Revision.Image
-		}
+	if operation.Action.NeedsNoDrift() {
+		order.Recorded = &operation.App.Unit
+	}
+	if !operation.Action.Changes() {
+		return order
+	}
+	order.Stopped = !operation.App.ShouldRun && operation.Run == 0
+	switch {
+	case operation.BackTo != nil:
+		order.Image = operation.BackTo.Image
+	case app.IsSameImage(operation.Document.Image, operation.App.Document.Image):
+		order.Image = operation.App.Revision.Image
 	}
 	return order
 }
@@ -469,7 +489,11 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 	if !operation.Action.Downloads() {
 		return confidential, nil
 	}
-	registry, err := app.RegistryOf(operation.Document.Image)
+	document := operation.Document
+	if document == nil { // the app gets again the one that it has
+		document = &operation.App.Document
+	}
+	registry, err := app.RegistryOf(document.Image)
 	if err != nil {
 		return app.Confidential{}, err
 	}
@@ -529,7 +553,7 @@ const (
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
 	defer memory.GiveBackSoon() // the document of an app can have megabytes
-	if !m.insist(ctx, agent, operation, func() error { return tellAgent(ctx, agent, operation) }) {
+	if operation.StopRequested && !m.insist(ctx, agent, operation, func() error { return agent.StopJob(ctx, operation.ID) }) {
 		return
 	}
 	ended := false
@@ -602,12 +626,14 @@ func checkOutcome(operation Operation, outcome *app.Outcome) error {
 		return nil
 	case action == app.Download && outcome.Applied && !maps.EqualFunc(operation.Images, outcome.Images, func(string, string) bool { return true }):
 		return errors.New("the machine does not say which version it has of each image")
-	case outcome.Result == app.Undone && action != app.Change:
+	case outcome.Result == app.Undone && !action.Changes():
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
 	case outcome.Result == app.Cancelled && outcome.Applied && action != app.Run:
 		return errors.New("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
-	case (action == app.Create || action == app.Change) && outcome.Applied && outcome.Image == "":
+	case action.Downloads() && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
+	case action.KeepsApp() && outcome.Applied && outcome.Unit == nil:
+		return errors.New("the machine does not say how it left the unit of the app")
 	default:
 		return nil
 	}
@@ -705,6 +731,16 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return err
 		}
 	}
+	if err := settleApp(ctx, change, outcome); err != nil {
+		return err
+	}
+	if outcome.Unit == nil {
+		return nil // the one from before counts, unless nobody knows, and then the machine shows it
+	}
+	return change.SetUnit(ctx, *outcome.Unit)
+}
+
+func settleApp(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
 	switch action := change.Operation.Action; action {
 	case app.Create:
 		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
@@ -724,7 +760,7 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil
 		}
 		return change.KeepImages(ctx, outcome.Images)
-	case app.Change:
+	case app.Change, app.GoBack, app.UpdateImage:
 		if outcome.Result == app.Abandoned {
 			return nil // only the revision from before is known, and the machine can have the ports of both
 		}
@@ -738,6 +774,9 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		}
 		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
 			return err
+		}
+		if action == app.UpdateImage && outcome.Image == change.Operation.App.Revision.Image {
+			return nil // there is no newer image, so the machine changed nothing
 		}
 		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun || change.Operation.Run != 0); err != nil {
 			return err
@@ -761,6 +800,17 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 			return nil
 		}
 		return change.SetShouldRun(ctx, false)
+	case app.Apply:
+		if !outcome.Applied || outcome.Result == app.Abandoned {
+			return nil // the machine shows whether the app is as it was recorded
+		}
+		if err := errors.Join(change.AddDataVolumes(ctx, outcome.DataFolders), change.SetImage(ctx, outcome.Image, outcome.ImageHasCheck), change.KeepPorts(ctx)); err != nil {
+			return err
+		}
+		if !change.Operation.App.ShouldRun {
+			return nil
+		}
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Remove:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // what is left of it, if anything, can be removed again

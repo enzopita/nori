@@ -47,6 +47,9 @@ const (
 func runAsApp(args []string) int {
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer cancel()
+	if len(args) == 0 {
+		args = []string{"check"} // for a health check that is only a program
+	}
 	switch args[0] {
 	case "serve": // answers with its first argument, and runs until something stops it
 		go http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { //nolint:errcheck // then nobody can reach it

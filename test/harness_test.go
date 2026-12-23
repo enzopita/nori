@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,8 +160,50 @@ func newComputer(t *testing.T) *computer {
 	t.Helper()
 	c := &computer{t: t, home: t.TempDir(), path: standIns + ":" + os.Getenv("PATH")}
 	t.Cleanup(func() { checkNoSecretIn(t, c.home) }) // after everything on it stopped
+	t.Cleanup(c.stopPrograms)
 	t.Cleanup(c.stopServices)
 	return c
+}
+
+// stopPrograms ends what nori leaves running on the computer when a test kills it, such as
+// a stand-in for Podman in the middle of a download. It would write in the home of the
+// computer while the test removes it.
+func (c *computer) stopPrograms() {
+	c.t.Helper()
+	for end := time.Now().Add(patience); ; time.Sleep(time.Millisecond) {
+		left := c.programs()
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			c.t.Errorf("the programs %v of the computer did not end", left)
+			return
+		}
+		for _, id := range left {
+			syscall.Kill(id, syscall.SIGKILL) //nolint:errcheck // it fails only when the program has ended
+		}
+	}
+}
+
+// programs returns the IDs of the processes whose home is the one of the computer.
+func (c *computer) programs() []int {
+	c.t.Helper()
+	processes, err := os.ReadDir("/proc")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var found []int
+	for _, process := range processes {
+		id, err := strconv.Atoi(process.Name())
+		if err != nil {
+			continue // it is not a process
+		}
+		environment, err := os.ReadFile("/proc/" + process.Name() + "/environ")
+		if err == nil && bytes.Contains(environment, []byte("HOME="+c.home+"\x00")) { // the other ones ended, or are of someone else
+			found = append(found, id)
+		}
+	}
+	return found
 }
 
 // in is the same computer, for a subtest to use, so that a failure stops the
@@ -172,11 +215,22 @@ func (c *computer) in(t *testing.T) *computer {
 	return &other
 }
 
+// bootName is the file of a computer with the ID that Linux gave to its last start, if
+// that was after the computer that runs the tests started.
+const bootName = "boot-id"
+
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 	command := append([]string{cmp.Or(c.binary, noriBinary)}, args...)
 	if c.network != nil {
 		// Only root can enter the network, and nori does not run as root.
 		command = c.network.inside(append(asOrdinaryUser(), command...)...)
+	}
+	boot := filepath.Join(c.home, bootName)
+	if _, err := os.Stat(boot); err == nil {
+		command = append([]string{
+			"unshare", "--user", "--map-current-user", "--keep-caps", "--mount", "sh", "-ec",
+			`mount --bind "$1" /proc/sys/kernel/random/boot_id; shift; exec "$@"`, "sh", boot,
+		}, command...)
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path}

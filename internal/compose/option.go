@@ -52,6 +52,19 @@ func (c *converter) createDocuments() {
 		if err := check(*whole); areFine && err != nil { // each one is fine without the others
 			c.stop(name, keyOf(err), reasonOf(err).Error())
 		}
+		c.warnOfRelaxed(name, whole.Relaxed())
+	}
+}
+
+// warnOfRelaxed says which options of a service take away protections. Whoever has the
+// project cannot change its app then.
+func (c *converter) warnOfRelaxed(name string, relaxed app.Relaxed) {
+	const relaxes = "it relaxes a protection that Nori gives to every app, so each change of the app needs admin permission over the whole installation"
+	if len(relaxed.AddCapabilities) != 0 {
+		c.warn(name, "cap_add", relaxes)
+	}
+	if relaxed.GainNewPrivileges {
+		c.warn(name, "security_opt", relaxes)
 	}
 }
 
@@ -109,6 +122,17 @@ func (c *converter) optionsOf(name string) []documentOption {
 	}
 	add("init", func(document *app.Document) { document.Init = d.Init })
 	add("read_only", func(document *app.Document) { document.ReadOnly = d.ReadOnly })
+	for _, capability := range d.AddCapabilities {
+		add("cap_add", func(document *app.Document) {
+			document.AddCapabilities = append(document.AddCapabilities, capability.Value())
+		})
+	}
+	for _, capability := range d.DropCapabilities {
+		add("cap_drop", func(document *app.Document) {
+			document.DropCapabilities = append(document.DropCapabilities, capability.Value())
+		})
+	}
+	add("security_opt", func(document *app.Document) { document.GainNewPrivileges = d.GainNewPrivileges })
 	for _, host := range d.ExtraHosts {
 		add("extra_hosts", func(document *app.Document) {
 			document.ExtraHosts = append(document.ExtraHosts, app.ExtraHost{Name: host.Name.Value(), Address: host.Address.Value()})
@@ -196,6 +220,10 @@ func keyOf(err error) string {
 	switch option {
 	case "variables":
 		return "environment"
+	case "add_capabilities":
+		return "cap_add"
+	case "drop_capabilities":
+		return "cap_drop"
 	case "files":
 		return ""
 	case "secret_files":
@@ -217,4 +245,17 @@ func (o option) cleaned(target string) Text {
 		return o.text(target).slice(0, len(clean))
 	}
 	return o.changed(clean)
+}
+
+// capabilities returns capabilities by the names that a document has.
+func (o option) capabilities(names []string) []Text {
+	var all []Text
+	for _, given := range names {
+		if name := app.CapabilityName(given); name != given {
+			all = append(all, o.changed(name))
+			continue
+		}
+		all = append(all, o.text(given))
+	}
+	return all
 }

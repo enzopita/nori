@@ -30,6 +30,9 @@ func TestOptionThatNoAppCanHaveStopsTheImport(t *testing.T) {
 		"a limit that Linux has not":      {"ulimits: {files: 1}", finding{"web", "ulimits.files", "not a limit that Linux has", ""}},
 		"a limit above the other":         {"ulimits: {nofile: {soft: 2, hard: 1}}", finding{"web", "ulimits.nofile", "more than the hard limit", ""}},
 		"the address of a host":           {"extra_hosts: ['db:web']", finding{"web", "extra_hosts", "not an IP address", ""}},
+		"a capability to add":             {"cap_add: [KILL, NET]", finding{"web", "cap_add", "not a capability that Linux has", ""}},
+		"a capability to drop":            {"cap_drop: [NET]", finding{"web", "cap_drop", "not a capability that Linux has", ""}},
+		"a capability added and dropped":  {"cap_add: [cap_kill], cap_drop: [KILL]", finding{"web", "cap_drop", "also adds this capability", ""}},
 		"the folder of a volume":          {"volumes: ['data:/proc/x']", finding{"web", "volumes", "belong to Linux", ""}},
 		"a folder in memory":              {"tmpfs: /proc/x", finding{"web", "tmpfs", "belong to Linux", ""}},
 		"an option in memory":             {"tmpfs: '/x:uid=1000'", finding{"web", "tmpfs", "only size and mode", ""}},
@@ -58,6 +61,8 @@ services:
     working_dir: /app/
     tmpfs: ["/run/:rw,noexec,nosuid,nodev,size=1g,mode=01777"]
     volumes: ["./a:/etc//a"]
+    cap_add: [cap_net_admin, SYS_TIME]
+    cap_drop: [all]
 `
 	document := appOf(t, planOf(t, source(file, map[string]string{"a": "a"}), compose.Choices{}), "web").Document
 	for option, values := range map[string][2]any{
@@ -66,6 +71,8 @@ services:
 		"size":              {document.Tmpfs[0].Size.Value, 1 << 30},
 		"mode":              {document.Tmpfs[0].Mode, "1777"},
 		"config file":       {document.Files[0].Path, "/etc/a"},
+		"more capabilities": {document.AddCapabilities, "[NET_ADMIN SYS_TIME]"},
+		"less capabilities": {document.DropCapabilities, "[ALL]"},
 	} {
 		if got, want := fmt.Sprint(values[0]), fmt.Sprint(values[1]); got != want {
 			t.Errorf("the %s is %s, want %s", option, got, want)

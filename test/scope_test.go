@@ -89,8 +89,28 @@ func TestAccessTokenForSomeProjectsListsOnlyThose(t *testing.T) {
 
 	client := signedInWith(t, admin.createProjectToken("client", "read", "blog", "shop"), s)
 	admin.createProject("later")
+	blog.IDRange, shop.IDRange = 0, 0 // the numbers would tell that there are others
 	if listed, want := client.projects(), []project{blog, shop}; !reflect.DeepEqual(listed, want) {
 		t.Errorf("the projects are %+v, want only %+v", listed, want)
+	}
+}
+
+// The server gives the ranges in order, so the one of a project tells how many others there
+// were before it.
+func TestOnlyWhoCoversTheInstallationSeesTheRangeOfAProject(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("internal")
+	admin.createProject("blog")
+	reader := signedInWith(t, admin.createToken("reader", "read"), s)
+	client := signedInWith(t, admin.createProjectToken("client", "admin", "blog"), s)
+	for _, args := range [][]string{{"project", "list", "--json"}, {"project", "show", "blog", "--json"}} {
+		if shown := reader.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog","id_range":1,`) {
+			t.Errorf("%v printed %q to who covers the installation, want the range 1", args, shown)
+		}
+		if shown := client.nori("", args...).stdout; !strings.Contains(shown, `"name":"blog"`) || strings.Contains(shown, "id_range") {
+			t.Errorf("%v printed %q to who covers only the project, want it without the range", args, shown)
+		}
 	}
 }
 
@@ -406,7 +426,15 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, ""},
 	"post /api/v1/projects/{project}/apps/{app}/run":     {forProject, ""},
+	"post /api/v1/projects/{project}/apps/{app}/apply":   {forProject, ""},
 	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, "?id=aaaaaaaaaaaa&revision=1"},
+	"post /api/v1/projects/{project}/apps/{app}/go-back": {forProject, `{"id":"aaaaaaaaaaaa","revision":2,"back_to":1}`},
+
+	"post /api/v1/projects/{project}/apps/{app}/update-image": {forProject, `{"id":"aaaaaaaaaaaa","revision":1}`},
+
+	"get /api/v1/projects/{project}/apps/{app}/revisions":                        {forProject, ""},
+	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}":             {forProject, ""},
+	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}/differences": {forProject, "?from=1"},
 
 	"get /api/v1/projects/{project}/apps/{app}/logs":                    {forProject, ""},
 	"get /api/v1/projects/{project}/apps/{app}/logs/follow":             {forProject, ""},
@@ -469,7 +497,7 @@ func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
 					forOperation:    {404, "operation-not-found"},
 					forKeyOwner:     {404, "request-key-not-found"},
 				}[operation.who]
-				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io").Replace(path)
+				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io", "{revision}", "1").Replace(path)
 				url = regexp.MustCompile(`{\w+}`).ReplaceAllString(url, "nothing")
 				body := operation.body
 				if strings.HasPrefix(body, "?") {

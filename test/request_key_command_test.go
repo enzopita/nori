@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,23 @@ var changingCommands = map[string]struct {
 		args: []string{"app", "run", "blog/migrate"},
 		prepare: func(_ *testing.T, admin, _ *computer) []string {
 			admin.createdApp("blog/migrate", "--job")
+			return nil
+		},
+	},
+	"app apply": {args: []string{"app", "apply", "blog/web"}, prepare: createsWeb},
+	"app go-back": {
+		args: []string{"app", "go-back", "blog/web", "1"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.createdApp("blog/web")
+			admin.changed("change", "blog/web", "--port", "80")
+			return nil
+		},
+	},
+	"app update-image": {
+		args: []string{"app", "update-image", "blog/web"},
+		prepare: func(_ *testing.T, admin, web *computer) []string {
+			admin.createdApp("blog/web")
+			web.downloadsVersion(version2, runtime.GOARCH)
 			return nil
 		},
 	},

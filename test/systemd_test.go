@@ -93,6 +93,9 @@ func (s systemd) run(args []string) error {
 		}
 		fmt.Println(state)
 		return nil
+	case "show --property=UserspaceTimestampMonotonic": // likewise
+		fmt.Println(s.started())
+		return nil
 	case "stop":
 		return s.stop(unit)
 	case "enable --now":
@@ -112,6 +115,15 @@ func (s systemd) run(args []string) error {
 		}
 	}
 	return fmt.Errorf("the stand-in for systemctl does not know %v", args)
+}
+
+// started returns when systemd started, in microseconds of the monotonic clock.
+func (s systemd) started() string {
+	started, err := os.ReadFile(s.state("started"))
+	if err != nil { // the machine did not restart in the test
+		return "20126164"
+	}
+	return string(started)
 }
 
 // lock keeps the units that systemd knows as they are until the caller calls unlock.
@@ -340,7 +352,7 @@ func TestStandInForSystemdReloadsWhileItIsAskedForMore(t *testing.T) {
 	for name, ask := range map[string]func() error{
 		"a reload":        s.reload,
 		"another reload":  s.reload,
-		"starting an app": func() error { return s.runForApp("start", app) },
+		"starting an app": func() error { return errors.Join(s.runForApp("stop", app), s.runForApp("start", app)) },
 	} {
 		asked.Go(func() {
 			for range times {

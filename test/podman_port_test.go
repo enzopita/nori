@@ -127,7 +127,7 @@ func TestPodmanPortStaysWithTheAppUntilItIsRemoved(t *testing.T) {
 	if got, err := get(t.Context(), port.Address); err == nil {
 		t.Errorf("the app that is stopped answers %q at %s", got, port.Address)
 	}
-	for _, action := range []string{"start", "restart"} {
+	for _, action := range []string{"start", "restart", "apply"} {
 		admin.changed(action, "blog/web")
 		if got, err := get(t.Context(), port.Address); err != nil || got != "hello" {
 			t.Errorf("after app %s, %s answers %q (%v), want hello", action, port.Address, got, err)
@@ -206,4 +206,7 @@ func TestPodmanPortsChangeWithTheApp(t *testing.T) {
 	if got, err := get(t.Context(), first.Address); err == nil {
 		t.Errorf("without ports, the app answers %q at %s", got, first.Address)
 	}
+
+	admin.changed("go-back", "blog/web", "3")
+	check("going back to an older revision", second, first)
 }
