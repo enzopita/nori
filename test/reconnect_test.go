@@ -18,8 +18,11 @@ func (c *computer) startAgentOffline() *process {
 // waitForMessage waits until the process prints a message for people.
 func (p *process) waitForMessage(message string) {
 	p.t.Helper()
-	waitUntil(p.t, "nori prints "+message, func() bool { return strings.Contains(p.stderr.String(), message) })
+	waitUntil(p.t, "nori prints "+message, func() bool { return p.said(message) })
 }
+
+// said reports whether the process printed a message for people.
+func (p *process) said(message string) bool { return strings.Contains(p.stderr.String(), message) }
 
 // checkRefusedMachine checks how an agent ends when its server does not accept
 // its machine.

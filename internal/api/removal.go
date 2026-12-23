@@ -13,11 +13,11 @@ import (
 	"github.com/enzopita/nori/internal/store"
 )
 
-// SeenContents says what a project had when someone looked at it.
+// SeenContents says what a project or a machine had when someone looked at it.
 type SeenContents string
 
 var seenContentsRule = textRule{
-	"what someone saw of a project", regexp.MustCompile("^[0-9a-f]{64}$"), "the one that the contents of a project have", 64,
+	"what someone saw of a project or a machine", regexp.MustCompile("^[0-9a-f]{64}$"), "the one that its contents have", 64,
 }
 
 // Schema describes the values that the API accepts.

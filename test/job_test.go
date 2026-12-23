@@ -336,7 +336,7 @@ func TestFailedJobIsNeitherRepeatedNorUndone(t *testing.T) {
 // with that limit would have failed.
 func outlastsReadyLimit(t *testing.T) {
 	t.Helper()
-	limit, err := time.ParseDuration(shortTimes["readyLimit"])
+	limit, err := time.ParseDuration(shortTimes["podman.readyLimit"])
 	if err != nil {
 		t.Fatal(err)
 	}

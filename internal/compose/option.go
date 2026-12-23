@@ -1,9 +1,14 @@
 package compose
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
+	"math"
 	"path"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -11,29 +16,44 @@ import (
 // anyImage is for a document with only some options, because every document has an image.
 const anyImage = "nori"
 
-// settled is an option that the document of an app has already.
-type settled struct {
-	key   string // of the service
+// documentOption is an option of a service as the document of its app gets it.
+type documentOption struct {
+	key   string // of the service, or empty if what the document says is wrong with it names the key
 	about string // which one it is, for a person, if the key does not say it
 	to    func(*app.Document)
 }
 
-// checkOptions stops the import for each option that no app can have. The rules are the
-// ones of the document of an app, about what the app receives, so a secret has them too.
-func (c *converter) checkOptions() {
+// createDocuments gives each app the document that it is created with. It stops the
+// import for each option that no app can have, by the rules of that document.
+func (c *converter) createDocuments() {
+	sizes := map[string]int{}
+	for _, s := range c.secrets {
+		sizes[s.name] = len(s.value)
+	}
+	check := func(document app.Document) error {
+		err := document.Check()
+		if err == nil {
+			err = document.CheckSecrets(sizes)
+		}
+		if errors.Is(err, app.ErrSecretProgram) {
+			return nil // checkProgram stopped the import already, with the option that corrects it
+		}
+		return err
+	}
 	for _, name := range c.names {
-		whole, areFine := app.Document{Image: anyImage}, true
-		for _, option := range c.settled(name) {
+		whole, areFine := &c.apps[name].Created.Document, true
+		whole.Image = anyImage
+		for _, option := range c.optionsOf(name) {
 			// One at a time, because the document only says what is wrong with the first one.
 			one := app.Document{Image: anyImage}
 			option.to(&one)
-			if err := one.Check(); err != nil {
-				c.stop(name, option.key, option.about+reasonOf(err).Error())
+			if err := check(one); err != nil {
+				c.stop(name, cmp.Or(option.key, keyOf(err)), option.about+reasonOf(err).Error())
 				areFine = false
 			}
-			option.to(&whole)
+			option.to(whole)
 		}
-		if err := whole.Check(); areFine && err != nil { // each one is fine without the others
+		if err := check(*whole); areFine && err != nil { // each one is fine without the others
 			c.stop(name, keyOf(err), reasonOf(err).Error())
 		}
 		c.warnOfRelaxed(name, whole.Relaxed())
@@ -52,41 +72,48 @@ func (c *converter) warnOfRelaxed(name string, relaxed app.Relaxed) {
 	}
 }
 
-// settled returns the options of a service that the document of an app has already.
-func (c *converter) settled(name string) []settled {
+// optionsOf returns the options of a service, each one for the document of its app. No
+// other function turns what the plan shows into what an import creates.
+func (c *converter) optionsOf(name string) []documentOption {
 	d := &c.apps[name].Document
-	var all []settled
-	add := func(key string, to func(*app.Document)) { all = append(all, settled{key: key, to: to}) }
+	var all []documentOption
+	add := func(key string, to func(*app.Document)) { all = append(all, documentOption{key: key, to: to}) }
 	addText := func(key string, text Text, to func(*app.Document) *string) {
 		add(key, func(document *app.Document) { *to(document) = text.Value() })
 	}
 
+	add("", func(document *app.Document) { document.Job = d.Job })
+	if d.Image.Value() != "" { // or the plan says already why it has none
+		addText("image", d.Image, func(document *app.Document) *string { return &document.Image })
+	}
 	for _, v := range d.Variables {
 		add("environment."+v.Name, func(document *app.Document) {
 			if document.Variables == nil {
 				document.Variables = map[string]string{}
 			}
-			document.Variables[v.Name] = received(v.Value)
+			document.Variables[v.Name] = v.Value.Document()
 		})
 	}
-	// What is missing stops the import already, and would look empty here.
-	if areWhole(d.Entrypoint) {
-		add("entrypoint", func(document *app.Document) { document.Entrypoint = receivedOf(d.Entrypoint) })
+	add("entrypoint", func(document *app.Document) { document.Entrypoint = documentsOf(d.Entrypoint) })
+	add("command", func(document *app.Document) { document.Command = documentsOf(d.Command) })
+	for _, file := range d.SecretFiles {
+		all = append(all, documentOption{key: "secrets", about: file.Path.Shown() + ": ", to: func(document *app.Document) {
+			document.SecretFiles = append(document.SecretFiles, app.SecretFile{
+				Secret: file.Secret, Path: file.Path.Value(), User: idOf(file.User), Group: idOf(file.Group), Mode: fmt.Sprintf("%04o", file.Mode.Value),
+			})
+		}})
 	}
-	if areWhole(d.Command) {
-		add("command", func(document *app.Document) { document.Command = receivedOf(d.Command) })
-	}
+	add("ports", func(document *app.Document) {
+		for _, port := range d.Ports {
+			document.Ports = append(document.Ports, app.Port{Container: port.Container.Value, Machine: port.Machine.Value})
+		}
+	})
 	addText("user", d.User, func(document *app.Document) *string { return &document.User })
 	addText("working_dir", d.WorkingDirectory, func(document *app.Document) *string { return &document.WorkingDirectory })
 	add(c.limitKey(name, "mem_limit", "memory"), func(document *app.Document) { document.Memory = d.Memory.Value })
 	add(c.limitKey(name, "cpus", "cpus"), func(document *app.Document) { document.CPUs = d.CPUs.Value })
 	add(c.limitKey(name, "pids_limit", "pids"), func(document *app.Document) { document.Processes = d.Processes.Value })
 	add("shm_size", func(document *app.Document) { document.ShmSize = d.ShmSize.Value })
-	for _, volume := range d.Volumes {
-		all = append(all, settled{key: "volumes", about: volume.Folder.Shown() + ": ", to: func(document *app.Document) {
-			document.Volumes = append(document.Volumes, app.UsedVolume{Name: volume.Volume, Folder: path.Clean(volume.Folder.Value())})
-		}})
-	}
 	for _, folder := range d.Tmpfs {
 		add("tmpfs", func(document *app.Document) {
 			document.Tmpfs = append(document.Tmpfs, app.Tmpfs{Folder: folder.Folder.Value(), Size: folder.Size.Value, Mode: folder.Mode.Value()})
@@ -97,6 +124,8 @@ func (c *converter) settled(name string) []settled {
 			document.Ulimits = append(document.Ulimits, app.Ulimit{Name: limit.Name, Soft: int64(limit.Soft.Value), Hard: int64(limit.Hard.Value)})
 		})
 	}
+	add("init", func(document *app.Document) { document.Init = d.Init })
+	add("read_only", func(document *app.Document) { document.ReadOnly = d.ReadOnly })
 	for _, capability := range d.AddCapabilities {
 		add("cap_add", func(document *app.Document) {
 			document.AddCapabilities = append(document.AddCapabilities, capability.Value())
@@ -114,15 +143,60 @@ func (c *converter) settled(name string) []settled {
 		})
 	}
 	addText("stop_signal", d.StopSignal, func(document *app.Document) *string { return &document.StopSignal })
-	if timeout := d.StopTimeout.Value; timeout != 0 {
-		add("stop_grace_period", func(document *app.Document) { document.StopTimeout = timeout.String() })
-	}
+	add("stop_grace_period", func(document *app.Document) { document.StopTimeout = timeText(d.StopTimeout) })
 	for _, file := range d.Files {
-		all = append(all, settled{about: file.Path.Shown() + ": ", to: func(document *app.Document) {
+		all = append(all, documentOption{about: file.Path.Shown() + ": ", to: func(document *app.Document) {
 			document.Files = append(document.Files, app.File{Path: file.Path.Value(), Content: file.Content, Executable: file.Executable})
 		}})
 	}
+	for _, volume := range d.Volumes {
+		all = append(all, documentOption{key: "volumes", about: volume.Folder.Shown() + ": ", to: func(document *app.Document) {
+			document.Volumes = append(document.Volumes, app.UsedVolume{Name: volume.Volume, Folder: path.Clean(volume.Folder.Value())})
+		}})
+	}
+	if check := d.HealthCheck; check != nil {
+		add("", func(document *app.Document) {
+			document.HealthCheck = &app.HealthCheck{
+				Disabled: check.Disabled, Test: documentsOf(check.Test), Interval: timeText(check.Interval), Timeout: timeText(check.Timeout),
+				StartPeriod: timeText(check.StartPeriod), Retries: int(min(check.Retries.Value, math.MaxInt32)),
+			}
+		})
+	}
+	add("depends_on", func(document *app.Document) { document.Dependencies = d.Dependencies })
 	return all
+}
+
+// documentsOf returns the texts as a document has them. No list is not the same as an
+// empty one.
+func documentsOf(texts []Text) []string {
+	if texts == nil {
+		return nil
+	}
+	all := make([]string, 0, len(texts))
+	for _, text := range texts {
+		all = append(all, text.Document())
+	}
+	return all
+}
+
+// idOf returns the number of a user or of a group, or one that no document can have.
+func idOf(text Text) int {
+	if text.Value() == "" {
+		return 0
+	}
+	id, err := strconv.Atoi(text.Value())
+	if err != nil {
+		return -1
+	}
+	return id
+}
+
+// timeText is a time as a document has it, or empty if the file gives none.
+func timeText(value Number[time.Duration]) string {
+	if value.Value == 0 {
+		return ""
+	}
+	return value.Value.String()
 }
 
 // limitKey returns which of the two keys gave a service one of its limits.
@@ -131,29 +205,6 @@ func (c *converter) limitKey(name, own, ofDeploy string) string {
 		return own
 	}
 	return "deploy.resources.limits." + ofDeploy
-}
-
-// received is a text as a document has to write it, for the app to receive its value.
-func received(text Text) string { return strings.ReplaceAll(text.Value(), "${", "$${") }
-
-func receivedOf(texts []Text) []string {
-	if texts == nil {
-		return nil
-	}
-	all := make([]string, 0, len(texts))
-	for _, text := range texts {
-		all = append(all, received(text))
-	}
-	return all
-}
-
-func areWhole(texts []Text) bool {
-	for _, text := range texts {
-		if text.has(missingPart) {
-			return false
-		}
-	}
-	return true
 }
 
 // reasonOf returns why no app can have an option. It never has the value of the option.
@@ -168,10 +219,8 @@ func reasonOf(err error) error {
 // or nothing for the files, which several keys give.
 func keyOf(err error) string {
 	invalid, _ := errors.AsType[app.InvalidError](err)
-	option := invalid.Option
-	if end := strings.IndexAny(option, "[."); end >= 0 {
-		option = option[:end]
-	}
+	option, inside, _ := strings.Cut(invalid.Option, ".")
+	option, _, _ = strings.Cut(option, "[")
 	switch option {
 	case "variables":
 		return "environment"
@@ -181,6 +230,12 @@ func keyOf(err error) string {
 		return "cap_drop"
 	case "files":
 		return ""
+	case "secret_files":
+		return "secrets"
+	case "health_check":
+		return strings.TrimSuffix("healthcheck."+inside, ".")
+	case "dependencies":
+		return "depends_on"
 	default:
 		return option
 	}

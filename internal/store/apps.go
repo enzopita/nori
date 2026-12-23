@@ -32,14 +32,17 @@ type App struct {
 	// Changing is the action of the operation that did not end, or empty if there is
 	// none.
 	Changing app.Action
+	// Removing says that a machine began to remove the whole project, or is about to.
+	Removing bool
+	// Outdated are the names of the secrets of which the app has an older value, until it is
+	// applied again. It is empty while an operation gives the app the value that they have.
+	Outdated []string
 	// LastRun is the last time that the job ran, or may be running, or nil if there is
 	// none.
 	LastRun *Run
 	// LastOperation is the ID of the newest one of the app. If it is still the same and
 	// ended, Nori did not touch the app since.
 	LastOperation string
-	// Removing says that a machine began to remove the whole project, or is about to.
-	Removing bool
 }
 
 // Revision is what the store keeps of a revision, besides its document.
@@ -63,6 +66,11 @@ type Run struct {
 	EndedAt   time.Time // zero while the operation runs
 }
 
+// RunsJob reports whether the app is a job that runs now, as far as the server knows.
+func (a *App) RunsJob() bool {
+	return a.LastRun != nil && a.LastRun.Began && a.LastRun.EndedAt.IsZero()
+}
+
 // appColumns are what scanApp reads, of appTables, with the document in outline. There is
 // no app if they are of an operation that is not about one, and no machine if it covers
 // several.
@@ -79,7 +87,7 @@ const (
 		coalesce((SELECT id FROM operations WHERE app_id = apps.id ORDER BY rowid DESC LIMIT 1), ''),
 		last_run.id, last_run.result, last_run.ended_at,
 		EXISTS (SELECT 1 FROM json_each(last_run.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `'),
-		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved
+		` + projectRemover + ` IS NOT NULL OR ` + projectPartlyRemoved + `, ` + outdatedNames
 	appTables = `apps
 		JOIN projects ON projects.id = apps.project_id
 		JOIN machines ON machines.id = apps.machine_id
@@ -93,7 +101,7 @@ const (
 
 func scanApp(scan func(...any) error, more ...any) (App, error) {
 	var a App
-	var outline, ports, volumes string
+	var outline, ports, volumes, outdated string
 	var number, triedAt, createdAt sql.NullInt64
 	var image, operation, run, runResult sql.NullString
 	var runEndedAt sql.NullInt64
@@ -102,12 +110,18 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 	if err := scan(append([]any{
 		&a.ID, &a.Name, &a.Project.ID, &a.Project.Name, &a.Project.IDRange, &a.Machine.Name, (*scannedFingerprint)(&a.Machine.Fingerprint),
 		&a.Machine.Architecture, &a.ShouldRun, &a.document, &outline, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
-		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation, &run, &runResult, &runEndedAt, &runBegan, &a.Removing,
+		&a.Unit.Digest, &a.Unit.Starts, &a.Changing, &a.LastOperation, &run, &runResult, &runEndedAt, &runBegan, &a.Removing, &outdated,
 	}, more...)...); err != nil {
 		return App{}, err
 	}
 	if err := errors.Join(json.Unmarshal([]byte(outline), &a.Document), json.Unmarshal([]byte(volumes), &a.Volumes)); err != nil {
 		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
+	}
+	if err := json.Unmarshal([]byte(outdated), &a.Outdated); err != nil {
+		return App{}, fmt.Errorf("the secrets of the app %s are damaged: %w", a.ID, err)
+	}
+	if a.Changing.GivesAgain() {
+		a.Outdated = nil
 	}
 	if err := json.Unmarshal([]byte(ports), &a.ChosenPorts); err != nil {
 		return App{}, fmt.Errorf("the ports of the app %s are damaged: %w", a.ID, err)
@@ -160,11 +174,21 @@ func (c *ProjectChange) App(ctx context.Context, name string) (App, error) {
 // Document returns the whole document of an app. It can take a while, and no other change
 // can begin before this one ends.
 func (c *ProjectChange) Document(ctx context.Context, of App) (app.Document, error) {
-	documents, err := wholeDocuments(ctx, c.tx, of.document)
+	return c.document(ctx, of.document)
+}
+
+// GivenDocument returns the whole document that an operation gives to its app, as Document
+// does.
+func (c *ProjectChange) GivenDocument(ctx context.Context, by Operation) (app.Document, error) {
+	return c.document(ctx, by.document)
+}
+
+func (c *change) document(ctx context.Context, id int64) (app.Document, error) {
+	documents, err := wholeDocuments(ctx, c.tx, id)
 	if err != nil {
 		return app.Document{}, err
 	}
-	return documents[of.document], nil
+	return documents[id], nil
 }
 
 func findApp(ctx context.Context, db querier, condition string, args ...any) (App, error) {

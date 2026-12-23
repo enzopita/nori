@@ -15,7 +15,7 @@ The central Nori process that people and tools talk to, and that every **Agent**
 _Avoid_: Control plane, master, panel, dashboard
 
 **Machine**:
-A Linux host, physical or virtual, whose containers are managed by Nori.
+A Linux host, physical or virtual, whose containers are managed by Nori. One that will not come back can be forgotten: its **Apps** and **Volumes** leave their **Projects**, and nothing changes on it.
 _Avoid_: Server, node, host, VPS
 
 **Agent**:
@@ -53,16 +53,20 @@ The whole configuration of an **App** at one moment, which has a number and neve
 _Avoid_: Version (that is the one of an image), release, deployment
 
 **Operation**:
-One action of Nori on an **App**, such as creating it, or the deletion of a **Volume** or of a **Project**. It has an ID, goes on when nobody watches it, and ends with a result. The result is unknown while the server cannot ask the **Machine**, and abandoned if nobody will ever know it.
+One action of Nori on an **App**, such as creating it, the deletion of a **Volume** or of a **Project**, or an **Import**. It has an ID, goes on when nobody watches it, and ends with a result. The result is unknown while the server cannot ask the **Machine**, and abandoned if nobody will ever know it.
 _Avoid_: Task, deployment
 
 **Part**:
-What an **Operation** that covers several **Machines** does on one of them. Each one ends separately, and the result of the **Operation** combines theirs.
+What an **Operation** that covers several **Machines** or **Apps** does on one of them, or what an **Import** does for one **App**. The first one of an **Import** downloads every image. Each one ends separately, and the result of the **Operation** combines theirs.
 _Avoid_: Step (those follow one another on one **Machine**), subtask
 
 **Plan**:
-What importing a Compose file would create, with everything that Nori decided and everything that stops it. Making one creates nothing.
+What an **Import** would create, with everything that Nori decided and everything that stops it. Making one creates nothing.
 _Avoid_: Preview, dry run, diff
+
+**Import**:
+The **Operation** that creates a new **Project** from a Compose file, exactly as its **Plan** shows it. The Compose file has no role after it.
+_Avoid_: Deploy, stack, sync
 
 **Config File**:
 A text file that belongs to an **App**, which can read it but not change it.
@@ -71,6 +75,10 @@ _Avoid_: Bind mount, config map
 **Secret**:
 A value that belongs to a **Project** and that its **Apps** use by name, such as a password. Once it is stored, Nori never shows it again.
 _Avoid_: Environment variable, credential
+
+**Outdated**:
+The state of an **App** whose next start uses an older value of a **Secret** than its **Project** has, because the new one did not reach it. Applying the **App** again gives it the new value. It is not **Drift**, because the **App** is as Nori recorded it.
+_Avoid_: Stale, out of sync
 
 **Registry Credential**:
 What a **Project** uses to download images from a private registry. No **App** can read it.
@@ -81,7 +89,7 @@ Data that outlives the containers that use it. It belongs to a **Project**, is o
 _Avoid_: Disk, storage, mount
 
 **Unmanaged Container**:
-A container on a **Machine** that belongs to the `nori` user but was not created by Nori. It is visible but never changed by Nori. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
+A container on a **Machine** that belongs to the `nori` user but that Nori does not manage, because Nori did not create it, or because the **Machine** was forgotten and joined again. It is visible but never changed by Nori. Containers of root or of other users cannot be seen at all, because Nori is **Rootless**.
 _Avoid_: External container, orphan
 
 **Drift**:

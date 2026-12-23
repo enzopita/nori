@@ -61,7 +61,8 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 		mv "$names.new" "$names"
 	done
 	echo "$5" >>"$HOME/images/$id/names"
-	echo "$version" >"$HOME/images/$id/version"
+	echo "$version" >"$HOME/images/$id/version.new" # whoever inspects the image reads all of it
+	mv "$HOME/images/$id/version.new" "$HOME/images/$id/version"
 	echo "$id" ;;
 "image inspect "*)
 	id=$3
@@ -75,6 +76,10 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	esac
 	if [ ! -e "$HOME/images/$id/version" ]; then
 		echo "Error: $3: image not known" >&2
+		exit 125
+	fi
+	if grep -qx unreadable "$HOME/images/$id/damage" 2>/dev/null; then
+		echo "Error: readlink $HOME/.local/share/containers/storage/overlay: invalid argument" >&2
 		exit 125
 	fi
 	version=$(cat "$HOME/images/$id/version")
@@ -127,6 +132,32 @@ func (c *computer) saysDigest(digest, other string) {
 func (c *computer) hasImage(digest string) bool {
 	c.t.Helper()
 	_, err := os.Stat(filepath.Join(c.folderOfImage(digest), "version"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.t.Fatal(err)
+	}
+	return err == nil
+}
+
+// What a loss of power can do to the files of an image: Podman cannot read it, or reads it
+// and says nothing of a file that is empty.
+const (
+	unreadable    = "unreadable"
+	withEmptyFile = "with-empty-file"
+)
+
+// damagesImage leaves the version of an image that has a digest as a loss of power can. If
+// Podman does not list the image yet, those are the files that a download left halfway,
+// which the next one takes as they are. They go away only with the image.
+func (c *computer) damagesImage(digest, damage string) {
+	c.t.Helper()
+	c.write(filepath.Join(c.folderOfImage(digest), "damage"), damage+"\n", 0o600)
+}
+
+// isDamaged reports whether the version of an image that has a digest is still as
+// damagesImage left it.
+func (c *computer) isDamaged(digest string) bool {
+	c.t.Helper()
+	_, err := os.Stat(filepath.Join(c.folderOfImage(digest), "damage"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		c.t.Fatal(err)
 	}

@@ -16,7 +16,7 @@ type change struct {
 	by      int64  // ID of the access token
 	project string // ID of the project that it is about, or empty if it is about none
 	entry   *AuditEntry
-	relaxed app.Relaxed // which protections it takes away from an app
+	relaxed app.Relaxed // which protections it takes away from its apps
 }
 
 func (c *change) relax(relaxed app.Relaxed) {
@@ -33,9 +33,10 @@ type InstallationChange struct{ change }
 type ProjectChange struct {
 	change
 	Project Project
+	partOf  string // ID of the operation that the ones that it starts are parts of, or empty
 }
 
-// Relaxed is which protections the change takes away from an app. Whoever may not do
+// Relaxed is which protections the change takes away from its apps. Whoever may not do
 // that has to undo the change.
 func (c *ProjectChange) Relaxed() app.Relaxed { return c.relaxed }
 

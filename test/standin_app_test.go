@@ -51,6 +51,9 @@ const podmanForApps = `"volume ls --format json")
 	for name; do rm -f "$HOME/secret-$name"; done ;;
 "info --format json")
 	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
+"info --format {{.Store.GraphRoot}}/{{.Store.GraphDriverName}}")
+	[ -e "$HOME/flush.sh" ] && . "$HOME/flush.sh"
+	echo "$HOME/overlay" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)
 	echo "[$list]" ;;
@@ -229,14 +232,65 @@ func (s systemd) failsToRun(unit string) bool {
 	return err == nil && bytes.Contains(service, text)
 }
 
-// countContainer remembers that the app of a unit has one more container.
-func (s systemd) countContainer(unit string) error {
-	file, err := os.OpenFile(s.state("containers-of-"+unit), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+// startApp starts the container of the app of a unit. If a start of the unit goes on
+// already, systemd begins no other one, and whoever asks waits for that one, also if the
+// one who asked first is gone.
+func (s systemd) startApp(unit string) error {
+	if err := s.count("starts-asked-of-" + unit); err != nil {
+		return err
+	}
+	// What went on when the machine restarted ended with it.
+	file, err := os.OpenFile(s.state("start-of-"+unit+"-since-"+s.started()), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return unix.Flock(int(file.Fd()), unix.LOCK_SH)
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.waitWhile("starts-held"); err != nil {
+		return err
+	}
+	if s.appState(unit).Active == "active" {
+		return nil
+	}
+	if err := errors.Join(s.count("containers-of-"+unit), s.createContainer(unit)); err != nil {
+		return err
+	}
+	if s.failsToRun(unit) || !s.hasImageOf(unit) {
+		if s.isJob(unit) {
+			return s.endJob(unit, 3)
+		}
+		return s.keepAppState(unit, s.endedApp(unit, 1, 3))
+	}
+	if _, err := os.Stat(s.state("jobs-held")); err != nil && s.isJob(unit) {
+		return s.endJob(unit, 0)
+	}
+	return s.keepAppState(unit, runningApp(0))
+}
+
+// count remembers that something happened once more.
+func (s systemd) count(what string) error {
+	file, err := os.OpenFile(s.state(what), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = file.WriteString("+")
 	return errors.Join(err, file.Close())
+}
+
+// counted returns how many times something happened, according to count.
+func (c *computer) counted(what string) int {
+	c.t.Helper()
+	counted, err := os.ReadFile(c.systemd().state(what))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.t.Fatal(err)
+	}
+	return len(counted)
 }
 
 // createContainer gives Podman the container of an app, from the service that systemd has
@@ -300,11 +354,15 @@ func (s systemd) removeContainer(unit string) error {
 // without the ones that systemd started again by itself.
 func (c *computer) containersOf(id string) int {
 	c.t.Helper()
-	counted, err := os.ReadFile(c.systemd().state("containers-of-" + appPrefix + id))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return len(counted)
+	return c.counted("containers-of-" + appPrefix + id)
+}
+
+// waitForStarts waits until nori asked systemd so many times to start the app with an ID.
+func (c *computer) waitForStarts(id string, times int) {
+	c.t.Helper()
+	waitUntil(c.t, fmt.Sprintf("nori asks systemd %d times to start the app", times), func() bool {
+		return c.counted("starts-asked-of-"+appPrefix+id) == times
+	})
 }
 
 // waitWhile waits as long as a test makes systemd behave in a way. If the machine
@@ -343,25 +401,7 @@ func (s systemd) runForApp(command, unit string) error {
 	}
 	switch command {
 	case "start":
-		if err := s.waitWhile("starts-held"); err != nil {
-			return err
-		}
-		if s.appState(unit).Active == "active" {
-			return nil
-		}
-		if err := errors.Join(s.countContainer(unit), s.createContainer(unit)); err != nil {
-			return err
-		}
-		if s.failsToRun(unit) || !s.hasImageOf(unit) {
-			if s.isJob(unit) {
-				return s.endJob(unit, 3)
-			}
-			return s.keepAppState(unit, s.endedApp(unit, 1, 3))
-		}
-		if _, err := os.Stat(s.state("jobs-held")); err != nil && s.isJob(unit) {
-			return s.endJob(unit, 0)
-		}
-		return s.keepAppState(unit, runningApp(0))
+		return s.startApp(unit)
 	case "stop":
 		if err := s.waitWhile("stops-held"); err != nil {
 			return err
@@ -589,6 +629,17 @@ func (c *computer) restartsMachine(release func()) {
 		if err := s.runForApp("start", appPrefix+id); err != nil {
 			c.t.Fatal(err)
 		}
+	}
+}
+
+// ranFor makes the container of the app with an ID run for some time already. If the time is
+// negative, it only begins after that long.
+func (c *computer) ranFor(id string, ran time.Duration) {
+	c.t.Helper()
+	state := runningApp(0)
+	state.Since -= ran.Microseconds()
+	if err := c.systemd().keepAppState(appPrefix+id, state); err != nil {
+		c.t.Fatal(err)
 	}
 }
 

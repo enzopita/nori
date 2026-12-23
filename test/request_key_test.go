@@ -34,6 +34,12 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects", `{"name":"shop"}`}
 	},
+	"post /api/v1/imports": func(_ *testing.T, admin, _ *computer) change {
+		// The mark is of exactly what the command sends.
+		const file = "services: {web: {image: nginx}}"
+		mark := admin.planOf(admin.writeCompose(file, nil)).Mark
+		return change{"POST", "/api/v1/imports", `{"file":"` + file + `","folder":"umami","beside":[{"path":".env","kind":"nothing"}],"plan":"` + mark + `"}`}
+	},
 	"delete /api/v1/projects/{project}": func(_ *testing.T, admin, _ *computer) change {
 		admin.createdApp("blog/web")
 		return admin.removesProject()
@@ -83,6 +89,11 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/projects/{project}/secrets": func(*testing.T, *computer, *computer) change {
 		return change{"POST", "/api/v1/projects/blog/secrets", `{"name":"PASSWORD","generate":true,"show":true}`}
 	},
+	"post /api/v1/projects/{project}/secrets/{secret}/replace": func(_ *testing.T, admin, _ *computer) change {
+		admin.createSecret("blog/PASSWORD", secretValue)
+		admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+		return change{"POST", "/api/v1/projects/blog/secrets/PASSWORD/replace", `{"seen":"` + admin.seenUses() + `","generate":true,"show":true}`}
+	},
 	"delete /api/v1/projects/{project}/secrets/{secret}": func(_ *testing.T, admin, _ *computer) change {
 		admin.createSecret("blog/PASSWORD", secretValue)
 		return change{"DELETE", "/api/v1/projects/blog/secrets/PASSWORD?id=" + admin.secrets("blog")[0].ID, ""}
@@ -106,6 +117,10 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	},
 	"delete /api/v1/machines/{name}": func(*testing.T, *computer, *computer) change {
 		return change{"DELETE", "/api/v1/machines/web", ""}
+	},
+	"post /api/v1/machines/{name}/forget": func(_ *testing.T, admin, _ *computer) change {
+		admin.createdApp("blog/web")
+		return change{"POST", "/api/v1/machines/web/forget", admin.forgetsMachine()}
 	},
 	"post /api/v1/machines/{name}/accept": func(t *testing.T, admin, _ *computer) change {
 		t.Helper()

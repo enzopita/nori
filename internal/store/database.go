@@ -22,6 +22,9 @@ type database struct {
 	turn    chan struct{} // has an element while a write is open
 }
 
+// idleConnections is how many connections of each kind can rest. Each one keeps its cache.
+const idleConnections = 1
+
 // openDatabase opens the file at path, which exists.
 func openDatabase(path string) (*database, error) {
 	// The cache is 256 KiB for each connection. With the 2 MB of SQLite, an app with large
@@ -38,7 +41,7 @@ func openDatabase(path string) (*database, error) {
 	if err != nil {
 		return nil, errors.Join(err, writing.Close())
 	}
-	reading.SetMaxIdleConns(1) // each one keeps its cache
+	reading.SetMaxIdleConns(idleConnections)
 	return &database{reading: reading, writing: writing, turn: make(chan struct{}, 1)}, nil
 }
 
@@ -50,6 +53,17 @@ func openConnections(path string, options url.Values) (*sql.DB, error) {
 // Close closes the database. The connection that writes is the last one, because it moves
 // what SQLite keeps in its other files to the first one.
 func (d *database) Close() error { return errors.Join(d.reading.Close(), d.writing.Close()) }
+
+// closeIdle closes the connections that rest, in the order of Close. The next statement
+// connects again.
+func (d *database) closeIdle() {
+	d.reading.SetMaxIdleConns(0)
+	d.reading.SetMaxIdleConns(idleConnections)
+	d.turn <- struct{}{} // the last connection writes when it closes, and no other one can meanwhile
+	defer func() { <-d.turn }()
+	d.writing.SetMaxIdleConns(0)
+	d.writing.SetMaxIdleConns(idleConnections)
+}
 
 // QueryContext reads rows. It cannot write.
 func (d *database) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {

@@ -1,7 +1,6 @@
 package test
 
 import (
-	"context"
 	"maps"
 	"net/http"
 	"os"
@@ -74,7 +73,13 @@ type appOperation struct {
 	EndedAt         string         `json:"ended_at"`
 	Drift           []drift        `json:"drift"`
 	CancelRequested bool           `json:"cancel_requested"`
-	Parts           []struct {
+	Secret          string         `json:"secret"`
+	// Apps are the ones that use the secret that the operation replaces.
+	Apps  []replacedApp `json:"apps"`
+	Value string        `json:"value"` // of a secret, only if someone asked to see it
+	Parts []struct {
+		ID      string `json:"id"`
+		App     string `json:"app"`
 		Machine string `json:"machine"`
 		Result  string `json:"result"`
 		Reason  string `json:"reason"`
@@ -107,9 +112,13 @@ const operationPatience = 3 * time.Minute
 // longer than the other commands.
 func (c *computer) operate(args ...string) result {
 	c.t.Helper()
-	ctx, cancel := context.WithTimeout(c.t.Context(), operationPatience)
-	defer cancel()
-	return runToEnd(ctx, c.t, c.command(ctx, args...))
+	return c.operateWith("", args...)
+}
+
+// operateWith is operate with stdin as the input of the command.
+func (c *computer) operateWith(stdin string, args ...string) result {
+	c.t.Helper()
+	return c.noriWithin(operationPatience, stdin, args...)
 }
 
 // createApp runs nori app create to its end.

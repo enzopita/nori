@@ -94,8 +94,6 @@ func (a *Apps) prepareChange(ctx context.Context, order app.Order, confidential 
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
-	a.images.getting.RLock()
-	defer a.images.getting.RUnlock()
 	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err
@@ -221,7 +219,7 @@ func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	}
 	wrote := order.Action == app.Restart || // which writes none
 		isOfOperation(unit, order.Operation) ||
-		order.Action == app.Apply && unit == string(startingWithMachine(made.Next)) || // which says the operation of the revision
+		order.Action.GivesAgain() && unit == string(startingWithMachine(made.Next)) || // which says the operation of the revision
 		made.Failure != "" && unit == string(startingWithMachine(made.Unit))
 	if !wrote || !strings.HasSuffix(unit, installSection) {
 		return false, nil

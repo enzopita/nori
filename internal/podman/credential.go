@@ -18,6 +18,7 @@ type source struct {
 	image      string                  // complete name
 	project    string                  // name of the project of the app
 	credential *app.RegistryCredential // the one of the project for the registry of the image, or nil
+	importing  bool                    // whether an import creates the project, which a person can only import again
 }
 
 // registry returns the registry of the image, as the name of the image has it.

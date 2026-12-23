@@ -17,9 +17,10 @@ const (
 	actionJoinMachine    = "join-machine"
 	actionConnectMachine = "connect-machine"
 	actionAcceptMachine  = "accept-machine"
-	actionRemoveMachine  = "remove-machine"
 
 	// These are for the module that decides about projects and what they have.
+	ActionRemoveMachine   = "remove-machine"
+	ActionForgetMachine   = "forget-machine"
 	ActionCreateProject   = "create-project"
 	ActionReadProject     = "read-project"
 	ActionRemoveProject   = "remove-project"
@@ -40,16 +41,18 @@ const (
 	ActionReadVolume      = "read-volume"
 	ActionDeleteVolume    = "delete-volume"
 	ActionPlanImport      = "plan-import"
+	ActionImportProject   = "import-project"
 
 	ActionAddRegistryCredential     = "add-registry-credential" //nolint:gosec // G101: an action, not a credential
 	ActionListRegistryCredentials   = "list-registry-credentials"
 	ActionReplaceRegistryCredential = "replace-registry-credential"
 	ActionRemoveRegistryCredential  = "remove-registry-credential"
 
-	ActionCreateSecret = "create-secret"
-	ActionListSecrets  = "list-secrets"
-	ActionReadSecret   = "read-secret"
-	ActionDeleteSecret = "delete-secret"
+	ActionCreateSecret  = "create-secret"
+	ActionListSecrets   = "list-secrets"
+	ActionReadSecret    = "read-secret"
+	ActionReplaceSecret = "replace-secret"
+	ActionDeleteSecret  = "delete-secret"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

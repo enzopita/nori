@@ -23,7 +23,11 @@ const (
 // for that. But whoever allocates as much gets those regions, and can say that nobody needs
 // what they have. It only empties what it allocated itself, so if another version of the
 // library keeps memory in another way, this gives back less and breaks nothing.
-func giveBackMemory() {
+//
+// The connections that rest go first. What they keep is small, but it is all over the
+// regions that the others left. The next query connects again.
+func (s *Store) giveBackMemory() {
+	s.db.closeIdle()
 	tls := libc.NewTLS()
 	defer tls.Close()
 	for size := libc.Tsize_t(smallestRegion); size <= largestRegion; size *= 2 {

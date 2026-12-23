@@ -72,18 +72,10 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 			t.Run(action+" "+moment, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)
-				args, before := append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...), 0
+				args, before := i.prepares(action)
 				result, containers := test.result, test.containers
 				if action == "change" && result == "failed" { // it goes back, with one more container
 					result, containers = "undone", containers+1
-				}
-				if action == "create" {
-					args = append(args, "--image", "nginx:1.29")
-				} else {
-					before = i.web.containersOf(i.admin.createdApp("blog/web").ID)
-				}
-				if action == "start" {
-					i.admin.changed("stop", "blog/web")
 				}
 				starts := i.web.holdsStarts()
 				started := readJSON[appOperation](i.admin, args...)
@@ -113,6 +105,50 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// prepares returns the command that does an action to the app blog/web, which it creates
+// before if the action needs it, and how many containers the app had until then.
+func (i *interruption) prepares(action string) (args []string, containers int) {
+	i.t.Helper()
+	args = append([]string{"app", action, "blog/web", "--no-wait"}, argumentsOf[action]...)
+	if action == "create" {
+		return append(args, "--image", "nginx:1.29"), 0
+	}
+	containers = i.web.containersOf(i.admin.createdApp("blog/web").ID)
+	if action == "start" {
+		i.admin.changed("stop", "blog/web")
+	}
+	return args, containers
+}
+
+// systemd goes on with a start although who asked for it is gone.
+func TestAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"create", "start", "restart", "change", "apply"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			args, before := i.prepares(action)
+			release := i.web.holdsStarts()
+			started := readJSON[appOperation](i.admin, args...)
+			asked := before + 1 // each container so far was asked for once
+			i.web.waitForStarts(started.AppID, asked)
+
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			i.web.startAgent("agent")
+			i.web.waitForStarts(started.AppID, asked+1)
+			release()
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			if o := i.admin.operation(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := i.web.containersOf(started.AppID) - before; got != 1 {
+				t.Errorf("the operation started %d containers, want 1", got)
+			}
+		})
 	}
 }
 
@@ -331,7 +367,7 @@ func TestOperationSaysThatTheServerCannotReadItsSecret(t *testing.T) {
 	waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
 	want := "the server cannot read the secret PASSWORD of the project blog, so the machine waits, and cannot go on. " +
 		"Cancel the operation: nori operation cancel " + i.operation +
-		". Then delete the secret: nori secret delete blog/PASSWORD, and store it again: nori secret create blog/PASSWORD"
+		". Then replace the secret: nori secret replace blog/PASSWORD"
 	if o := i.admin.operation(i.operation); o.Result != "running" || o.Reason != want {
 		t.Errorf("the operation is %s with the reason %q, want running with %q", o.Result, o.Reason, want)
 	}
@@ -339,10 +375,9 @@ func TestOperationSaysThatTheServerCannotReadItsSecret(t *testing.T) {
 	if r := i.admin.cancel(i.operation); r.exitCode != 0 {
 		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if r := i.admin.nori("", "secret", "delete", "blog/PASSWORD", "--yes"); r.exitCode != 0 {
-		t.Fatalf("secret delete exited with %d: %s", r.exitCode, r.stderr)
+	if r := i.admin.replaceSecret("PASSWORD", secretValue); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
 	}
-	i.admin.createSecret("blog/PASSWORD", secretValue)
 	if r := i.admin.operate(append([]string{"app"}, create...)...); r.exitCode != 0 {
 		t.Errorf("app create exited with %d: %s", r.exitCode, r.stderr)
 	}
@@ -788,18 +823,38 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 	i.admin.createdApp("blog/web") // the name is free
 }
 
-func TestRemovingAMachineEndsItsOperation(t *testing.T) {
+func TestForgettingAMachineEndsItsOperation(t *testing.T) {
 	t.Parallel()
 	i := startsInterruption(t)
 	defer i.web.holdsDownloads()()
 	started := i.admin.startsApp()
 	i.admin.waitForStep(started.ID, "downloading")
 
-	if r := i.admin.nori("", "machine", "remove", "web"); r.exitCode != 0 {
-		t.Fatalf("machine remove exited with %d: %s", r.exitCode, r.stderr)
-	}
+	i.admin.forgetMachine()
+	checkRefusedMachine(t, i.agent.exitCode(), i.agent.stderr.String())
 	if o := i.admin.operation(started.ID); o.Result != "abandoned" || o.EndedAt == "" {
 		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	}
+}
+
+// A job has no time limit, so nothing else would end the operation that runs it.
+func TestForgettingAMachineEndsItsJob(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	job := i.admin.createdApp("blog/migrate", "--job")
+	i.web.holdsJobs()
+	running := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+	i.admin.waitForStep(running.ID, "running")
+
+	i.admin.forgetMachine()
+	if o := i.admin.operation(running.ID); o.Result != "abandoned" || o.EndedAt == "" {
+		t.Errorf("the operation is %+v, want it to have ended as abandoned", o)
+	}
+	if state := i.web.systemd().appState(appPrefix + job.ID).Active; state != "activating" && state != "active" {
+		t.Errorf("the job is %s on the machine, want it to go on", state)
+	}
+	if r := i.admin.removeProject("blog", "--yes"); r.exitCode != 0 {
+		t.Errorf("project remove exited with %d: %s", r.exitCode, r.stderr)
 	}
 }
 

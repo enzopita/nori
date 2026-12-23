@@ -7,6 +7,9 @@ type Confidential struct {
 	// Registry is the credential of the project for the registry of the image, if it
 	// has one and the machine still has to download the image.
 	Registry *RegistryCredential `json:"registry,omitempty"`
+	// Registries are the credentials of the project for the images of Download, by the
+	// registry.
+	Registries map[string]RegistryCredential `json:"registries,omitempty"`
 	// Secrets are the values of the secrets that the document of the order uses, by
 	// name.
 	Secrets map[string]Hidden `json:"secrets,omitempty"`

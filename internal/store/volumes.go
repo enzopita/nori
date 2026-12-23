@@ -44,6 +44,9 @@ type PlacedVolume struct {
 	Folder    string `json:"folder"`
 	Created   bool   `json:"created"`    // whether the operation created the volume
 	FromImage bool   `json:"from_image"` // whether it is there only because the image keeps data in the folder
+	// Shared says that other parts of the same import create the volume too. It is known only
+	// while the operation is given to the machine.
+	Shared bool `json:"-"`
 }
 
 // placedVolumes are the volumes of the operation whose ID follows, in JSON. An app
@@ -180,11 +183,12 @@ func (e BusyVolumeError) Error() string {
 }
 
 const (
-	// volumeCreator is the ID of the operation that is creating a volume, or NULL. Once an
-	// operation runs a job, the volume stays however that ends, so it is created.
-	volumeCreator = `(SELECT operations.id FROM operation_volumes JOIN operations ON operations.id = operation_volumes.operation_id
+	// volumeCreator is the ID of the operation that is creating a volume, or of the one that
+	// it is a part of, or NULL. Once an operation runs a job, the volume stays however that
+	// ends, so it is created.
+	volumeCreator = `(SELECT coalesce(operations.part_of, operations.id) FROM operation_volumes JOIN operations ON operations.id = operation_volumes.operation_id
 		WHERE operation_volumes.volume_id = volumes.id AND operation_volumes.created AND operations.ended_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM json_each(operations.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `'))`
+			AND NOT EXISTS (SELECT 1 FROM json_each(operations.steps) WHERE value ->> 'step' = '` + string(app.RunningJob) + `') LIMIT 1)`
 	// volumeDeleter is the ID of the operation that is deleting a volume, or NULL.
 	volumeDeleter = `(SELECT id FROM operations WHERE volume_id = volumes.id AND ended_at IS NULL)`
 )
@@ -192,7 +196,8 @@ const (
 // PlaceVolumes gives an operation that this change started the volumes of its document,
 // and returns it with them. Its app uses them from now on. It creates the ones that the
 // project does not have. In a folder where the document has nothing, the app keeps the
-// volume that it got there because of an image. It returns a VolumeElsewhereError if one
+// volume that it got there because of an image. The parts of one import can share a new
+// volume, and then each one can create it. It returns a VolumeElsewhereError if one
 // is on another machine than the app, and a BusyVolumeError if another operation is
 // creating or deleting one.
 func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (Operation, error) {
@@ -217,6 +222,8 @@ func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (
 			return Operation{}, err
 		case !sameMachine:
 			return Operation{}, VolumeElsewhereError{Volume: wanted.Name, Machine: machine}
+		case busy != "" && busy == c.partOf:
+			created[volume.ID] = true
 		case busy != "":
 			return Operation{}, BusyVolumeError{Volume: wanted.Name, Operation: busy}
 		}
@@ -361,7 +368,7 @@ func (c *OperationChange) RemoveCreatedVolumes(ctx context.Context) error {
 // an older one.
 func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) error {
 	of, made, placed := c.Operation.App, c.Operation.ID, c.Operation.Volumes
-	if c.Operation.Action == app.Apply {
+	if c.Operation.GivesAgain() {
 		made, placed = of.Revision.Operation, of.Volumes
 	}
 	for _, folder := range folders {

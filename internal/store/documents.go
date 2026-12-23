@@ -59,25 +59,19 @@ func wholeDocuments(ctx context.Context, db querier, ids ...int64) (map[int64]ap
 	return found, nil
 }
 
-// readWhole gives operations and their parts, which have their documents in outline, the
-// whole ones.
+// readWhole gives operations, which have their documents in outline, the whole ones. Their
+// parts keep the outlines.
 func readWhole(ctx context.Context, db querier, operations []Operation) error {
-	var all []*Operation
 	var ids []int64
 	for i := range operations {
-		all = append(all, &operations[i])
-		for j := range operations[i].Parts {
-			all = append(all, &operations[i].Parts[j])
-		}
-	}
-	for _, o := range all {
-		ids = append(ids, o.document, o.App.document)
+		ids = append(ids, operations[i].document, operations[i].App.document)
 	}
 	documents, err := wholeDocuments(ctx, db, ids...)
 	if err != nil {
 		return err
 	}
-	for _, o := range all {
+	for i := range operations {
+		o := &operations[i]
 		if whole, has := documents[o.document]; has {
 			o.Document = &whole
 		}

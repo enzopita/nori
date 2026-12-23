@@ -41,9 +41,19 @@ func (SecretInUseError) Unwrap() error { return ErrSecretInUse }
 // secretTarget is what the audit log says that an action on a secret is about.
 func secretTarget(project, name string) string { return project + "/" + name }
 
+// secretRefusal returns the BusyError that whoever asked for a change receives if a secret
+// that it uses is being replaced, and any other error as it is.
+func secretRefusal(err error) error {
+	if busy, ok := errors.AsType[store.BusySecretError](err); ok {
+		return access.RefusedError{Reason: BusyError{What: "the secret " + busy.Secret, Operation: busy.Operation}}
+	}
+	return err
+}
+
 // useSecrets records which secrets an operation uses, as the document that it gives to
 // its app says. It returns an app.InvalidError if the project does not have one of them,
-// or if their values are too large for where they go.
+// or if their values are too large for where they go, and a BusyError if one is being
+// replaced.
 func useSecrets(ctx context.Context, change *store.ProjectChange, operation Operation) error {
 	names, err := operation.Document.Secrets()
 	if err != nil {
@@ -51,7 +61,7 @@ func useSecrets(ctx context.Context, change *store.ProjectChange, operation Oper
 	}
 	sizes, err := change.UseSecrets(ctx, operation.ID, names)
 	if err != nil {
-		return err
+		return secretRefusal(err)
 	}
 	return operation.Document.CheckSecrets(sizes)
 }

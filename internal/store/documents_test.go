@@ -235,13 +235,70 @@ func TestWriteDoesNotReadADocumentThatItDoesNotNeed(t *testing.T) {
 			_, err := change.UnfinishedOperation(t.Context(), project)
 			return err
 		}),
-		"removing a machine": inInstallation(func(t *testing.T, change *store.InstallationChange, _ store.Project) error {
+		"forgetting a machine": inInstallation(func(t *testing.T, change *store.InstallationChange, _ store.Project) error {
 			t.Helper()
-			_, err := change.RemoveMachine(t.Context(), "primary", func(change *store.OperationChange) error {
+			found, err := change.MachineContents(t.Context(), "primary")
+			if err != nil {
+				return err
+			}
+			return change.ForgetMachine(t.Context(), found, func(change *store.OperationChange) error {
 				return change.End(t.Context(), app.Abandoned, "")
 			})
-			return err
 		}),
+		"replacing a secret": func(t *testing.T, d data, created store.Operation) error {
+			t.Helper()
+			if err := d.change(t, func(change *store.ProjectChange) error {
+				if _, err := change.CreateSecret(t.Context(), "PASSWORD", "first"); err != nil {
+					return err
+				}
+				_, err := change.UseSecrets(t.Context(), created.ID, []string{"PASSWORD"})
+				return err
+			}); err != nil {
+				return err
+			}
+			if err := progress(t, d, created); err != nil {
+				return err
+			}
+			return d.change(t, func(change *store.ProjectChange) error {
+				secret, err := change.Secret(t.Context(), "PASSWORD")
+				if err != nil {
+					return err
+				}
+				using, err := change.AppsUsing(t.Context(), secret.ID)
+				if err != nil {
+					return err
+				}
+				replacement, err := change.ReplaceSecret(t.Context(), secret, "second", store.Receivers{Parts: using})
+				if len(replacement.Parts) != 1 {
+					t.Errorf("it has the parts %v, want one", replacement.Parts)
+				}
+				return err
+			})
+		},
+		"canceling an import": func(t *testing.T, d data, _ store.Operation) error {
+			t.Helper()
+			var started store.Operation
+			if err := d.ChangeInstallation(t.Context(), d.by, store.AuditEntry{Action: "import", Result: "success"}, func(change *store.InstallationChange) error {
+				project, err := change.CreateProject(t.Context(), "imported")
+				if err != nil {
+					return err
+				}
+				started, err = change.StartImport(t.Context(), project, d.machine, []string{"docker.io/library/nginx:1.29"}, func(change *store.ProjectChange) error {
+					_, err := change.CreateApp(t.Context(), "web", d.machine, app.Document{Image: "nginx:1.29"}, nil)
+					return err
+				})
+				return err
+			}); err != nil {
+				return err
+			}
+			d.run(t, damageDocuments)
+			return d.ChangeOperation(t.Context(), started.ID, func(change *store.OperationChange) error {
+				if err := change.UndoImport(t.Context()); err != nil {
+					return err
+				}
+				return change.End(t.Context(), app.Cancelled, "")
+			})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

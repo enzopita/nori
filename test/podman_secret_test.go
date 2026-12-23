@@ -325,6 +325,22 @@ func TestPodmanJournalSaysWhyAnAppWithASecretInItsHealthCheckDoesNotStart(t *tes
 	waitUntilForgotten(t, m.data)
 }
 
+// checkLogsHaveNot fails the test if a secret is where what a program did stays: in the
+// journal, in the log of the app blog/web, or in the audit log and the reason of the last
+// operation. The test looks by itself for its secrets in all that nori prints.
+func (m *podmanMachine) checkLogsHaveNot(mark string, admin *computer, of app) {
+	m.t.Helper()
+	if strings.Contains(m.journalWith(of), mark) {
+		m.t.Error("the journal has the secret")
+	}
+	entries := admin.auditLog()
+	last := admin.operation(entries[len(entries)-1].Operation)
+	if last.Reason == "" {
+		m.t.Errorf("the last operation is %+v, want one that did not end well", last)
+	}
+	admin.logsOf("blog/web", "--operation", last.ID)
+}
+
 // If a program cannot run, Podman and what it uses write its name to the journal, and to
 // the log of the app, which everyone with read sees.
 func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
@@ -340,6 +356,9 @@ func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
 	if want := "command[0]: the name of the program cannot have a secret"; r.exitCode != exitNotDone || !strings.Contains(r.stderr, want) {
 		t.Errorf("app create exited with %d and printed %q, want %d and %q", r.exitCode, r.stderr, exitNotDone, want)
 	}
+	if r := admin.createApp("blog/migrate", "--job", "--image", image, "--", "/"+asSecret("PASSWORD"), "x"); r.exitCode != exitNotDone {
+		t.Errorf("app create --job exited with %d, want %d: %s", r.exitCode, exitNotDone, r.stderr)
+	}
 	if found := m.traces(m.projects[0]); found != "" {
 		t.Errorf("the machine has this, want nothing:\n%s", found)
 	}
@@ -351,9 +370,7 @@ func TestPodmanSecretAsTheNameOfAProgramIsNotTried(t *testing.T) {
 	if now := m.container(created); now != container {
 		t.Errorf("the app has the container %q, want the one that it had: %q", now, container)
 	}
-	if strings.Contains(m.journalWith(created), mark) {
-		t.Error("the journal has the secret")
-	}
+	m.checkLogsHaveNot(mark, admin, created)
 	waitUntilForgotten(t, m.data)
 }
 
@@ -379,9 +396,7 @@ func TestPodmanLogsHaveNoSecretThatAProgramWouldReceiveIfItRan(t *testing.T) {
 				t.Errorf("app change printed the secret: %s", r.stderr)
 			}
 			waitUntil(t, "the journal names the program", func() bool { return strings.Contains(m.journalWith(created), program) })
-			if strings.Contains(m.journalWith(created), mark) {
-				t.Error("the journal has the secret")
-			}
+			m.checkLogsHaveNot(mark, admin, created)
 			waitUntilForgotten(t, m.data)
 		})
 	}

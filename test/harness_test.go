@@ -118,19 +118,24 @@ func createStandIns(dir string) (string, error) {
 // made for this computer, which is the one that is released.
 func testsRelease() bool { return os.Getenv("NORI_TEST_RELEASE") != "" }
 
-// shortTimes are how long the nori that the tests build waits for an app. The
-// released one, which the tests with the real Podman drive, waits as the guide says.
+// shortTimes are how long the nori that the tests build waits for an app or for the server.
+// The released one, which the tests with the real Podman drive, waits as the guide says.
 var shortTimes = map[string]string{
-	"readyTime":  "200ms", // instead of 10 seconds
-	"readyLimit": "3s",    // instead of 2 minutes
-	"stableTime": "2s",    // instead of 10 minutes
+	"podman.readyTime":    "200ms", // instead of 10 seconds
+	"podman.readyLimit":   "3s",    // instead of 2 minutes
+	"podman.stableTime":   "2s",    // instead of 10 minutes
+	"link.admissionLimit": admissionLimit.String(),
 }
+
+// admissionLimit is how long the server has to accept or refuse an agent, instead of 30
+// seconds. It can need 5 to find out that another agent of the machine does not answer.
+const admissionLimit = 10 * time.Second
 
 // buildNori builds the binary that the tests drive otherwise.
 func buildNori() error {
 	var shorter strings.Builder
 	for name, value := range shortTimes {
-		fmt.Fprintf(&shorter, " -X github.com/enzopita/nori/internal/podman.%s=%s", name, value)
+		fmt.Fprintf(&shorter, " -X github.com/enzopita/nori/internal/%s=%s", name, value)
 	}
 	flags, cgo := []string{"build", "-ldflags", shorter.String()}, "CGO_ENABLED=0"
 	if os.Getenv("NORI_TEST_RACE") != "" {
@@ -250,7 +255,13 @@ type result struct {
 // nori runs a command to its end, with stdin as its input.
 func (c *computer) nori(stdin string, args ...string) result {
 	c.t.Helper()
-	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
+	return c.noriWithin(patience, stdin, args...)
+}
+
+// noriWithin is nori for a command that can take as long as the limit.
+func (c *computer) noriWithin(limit time.Duration, stdin string, args ...string) result {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), limit)
 	defer cancel()
 
 	searchForNewSecret(c.t, stdin, args)

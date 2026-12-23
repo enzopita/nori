@@ -24,6 +24,9 @@ type Mount struct {
 	// New says that the operation creates the volume. The machine has to have the
 	// others already: an empty one in their place would look as if the data was lost.
 	New bool `json:"new,omitempty"`
+	// Shared says that several apps of an import have the new volume. The first one that
+	// gets there creates it, and it stays if another one is not created.
+	Shared bool `json:"shared,omitempty"`
 }
 
 const (

@@ -61,8 +61,6 @@ const (
 	MaxSize = 4 << 20
 	// MaxFiles is how many files there can be beside a Compose file.
 	MaxFiles = 1000
-	// maxSecret is how many bytes a secret can have.
-	maxSecret = 256 << 10
 )
 
 // Choices are what a person corrects in a plan. The plan is then made again from the
@@ -73,6 +71,17 @@ type Choices struct {
 	Secrets, NotSecrets []string // names of variables
 	Jobs, NotJobs       []string // names of services
 	Folders             map[string]FolderUse
+	Ports               []PortChoice
+	// Registries are the names of the users of the credentials that the import has, by the
+	// registry. Nothing here has their passwords.
+	Registries map[string]string
+}
+
+// PortChoice is the port of the machine that a person wants for one port of a service. The
+// file has to open the one of the container already.
+type PortChoice struct {
+	Service            string
+	Machine, Container int
 }
 
 // FolderUse is what a folder with something in it becomes.
@@ -89,6 +98,9 @@ type Machine struct {
 	// FreePort reports whether nothing there has a port of 127.0.0.1. Without it, every
 	// port is free.
 	FreePort func(port int) bool
+	// Architecture is amd64 or arm64. Without it, the machine runs no platform that a file
+	// names.
+	Architecture string
 }
 
 // Plan is what an import would create. An import creates exactly that, so the plan has
@@ -99,11 +111,14 @@ type Plan struct {
 	Apps        []App // each one after the ones that it needs
 	Volumes     []Volume
 	Secrets     []Secret
+	Registries  []Registry // the ones that the project would have a credential for
 	Missing     []Missing
 	Stops       []Finding // everything that keeps the file from being imported, besides Missing
 	Differences []Finding // everything that is not as in Docker
 	Warnings    []Finding
-	Choices     []Finding // everything that Nori decided. One without Options says in Text what to change instead
+	// Choices made by Nori or requested with an option. Each choice Nori makes lists the
+	// options that change it. Only a choice you supplied can omit that list.
+	Choices []Finding
 }
 
 // Finding says something about a Compose file.
@@ -129,6 +144,13 @@ type Secret struct {
 	Apps  []string
 }
 
+// Registry is a registry that the project would have a credential for.
+type Registry struct {
+	Name string // such as ghcr.io
+	User string
+	Apps []string // the ones whose image is there
+}
+
 // Origin says where a value came from.
 type Origin string
 
@@ -152,12 +174,23 @@ type Volume struct {
 // App is an app that the project would have.
 type App struct {
 	Name     string
-	Document Document
+	Document Document // what the plan shows
+	// Created is the same as the app is created with, if nothing stops the import.
+	Created Created
 }
 
+// Created is the document that an app is created with. It has what the plan hides, so it
+// never goes to an answer, and is never printed.
+type Created struct{ app.Document }
+
+// String returns nothing of the document, so that no mistake prints a value.
+func (c Created) String() string { return "(hidden)" }
+
+// GoString returns what String does, for the same reason.
+func (c Created) GoString() string { return c.String() }
+
 // Document is the configuration that an app would have, with the names that the
-// options have in Nori. The document of an app does not have all of them yet: settled
-// returns the ones that it has, whose rules are there.
+// options have in Nori. It remembers where each value came from.
 type Document struct {
 	Job              bool
 	Image            Text

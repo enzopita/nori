@@ -52,7 +52,8 @@ type Apps interface {
 	// Cancel writes down that an operation was cancelled, and stops what it is doing. It
 	// does nothing if the operation began to replace what runs, or ended. An operation
 	// that was cancelled is never carried out: Allow only makes the machine be as it was
-	// before, and then the operation ends as app.Cancelled.
+	// before, and then the operation ends as app.Cancelled. The app of an import is the
+	// exception: it is created anyway, and what did not start yet does not start.
 	Cancel(operation string) error
 	// StopJob writes down that someone stopped the job that an operation runs, and stops
 	// the job. Whatever else the operation does goes on. It does nothing if the operation

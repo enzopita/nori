@@ -207,7 +207,7 @@ func (i *interrupted) machineFails() failure {
 		name: "the machine",
 		begin: func(t *testing.T) {
 			t.Helper()
-			i.on.losePower(t)
+			i.on.losePowerExceptOnFedora(t)
 		},
 		end: func(*testing.T) {},
 	}

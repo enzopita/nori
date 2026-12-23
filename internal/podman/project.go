@@ -10,13 +10,13 @@ import (
 	"github.com/enzopita/nori/internal/systemd"
 )
 
-// removeProject removes all that a project has on the machine: its apps, its volumes and
-// its network. It looks for them by itself, because the server does not know what an
+// removeProject removes all that Nori manages of a project on the machine: its apps, its
+// volumes and its network. It looks for them by itself, because the server does not know what an
 // operation left whose end nobody knows. What it finds out before the first step keeps it
 // from changing anything. Doing it again after it failed removes what is left.
 func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journal) (applied bool, err error) {
 	project := order.App.Project
-	kept, err := volumesOfProject(ctx, project)
+	kept, err := a.volumesOfProject(ctx, project)
 	if err != nil {
 		return false, err
 	}
@@ -24,10 +24,10 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 		return false, fmt.Errorf("the machine has volumes that the server did not know, and nobody confirmed that their data goes too, so nothing was removed there. "+
 			"Removing the project with --delete-volumes deletes them: %s", strings.Join(kept, ", "))
 	}
-	if err := refuseOthersInNetwork(ctx, project); err != nil {
+	if err := a.refuseOthersInNetwork(ctx, project); err != nil {
 		return false, err
 	}
-	apps, err := appsOfProject(ctx, order)
+	apps, err := a.appsOfProject(ctx, order)
 	if err != nil {
 		return false, err
 	}
@@ -60,17 +60,64 @@ func (a *Apps) removeProject(ctx context.Context, order app.Order, journal Journ
 	return true, nil
 }
 
-// volumesOfProject returns the names of the volumes that Nori created for a project. A
+// Existing returns the IDs of the apps and of the volumes that Nori created on this
+// machine, also for a server that it does not have anymore.
+func Existing(ctx context.Context) ([]string, error) {
+	kept, err := volumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	written, err := units()
+	if err != nil {
+		return nil, err
+	}
+	listed, err := listContainers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found := []string{}
+	for _, volume := range kept {
+		found = append(found, volumeIDOf(volume))
+	}
+	for _, unit := range written {
+		found = append(found, appIDOf(unit))
+	}
+	for _, c := range listed {
+		found = append(found, c.appID())
+	}
+	slices.Sort(found)
+	return slices.DeleteFunc(slices.Compact(found), func(id string) bool { return id == "" }), nil
+}
+
+// volumeIDOf returns the ID of a volume that Nori created, or nothing for any other one. A
 // label alone proves nothing, because anyone can copy it.
-func volumesOfProject(ctx context.Context, project app.Project) ([]string, error) {
+func volumeIDOf(volume thing) string {
+	id, named := strings.CutPrefix(volume.name, volumeName(""))
+	if !named || !app.IsID(id) || volume.labels[projectLabel] == "" {
+		return ""
+	}
+	return id
+}
+
+// appIDOf returns the ID of the app of a unit that Nori created, or nothing for any other
+// one.
+func appIDOf(unit thing) string {
+	id := unit.labels[appLabel]
+	if !app.IsID(id) || unit.name != containerName(id)+".container" {
+		return ""
+	}
+	return id
+}
+
+// volumesOfProject returns the names of the volumes that Nori manages for a project.
+func (a *Apps) volumesOfProject(ctx context.Context, project app.Project) ([]string, error) {
 	kept, err := volumes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var names []string
 	for _, volume := range kept {
-		id, named := strings.CutPrefix(volume.name, volumeName(""))
-		if named && app.IsID(id) && volume.labels[projectLabel] == project.ID {
+		if id := volumeIDOf(volume); id != "" && !slices.Contains(a.Unmanaged, id) && volume.labels[projectLabel] == project.ID {
 			names = append(names, volume.name)
 		}
 	}
@@ -80,15 +127,14 @@ func volumesOfProject(ctx context.Context, project app.Project) ([]string, error
 // appsOfProject returns the IDs of the apps that an order to remove a project is about:
 // the ones that the server knows, which can have left only a secret here, and the ones
 // that the machine has.
-func appsOfProject(ctx context.Context, order app.Order) ([]string, error) {
+func (a *Apps) appsOfProject(ctx context.Context, order app.Order) ([]string, error) {
 	found := slices.Clone(order.Apps)
 	written, err := units()
 	if err != nil {
 		return nil, err
 	}
 	for _, unit := range written {
-		id := unit.labels[appLabel]
-		if app.IsID(id) && unit.name == containerName(id)+".container" && unit.labels[projectLabel] == order.App.Project.ID {
+		if id := appIDOf(unit); id != "" && unit.labels[projectLabel] == order.App.Project.ID {
 			found = append(found, id)
 		}
 	}
@@ -102,27 +148,37 @@ func appsOfProject(ctx context.Context, order app.Order) ([]string, error) {
 		}
 	}
 	slices.Sort(found)
-	return slices.Compact(found), nil
+	return slices.DeleteFunc(slices.Compact(found), func(id string) bool { return slices.Contains(a.Unmanaged, id) }), nil
 }
 
-// refuseOthersInNetwork fails if a container that Nori did not create is in the network of
-// a project. Removing the network would take it from the container.
-func refuseOthersInNetwork(ctx context.Context, project app.Project) error {
+// refuseOthersInNetwork fails if something that Nori does not manage uses the network of a
+// project, which removing the network would break: a container that Nori did not create, or
+// an app from before the machine joined, which can be stopped.
+func (a *Apps) refuseOthersInNetwork(ctx context.Context, project app.Project) error {
 	listed, err := listContainers(ctx)
+	if err != nil {
+		return err
+	}
+	written, err := units()
 	if err != nil {
 		return err
 	}
 	var others []string
 	for _, c := range listed {
-		if c.appID() == "" && slices.Contains(c.Networks, networkName(project.ID)) {
-			others = append(others, c.name())
+		if id := c.appID(); (id == "" || slices.Contains(a.Unmanaged, id)) && slices.Contains(c.Networks, networkName(project.ID)) {
+			others = append(others, thing{kind: "container", name: c.name()}.String())
+		}
+	}
+	for _, unit := range written {
+		if unit.labels[projectLabel] == project.ID && slices.Contains(a.Unmanaged, appIDOf(unit)) {
+			others = append(others, unit.String())
 		}
 	}
 	if len(others) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the network %s of the project has containers that Nori did not create, so nothing was removed there. "+
-		"Disconnect them first: %s", networkName(project.ID), strings.Join(others, ", "))
+	return fmt.Errorf("the network %s of the project is used by what Nori does not manage, so nothing was removed there. "+
+		"Disconnect or remove it first: %s", networkName(project.ID), strings.Join(others, ", "))
 }
 
 // stopUnits stops the apps with these IDs that did not end, all of them at once: systemd

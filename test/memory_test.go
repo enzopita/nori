@@ -67,7 +67,10 @@ func startWithApps(t *testing.T) (s *server, admin *computer, agent *process) {
 		started = append(started, readJSON[appOperation](admin, "app", "create", fmt.Sprintf("blog/app-%d", i), "--image", "nginx:1.29", "--no-wait"))
 	}
 	for i := range started {
-		waitAtMost(t, operationPatience, "the app is created", func() bool { return admin.operation(started[i].ID).Result == "succeeded" })
+		waitAtMost(t, operationPatience, "the creation of the app ends", func() bool { return admin.operation(started[i].ID).Result != "running" })
+		if o := admin.operation(started[i].ID); o.Result != "succeeded" {
+			t.Fatalf("the app was not created: %+v", o)
+		}
 	}
 	return s, admin, agent
 }
@@ -76,7 +79,7 @@ func startWithApps(t *testing.T) (s *server, admin *computer, agent *process) {
 func startIdle(t *testing.T) (*server, *process) {
 	t.Helper()
 	s, admin, agent := startWithApps(t)
-	// Nothing takes as much memory as this.
+	// Nothing that changes nothing takes as much memory as this.
 	if plan := admin.planOf(admin.writeCompose(largestCompose())); !plan.Importable {
 		t.Fatalf("the stops of the plan are %+v, want none", plan.Stops)
 	}
@@ -130,6 +133,29 @@ func startAfterTheLargestDocument(t *testing.T) (*server, *process) {
 	tool.createLarge(web, "web", document)
 	created := readJSON[app](admin, "app", "show", "blog/web")
 	tool.waitForLarge(web, tool.replace(created, strings.Replace(document, "nginx:1.29", "nginx:1.28", 1)))
+	time.Sleep(settleTime) // as in startIdle
+	return s, agent
+}
+
+func TestNoriAfterTheLargestImportStaysWithinTheMemoryBudget(t *testing.T) {
+	t.Parallel()
+	if !testsRelease() {
+		t.Skip("mise run test:memory measures the binary that is released")
+	}
+	what := fmt.Sprintf("a server and an agent, %v after an import of the largest size", settleTime)
+	checkMemory(t, what, startAfterTheLargestImport)
+}
+
+// startAfterTheLargestImport starts a server and an agent that imported a project of the
+// largest size, which the command followed to its end.
+func startAfterTheLargestImport(t *testing.T) (*server, *process) {
+	t.Helper()
+	s, admin := startServerAndSignIn(t)
+	agent := newMachine(t, "5.4.2").join(admin, "web")
+	text, beside := largestCompose()
+	if r := admin.importsCompose(text, beside); r.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
 	time.Sleep(settleTime) // as in startIdle
 	return s, agent
 }

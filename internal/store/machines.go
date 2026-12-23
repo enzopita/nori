@@ -150,28 +150,20 @@ func (s *Store) FindMachine(ctx context.Context, fingerprint [sha256.Size]byte) 
 	return machine, err
 }
 
-// RemoveMachine removes the machine with a name, and returns the fingerprint of its
-// certificate. It calls leave with each operation of the machine that did not end. It
-// returns ErrNotFound if no machine has the name.
-func (c *InstallationChange) RemoveMachine(ctx context.Context, name string, leave func(*OperationChange) error) (fingerprint [sha256.Size]byte, err error) {
-	err = c.tx.QueryRowContext(ctx, `UPDATE machines SET removed_at = unixepoch() WHERE name = ? AND removed_at IS NULL
-		RETURNING fingerprint`, name).Scan((*scannedFingerprint)(&fingerprint))
+// findMachine returns the machine with a name, or ErrNotFound.
+func findMachine(ctx context.Context, db querier, name string) (Machine, error) {
+	machine, err := scanMachine(db.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE name = ? AND removed_at IS NULL`, name).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return [sha256.Size]byte{}, ErrNotFound
+		return Machine{}, ErrNotFound
 	}
-	if err != nil {
-		return [sha256.Size]byte{}, err
-	}
-	unfinished, err := operationsInOutline(ctx, c.tx, unfinishedOfMachine, fingerprint[:])
-	if err != nil {
-		return [sha256.Size]byte{}, err
-	}
-	for i := range unfinished {
-		if err := leave(&OperationChange{tx: c.tx, sealer: c.sealer, Operation: unfinished[i]}); err != nil {
-			return [sha256.Size]byte{}, err
-		}
-	}
-	return fingerprint, nil
+	return machine, err
+}
+
+// RemoveMachine removes the machine whose certificate has a fingerprint. Another one can
+// then have its name.
+func (c *InstallationChange) RemoveMachine(ctx context.Context, fingerprint [sha256.Size]byte) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE machines SET removed_at = unixepoch() WHERE fingerprint = ?`, fingerprint[:])
+	return err
 }
 
 // UpdateMachine replaces what the store keeps of the machine whose certificate
@@ -267,10 +259,7 @@ var ErrOtherRefusal = errors.New("not the last refusal of the machine")
 // operation that the agent has no permission for. It returns ErrNotFound if no machine
 // has the name, and ErrOtherRefusal if the last refusal is not the one with this ID.
 func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID string, abandon func(*OperationChange) error) (reason string, err error) {
-	machine, err := scanMachine(c.tx.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE name = ? AND removed_at IS NULL`, name).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
+	machine, err := findMachine(ctx, c.tx, name)
 	if err != nil {
 		return "", err
 	}
