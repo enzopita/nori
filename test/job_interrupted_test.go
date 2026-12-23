@@ -1,6 +1,7 @@
 package test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -152,5 +153,40 @@ func TestLongJobDoesNotHoldTheOtherApps(t *testing.T) {
 	web.endsJob(started.AppID, 0)
 	if o := admin.ended(started.ID); o.Result != "succeeded" {
 		t.Errorf("the operation of the job has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}
+
+// The volume stays from when the job runs, however the job ends.
+func TestVolumeOfALongJobIsForTheOtherApps(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"create", "change"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			if action == "change" {
+				admin.createdApp("blog/migrate", "--job")
+			}
+			web.holdsJobs()
+			release := web.holdsDownloads()
+			started := readJSON[appOperation](admin, append([]string{"app", action, "blog/migrate", "--volume", "data:/data", "--no-wait"}, jobActions[action]...)...)
+			admin.waitForStep(started.ID, "downloading")
+			refused := admin.createApp("blog/web", "--image", "nginx:1.29", "--volume", "data:/data", "--json")
+			checkFailureSays(t, refused, "operation-running", started.ID)
+
+			release()
+			admin.waitForStep(started.ID, "running")
+			created := admin.createdApp("blog/web", "--volume", "data:/data")
+			r := admin.change("stop", "blog/migrate")
+			if r.exitCode != 0 {
+				t.Errorf("app stop exited with %d: %s", r.exitCode, r.stderr)
+			}
+			volumes := admin.volumes()
+			if len(volumes) != 1 || !slices.Equal(volumes[0].Apps, []string{"migrate", "web"}) {
+				t.Errorf("the server has the volumes %+v, want the one of both apps", volumes)
+			}
+			if len(created.Volumes) != 1 || created.Volumes[0].Name != "data" {
+				t.Errorf("the app has the volumes %+v, want data", created.Volumes)
+			}
+		})
 	}
 }
