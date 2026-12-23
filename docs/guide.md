@@ -267,7 +267,7 @@ All the machines of the project have to be online. If one is not, nothing is rem
 
 The removal is one operation, in which each machine has its own part. `nori operation show` says how each part goes. The operation succeeds once every part does. While a machine cannot answer, the result is `unknown`, and its part goes on when it is back. The other machines do not wait for it.
 
-`nori project list` has the state of each project. While it is `removing`, nothing can be created or changed in it, and the code is `operation-running`. If a machine did not finish its part, the project is `partly-removed`: it keeps what is left, only removing it is possible, and other changes are refused with `project-partly-removed`. Run the same command again to go on with the rest.
+`nori project list` has the state of each project. A project is `removing` until something keeps a machine from finishing its part. Then it is `partly-removed`, and has only what is left. Run the same command again: it follows the operation if that did not end, and otherwise goes on with the rest. Nothing can be created or changed in the project anymore, and the code is `operation-running` during the operation, and `project-partly-removed` after it.
 
 The operations of the project and the audit log stay. Another project can then have the name. It is a new one, and access tokens for the old one do not cover it.
 
@@ -312,7 +312,7 @@ An access token covers the whole installation, unless you name the projects that
 nori token create client --permission admin --project blog --project shop
 ```
 
-It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
+It sees the names and the state of all machines, but only the apps and the containers of its projects, so none of the unmanaged ones. A project that it does not cover is answered as not found, and the audit log has the attempt. Even with `admin`, it cannot create projects, access tokens or machines, remove a project, accept or remove a machine, or read the audit log: that needs `admin` over the whole installation. If you remove a project and create another one with the same name, the access token does not cover the new one. An access token whose list is empty covers nothing.
 
 `nori whoami` and `nori token list` show what an access token covers, and the audit log shows what each one covered at that moment.
 
