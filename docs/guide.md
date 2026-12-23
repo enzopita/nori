@@ -29,6 +29,8 @@ The script changes nothing on a system that it does not know, or that only offer
 
 If `nori` already has containers, volumes or images, the script does not touch its range of user IDs, because their files belong to it. It stops and says what you can do.
 
+In tests on Fedora 45 with Btrfs, an abrupt restart sometimes left Podman's database damaged. Use a clean shutdown and keep verified backups on separate storage. Changing Podman's database to WAL did not prevent this in our tests.
+
 ### 2. Install the server on one of them
 
 Become the user `nori` with `sudo -iu nori`, and install the server with the address of this machine in your network:
@@ -162,7 +164,7 @@ Nothing of a new app stays, and its name and its ports are free again. An app th
 
 The name of an app follows the rule of the names of projects, but it cannot be `localhost` or a number, because it is also a host name: the apps of a project on the same machine reach each other by name, such as `http://web`. They reach nothing of another project, neither by name nor by address.
 
-`nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
+`nori app list` shows the apps of every machine. The state comes from the machine at that moment, so it is `unknown` while the machine is offline. If the agent answers but Podman cannot list containers, Nori shows why beside each affected state. An app whose current state cannot be checked is `unknown`. A machine that is offline refuses a new app at once, and nothing happens later when it comes back.
 
 Change several options of an app at once, with a single interruption. It needs `admin` over its project, and what you do not name stays as it is:
 
@@ -768,3 +770,12 @@ nori server uninstall
 ```
 
 To run them only until you press Ctrl+C, use `nori server` and `nori agent`, with the same flags.
+
+### If Podman reports database damage
+
+1. If apps are still running, keep them running long enough to save their data using each app's backup procedure. Pause new writes and changes. A running app may be unable to save. Keep a copy of the error and the machine's logs.
+2. Before any repair, arrange a maintenance window. Stop automatic starts and retries, including the agent and the affected user's container units. Stopping the agent alone leaves systemd in charge. Keep them stopped during recovery. Do not start units, move or delete `db.sql`, reset Podman or run `podman volume create`.
+3. Preserve a complete offline copy of the affected storage, including the database and its companion files, volumes, container storage, configuration, units and Nori data. Preserve numeric owners, permissions and security labels. Protect the copy as secret data. Work on an isolated copy first.
+4. Restore a verified, consistent backup with the original user ID mappings. If you lack one, or if anyone already moved the database or started a unit against a new database, stop here and get help from a Podman administrator. An empty volume list does not mean your data is gone.
+5. Before allowing starts, account for every volume, including unused ones, and any containers outside Nori. Check each volume's original name, project and ID range labels, and the original numeric owner and group of its `_data` directory. A new registration can change that owner while leaving the files inside untouched. Never guess ownership or change the whole tree recursively.
+6. On the restored copy, run `nori doctor` as the user who runs Nori. Start only apps that should run, one at a time. Check that each app can read old data, save a new record and read it back after a restart. A `running` state alone proves none of this. Keep the original copy until you have verified the recovery.
