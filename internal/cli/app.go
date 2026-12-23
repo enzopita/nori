@@ -240,11 +240,8 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err != nil {
 			return api.Operation{}, err
 		}
-		found, err := r.client.App(r.command.Context(), project, name)
+		found, err := r.appAsSeen(project, name, seen)
 		if err != nil {
-			return api.Operation{}, err
-		}
-		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
 		change := api.ChangedApp{SeenApp: found.Seen(), Document: found.Document, Run: run}
@@ -379,11 +376,8 @@ If the app does not become ready, it ends as nori app change does. If someone el
 changes the app at the same time, nothing changes, and the command exits with 8.
 Ctrl+C stops only the watching: the operation goes on.`,
 		func(r changeRun, project, name string) (api.Operation, error) {
-			found, err := r.client.App(r.command.Context(), project, name)
+			found, err := r.appAsSeen(project, name, seen)
 			if err != nil {
-				return api.Operation{}, err
-			}
-			if err := seen.check(found.Seen()); err != nil {
 				return api.Operation{}, err
 			}
 			warn(r.command, exposedSecretsWarning(found.Document))
@@ -482,11 +476,8 @@ Ctrl+C stops only the watching: the operation goes on.`,
 // so.
 func (r changeRun) removeApp(project, name string, seen seenFlag, yes bool) (api.Operation, error) {
 	for {
-		found, err := r.client.App(r.command.Context(), project, name)
+		found, err := r.appAsSeen(project, name, seen)
 		if err != nil {
-			return api.Operation{}, err
-		}
-		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
 		question := fmt.Sprintf("This removes the app %s from %s, with its container:\n  ID:    %s\n  Image: %s\n  State: %s\nRemove it?",

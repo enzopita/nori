@@ -314,11 +314,8 @@ Ctrl+C stops only the watching: the operation goes on.`,
 		if err != nil {
 			return api.Operation{}, err
 		}
-		found, err := r.client.App(r.command.Context(), project, name)
+		found, err := r.appAsSeen(project, name, seen)
 		if err != nil {
-			return api.Operation{}, err
-		}
-		if err := seen.check(found.Seen()); err != nil {
 			return api.Operation{}, err
 		}
 		old, err := r.client.Revision(r.command.Context(), project, name, to)
