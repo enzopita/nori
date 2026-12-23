@@ -326,9 +326,11 @@ func (s *service) healthCheck(key said, value any) {
 		return
 	case found.Disable || len(test) == 1 && test[0].Value() == "NONE":
 		s.document.HealthCheck = &HealthCheck{Disabled: Number[bool]{Value: true, Given: append(loaded.given(), joined(test...).Hidden()...)}}
+		s.readChecks[s.name] = true
 		return
 	case len(times) == 1 && times["disable"] != nil && len(test) == 0:
-		return // it is not disabled, and says nothing else
+		s.readChecks[s.name] = true // it is not disabled, and says nothing else
+		return
 	case len(test) == 0:
 		s.stopAt("healthcheck.test", "it is missing, and Nori does not know the one of the image")
 		return
@@ -339,6 +341,7 @@ func (s *service) healthCheck(key said, value any) {
 		check.Retries = number(loaded, *found.Retries)
 	}
 	s.document.HealthCheck = check
+	s.readChecks[s.name] = true
 }
 
 func timeOf(o option, value *types.Duration) Number[time.Duration] {

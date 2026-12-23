@@ -136,7 +136,7 @@ func (c *converter) checkDependencies() {
 				c.stop(name, key, say("it waits for %s to end well, and only a job ends", needed), say("--job %s", needed))
 			case dependency.Until == app.UntilHealthy && other.Job:
 				c.stop(name, key, say("it waits for %s to be healthy, and %s becomes a job, which never is", needed, needed), c.notJob(dependency.App)...)
-			case dependency.Until == app.UntilHealthy && (other.HealthCheck == nil || other.HealthCheck.Disabled.Value) && !c.isIncomplete(dependency.App, "healthcheck"):
+			case dependency.Until == app.UntilHealthy && (other.HealthCheck == nil || other.HealthCheck.Disabled.Value) && !c.hasUnreadCheck(dependency.App):
 				c.stop(name, key, say("it waits for %s to be healthy, and that service has no healthcheck", needed))
 			}
 		}
@@ -147,10 +147,10 @@ func (c *converter) checkDependencies() {
 	}
 }
 
-// isIncomplete reports whether the plan already says why it does not have an option of a
-// service.
-func (c *converter) isIncomplete(service, key string) bool {
-	return c.services[service][key] != nil && c.apps[service].Document.HealthCheck == nil
+// hasUnreadCheck reports whether a service has a healthcheck that Nori could not convert,
+// so the plan already says what is wrong with it or which value is missing.
+func (c *converter) hasUnreadCheck(service string) bool {
+	return c.services[service]["healthcheck"] != nil && !c.readChecks[service]
 }
 
 // inOrder returns the services, each one after the ones that it needs, or an
