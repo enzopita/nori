@@ -344,14 +344,6 @@ func (o option) changed(value string) Text {
 	return literal(value)
 }
 
-func (o option) textsOf(values []string) []Text {
-	var texts []Text
-	for _, value := range values {
-		texts = append(texts, o.text(value))
-	}
-	return texts
-}
-
 func number[T any](o option, value T) Number[T] { return Number[T]{value, o.given()} }
 
 func (s *service) image(key string, value any) {
@@ -480,13 +472,11 @@ func (s *service) extraHosts(loaded option) {
 
 // protections converts what gives a service more, or less, than others have.
 func (s *service) protections(key string, loaded option) {
-	const relaxes = "it relaxes a protection that Nori gives to every app"
 	switch key {
 	case "cap_add":
-		s.document.AddCapabilities = loaded.textsOf(loaded.CapAdd)
-		s.warn(s.name, key, relaxes)
+		s.document.AddCapabilities = loaded.capabilities(loaded.CapAdd)
 	case "cap_drop":
-		s.document.DropCapabilities = loaded.textsOf(loaded.CapDrop)
+		s.document.DropCapabilities = loaded.capabilities(loaded.CapDrop)
 	case "privileged":
 		if loaded.Privileged {
 			s.stopAt(key, "no app of Nori has control of the machine")
@@ -497,7 +487,6 @@ func (s *service) protections(key string, loaded option) {
 			case "no-new-privileges", "no-new-privileges:true": // as every app of Nori
 			case "no-new-privileges:false":
 				s.document.GainNewPrivileges = true
-				s.warn(s.name, key, relaxes)
 			default:
 				s.stopAt(key, "Nori only knows no-new-privileges here")
 			}

@@ -38,6 +38,7 @@ type Agent interface {
 	Accept(ctx context.Context, order app.Order) error
 	Allow(ctx context.Context, operation string, confidential app.Confidential) error
 	Cancel(ctx context.Context, operation string) error
+	StopJob(ctx context.Context, operation string) error
 	Progress(ctx context.Context, operation string, seen int) (app.Progress, error)
 	CloseOperation(ctx context.Context, operation string) error
 	// UsedPorts returns which of these ports of app.Loopback something of the machine
@@ -83,7 +84,8 @@ var ErrTooLate = errors.New("it is too late to cancel the operation, and nothing
 // Cancel cancels an operation, and returns it. It needs the permission that starting the
 // operation needs. An operation that its machine did not begin ends at once. Otherwise
 // the machine hears it, now or when it connects again, and the operation ends as
-// app.Cancelled unless it began to replace what runs before that.
+// app.Cancelled unless it began to replace what runs before that. One that only runs a job
+// replaces nothing, and ends like that until the job ends.
 //
 // It returns ErrOperationNotFound if there is no such operation that the access token
 // covers, an access.DeniedError if the permission is not enough, and ErrTooLate if the
@@ -105,7 +107,10 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	target := app.FullName(project, cmp.Or(found.App.Name, found.Deletes.Name, found.Replaces.Name))
 	cancelled, err := m.control.ChangeProject(ctx, by, permissions[found.Action], access.ActionCancelOperation, project, target,
 		func(change *store.ProjectChange) (Operation, error) {
-			cancelled, err := change.ChangeOperation(ctx, id, func(change *store.OperationChange) error { return cancel(ctx, change) })
+			if err := by.MayCancel(found.Document); err != nil {
+				return Operation{}, err
+			}
+			cancelled, err := cancel(ctx, change, id)
 			if errors.Is(err, store.ErrNotFound) {
 				return Operation{}, access.RefusedError{Reason: ErrTooLate} // it ended
 			}
@@ -117,32 +122,8 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 	if err != nil {
 		return Operation{}, err
 	}
-	told := append([]Operation{cancelled}, cancelled.Parts...)
-	for i := range told {
-		if told[i].CancelRequested {
-			// If the server is stopping, the machine hears it when it connects again.
-			_ = m.work.Go(func(ctx context.Context) { m.tellCancelled(ctx, told[i]) }) //nolint:errcheck // see above
-		}
-	}
+	m.tell(cancelled)
 	return cancelled, nil
-}
-
-// cancel records that someone cancelled an operation, which ends it if its machine did not
-// begin. It returns ErrTooLate if the operation began to replace what runs.
-func cancel(ctx context.Context, change *store.OperationChange) error {
-	operation := change.Operation
-	switch {
-	case len(operation.Parts) > 0:
-		return cancelParts(ctx, change)
-	case replaces(operation) && operation.Action == app.DeleteVolume:
-		return access.RefusedError{Reason: fmt.Errorf("%w: it began to delete the data", ErrTooLate)}
-	case replaces(operation):
-		return access.RefusedError{Reason: fmt.Errorf("%w: it began to change the container of the app", ErrTooLate)}
-	case !operation.Allowed:
-		return end(ctx, change, app.Outcome{Result: app.Cancelled})
-	default:
-		return change.Cancel(ctx)
-	}
 }
 
 // refuseToCancelRemoval returns why the removal of a project is not cancelled, as Cancel
@@ -159,6 +140,40 @@ func (m *Manager) refuseToCancelRemoval(ctx context.Context, by access.Identity,
 	return err
 }
 
+// cancel records that someone cancelled an operation of a project, and ends it if its
+// machine did not begin. It returns ErrTooLate if it is too late for that, and
+// store.ErrNotFound if the operation ended.
+func cancel(ctx context.Context, change *store.ProjectChange, id string) (Operation, error) {
+	return change.ChangeOperation(ctx, id, func(change *store.OperationChange) error { return cancelUnfinished(ctx, change) })
+}
+
+func cancelUnfinished(ctx context.Context, change *store.OperationChange) error {
+	operation := change.Operation
+	switch {
+	case len(operation.Parts) > 0:
+		return cancelParts(ctx, change)
+	case replaces(operation) && operation.Action != app.Run:
+		return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, whatBegan(operation))}
+	case !operation.Allowed:
+		return end(ctx, change, app.Outcome{Result: app.Cancelled})
+	default:
+		return change.Cancel(ctx)
+	}
+}
+
+// whatBegan says why it is too late to cancel an operation that began to replace what
+// runs.
+func whatBegan(operation Operation) string {
+	switch {
+	case operation.Action == app.DeleteVolume:
+		return "it began to delete the data"
+	case operation.Run != 0:
+		return "it began to run the job. To stop only the job: nori app stop " + operation.App.FullName()
+	default:
+		return "it began to change the container of the app"
+	}
+}
+
 // whyTooLate adds to ErrTooLate how the operation ended, if it did.
 func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string, refused error) error {
 	now, err := m.control.View(by).Operation(ctx, id)
@@ -168,17 +183,39 @@ func (m *Manager) whyTooLate(ctx context.Context, by access.Identity, id string,
 	return fmt.Errorf("%w: it ended already, and its result is %s", ErrTooLate, now.Result)
 }
 
-// tellCancelled tells the machine of an operation that someone cancelled it, if the
-// machine is connected. A connection that comes later finds what was recorded.
-func (m *Manager) tellCancelled(ctx context.Context, operation Operation) {
-	agent, err := m.agents.Of(operation.App.Machine.Fingerprint)
-	if err == nil {
-		m.insist(ctx, agent, operation, func() error { return agent.Cancel(ctx, operation.ID) })
+// tell tells the machine of an operation that someone cancelled it or stopped its job, if
+// the operation did not end and the machine is connected, and the machines of its parts
+// too. A connection that comes later finds what was recorded, also if the server is
+// stopping now.
+func (m *Manager) tell(operation Operation) {
+	for i := range operation.Parts {
+		m.tell(operation.Parts[i])
 	}
+	if !operation.EndedAt.IsZero() || !operation.CancelRequested && !operation.StopRequested {
+		return
+	}
+	_ = m.work.Go(func(ctx context.Context) { //nolint:errcheck // see above
+		agent, err := m.agents.Of(operation.App.Machine.Fingerprint)
+		if err == nil {
+			m.insist(ctx, agent, operation, func() error { return tellAgent(ctx, agent, operation) })
+		}
+	})
+}
+
+// tellAgent tells an agent what people asked of an operation since it began.
+func tellAgent(ctx context.Context, agent Agent, operation Operation) error {
+	if operation.CancelRequested {
+		return agent.Cancel(ctx, operation.ID) // which stops its job too
+	}
+	if operation.StopRequested {
+		return agent.StopJob(ctx, operation.ID)
+	}
+	return nil
 }
 
 // permissions are the ones over its project that starting each action needs, and so does
-// canceling it. Removing a project is missing, because nobody can cancel it.
+// canceling it. If the operation relaxes a protection, both need more (access.Identity).
+// Nobody can cancel an action that is missing here.
 var permissions = map[app.Action]access.Permission{
 	app.Create:        access.PermissionAdmin,
 	app.Change:        access.PermissionAdmin,
@@ -187,6 +224,7 @@ var permissions = map[app.Action]access.Permission{
 	app.Start:         access.PermissionOperate,
 	app.Stop:          access.PermissionOperate,
 	app.Restart:       access.PermissionOperate,
+	app.Run:           access.PermissionOperate,
 	app.Apply:         access.PermissionOperate,
 	app.Remove:        access.PermissionAdmin,
 	app.DeleteVolume:  access.PermissionAdmin,
@@ -316,7 +354,7 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 // has the ports that Nori chose too, because the machine chooses none.
 func orderOf(operation Operation) app.Order {
 	order := app.Order{
-		Operation: operation.ID, Action: operation.Action, App: operation.App.App,
+		Operation: operation.ID, Action: operation.Action, App: operation.App.App, Run: operation.Run,
 		Volumes: mountsOf(operation.Volumes), Volume: operation.Deletes.ID, Dependencies: operation.Awaited,
 		Apps: operation.Removes, DeleteVolumes: operation.DeletesVolumes,
 	}
@@ -327,13 +365,13 @@ func orderOf(operation Operation) app.Order {
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change, app.GoBack, app.UpdateImage:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
-	case app.Apply, app.ReplaceSecret:
+	case app.Apply, app.ReplaceSecret: // which run no job
 		of := operation.App
 		document := of.Document.WithPorts(of.ChosenPorts)
 		order.Document, order.Volumes = &document, mountsAgain(of.Volumes)
 		order.Image, order.Revision = of.Revision.Image, of.Revision.Operation
 		order.Stopped = !of.ShouldRun
-	case app.Create, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject: // no revision from before has to become ready
+	case app.Create, app.Run, app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject: // no revision from before has to become ready
 	}
 	if operation.Action.NeedsNoDrift() {
 		order.Recorded = &operation.App.Unit
@@ -341,7 +379,7 @@ func orderOf(operation Operation) app.Order {
 	if !operation.Action.Changes() {
 		return order
 	}
-	order.Stopped = !operation.App.ShouldRun
+	order.Stopped = !operation.App.ShouldRun && operation.Run == 0
 	switch {
 	case operation.BackTo != nil:
 		order.Image = operation.BackTo.Image
@@ -473,6 +511,9 @@ const (
 // the same time, because all that they do can be done again.
 func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) {
 	defer memory.GiveBackSoon() // the document of an app can have megabytes
+	if operation.StopRequested && !m.insist(ctx, agent, operation, func() error { return agent.StopJob(ctx, operation.ID) }) {
+		return
+	}
 	ended := false
 	allowed := m.insist(ctx, agent, operation, func() error {
 		confidential, cancelled, err := m.confidentialFor(ctx, operation)
@@ -539,6 +580,8 @@ func checkOutcome(action app.Action, outcome *app.Outcome) error {
 		return nil
 	case outcome.Result == app.Undone && !action.Changes():
 		return errors.New("the machine says that it went back, and the operation has nothing to go back to")
+	case outcome.Result == app.Cancelled && outcome.Applied && action != app.Run:
+		return errors.New("the machine says that the operation was cancelled and changed something, and only one that runs a job can be")
 	case action.Downloads() && outcome.Applied && outcome.Image == "":
 		return errors.New("the machine does not say which version of the image the app has")
 	case action.KeepsApp() && outcome.Applied && outcome.Unit == nil:
@@ -632,7 +675,14 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 // abandoned operation left, so its outcome says that it was applied, without an image. The
 // server then keeps what a person wanted, but it never forgets an app or a volume that a
 // machine can still have.
+//
+// An operation that was applied and that runs a job ran it.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	if change.Operation.Run != 0 && !outcome.Applied {
+		if err := change.ForgetRun(ctx); err != nil {
+			return err
+		}
+	}
 	if err := settleApp(ctx, change, outcome); err != nil {
 		return err
 	}
@@ -667,7 +717,7 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		if action == app.UpdateImage && outcome.Image == change.Operation.App.Revision.Image {
 			return nil // there is no newer image, so the machine changed nothing
 		}
-		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun); err != nil {
+		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun || change.Operation.Run != 0); err != nil {
 			return err
 		}
 		return change.KeepPorts(ctx)
@@ -677,6 +727,11 @@ func settleApp(ctx context.Context, change *store.OperationChange, outcome app.O
 		}
 		if err := change.SetShouldRun(ctx, true); err != nil {
 			return err
+		}
+		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
+	case app.Run:
+		if !outcome.Applied {
+			return nil
 		}
 		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
 	case app.Stop:

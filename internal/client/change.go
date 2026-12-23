@@ -177,6 +177,11 @@ func (c *Change) RestartApp(ctx context.Context, project, name string) (api.Oper
 	return c.changeApp(ctx, project, name, "restart")
 }
 
+// RunApp starts the operation that runs a job once.
+func (c *Change) RunApp(ctx context.Context, project, name string) (api.Operation, error) {
+	return c.changeApp(ctx, project, name, "run")
+}
+
 // ApplyApp starts the operation that makes an app as Nori recorded it again.
 func (c *Change) ApplyApp(ctx context.Context, project, name string) (api.Operation, error) {
 	return c.changeApp(ctx, project, name, "apply")

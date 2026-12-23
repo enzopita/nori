@@ -31,6 +31,7 @@ const (
 	ActionStartApp        = "start-app"
 	ActionStopApp         = "stop-app"
 	ActionRestartApp      = "restart-app"
+	ActionRunApp          = "run-app"
 	ActionApplyApp        = "apply-app"
 	ActionRemoveApp       = "remove-app"
 	ActionReadLogs        = "read-logs"

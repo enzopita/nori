@@ -39,11 +39,14 @@ type Operation struct {
 	// separately.
 	PartOf   string
 	Parts    []Operation
-	Revision int64        // number of the one that the operation made, or 0 if it made none
-	BackTo   *OldRevision // the one that the operation goes back to, if it does
-	Steps    []BegunStep
-	Result   app.Result
-	Reason   string // why it did not succeed, or why it does not go on now while it runs
+	Revision int64 // number of the one that the operation made, or 0 if it made none
+	// Run is the number of the time that a job runs because of the operation, or 0 if no
+	// job does. A later one has a higher number.
+	Run    int64
+	BackTo *OldRevision // the one that the operation goes back to, if it does
+	Steps  []BegunStep
+	Result app.Result
+	Reason string // why it did not succeed, or why it does not go on now while it runs
 	// Allowed says that the machine may have changed something.
 	Allowed bool
 	// Awaited are the apps for which the machine waits before it starts this one. They
@@ -53,8 +56,11 @@ type Operation struct {
 	// CancelRequested says that someone cancelled it, and that it did not end since. It ends
 	// as app.Cancelled only if the machine hears that in time.
 	CancelRequested bool
-	CreatedAt       time.Time
-	EndedAt         time.Time // zero while it runs
+	// StopRequested says the same of the job that the operation runs, which is all that
+	// was stopped.
+	StopRequested bool
+	CreatedAt     time.Time
+	EndedAt       time.Time // zero while it runs
 }
 
 // AppWithoutPart is an app that an operation names, and for which it has no part. Its names
@@ -84,6 +90,8 @@ const (
 		operations.reason, operations.allowed_at IS NOT NULL,
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
+		coalesce((SELECT job_runs.id FROM job_runs WHERE job_runs.operation_id = operations.id), 0),
+		operations.ended_at IS NULL AND EXISTS (SELECT 1 FROM job_runs WHERE job_runs.operation_id = operations.id AND job_runs.stopped_at IS NOT NULL),
 		coalesce(deleted.id, ''), coalesce(deleted.name, ''),
 		(SELECT json_group_array(removed.id ORDER BY removed.id) FROM apps AS removed
 			WHERE removed.project_id = operations.project_id AND removed.machine_id = operations.machine_id AND removed.removed_at IS NULL),
@@ -98,7 +106,7 @@ const (
 		LEFT JOIN secrets AS replaced ON replaced.id = operations.secret_id
 		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id, operations.project_id)
 		LEFT JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id, operations.machine_id)
-		` + currentRevision + `
+		` + lastOfApps + `
 		LEFT JOIN revisions AS older ON older.app_id = operations.app_id AND older.number = operations.back_to`
 )
 
@@ -135,7 +143,8 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 		var oldImage sql.NullString
 		var oldLacksCheck bool
 		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
-			&o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck)
+			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf,
+			&o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
 		}
@@ -205,7 +214,8 @@ func (e BusyError) Error() string {
 
 // StartOperation starts an operation on the app of the project with an ID. A
 // document is only for an operation that gives one to the app, which then needs
-// PlaceVolumes too. It returns a BusyError if the app has an operation that did not end.
+// PlaceVolumes too. What it relaxes is then in Relaxed. It returns a BusyError if the app
+// has an operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	return c.startOperation(ctx, appID, action, document, "")
 }
@@ -231,6 +241,9 @@ func (c *ProjectChange) startOperation(ctx context.Context, appID string, action
 		}
 		return Operation{}, BusyError{cmp.Or(busy.PartOf, busy.ID)}
 	}
+	if document != nil && document.Relaxed().Any() { // one that relaxes nothing hides no other
+		c.relax(document.Relaxed())
+	}
 	return c.accept(ctx, id)
 }
 
@@ -254,6 +267,31 @@ func (c *ProjectChange) StartGoingBack(ctx context.Context, appID string, to Who
 	return findOperation(ctx, c.tx, `operations.id = ?`, started.ID)
 }
 
+// RunJob records that an operation that this change started runs its app, which is a job.
+func (c *ProjectChange) RunJob(ctx context.Context, operation Operation) (Operation, error) {
+	if _, err := c.tx.ExecContext(ctx, `INSERT INTO job_runs (app_id, operation_id, revision)
+		SELECT apps.id, operations.id, iif(operations.document = 'null', apps.revision, NULL)
+		FROM operations JOIN apps ON apps.id = operations.app_id WHERE operations.id = ?`, operation.ID); err != nil {
+		return Operation{}, err
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
+// LastEndedRun returns the number of the last time that the job with an ID ran until its
+// operation ended, and the result of that one. It returns ErrNotFound if there is none.
+func (c *ProjectChange) LastEndedRun(ctx context.Context, appID string) (number int64, result app.Result, err error) {
+	err = c.tx.QueryRowContext(ctx, `SELECT job_runs.id, operations.result FROM job_runs
+		JOIN operations ON operations.id = job_runs.operation_id
+		WHERE job_runs.app_id = ? AND operations.ended_at IS NOT NULL ORDER BY job_runs.id DESC LIMIT 1`, appID).Scan(&number, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrNotFound
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return number, result, nil
+}
+
 // EndAtOnce ends an operation that this change started, because there is nothing to do.
 // The audit log has only the entry of the change, with the result.
 func (c *change) EndAtOnce(ctx context.Context, operation Operation) (Operation, error) {
@@ -261,6 +299,7 @@ func (c *change) EndAtOnce(ctx context.Context, operation Operation) (Operation,
 		return Operation{}, err
 	}
 	c.entry.Result = string(app.Succeeded)
+	c.relax(app.Relaxed{}) // the app is as it was
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
@@ -328,6 +367,13 @@ func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(
 // Cancel records that someone cancelled the operation, for the machine to hear.
 func (c *OperationChange) Cancel(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET cancelled_at = coalesce(cancelled_at, unixepoch()) WHERE id = ?`, c.Operation.ID)
+	return err
+}
+
+// StopJob records that someone stopped the job that the operation runs, for the machine to
+// hear.
+func (c *OperationChange) StopJob(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE job_runs SET stopped_at = coalesce(stopped_at, unixepoch()) WHERE operation_id = ?`, c.Operation.ID)
 	return err
 }
 
@@ -414,6 +460,12 @@ func (c *OperationChange) MarkTried(ctx context.Context, ready bool) error {
 	return err
 }
 
+// ForgetRun records that the operation did not run the job after all.
+func (c *OperationChange) ForgetRun(ctx context.Context) error {
+	_, err := c.tx.ExecContext(ctx, `DELETE FROM job_runs WHERE operation_id = ?`, c.Operation.ID)
+	return err
+}
+
 // RemoveApp removes the app, whose name and ports others can then have.
 func (c *OperationChange) RemoveApp(ctx context.Context) error {
 	return c.removeApp(ctx, c.Operation.App.ID)
@@ -440,9 +492,9 @@ func (c *OperationChange) End(ctx context.Context, result app.Result, reason str
 		return nil
 	}
 	var entry AuditEntry
-	if err := c.tx.QueryRowContext(ctx, `SELECT user_name, access_token_name, access_token_id, access_token_scope, action, target
+	if err := c.tx.QueryRowContext(ctx, `SELECT user_name, access_token_name, access_token_id, access_token_scope, action, target, coalesce(relaxed, '')
 		FROM audit_log WHERE operation_id = ? ORDER BY id LIMIT 1`, c.Operation.ID).
-		Scan(&entry.User, &entry.AccessTokenName, &entry.AccessTokenID, &entry.AccessTokenScope, &entry.Action, &entry.Target); err != nil {
+		Scan(&entry.User, &entry.AccessTokenName, &entry.AccessTokenID, &entry.AccessTokenScope, &entry.Action, &entry.Target, &entry.Relaxed); err != nil {
 		return err
 	}
 	entry.Operation, entry.Result = c.Operation.ID, string(result)

@@ -43,6 +43,9 @@ func (a *Apps) change(ctx context.Context, order app.Order, confidential app.Con
 			return app.Outcome{}, err
 		}
 	}
+	if order.Document.Job {
+		return changeJob(ctx, order, made, journal)
+	}
 	if made.Failure == "" {
 		err := applyChange(ctx, order, made, journal)
 		if err == nil {
@@ -198,19 +201,23 @@ func goBack(ctx context.Context, order app.Order, made Made, journal Journal) er
 	return waitUntilReady(ctx, order.App.ID, order.ReadyTimeout, since)
 }
 
-// StoppedBy reports whether the machine shows that an operation stopped the container of
-// an app to replace it, and did not end. The operation wrote down that it began to stop it.
+// LeftBy reports whether the machine shows that an operation left its app without a
+// container to replace it, or its job without anyone who looks at it, and did not end. The
+// operation wrote down that it began to stop the app, or to run the job.
 //
 // What it wrote down is not enough. The container can still run, and the operation can have
-// ended long ago if the agent is from a backup. So the app has to be one that someone wants
-// to run, and its unit the last one that the operation wrote.
-func StoppedBy(ctx context.Context, order app.Order, made Made) (bool, error) {
+// ended long ago if the agent is from a backup. So the unit of the app has to be the last
+// one that the operation wrote and, unless it is a job, one that someone wants to run.
+func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	unit, err := readUnit(order.App.ID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil // someone removed the app since
 	}
 	if err != nil {
 		return false, err
+	}
+	if order.Run != 0 { // each time that a job runs has its own mark in the unit
+		return isOfOperation(unit, order.Operation), nil
 	}
 	wrote := order.Action == app.Restart || // which writes none
 		isOfOperation(unit, order.Operation) ||

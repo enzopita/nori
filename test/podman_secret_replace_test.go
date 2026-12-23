@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// checkGone checks that neither Podman nor anything else of the machine has a value of a
+// checkForgot checks that neither Podman nor anything else of the machine has a value of a
 // secret anymore.
-func (m *podmanMachine) checkGone(value string) {
+func (m *podmanMachine) checkForgot(value string) {
 	m.t.Helper()
 	m.checkKeepsNothing(value)
 	for _, name := range m.secretsOf(m.projects[0]) {
@@ -57,7 +57,7 @@ func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
 		t.Errorf("the apps are %v, want %v", o.results(), want)
 	}
 	check(second)
-	m.checkGone(first)
+	m.checkForgot(first)
 	if now := m.container(apart); now != container {
 		t.Errorf("the app that does not use the secret has the container %q, want still %q", now, container)
 	}
@@ -86,7 +86,7 @@ func TestPodmanAppsReceiveTheNewValueOfASecret(t *testing.T) {
 		admin.changed("apply", "blog/"+name)
 	}
 	check(third)
-	m.checkGone(second)
+	m.checkForgot(second)
 	states := map[string]string{}
 	for _, a := range admin.apps() {
 		states[a.Name] = a.State

@@ -19,7 +19,7 @@ type OperationAction string
 
 // Schema lists the actions.
 func (OperationAction) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.Create, app.Change, app.GoBack, app.UpdateImage, app.Start, app.Stop, app.Restart, app.Apply, app.Remove, app.DeleteVolume, app.RemoveProject, app.ReplaceSecret)
+	return enumOf(app.Create, app.Change, app.GoBack, app.UpdateImage, app.Start, app.Stop, app.Restart, app.Run, app.Apply, app.Remove, app.DeleteVolume, app.RemoveProject, app.ReplaceSecret)
 }
 
 // OperationResult is how an operation ended, or that it did not.
@@ -51,19 +51,20 @@ const (
 	StepStopping    OperationStep = OperationStep(app.Stopping)
 	StepStarting    OperationStep = OperationStep(app.Starting)
 	StepChecking    OperationStep = OperationStep(app.Checking)
+	StepRunning     OperationStep = OperationStep(app.RunningJob)
 	StepGoingBack   OperationStep = OperationStep(app.GoingBack)
 	StepDeleting    OperationStep = OperationStep(app.Deleting)
 )
 
 // Schema lists the steps.
 func (OperationStep) Schema(huma.Registry) *huma.Schema {
-	return enumOf(StepDownloading, StepWaiting, StepStopping, StepStarting, StepChecking, StepGoingBack, StepDeleting)
+	return enumOf(StepDownloading, StepWaiting, StepStopping, StepStarting, StepChecking, StepRunning, StepGoingBack, StepDeleting)
 }
 
 // BegunStep is a step that an operation began. It ends when the next one begins, or
 // with the operation.
 type BegunStep struct {
-	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With waiting, it waits for the apps that this one depends on. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready. With deleting, it deletes the data of volumes"`
+	Step    OperationStep `json:"step" doc:"With downloading, the machine gets the image. With waiting, it waits for the apps that this one depends on. With stopping, it stops the container. With starting, it starts the container. With checking, it waits until the app is ready. With running, it waits until the job ends, however long that takes. With going-back, the app did not become ready after a change, and the machine puts the revision from before back and waits until the app is ready. With deleting, it deletes the data of a volume"`
 	BeganAt time.Time     `json:"began_at" doc:"When the server learned that the step began"`
 }
 
@@ -74,6 +75,7 @@ type Operation struct {
 	Project         ProjectName       `json:"project" doc:"Name of the project that the operation is about, or of its app, its volume or its secret"`
 	App             AppName           `json:"app,omitempty" doc:"Name of the app. It is missing if the operation is not about one"`
 	AppID           string            `json:"app_id,omitempty" doc:"ID of the app. Another app can have the name later"`
+	Job             bool              `json:"job,omitempty" doc:"Whether the app is a job"`
 	Volume          VolumeName        `json:"volume,omitempty" doc:"Name of the volume that the operation deletes. It is missing if the operation is not about one"`
 	VolumeID        string            `json:"volume_id,omitempty" doc:"ID of the volume that the operation deletes. Another volume can have the name later"`
 	Secret          SecretName        `json:"secret,omitempty" doc:"Name of the secret that the operation replaces. It is missing if the operation is not about one"`
@@ -88,6 +90,7 @@ type Operation struct {
 	Result          OperationResult   `json:"result" doc:"How the operation ended, or running while it did not. With undone, the app did not become ready after a change, and it is ready again as it was before. With unknown, it did not end either: the machine may be doing it, and the server cannot ask until the machine is back. With abandoned, nobody will ever know what the machine did"`
 	Reason          string            `json:"reason,omitempty" doc:"Why the operation did not succeed, or why it does not go on now while it runs, for a person"`
 	CancelRequested bool              `json:"cancel_requested,omitempty" doc:"Whether someone cancelled the operation, and it did not end since. It still ends with another result if it began to replace the container before its machine heard that"`
+	StopRequested   bool              `json:"stop_requested,omitempty" doc:"Whether someone stopped the job that the operation runs, and the operation did not end since"`
 	Steps           []BegunStep       `json:"steps" doc:"Steps that the operation began, in order. If it has parts, they have the steps"`
 	Apps            []ReplacedApp     `json:"apps,omitempty" doc:"What happened to each app that used the secret when the operation began to replace it, by name. It is missing for any other operation"`
 	Parts           []OperationPart   `json:"parts" doc:"What each machine does in an operation that covers several, by machine and by app. Each part ends separately. The result of the operation is unknown while the one of a part is, then running while a part runs, and then abandoned if a part was. Otherwise it succeeded only if every part did"`
@@ -124,10 +127,10 @@ func startedOf(started project.StartedChange) Operation {
 
 func operationOf(o project.Operation) Operation {
 	described := Operation{
-		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID,
+		ID: o.ID, Action: OperationAction(o.Action), Project: ProjectName(o.App.Project.Name), App: AppName(o.App.Name), AppID: o.App.ID, Job: o.App.Document.Job,
 		Volume: VolumeName(o.Deletes.Name), VolumeID: o.Deletes.ID,
 		Secret: SecretName(o.Replaces.Name), SecretID: o.Replaces.ID, Machine: MachineName(o.App.Machine.Name), Document: o.Document, Ports: []OpenPort{},
-		Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested,
+		Volumes: each(o.Volumes, operationVolumeOf), Revision: o.Revision, Result: OperationResult(o.Result), Reason: o.Reason, CancelRequested: o.CancelRequested, StopRequested: o.StopRequested,
 		Steps: each(o.Steps, begunStepOf), Apps: replacedAppsOf(o), Parts: each(o.Parts, operationPartOf),
 		CreatedAt: o.CreatedAt,
 	}

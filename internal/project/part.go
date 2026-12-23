@@ -45,7 +45,7 @@ func cancelParts(ctx context.Context, whole *store.OperationChange) error {
 		if !part.EndedAt.IsZero() || replaces(*part) {
 			continue
 		}
-		if err := whole.ChangePart(ctx, part.ID, func(change *store.OperationChange) error { return cancel(ctx, change) }); err != nil {
+		if err := whole.ChangePart(ctx, part.ID, func(change *store.OperationChange) error { return cancelUnfinished(ctx, change) }); err != nil {
 			return err
 		}
 		inTime = true

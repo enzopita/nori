@@ -276,6 +276,9 @@ var migrations = []string{
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
 
+	// What an action relaxed in an app, in JSON, or NULL if it relaxed nothing.
+	`ALTER TABLE audit_log ADD COLUMN relaxed TEXT;`,
+
 	// Number of the revision of the app that the operation goes back to, if it does.
 	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
 
@@ -284,6 +287,18 @@ var migrations = []string{
 	// Both are NULL while nobody knows.
 	`ALTER TABLE apps ADD COLUMN unit TEXT;
 	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
+	// Each time that a job ran, or may do so because of an operation that did not end. The
+	// ID grows with each one, and never comes back. The operation says how it ended. The
+	// revision is the one that the job had already, or NULL if the operation makes it.
+	// Someone stopped the job at stopped_at, or never if it is NULL.
+	`CREATE TABLE job_runs (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		app_id       TEXT NOT NULL REFERENCES apps (id),
+		operation_id TEXT NOT NULL UNIQUE REFERENCES operations (id),
+		revision     INTEGER,
+		stopped_at   INTEGER
+	) STRICT;
+	CREATE INDEX job_runs_of_apps ON job_runs (app_id);`,
 
 	// The secret that an operation of a project replaces. Only the whole operation has it,
 	// and not its parts. A secret has at most one that did not end.
