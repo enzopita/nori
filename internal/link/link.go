@@ -1,7 +1,9 @@
 // Package link lets a server call its agents. An agent opens the connection and
 // keeps it open, and then answers the calls that the server makes over it, so
-// that no machine needs an open port. No other package knows what goes over the
-// connection.
+// that no machine needs an open port. No other package knows which calls there are and how
+// they go over the connection. What they say about apps has its JSON format in the types of
+// the package app, and what they say about the machine and its containers in the ones of
+// the package api.
 package link
 
 import (
