@@ -176,7 +176,9 @@ func TestPodmanImportStartsAnAppOnceThatStillStartsWhenItsAgentIsBack(t *testing
 	release := i.m.holdsStartOf(db.ID)
 	releaseImage()
 
-	i.m.restartAgentDuringStart(i.agent, db, release)
+	if !i.m.restartAgentDuringStart(i.agent, db, release) {
+		t.Error("systemd started the database again, and the first start had not ended")
+	}
 	i.m.signalsJob(i.waitForJob(), "TERM")
 	if o := i.ended(); o.Result != "succeeded" {
 		t.Errorf("the import has %s (%s), want succeeded", o.Result, o.Reason)

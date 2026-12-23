@@ -703,17 +703,24 @@ func TestImportAsksForTheValuesThatAreMissing(t *testing.T) {
 		t.Helper()
 		term := admin.in(t).openTerminal("import", path)
 		term.waitFor("ADMIN_PASSWORD (web), hidden, or Enter for a new password: ")
+		term.typeKeys(password + "\r")
+		term.waitFor("SITE_NAME (web, worker): ")
+		return term
+	}
+
+	t.Run("and hides only the secret", func(t *testing.T) {
+		t.Parallel()
+		term := admin.in(t).openTerminal("import", path)
+		term.waitFor("ADMIN_PASSWORD (web), hidden, or Enter for a new password: ")
 		if term.showsWhatIsTyped() {
 			t.Error("the terminal shows what is typed while it asks for a secret")
 		}
-		term.typeKeys(password + "\r")
+		term.typeKeys("\r")
 		term.waitFor("SITE_NAME (web, worker): ")
 		if !term.showsWhatIsTyped() {
 			t.Error("the terminal hides what is typed while it asks for what is not a secret")
 		}
-		return term
-	}
-
+	})
 	t.Run("and makes the plan with them", func(t *testing.T) {
 		t.Parallel()
 		term := askedForSite(t, "correct-horse")
