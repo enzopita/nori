@@ -14,10 +14,13 @@ type Program struct{ Entrypoint, Command []string }
 // maxArguments is far more than any app needs.
 const maxArguments = 1000
 
+// ErrSecretProgram is why no app can have a secret in the name of its program. An import
+// says it in its own words, with the option that corrects it.
+var ErrSecretProgram = errors.New("the name of the program cannot have a secret, because it is in the logs if the program cannot run. The arguments after it can have one")
+
 var (
 	errTooManyArguments = fmt.Errorf("the entrypoint and the command can have at most %d arguments each", maxArguments)
 	errNoProgram        = errors.New("the first one is the program to run, and it is empty. An empty list is what means no entrypoint")
-	errSecretProgram    = errors.New("the name of the program cannot have a secret, because it is in the logs if the program cannot run. The arguments after it can have one")
 	errNothingToRun     = errors.New("the app has nothing to run: the image has no command that fits, and the document has none")
 	errLargeArgument    = errors.New("it has more than 128 KiB, and Linux starts no program with that. A larger value has to be a file")
 	errLargeArguments   = errors.New("the entrypoint and the command have more than 128 KiB together, which is the most that Nori can give to an app. A larger value has to be a file")
@@ -115,7 +118,7 @@ func (p writtenProgram) checkName(imageHasEntrypoint bool) error {
 		first = p.command
 	}
 	if len(first.arguments) > 0 && len(first.arguments[0].secrets()) > 0 {
-		return InvalidError{first.name + "[0]", errSecretProgram}
+		return InvalidError{first.name + "[0]", ErrSecretProgram}
 	}
 	return nil
 }

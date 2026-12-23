@@ -31,10 +31,14 @@ func (c *converter) createDocuments() {
 		sizes[s.name] = len(s.value)
 	}
 	check := func(document app.Document) error {
-		if err := document.Check(); err != nil {
-			return err
+		err := document.Check()
+		if err == nil {
+			err = document.CheckSecrets(sizes)
 		}
-		return document.CheckSecrets(sizes)
+		if errors.Is(err, app.ErrSecretProgram) {
+			return nil // checkProgram stopped the import already, with the option that corrects it
+		}
+		return err
 	}
 	for _, name := range c.names {
 		whole, areFine := &c.apps[name].Created.Document, true
