@@ -330,7 +330,7 @@ func stopJob(ctx context.Context, change *store.ProjectChange, job store.App) (O
 	if holder.Action == app.Run {
 		return cancel(ctx, change, holder.ID)
 	}
-	if holder.Run != 0 && slices.ContainsFunc(holder.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() }) {
+	if holder.Run != 0 && changesMachine(holder) {
 		return change.ChangeOperation(ctx, holder.ID, func(change *store.OperationChange) error { return change.StopJob(ctx) })
 	}
 	started, err := change.StartOperation(ctx, job.ID, app.Stop, nil)

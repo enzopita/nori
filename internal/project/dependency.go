@@ -99,8 +99,9 @@ func awaitedApp(ctx context.Context, change *store.ProjectChange, operation Oper
 		return app.Awaited{}, err
 	}
 	// An app that is being removed is as good as gone. One that is being created can still
-	// turn out not to exist, which only an operation that waits for it finds out.
-	if running.Action == app.Remove || running.Action == app.Create && !starts {
+	// turn out not to exist, until its container starts. Only an operation that waits for
+	// it finds that out.
+	if running.Action == app.Remove || running.Action == app.Create && !starts && !changesMachine(running) {
 		return app.Awaited{}, access.RefusedError{Reason: BusyError{What: "the app " + found.Name, Operation: running.ID}}
 	}
 	if operation.Document != nil && found.Document.Job != (d.Until == app.UntilEndedWell) {

@@ -127,9 +127,8 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 func cancel(ctx context.Context, change *store.ProjectChange, id string) (Operation, error) {
 	return change.ChangeOperation(ctx, id, func(change *store.OperationChange) error {
 		operation := change.Operation
-		replaces := slices.ContainsFunc(operation.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() })
 		switch {
-		case replaces && operation.Action != app.Run:
+		case changesMachine(operation) && operation.Action != app.Run:
 			return access.RefusedError{Reason: fmt.Errorf("%w: %s", ErrTooLate, whatBegan(operation))}
 		case !operation.Allowed:
 			return end(ctx, change, app.Outcome{Result: app.Cancelled})
@@ -137,6 +136,11 @@ func cancel(ctx context.Context, change *store.ProjectChange, id string) (Operat
 			return change.Cancel(ctx)
 		}
 	})
+}
+
+// changesMachine reports whether an operation began to replace what runs.
+func changesMachine(operation Operation) bool {
+	return slices.ContainsFunc(operation.Steps, func(s store.BegunStep) bool { return s.Step.Replaces() })
 }
 
 // whatBegan says why it is too late to cancel an operation that began to replace what

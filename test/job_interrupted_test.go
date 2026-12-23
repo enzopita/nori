@@ -147,6 +147,8 @@ func TestLongJobDoesNotHoldTheOtherApps(t *testing.T) {
 	}
 	admin.createdApp("blog/db")
 	admin.changed("remove", "blog/db")
+	admin.changed("stop", "blog/web")
+	admin.changed("change", "blog/web", "--depends-on", "migrate=ended-well")
 	if o := admin.operation(started.ID); o.Result != "running" {
 		t.Errorf("the operation of the job has %s (%s), want running", o.Result, o.Reason)
 	}
