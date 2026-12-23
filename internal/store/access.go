@@ -39,8 +39,8 @@ func (s *Store) CreateFirstUser(ctx context.Context, token AccessToken, hash []b
 	return created && err == nil, err
 }
 
-// ErrNameTaken means that another access token, or another machine, has the same
-// name.
+// ErrNameTaken means that another access token, another machine or another project
+// has the same name.
 var ErrNameTaken = errors.New("name taken")
 
 // ErrRevoked means that the access token that asks was revoked.

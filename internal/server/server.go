@@ -13,6 +13,7 @@ import (
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
 )
@@ -85,7 +86,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 	// The last count comes after the server stopped answering, and before the data
 	// is closed.
 	defer func() { stopCounting(); counter.Wait() }()
-	handler, err := api.NewHandler(control, agents, authority, address.String())
+	handler, err := api.NewHandler(control, project.New(s, control), agents, authority, address.String())
 	if err != nil {
 		return err
 	}
