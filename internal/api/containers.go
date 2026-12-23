@@ -62,19 +62,18 @@ func (r routes) registerContainers() {
 		Path:        ContainersPath,
 		Summary:     "List the containers of every machine, including the stopped ones",
 		Description: "Only the containers of the nori user of each machine are visible. Those of root and of other users are not, because Nori runs without root.",
-		Errors:      []int{http.StatusNotFound},
-	}, func(ctx context.Context, request *struct {
+	}, []failure{machineNotFound}, func(ctx context.Context, request *struct {
 		Machine MachineName `query:"machine" doc:"Name of the only machine whose containers to list"`
 	},
 	) (*listResponse, error) {
 		machines, err := r.control.Machines(ctx)
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		if request.Machine != "" {
 			machines = slices.DeleteFunc(machines, func(m access.Machine) bool { return m.Name != string(request.Machine) })
 			if len(machines) == 0 {
-				return nil, apiError(access.ErrMachineNotFound)
+				return nil, access.ErrMachineNotFound
 			}
 		}
 		return &listResponse{Body: r.listContainers(ctx, machines)}, nil
