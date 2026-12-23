@@ -22,7 +22,7 @@ type wantedPort struct {
 	refused     error // why the app does not have the first one
 }
 
-func (s *service) portsOf(key string, value any) {
+func (s *service) portsOf(key said, value any) {
 	items, isList := value.([]any)
 	if !isList {
 		s.stopAt(key, notCompose)
@@ -112,6 +112,12 @@ func portRange(text string) (first, last int, err error) {
 // come first, and then the ones that the file asks for, so that no other takes their place.
 func (c *converter) choosePorts() {
 	owners := map[int]string{} // of the ports that the plan has already
+	unchosen := c.portsWithoutChoice(owners)
+	isHidden := func(wanted *wantedPort) bool { return len(c.portOf(wanted).Machine.Given) != 0 }
+	onMachine := "something on the machine"
+	if slices.ContainsFunc(unchosen, isHidden) {
+		onMachine = something // or whoever reads that it is not on the machine knows a hidden port
+	}
 	take := func(wanted *wantedPort, number int) error {
 		if owner := owners[number]; owner != "" {
 			return errors.New(owner + " has it already")
@@ -120,16 +126,16 @@ func (c *converter) choosePorts() {
 			return fmt.Errorf("the user nori cannot open a port below %d", app.FirstPort)
 		}
 		if !c.isFree(number) {
-			return errors.New("something on the machine has it already")
+			return errors.New(onMachine + " has it already")
 		}
 		owners[number] = wanted.service
-		if len(c.portOf(wanted).Machine.Given) != 0 {
-			owners[number] = "something" // the plan does not say which port this service has
+		if isHidden(wanted) {
+			owners[number] = something // the plan does not say which port this service has
 		}
 		return nil
 	}
 	var others []*wantedPort
-	for _, wanted := range c.portsWithoutChoice(owners) {
+	for _, wanted := range unchosen {
 		port := c.portOf(wanted)
 		for number := wanted.first; number != 0 && number <= wanted.last && port.Machine.Value == 0; number++ {
 			err := take(wanted, number)
@@ -176,16 +182,19 @@ func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
 		number  int
 	}
 	inFile, chosen, isSaid := map[opened][]*wantedPort{}, map[opened]int{}, map[opened]bool{}
-	for _, wanted := range c.ports {
-		at := opened{wanted.service, c.portOf(wanted).Container.Value}
-		inFile[at] = append(inFile[at], wanted)
-	}
 	for _, choice := range c.choices.Ports {
 		chosen[opened{choice.Service, choice.Container}]++
 	}
+	for _, wanted := range c.ports {
+		at := opened{wanted.service, c.portOf(wanted).Container.Value}
+		inFile[at] = append(inFile[at], wanted)
+		if chosen[at] != 0 { // what the file says does not count
+			c.portOf(wanted).Machine = Number[int]{}
+		}
+	}
 	for _, choice := range c.choices.Ports {
 		at := opened{choice.Service, choice.Container}
-		stop := func(text string) { c.stop(choice.Service, "ports", text) }
+		stop := func(text said) { c.stop(choice.Service, "ports", text) }
 		switch found := inFile[at]; {
 		case chosen[at] > 1:
 			if !isSaid[at] {
@@ -205,7 +214,7 @@ func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
 				stop("the machine port chosen with --port is already in use")
 				continue
 			}
-			c.choose(choice.Service, "ports", fmt.Sprintf("the machine port is %d because --port says so", choice.Machine))
+			c.choose(choice.Service, "ports", say("the machine port is %s because --port says so", amount(choice.Machine)))
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(c.ports), func(wanted *wantedPort) bool {
@@ -214,12 +223,12 @@ func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
 }
 
 // optionFor returns the option that chooses the port of the machine for one of a service.
-func optionFor(service string, container Number[int]) string {
-	number := "<container-port>"
+func optionFor(service string, container Number[int]) said {
+	var number said = "<container-port>"
 	if len(container.Given) == 0 {
-		number = strconv.Itoa(container.Value)
+		number = amount(container.Value)
 	}
-	return "--port " + service + "=<machine-port>:" + number
+	return say("--port %s=<machine-port>:%s", written(service), number)
 }
 
 // isFree reports whether nothing on the machine has a port of 127.0.0.1.
@@ -233,21 +242,23 @@ func (c *converter) portOf(wanted *wantedPort) *Port {
 
 // whyMoved says why Nori chose a port of the machine. The variables of the .env that give
 // the port that the file asks for are the given ones.
-func (w *wantedPort) whyMoved(chosen int, given []string) string {
-	asked := strconv.Itoa(w.first)
-	if w.last != w.first {
-		asked += "-" + strconv.Itoa(w.last)
-	}
-	switch names := strings.Join(given, ", "); {
+func (w *wantedPort) whyMoved(chosen int, given []string) said {
+	switch {
 	case w.first == 0:
-		return fmt.Sprintf("the file does not say which port of the machine to use, so it is %d", chosen)
-	case names != "":
+		return say("the file does not say which port of the machine to use, so it is %s", amount(chosen))
+	case len(given) != 0:
 		// The exact reason would say something about the port.
-		return fmt.Sprintf("it is %d, because the machine cannot open the port that %s gives, or something has it already", chosen, names)
-	default:
-		return fmt.Sprintf("it is %d and not %s, because %s", chosen, asked, w.refused)
+		return say("it is %s, because the machine cannot open the port that %s gives, or something has it already", amount(chosen), listed(given))
 	}
+	asked := amount(w.first)
+	if w.last != w.first {
+		asked = say("%s-%s", asked, amount(w.last))
+	}
+	return say("it is %s and not %s, because %s", amount(chosen), asked, reason(w.refused))
 }
+
+// something has a port that another app cannot have, and the plan does not say what it is.
+const something = "something"
 
 // firstChosen is where Nori starts to look for a port, unless the file has one.
 const firstChosen = 8000

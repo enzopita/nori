@@ -368,7 +368,7 @@ services:
 	if len(plan.Differences) != 0 {
 		t.Errorf("the differences are %+v, want none", plan.Differences)
 	}
-	if !appOf(t, plan, "web").Document.Init {
+	if !appOf(t, plan, "web").Document.Init.Value {
 		t.Errorf("the app does not have what an anchor of YAML gives it")
 	}
 }
@@ -413,8 +413,8 @@ services:
 		"working directory": {document.WorkingDirectory, "/app"},
 		"stop signal":       {document.StopSignal, "SIGINT"},
 		"stop timeout":      {document.StopTimeout.Value, "1m30s"},
-		"init":              {document.Init, true},
-		"read only":         {document.ReadOnly, true},
+		"init":              {document.Init.Value, true},
+		"read only":         {document.ReadOnly.Value, true},
 		"memory":            {document.Memory.Value, 512 << 20},
 		"CPUs":              {document.CPUs.Value, 0.1},
 		"processes":         {document.Processes.Value, 200},
@@ -426,7 +426,7 @@ services:
 		"extra hosts":       {document.ExtraHosts, "[{host.docker.internal host-gateway}]"},
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN]"},
 		"less capabilities": {document.DropCapabilities, "[ALL]"},
-		"tmpfs":             {document.Tmpfs, "[{/tmp {67108864 []} 1777} {/run {0 []} }]"},
+		"tmpfs":             {document.Tmpfs, "[{/tmp 67108864 1777} {/run 0 }]"},
 		"entrypoint":        {fmt.Sprintf("%q", document.Entrypoint), `["/entry" "a b"]`},
 		"command":           {fmt.Sprintf("%q", document.Command), `["serve" "--name" "two words"]`},
 		"health check":      {fmt.Sprintf("%q", document.HealthCheck.Test), `["CMD-SHELL" "curl -f http://localhost || exit 1"]`},

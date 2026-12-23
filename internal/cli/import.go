@@ -611,20 +611,23 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 	show("Extra hosts", lines...)
 	showOne("Stop signal", app.StopSignal)
 	showOne("Time to stop", number("stop_timeout", app.StopTimeout))
-	if app.Init {
-		show("Init", "yes")
+	yes := func(option string, value bool, text string) string {
+		if !value {
+			text = ""
+		}
+		return number(option, text)
 	}
-	if app.ReadOnly {
-		show("Read-only", "yes")
-	}
+	showOne("Init", yes("init", app.Init, "yes"))
+	showOne("Read-only", yes("read_only", app.ReadOnly, "yes"))
 	showOne("Adds", strings.Join(app.AddCapabilities, ", "))
 	showOne("Drops", strings.Join(app.DropCapabilities, ", "))
-	if app.GainNewPrivileges {
-		show("Privileges", "a program can gain new ones")
-	}
+	showOne("Privileges", yes("gain_new_privileges", app.GainNewPrivileges, "a program can gain new ones"))
 }
 
 func healthText(h *api.PlannedHealthCheck, hidden map[string]string) string {
+	if disabled := hidden["health_check.disabled"]; disabled != "" {
+		return "disabled: " + disabled
+	}
 	if h.Disabled {
 		return "none, not even the one of the image"
 	}

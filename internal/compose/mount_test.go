@@ -119,7 +119,7 @@ func TestFileBesideTheComposeFile(t *testing.T) {
 	if got := files[0].Content; got != "server {}" {
 		t.Errorf("the file has %q", got)
 	}
-	if !files[0].Executable {
+	if !files[0].Executable.Value {
 		t.Errorf("a program cannot run the file, and it could")
 	}
 	if len(plan.Volumes) != 0 {
@@ -336,7 +336,7 @@ secrets:
 	src.Found[".env"] = envFile("OTHER=value")
 	plan := planOf(t, src, compose.Choices{NotSecrets: []string{"POSTGRES_PASSWORD_FILE"}})
 	files := appOf(t, plan, "db").Document.SecretFiles
-	if got, want := fmt.Sprint(files), "[{db_password /run/secrets/db_password   {292 []}} {other /etc/key 70  {256 []}}]"; got != want {
+	if got, want := fmt.Sprint(files), "[{db_password /run/secrets/db_password   292} {other /etc/key 70  256}]"; got != want {
 		t.Errorf("the app has %s, want %s", got, want)
 	}
 	if len(plan.Secrets) != 2 {

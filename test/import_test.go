@@ -1110,6 +1110,28 @@ services:
 	}
 }
 
+func TestPlanSaysThatTheEnvDecidesAnOption(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	const file = `
+services:
+  web:
+    image: nginx
+    init: ${FLAG}
+    read_only: ${FLAG}
+    security_opt: ["no-new-privileges:${PROTECTED}"]
+    healthcheck: {disable: "${FLAG}"}
+`
+	shown := admin.nori("", "import", admin.writeCompose(file, map[string]string{".env": "FLAG=true\nPROTECTED=false\n"})).stdout
+	for _, want := range []string{
+		"  Init:          ${FLAG}\n", "  Read-only:     ${FLAG}\n", "  Privileges:    ${PROTECTED}\n", "  Health check:  disabled: ${FLAG}\n",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
+		}
+	}
+}
+
 func TestPlanCannotControlATerminal(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)

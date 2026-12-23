@@ -25,10 +25,10 @@ var windowsPath = regexp.MustCompile(`^[a-zA-Z]:[\\/]|^\\`)
 
 // beside returns what is at a path beside the Compose file. It reports false if the
 // path is anywhere else, or if the caller did not say what is there.
-func (s *service) beside(key string, from Text) (Found, bool) {
+func (s *service) beside(key said, from Text) (Found, bool) {
 	name := from.Value()
 	clean := path.Clean(name)
-	stop := ""
+	var stop said
 	switch {
 	case strings.Contains(name, "://"):
 		stop = "it is at an address, and Nori takes only what is inside the folder of the Compose file"
@@ -40,21 +40,21 @@ func (s *service) beside(key string, from Text) (Found, bool) {
 		stop = "it is the folder of the Compose file itself. Name what the app needs in it"
 	}
 	if stop != "" {
-		s.stopAt(key, fmt.Sprintf("%s: %s", from, stop))
+		s.stopAt(key, say("%s: %s", from, stop))
 		return Found{}, false
 	}
 	s.wanted[clean] = true
 	found, isKnown := s.source.Found[clean]
 	if !isKnown {
-		s.stopAt(key, fmt.Sprintf("%s: nobody said what is there", from))
+		s.stopAt(key, say("%s: nobody said what is there", from))
 		return Found{}, false
 	}
 	return found, true
 }
 
 // notUsable says why the import cannot use what is at a path.
-func notUsable(from Text, kind FoundKind) string {
-	reason := "it is neither a file nor a folder"
+func notUsable(from Text, kind FoundKind) said {
+	var reason said = "it is neither a file nor a folder"
 	switch kind {
 	case FoundNothing:
 		reason = "there is no such file"
@@ -65,16 +65,16 @@ func notUsable(from Text, kind FoundKind) string {
 	case FoundNotText:
 		reason = "it is not text, and Nori takes only files of text"
 	case FoundTooLarge:
-		reason = fmt.Sprintf("it is too large: what the import takes has at most %d MiB, in %d files", MaxSize>>20, MaxFiles)
+		reason = say("it is too large: what the import takes has at most %s MiB, in %s files", amount(MaxSize>>20), amount(MaxFiles))
 	case FoundUnreadable:
 		reason = "it cannot be read"
 	case FoundFile, FoundSpecial:
 	}
-	return fmt.Sprintf("%s: %s", from, reason)
+	return say("%s: %s", from, reason)
 }
 
 // mounts converts what a service has in its folders.
-func (s *service) mounts(key string, value any) {
+func (s *service) mounts(key said, value any) {
 	items, isList := value.([]any)
 	if !isList {
 		s.stopAt(key, notCompose)
@@ -101,10 +101,10 @@ func (s *service) mounts(key string, value any) {
 	}
 }
 
-func (s *service) mount(key string, loaded option, mount types.ServiceVolumeConfig) {
+func (s *service) mount(key said, loaded option, mount types.ServiceVolumeConfig) {
 	from := loaded.text(mount.Source)
 	if base := path.Base(mount.Source); base == "docker.sock" || base == "podman.sock" {
-		s.stopAt(key, fmt.Sprintf("%s: %s", from, engineApp), "--without "+s.name)
+		s.stopAt(key, say("%s: %s", from, said(engineApp)), say("--without %s", written(s.name)))
 		return
 	}
 	switch {
@@ -138,34 +138,31 @@ func (s *service) mount(key string, loaded option, mount types.ServiceVolumeConf
 }
 
 // namedVolume puts a volume of the project in the app.
-func (s *service) namedVolume(key string, loaded option, mount types.ServiceVolumeConfig) {
+func (s *service) namedVolume(key said, loaded option, mount types.ServiceVolumeConfig) {
 	if mount.Source == "" {
 		// The volume of Docker has no name. Nori needs one.
-		s.addVolume(key, "of "+s.name+" "+mount.Target, s.name+mount.Target, loaded, mount, Text{})
+		s.addVolume(key, "of "+s.name+" "+mount.Target, Text{}, loaded, mount, Text{})
 		return
 	}
 	volumes, _ := s.file["volumes"].(map[string]any)
 	configuration, isDeclared := volumes[mount.Source]
+	name := loaded.text(mount.Source)
 	if !isDeclared {
-		s.stopAt(key, fmt.Sprintf("the file does not have the volume %s in volumes", loaded.text(mount.Source)))
+		s.stopAt(key, say("the file does not have the volume %s in volumes", name))
 		return
 	}
-	s.checkVolume(mount.Source, configuration)
-	name := mount.Source
-	if loaded.text(name).has(givenPart) {
-		name = s.name + mount.Target // the plan shows the names of volumes
-	}
+	s.checkVolume(name, configuration)
 	s.addVolume(key, "named "+mount.Source, name, loaded, mount, Text{})
 }
 
 // checkVolume says what of a volume of the file Nori does not do, once.
-func (s *service) checkVolume(name string, value any) {
-	if s.volumes["named "+name] != nil {
+func (s *service) checkVolume(name Text, value any) {
+	if s.volumes["named "+name.Value()] != nil {
 		return
 	}
 	configuration, _ := value.(map[string]any)
 	for _, option := range slices.Sorted(maps.Keys(configuration)) {
-		key, content := "volumes."+name+"."+option, configuration[option]
+		key, content := say("volumes.%s.%s", name, written(option)), configuration[option]
 		switch {
 		case content == nil, option == "name", strings.HasPrefix(option, "x-"):
 		case option == "labels":
@@ -186,18 +183,27 @@ var notInVolumeName = regexp.MustCompile(`[^a-z0-9_-]+`)
 // maxVolumeName leaves space for the number that tells two volumes apart.
 const maxVolumeName = app.VolumeNameMaxLength - len("-1000")
 
+// volumeName returns the name of a volume, which the plan shows: the wanted one, or one
+// from where the app has the volume. A name of which the plan has to hide a part is none.
+func (s *service) volumeName(wanted, target Text) string {
+	for _, text := range []Text{wanted, joined(literal(s.name), target)} {
+		name := strings.Trim(notInVolumeName.ReplaceAllString(strings.ToLower(text.Value()), "-"), "-_")
+		if name != "" && !text.has(givenPart) {
+			return name
+		}
+	}
+	return s.name + "-data"
+}
+
 // addVolume puts a volume in the app. What it comes from is the same for every service
 // that shares it.
-func (s *service) addVolume(key, source, wanted string, loaded option, mount types.ServiceVolumeConfig, folder Text) {
+func (s *service) addVolume(key said, source string, wanted Text, loaded option, mount types.ServiceVolumeConfig, folder Text) {
 	if !s.claim(key, mount.Target) {
 		return
 	}
 	volume := s.volumes[source]
 	if volume == nil {
-		name := strings.Trim(notInVolumeName.ReplaceAllString(strings.ToLower(wanted), "-"), "-_")
-		if name == "" {
-			name = s.name + "-data"
-		}
+		name := s.volumeName(wanted, loaded.text(mount.Target))
 		name = strings.TrimRight(name[:min(len(name), maxVolumeName)], "-_")
 		volume = &Volume{Name: name, Folder: folder}
 		for i := 2; s.hasVolume(volume.Name); i++ {
@@ -209,7 +215,7 @@ func (s *service) addVolume(key, source, wanted string, loaded option, mount typ
 		volume.Apps = append(volume.Apps, s.name)
 	}
 	if mount.ReadOnly {
-		s.differ(s.name, key, fmt.Sprintf("the app can also write in the volume %s, because no volume of Nori is only to read", volume.Name))
+		s.differ(s.name, key, say("the app can also write in the volume %s, because no volume of Nori is only to read", written(volume.Name)))
 	}
 	s.document.Volumes = append(s.document.Volumes, Mount{Volume: volume.Name, Folder: loaded.text(mount.Target)})
 }
@@ -224,7 +230,7 @@ func (c *converter) hasVolume(name string) bool {
 }
 
 // pathMount converts a file or a folder that Docker takes from the machine.
-func (s *service) pathMount(key string, loaded option, mount types.ServiceVolumeConfig) {
+func (s *service) pathMount(key said, loaded option, mount types.ServiceVolumeConfig) {
 	from, target := loaded.text(mount.Source), loaded.cleaned(mount.Target)
 	found, ok := s.beside(key, from)
 	if !ok {
@@ -232,40 +238,44 @@ func (s *service) pathMount(key string, loaded option, mount types.ServiceVolume
 	}
 	clean := path.Clean(mount.Source)
 	asVolume := func() {
-		name := strings.ReplaceAll(clean, "/", "-")
-		if from.has(givenPart) {
-			name = s.name + mount.Target
+		name := from
+		if !from.has(givenPart) {
+			name = literal(clean)
 		}
 		s.addVolume(key, "folder "+clean, name, loaded, mount, from)
 	}
 	// There are no files that a folder like this could become, so it is no choice.
-	const correctPath = "correct the path in volumes of the Compose file"
+	const correctPath said = "correct the path in volumes of the Compose file"
 	use, hasUse := s.folderUse(from)
 	switch {
 	case found.Kind == FoundFile:
 		if !mount.ReadOnly {
-			s.differ(s.name, key, fmt.Sprintf("the app can only read %s, a configuration file", from))
+			s.differ(s.name, key, say("the app can only read %s, a configuration file", from))
 		}
-		s.addFile(key, File{Path: target, Content: found.Content, From: from, Executable: found.Executable})
+		s.addFile(key, File{Path: target, Content: found.Content, From: from, Executable: Number[bool]{Value: found.Executable}})
 	case found.Kind == FoundNothing:
 		asVolume()
-		s.warn(s.name, key, fmt.Sprintf("%s does not exist, so it becomes a volume, as a folder. If the app needs a file or a folder of yours there, put it at that path, or %s", from, correctPath))
+		s.warn(s.name, key, say("%s does not exist, so it becomes a volume, as a folder. If the app needs a file or a folder of yours there, put it at that path, or %s", from, correctPath))
 	case found.Kind == FoundEmptyFolder:
 		asVolume()
-		s.warn(s.name, key, fmt.Sprintf("%s is an empty folder, so it becomes a volume. If the app needs files from it, put them there, or %s", from, correctPath))
+		s.warn(s.name, key, say("%s is an empty folder, so it becomes a volume. If the app needs files from it, put them there, or %s", from, correctPath))
 	case found.Kind == FoundFolder && !hasUse:
-		option := "--folder " + path.Clean(from.Shown())
-		s.stopAt(key, fmt.Sprintf(
+		s.stopAt(key, say(
 			"%s is a folder with something in it. Say whether it becomes configuration files, which the app can only read, or a new volume, which starts without what the folder has", from),
-			option+"=files", option+"=volume")
+			folderOption(from, FolderAsFiles), folderOption(from, FolderAsVolume))
 	case found.Kind == FoundFolder && use == FolderAsVolume:
 		asVolume()
-		s.choose(s.name, key, fmt.Sprintf("%s becomes a new volume, without what the folder has", from), "--folder "+path.Clean(from.Shown())+"=files")
+		s.choose(s.name, key, say("%s becomes a new volume, without what the folder has", from), folderOption(from, FolderAsFiles))
 	case found.Kind == FoundFolder:
-		s.folderFiles(key, clean, from, mount.Target)
+		s.folderFiles(key, clean, from, target)
 	default:
 		s.stopAt(key, notUsable(from, found.Kind))
 	}
+}
+
+// folderOption returns the option that says what a folder becomes.
+func folderOption(from Text, use FolderUse) said {
+	return say("--folder %s=%s", written(path.Clean(from.Shown())), said(use))
 }
 
 // folderUse returns what a person chose for a folder, by its path as they see it too.
@@ -280,7 +290,7 @@ func (s *service) folderUse(from Text) (FolderUse, bool) {
 }
 
 // folderFiles makes a configuration file of each file in a folder.
-func (s *service) folderFiles(key, folder string, from Text, target string) {
+func (s *service) folderFiles(key said, folder string, from, target Text) {
 	var names []string
 	for name := range s.source.Found {
 		if strings.HasPrefix(name, folder+"/") {
@@ -288,24 +298,27 @@ func (s *service) folderFiles(key, folder string, from Text, target string) {
 		}
 	}
 	slices.Sort(names)
+	if target.Value() == "/" { // which what is inside starts with
+		target = Text{}
+	}
 	for _, name := range names {
-		inside := strings.TrimPrefix(name, folder)
-		file := Text{append(slices.Clone(from.parts), part{value: inside})}
+		inside := literal(strings.TrimPrefix(name, folder))
+		file := joined(from, inside)
 		found := s.source.Found[name]
 		if found.Kind != FoundFile {
 			s.stopAt(key, notUsable(file, found.Kind))
 			continue
 		}
-		s.addFile(key, File{Path: literal(path.Join(target, inside)), Content: found.Content, From: file, Executable: found.Executable})
+		s.addFile(key, File{Path: joined(target, inside), Content: found.Content, From: file, Executable: Number[bool]{Value: found.Executable}})
 	}
-	become := fmt.Sprintf("the %d files of %s become configuration files", len(names), from)
+	become := say("the %s files of %s become configuration files", amount(len(names)), from)
 	if len(names) == 1 {
-		become = fmt.Sprintf("the only file of %s becomes a configuration file", from)
+		become = say("the only file of %s becomes a configuration file", from)
 	}
-	s.choose(s.name, key, become+", which the app can only read", "--folder "+path.Clean(from.Shown())+"=volume")
+	s.choose(s.name, key, become+", which the app can only read", folderOption(from, FolderAsVolume))
 }
 
-func (s *service) addFile(key string, file File) {
+func (s *service) addFile(key said, file File) {
 	if s.claim(key, file.Path.Value()) {
 		s.document.Files = append(s.document.Files, file)
 	}
@@ -322,7 +335,7 @@ type shared struct {
 }
 
 // sharedFiles returns what a service takes from configs or from secrets.
-func (s *service) sharedFiles(key string, value any) []*shared {
+func (s *service) sharedFiles(key said, value any) []*shared {
 	items, isList := value.([]any)
 	if !isList {
 		s.stopAt(key, notCompose)
@@ -342,6 +355,9 @@ func (s *service) sharedFiles(key string, value any) []*shared {
 			references = append(references, types.FileReferenceConfig(one))
 		}
 		for _, reference := range references {
+			if !s.canShow(key, loaded.text(reference.Source).Hidden()) {
+				continue
+			}
 			if one, ok := s.sharedFile(key, reference.Source); ok {
 				one.FileReferenceConfig, one.loaded = reference, loaded
 				all = append(all, &one)
@@ -352,14 +368,13 @@ func (s *service) sharedFiles(key string, value any) []*shared {
 }
 
 // sharedFile finds the content of a configuration or of a secret of the file.
-func (s *service) sharedFile(section, name string) (shared, bool) {
-	all, _ := s.file[section].(map[string]any)
+func (s *service) sharedFile(section said, name string) (shared, bool) {
+	all, _ := s.file[string(section)].(map[string]any)
 	configuration, _ := all[name].(map[string]any)
-	key := section + "." + name
 	var found shared
 	hasContent := false
 	for _, option := range slices.Sorted(maps.Keys(configuration)) {
-		at := key + "." + option
+		at := say("%s.%s.%s", section, written(name), written(option))
 		content, isText := configuration[option].(string)
 		switch {
 		case configuration[option] == nil, option == "name", option == "labels", strings.HasPrefix(option, "x-"):
@@ -391,7 +406,7 @@ func (s *service) sharedFile(section, name string) (shared, bool) {
 			}
 			found.text, found.origin = text, FromComposeFile
 		default:
-			reason := unknownKey
+			var reason said = unknownKey
 			if option == "external" {
 				reason = "it is outside the file, and Nori cannot see what it has"
 			}
@@ -401,16 +416,17 @@ func (s *service) sharedFile(section, name string) (shared, bool) {
 		hasContent = true
 	}
 	if !hasContent {
-		s.stopAt(section, fmt.Sprintf("the file does not say what %s has", name))
+		s.stopAt(section, say("the file does not say what %s has", written(name)))
 	}
 	return found, hasContent
 }
 
-func (s *service) configs(key string, value any) {
+func (s *service) configs(key said, value any) {
 	for _, one := range s.sharedFiles(key, value) {
 		if one.text.has(secretPart) {
 			names := one.text.names(secretPart)
-			s.stopAt(key+"."+one.Source, refusesIt+": a configuration file is text that everyone who reads the app sees. It has "+strings.Join(names, ", "),
+			s.stopAt(say("%s.%s", key, written(one.Source)),
+				say(refusesIt+": a configuration file is text that everyone who reads the app sees. It has %s", listed(names)),
 				s.notSecret(names[0])...)
 			continue
 		}
@@ -419,20 +435,20 @@ func (s *service) configs(key string, value any) {
 			target = "/" + one.Source
 		}
 		if one.UID != "" && one.UID != "0" || one.GID != "" && one.GID != "0" {
-			s.differ(s.name, key, fmt.Sprintf("the file of %s belongs to root, and the app can only read it", one.Source))
+			s.differ(s.name, key, say("the file of %s belongs to root, and the app can only read it", written(one.Source)))
 		}
-		isRun := one.isRun
+		isRun := Number[bool]{Value: one.isRun}
 		if one.Mode != nil {
-			isRun = *one.Mode&0o111 != 0
+			isRun = number(one.loaded, *one.Mode&0o111 != 0)
 		}
 		s.addFile(key, File{Path: one.loaded.cleaned(target), Content: one.text.Value(), From: one.from, Executable: isRun})
 	}
 }
 
-func (s *service) secretFilesOf(key string, value any) {
+func (s *service) secretFilesOf(key said, value any) {
 	for _, one := range s.sharedFiles(key, value) {
 		if one.text.Value() == "" {
-			s.stopAt(key, one.Source+" is empty, and a secret is not")
+			s.stopAt(key, say("%s is empty, and a secret is not", written(one.Source)))
 			continue
 		}
 		target := one.Target
