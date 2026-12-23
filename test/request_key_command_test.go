@@ -210,6 +210,35 @@ func TestGeneratedSecretIsNotShownAgain(t *testing.T) {
 	}
 }
 
+// Nobody saw this value, so the test learns it from the app that receives it.
+func TestGeneratedSecretThatNobodyAskedToSeeIsNotKept(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	create := []string{"secret", "create", "blog/PASSWORD", "--generate", "--json", "--request-key", "key-1"}
+	first := admin.nori("", create...)
+	if first.exitCode != 0 {
+		t.Fatalf("secret create exited with %d: %s", first.exitCode, first.stderr)
+	}
+	created := admin.createdApp("blog/web", "--variable", "PASSWORD="+asSecret("PASSWORD"), "--request-key", "key-2")
+	value := web.variablesInSecrets(created.ID)["PASSWORD"]
+	if !generatedPattern.MatchString(value) {
+		t.Fatalf("the app receives a value of %d bytes, want 32 letters and digits", len(value))
+	}
+	// From now on, whatever a command prints and the data of the server are searched for it.
+	searchFor(t, value)
+
+	if again := admin.nori("", create...); again.stdout != first.stdout {
+		t.Errorf("the second time, it printed %q, want %q", again.stdout, first.stdout)
+	}
+	for _, key := range []string{"key-1", "key-2"} {
+		status, answer := newTool(t, s).askAboutKey("Bearer "+s.token(), key, "")
+		if status != http.StatusOK {
+			t.Errorf("the server answered %d about %s: %s", status, key, answer)
+		}
+		checkNoSecret(t, "what the server says about "+key, []byte(answer))
+	}
+}
+
 func TestLostTokenHasACode(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
