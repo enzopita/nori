@@ -25,6 +25,7 @@ const (
 	ActionCreateApp     = "create-app"
 	ActionReadApp       = "read-app"
 	ActionReadOperation = "read-operation"
+	ActionPlanImport    = "plan-import"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )

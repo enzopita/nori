@@ -34,6 +34,8 @@ const (
 	AppsPath = "/api/v1/apps"
 	// OperationsPath is where operations are followed.
 	OperationsPath = "/api/v1/operations"
+	// ImportPlansPath is where a Compose file becomes a plan. It creates nothing.
+	ImportPlansPath = "/api/v1/import-plans"
 	// ContainersPath is where containers are listed.
 	ContainersPath = "/api/v1/containers"
 	// JoinTokensPath is where join tokens are created.
@@ -73,6 +75,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerProjects()
 	r.registerApps()
 	r.registerOperations()
+	r.registerImports()
 	r.registerContainers()
 	r.registerCertificateAuthority()
 	document, err := json.Marshal(api.OpenAPI())
