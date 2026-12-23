@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -303,7 +302,7 @@ var migrations = []string{
 
 // Store is an open database.
 type Store struct {
-	db     *sql.DB
+	db     *database
 	sealer sealer
 	files  []string // where the data and its key are
 }
@@ -334,13 +333,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 
-	// The cache is 256 KiB for each connection. With the 2 MB of SQLite, an app with large
-	// files would leave the server with 6 MB more for good.
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: url.Values{
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)", "cache_size(-256)"},
-		"_txlock": {"immediate"},
-	}.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := openDatabase(path)
 	if err != nil {
 		return nil, err
 	}
@@ -398,15 +391,11 @@ func (s *Store) migrate(ctx context.Context, dir string) error {
 // not tell how many others there are.
 func newID() string { return strings.ToLower(rand.Text()[:12]) }
 
+// inTransaction calls do with a transaction once it is its turn to write. No other write
+// can begin until do returns, so do must not wait for anything outside the store, nor use
+// the store but through the transaction.
 func (s *Store) inTransaction(ctx context.Context, do func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	if err := do(tx); err != nil {
-		return errors.Join(err, tx.Rollback())
-	}
-	return tx.Commit()
+	return s.db.inTransaction(ctx, do)
 }
 
 // changesRow runs a statement, and reports whether it changed any row.

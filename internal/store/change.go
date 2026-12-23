@@ -85,7 +85,7 @@ func (c *InstallationChange) Project(ctx context.Context, name string) (Project,
 // View reads what an access token covers. Whatever reads something that a project
 // has is a method of it, and leaves out what the access token does not cover.
 type View struct {
-	db     *sql.DB
+	db     querier
 	sealer sealer
 	by     int64
 }
