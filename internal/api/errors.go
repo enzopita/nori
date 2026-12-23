@@ -83,6 +83,7 @@ var (
 	accessTokenNameTaken = failure{status: http.StatusConflict, code: "access-token-name-taken", cause: access.ErrTokenNameTaken}
 	lastAdminToken       = failure{status: http.StatusConflict, code: "last-admin-token", cause: access.ErrLastAdminToken}
 	machineNotFound      = failure{status: http.StatusNotFound, code: "machine-not-found", cause: access.ErrMachineNotFound}
+	projectNotFound      = failure{status: http.StatusNotFound, code: "project-not-found", cause: access.ErrProjectNotFound}
 	projectNameTaken     = failure{status: http.StatusConflict, code: "project-name-taken", cause: project.ErrNameTaken}
 	tooManyProjects      = failure{status: http.StatusConflict, code: "too-many-projects", cause: project.ErrTooMany}
 	machineNameTaken     = failure{status: http.StatusConflict, code: "machine-name-taken", cause: access.ErrMachineNameTaken}

@@ -8,11 +8,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/client"
 )
 
 func newProjectCommand() *cobra.Command {
-	return newGroupCommand("project", "Manage projects", newProjectCreateCommand(), newProjectListCommand())
+	return newGroupCommand("project", "Manage projects", newProjectCreateCommand(), newProjectListCommand(), newProjectShowCommand())
 }
 
 func newProjectCreateCommand() *cobra.Command {
@@ -34,7 +35,7 @@ func newProjectCreateCommand() *cobra.Command {
 func newProjectListCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List the projects, with their apps and machines",
+		Short: "List the projects that you can see, with their apps and machines",
 		Args:  cobra.NoArgs,
 		RunE: signedIn(func(command *cobra.Command, c *client.Client, _ []string) error {
 			list, err := c.Projects(command.Context())
@@ -43,16 +44,36 @@ func newProjectListCommand() *cobra.Command {
 			}
 			rows := [][]string{{"NAME", "ID", "APPS", "MACHINES"}}
 			for _, project := range list.Projects {
-				machines := make([]string, 0, len(project.Machines))
-				for _, machine := range project.Machines {
-					machines = append(machines, string(machine))
-				}
-				rows = append(rows, []string{
-					string(project.Name), strconv.FormatInt(project.ID, 10),
-					cmp.Or(strings.Join(project.Apps, ", "), "-"), cmp.Or(strings.Join(machines, ", "), "-"),
-				})
+				apps, machines := contentsOf(project)
+				rows = append(rows, []string{string(project.Name), strconv.FormatInt(project.ID, 10), apps, machines})
 			}
 			return answer(command, list, table(rows))
 		}),
 	}
+}
+
+func newProjectShowCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:     "show <name>",
+		Short:   "Show a project, with its apps and machines",
+		Example: "  nori project show blog",
+		Args:    cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			project, err := c.Project(command.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			apps, machines := contentsOf(project)
+			return answer(command, project, fmt.Sprintf("Name:     %s\nID:       %d\nApps:     %s\nMachines: %s\n", project.Name, project.ID, apps, machines))
+		}),
+	}
+}
+
+// contentsOf names the apps of a project, and the machines where it has something.
+func contentsOf(project api.Project) (apps, machines string) {
+	names := make([]string, 0, len(project.Machines))
+	for _, machine := range project.Machines {
+		names = append(names, string(machine))
+	}
+	return cmp.Or(strings.Join(project.Apps, ", "), "-"), cmp.Or(strings.Join(names, ", "), "-")
 }

@@ -50,13 +50,13 @@ func TestCommandFailsAsTheAPIDoes(t *testing.T) {
 	}{
 		"not enough permission": {reader, []string{"token", "list"}, "GET", tokens, "", exitDenied},
 		"a name that is taken": {
-			admin, []string{"token", "create", "reader"}, "POST", tokens, `{"name":"reader","permission":"read"}`, exitFailure,
+			admin, []string{"token", "create", "reader"}, "POST", tokens, `{"name":"reader","permission":"read","scope":{"kind":"installation"}}`, exitFailure,
 		},
 		"a name that is not valid": {
-			admin, []string{"token", "create", secret}, "POST", tokens, `{"name":"` + secret + `","permission":"read"}`, exitFailure,
+			admin, []string{"token", "create", secret}, "POST", tokens, `{"name":"` + secret + `","permission":"read","scope":{"kind":"installation"}}`, exitFailure,
 		},
 		"a permission that is not valid": {
-			admin, []string{"token", "create", "x", "--permission", secret}, "POST", tokens, `{"name":"x","permission":"` + secret + `"}`, exitFailure,
+			admin, []string{"token", "create", "x", "--permission", secret}, "POST", tokens, `{"name":"x","scope":{"kind":"installation"},"permission":"` + secret + `"}`, exitFailure,
 		},
 		"an unknown access token":        {admin, []string{"token", "revoke", "nothing"}, "DELETE", tokens + "/nothing", "", exitFailure},
 		"the last administrator":         {admin, []string{"token", "revoke", "first"}, "DELETE", tokens + "/first", "", exitFailure},

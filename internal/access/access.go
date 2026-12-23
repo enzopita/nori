@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
@@ -22,6 +23,18 @@ const (
 	PermissionAdmin   Permission = "admin"
 )
 
+// includes reports whether whoever has a permission can do what needs another one.
+// Nobody can do what needs one that does not exist.
+func (p Permission) includes(needed Permission) bool {
+	levels := []Permission{PermissionRead, PermissionOperate, PermissionAdmin}
+	has, needs := slices.Index(levels, p), slices.Index(levels, needed)
+	return needs >= 0 && has >= needs
+}
+
+// Scope is what an access token covers: the whole installation, or only some
+// projects. The zero value covers nothing.
+type Scope = store.Scope
+
 // ErrUnauthenticated means that nobody could be identified: the access token is
 // missing, unknown or revoked, the join token cannot be used, or the machine is
 // unknown.
@@ -31,11 +44,25 @@ var ErrUnauthenticated = errors.New("unauthenticated")
 var ErrDenied = errors.New("the permission is not enough")
 
 // DeniedError means that an access token does not have the permission that an
-// action needs.
-type DeniedError struct{ Has, Needs Permission }
+// action needs, over what the action is about.
+type DeniedError struct {
+	Has, Needs Permission
+	// OnlyProjects means that the access token covers only some projects.
+	OnlyProjects bool
+	// WholeInstallation means that the action needs the permission over the whole
+	// installation, and not only over a project.
+	WholeInstallation bool
+}
 
 func (e DeniedError) Error() string {
-	return fmt.Sprintf("this needs %s permission, and the access token has %s permission", e.Needs, e.Has)
+	needs, has := "", ""
+	if e.WholeInstallation {
+		needs = " over the whole installation"
+	}
+	if e.OnlyProjects {
+		has = ", only over some projects"
+	}
+	return fmt.Sprintf("this needs %s permission%s, and the access token has %s permission%s", e.Needs, needs, e.Has, has)
 }
 
 // Is reports whether target is ErrDenied.
@@ -45,6 +72,7 @@ func (DeniedError) Is(target error) bool { return target == ErrDenied }
 type Identity struct {
 	User            string // name of the user the access token acts for
 	Permission      Permission
+	Scope           Scope // over what the permission is
 	AccessTokenName string
 	accessTokenID   int64
 }
@@ -80,7 +108,7 @@ const (
 // start tries again.
 func (c *Control) CreateFirstToken(ctx context.Context, show func(token string) error) (created bool, err error) {
 	token := trust.NewCredential(c.authority.Fingerprint())
-	first := store.AccessToken{Name: firstToken, User: firstUser, Permission: string(PermissionAdmin)}
+	first := store.AccessToken{Name: firstToken, User: firstUser, Permission: string(PermissionAdmin), Scope: Scope{Installation: true}}
 	entry := nobody.entry(actionCreateToken, firstToken, resultSuccess)
 	return c.store.CreateFirstUser(ctx, first, hash(token), entry, func() error { return show(token) })
 }
@@ -99,6 +127,7 @@ func (c *Control) Authenticate(ctx context.Context, token string) (Identity, err
 	identity := Identity{
 		User:            found.User,
 		Permission:      Permission(found.Permission),
+		Scope:           found.Scope,
 		AccessTokenName: found.Name,
 		accessTokenID:   found.ID,
 	}
@@ -109,12 +138,14 @@ func (c *Control) Authenticate(ctx context.Context, token string) (Identity, err
 }
 
 // requireAdmin returns a DeniedError, and records it in the audit log, unless
-// the access token has admin permission.
+// the access token has admin permission over the whole installation.
 func (c *Control) requireAdmin(ctx context.Context, by Identity, action, target string) error {
-	if by.Permission == PermissionAdmin {
+	if by.Permission == PermissionAdmin && by.Scope.Installation {
 		return nil
 	}
-	return c.deny(ctx, by, action, target, DeniedError{Has: by.Permission, Needs: PermissionAdmin})
+	return c.deny(ctx, by, action, target, DeniedError{
+		Has: by.Permission, Needs: PermissionAdmin, OnlyProjects: !by.Scope.Installation, WholeInstallation: true,
+	})
 }
 
 // deny records in the audit log that an action was denied. It returns why, or
@@ -134,14 +165,11 @@ func (c *Control) recordDenied(ctx context.Context, by Identity, action, target 
 
 // entry is what the audit log says about an action of this identity.
 func (i Identity) entry(action, target, result string) store.AuditEntry {
-	return store.AuditEntry{
-		User:            i.User,
-		AccessTokenName: i.AccessTokenName,
-		AccessTokenID:   i.accessTokenID,
-		Action:          action,
-		Target:          target,
-		Result:          result,
+	entry := store.AuditEntry{User: i.User, Action: action, Target: target, Result: result}
+	if i.accessTokenID != nobody.accessTokenID {
+		entry.AccessTokenName, entry.AccessTokenID, entry.AccessTokenScope = i.AccessTokenName, i.accessTokenID, i.Scope.Written()
 	}
+	return entry
 }
 
 // hash is what the server keeps of a token. A token is long and random, so it

@@ -120,7 +120,8 @@ func register[I, O any](api huma.API, operation huma.Operation, named []failure,
 // Identity is who the server says is behind an access token.
 type Identity struct {
 	User       string     `json:"user" doc:"Name of the user the access token acts for"`
-	Permission Permission `json:"permission" doc:"What the access token allows"`
+	Permission Permission `json:"permission" doc:"What the access token allows, over what its scope covers"`
+	Scope      Scope      `json:"scope" doc:"What the access token covers"`
 }
 
 func (r routes) registerWhoAmI() {
@@ -129,10 +130,10 @@ func (r routes) registerWhoAmI() {
 		OperationID: "whoami",
 		Method:      http.MethodGet,
 		Path:        WhoAmIPath,
-		Summary:     "Show the user and the permission of the access token in use",
+		Summary:     "Show the user and the permission of the access token in use, and what it covers",
 	}, nil, func(ctx context.Context, _ *struct{}) (*response, error) {
 		identity := identityFrom(ctx)
-		return &response{Body: Identity{User: identity.User, Permission: Permission(identity.Permission)}}, nil
+		return &response{Body: Identity{User: identity.User, Permission: Permission(identity.Permission), Scope: scopeOf(identity.Scope)}}, nil
 	})
 }
 

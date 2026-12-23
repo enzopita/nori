@@ -7,26 +7,83 @@ import (
 	"github.com/enzopita/nori/internal/store"
 )
 
+// The modules that decide about something other than access reach the data only
+// through View, Project, ChangeProject and ChangeInstallation. None of them has the
+// store, so none can forget to ask whether an access token covers a project.
+
 // RefusedError is how a module says that it decided not to make a change, so that
 // the audit log has it as denied. Whoever asked receives only the reason.
 type RefusedError struct{ Reason error }
 
 func (e RefusedError) Error() string { return e.Reason.Error() }
 
-// ChangeAsAdmin makes a change that needs admin permission, for a module that
-// decides about something other than access. The function change makes it in the
-// store, on behalf of the access token with the id by, and adds entry to the audit
-// log in the same transaction.
+// ErrProjectNotFound means that no project has the name that was given, or that
+// the access token does not cover it. The caller never learns which.
+var ErrProjectNotFound = errors.New("there is no project with this name, or the access token does not cover it")
+
+// View returns what an access token covers. Every permission can read it.
+func (c *Control) View(by Identity) store.View { return c.store.View(by.accessTokenID) }
+
+// Project returns the project with a name, to read something of it. Every
+// permission can. It returns ErrProjectNotFound if there is none that the access
+// token covers, as ChangeProject does.
+func (c *Control) Project(ctx context.Context, by Identity, action, name string) (store.Project, error) {
+	project, err := c.View(by).Project(ctx, name)
+	if errors.Is(err, store.ErrProjectNotFound) {
+		return store.Project{}, c.projectNotFound(ctx, by, action, name)
+	}
+	return project, err
+}
+
+// projectNotFound returns ErrProjectNotFound. If the access token covers only some
+// projects, it records the attempt in the audit log, whether the project exists or
+// not: otherwise, how long the answer takes would tell which.
+func (c *Control) projectNotFound(ctx context.Context, by Identity, action, target string) error {
+	if by.Scope.Installation {
+		return ErrProjectNotFound
+	}
+	return c.deny(ctx, by, action, target, ErrProjectNotFound)
+}
+
+// ChangeProject makes a change to the project with a name, for a module that
+// decides about what projects have. It needs a permission over that project. The
+// target is what the audit log says that the change is about. The function change
+// makes it, and it is added to the audit log in the same transaction, in which the
+// access token is checked too.
 //
-// It returns a DeniedError if the permission is not enough, and ErrUnauthenticated
-// if the access token has the permission, and was revoked since it was
-// authenticated. It records both in the audit log, and also a RefusedError that
-// change returns, of which it returns the reason.
-func (c *Control) ChangeAsAdmin(ctx context.Context, by Identity, action, target string, change func(by int64, entry store.AuditEntry) error) error {
+// It returns ErrProjectNotFound if there is no such project that the access token
+// covers, a DeniedError if the permission is not enough, and ErrUnauthenticated if
+// the access token was revoked since it was authenticated. It records these in the
+// audit log, and also a RefusedError that change returns, of which it returns the
+// reason. It does not record ErrProjectNotFound for an access token that covers the
+// whole installation, because then nothing was denied.
+func (c *Control) ChangeProject(ctx context.Context, by Identity, needs Permission, action, name, target string, change func(*store.ProjectChange) error) error {
+	err := c.store.ChangeProject(ctx, by.accessTokenID, name, by.entry(action, target, resultSuccess), func(open *store.ProjectChange) error {
+		if !by.Permission.includes(needs) {
+			return RefusedError{DeniedError{Has: by.Permission, Needs: needs, OnlyProjects: !by.Scope.Installation}}
+		}
+		return change(open)
+	})
+	if errors.Is(err, store.ErrProjectNotFound) {
+		return c.projectNotFound(ctx, by, action, target)
+	}
+	return c.recordRefusal(ctx, by, action, target, err)
+}
+
+// ChangeInstallation makes a change to what belongs to no project, as
+// ChangeProject does to a project. It needs admin permission over the whole
+// installation.
+func (c *Control) ChangeInstallation(ctx context.Context, by Identity, action, target string, change func(*store.InstallationChange) error) error {
 	if err := c.requireAdmin(ctx, by, action, target); err != nil {
 		return err
 	}
-	err := change(by.accessTokenID, by.entry(action, target, resultSuccess))
+	err := c.store.ChangeInstallation(ctx, by.accessTokenID, by.entry(action, target, resultSuccess), change)
+	return c.recordRefusal(ctx, by, action, target, err)
+}
+
+// recordRefusal records in the audit log that a change was refused, if that is why
+// it failed. It returns what the caller of the change receives.
+func (c *Control) recordRefusal(ctx context.Context, by Identity, action, target string, err error) error {
 	if errors.Is(err, store.ErrRevoked) {
 		return c.deny(ctx, by, action, target, ErrUnauthenticated)
 	}
