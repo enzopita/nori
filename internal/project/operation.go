@@ -129,7 +129,7 @@ func (m *Manager) Cancel(ctx context.Context, by access.Identity, id string) (Op
 		return Operation{}, err
 	}
 	m.tell(cancelled)
-	return cancelled, nil
+	return m.now(cancelled), nil
 }
 
 // refuseToCancelRemoval returns why the removal of a project is not cancelled, as Cancel

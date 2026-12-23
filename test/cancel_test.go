@@ -155,8 +155,15 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	<-agent.exited
 	admin.waitForMachine("web", false)
 
-	if r := admin.cancel(started.ID, "--no-wait"); r.exitCode != 0 {
+	r := admin.cancel(started.ID, "--no-wait")
+	if r.exitCode != 0 {
 		t.Fatalf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if want := "the machine web does not answer. Once it is back, it is told to cancel the operation " + started.ID; !strings.Contains(r.stdout, want) {
+		t.Errorf("printed %q, want it to say %q", r.stdout, want)
+	}
+	if o := readJSON[appOperation](admin, "operation", "cancel", started.ID, "--no-wait"); o.Result != "unknown" {
+		t.Errorf("the answer says that the operation is %s, want unknown", o.Result)
 	}
 	if o := admin.operation(started.ID); o.EndedAt != "" || !o.CancelRequested {
 		t.Errorf("the operation is %+v before the machine said how it ended, want it to say that someone cancelled it", o)
