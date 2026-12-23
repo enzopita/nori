@@ -40,8 +40,9 @@ func (m *machine) checkLogOfWeb(t *testing.T, before []logLine) {
 	if !slices.Equal(now[:len(before)], before) {
 		t.Errorf("the log begins with %+v, want %+v", now[:len(before)], before)
 	}
-	if first := now[len(before)]; first.Container == before[0].Container {
-		t.Errorf("what the app wrote later is of the same container: %+v", first)
+	// The first ones after them can still be of the container that stopped.
+	if last := now[len(now)-1]; last.Container == before[0].Container {
+		t.Errorf("what the app wrote when it started again is of the same container: %+v", last)
 	}
 }
 
