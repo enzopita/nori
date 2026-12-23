@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -29,18 +28,9 @@ type AppID string
 // Schema describes the IDs that the API accepts.
 func (AppID) Schema(huma.Registry) *huma.Schema { return appIDRule.schema() }
 
-// likeAddress takes the numbers that a program takes for an IP address: 123 is
-// 0.0.0.123, and 0x10 is 0.0.0.16.
-var likeAddress = regexp.MustCompile("^([0-9]+|0x[0-9a-f]*)$")
-
 // Check returns why the API would refuse the name, if it would. A client checks a
 // name before putting it in a path, as with the name of an access token.
-func (n AppName) Check() error {
-	if n == "localhost" || likeAddress.MatchString(string(n)) {
-		return errors.New("it cannot be the name of an app: the other apps use the name to reach it, and programs take localhost and numbers for an address")
-	}
-	return appNameRule.check(string(n))
-}
+func (n AppName) Check() error { return app.CheckName(string(n)) }
 
 // AppState is what happens to an app at the moment of the answer.
 type AppState string

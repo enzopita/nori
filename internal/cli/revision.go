@@ -47,7 +47,7 @@ A change that Nori undid makes no revision. It is in the audit log.`,
 				r := &list.Revisions[i]
 				rows = append(rows, []string{
 					strconv.FormatInt(r.Number, 10), r.CreatedAt.UTC().Format(time.RFC3339), r.User, r.AccessTokenName,
-					originText(r), readyText(r.Revision), r.Image,
+					madeByText(r), readyText(r.Revision), r.Image,
 				})
 			}
 			return answer(command, list, table(rows))
@@ -75,7 +75,7 @@ func newAppRevisionShowCommand() *cobra.Command {
 				return err
 			}
 			text := fmt.Sprintf("Revision: %d\nMade:     %s\nUser:     %s\nToken:    %s\nAction:   %s\nReady:    %s\nImage:    %s\nVersion:  %s\n",
-				r.Number, r.CreatedAt.UTC().Format(time.RFC3339), r.User, r.AccessTokenName, originText(&r.MadeRevision), readyText(r.Revision),
+				r.Number, r.CreatedAt.UTC().Format(time.RFC3339), r.User, r.AccessTokenName, madeByText(&r.MadeRevision), readyText(r.Revision),
 				r.Document.Image, r.Image)
 			return answer(command, r, text+shownReadiness(r.Document)+shownVariables(r.Document.Variables))
 		}),
@@ -134,8 +134,8 @@ func secondRevision(command *cobra.Command, c *client.Client, project, name stri
 	return max(found.Seen().Revision, 1), nil
 }
 
-// originText says what made a revision.
-func originText(r *api.MadeRevision) string {
+// madeByText says what made a revision.
+func madeByText(r *api.MadeRevision) string {
 	if r.BackTo != 0 {
 		return fmt.Sprintf("%s to %d", r.Action, r.BackTo)
 	}
