@@ -248,7 +248,8 @@ type registry struct {
 	manifests map[string][]byte // by tag, and by digest
 	types     map[string]string // of each manifest
 	blobs     map[string][]byte // by digest
-	held      chan struct{}     // while it is open, nobody receives a blob
+	held      chan struct{}     // while it is open, nobody receives a blob, or not the one of heldBlob
+	heldBlob  string            // a digest, or empty for all of them
 	waiting   bool              // whether somebody waited for one
 }
 
@@ -317,6 +318,7 @@ type appImage struct {
 	inIndex      bool     // whether an index lists the image, with its architecture
 	healthCheck  []string // as CMD and a program, which runs each second. 2 failures are enough
 	ofDocker     bool     // whether the image has the format of Docker, and not the one of OCI
+	ownLayers    int      // how many more layers the image has, which only images of the same test have
 }
 
 const (
@@ -379,6 +381,15 @@ func (r *registry) hold() (release func()) {
 	held := make(chan struct{})
 	r.held = held
 	return sync.OnceFunc(func() { close(held) })
+}
+
+// holdLayer does what hold does, for only one layer.
+func (r *registry) holdLayer(layer []byte) (release func()) {
+	release = r.hold()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.heldBlob = digestOf(layer)
+	return release
 }
 
 // withdraw makes the registry answer that it has no image. A download that began can
@@ -451,10 +462,16 @@ func (r *registry) push(tag string, image appImage) string {
 		}
 		return content
 	}
-	layerEntry := keep(kinds.layer, layer)
+	layers := []any{keep(kinds.layer, layer)}
+	digests := []any{digestOf(layer)}
+	for number := range image.ownLayers {
+		own := r.ownLayer(number)
+		layers = append(layers, keep(kinds.layer, own))
+		digests = append(digests, digestOf(own))
+	}
 	configEntry := keep(kinds.config, encode(map[string]any{
 		"architecture": image.architecture, "os": "linux", "config": config,
-		"rootfs": map[string]any{"type": "layers", "diff_ids": []any{layerEntry["digest"]}},
+		"rootfs": map[string]any{"type": "layers", "diff_ids": digests},
 	}))
 	publish := func(kind string, content []byte, names ...string) string {
 		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(content))
@@ -463,7 +480,7 @@ func (r *registry) push(tag string, image appImage) string {
 		}
 		return digest
 	}
-	manifest := encode(map[string]any{"schemaVersion": 2, "mediaType": kinds.manifest, "config": configEntry, "layers": []any{layerEntry}})
+	manifest := encode(map[string]any{"schemaVersion": 2, "mediaType": kinds.manifest, "config": configEntry, "layers": layers})
 	name := r.m.name + "/app:" + tag
 	if r.login != nil {
 		name = r.host() + "/" + name
@@ -479,6 +496,22 @@ func (r *registry) push(tag string, image appImage) string {
 	}}}), tag)
 	return name
 }
+
+// ownLayer returns the layer with a number that only the images of this test can have.
+func (r *registry) ownLayer(number int) []byte {
+	r.m.t.Helper()
+	var layer bytes.Buffer
+	files := tar.NewWriter(&layer)
+	if err := files.WriteHeader(&tar.Header{Name: fmt.Sprintf("%s-%d", r.m.name, number), Mode: 0o644}); err != nil {
+		r.m.t.Fatal(err)
+	}
+	if err := files.Close(); err != nil {
+		r.m.t.Fatal(err)
+	}
+	return layer.Bytes()
+}
+
+func digestOf(content []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(content)) }
 
 func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	if !r.allows(w, request) {
@@ -496,7 +529,10 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Content-Type", r.types[name])
 	}
 	held := r.held
-	r.waiting = r.waiting || held != nil && kind == "blobs"
+	if kind != "blobs" || r.heldBlob != "" && r.heldBlob != name {
+		held = nil
+	}
+	r.waiting = r.waiting || held != nil
 	r.mu.Unlock()
 	switch {
 	case request.URL.Path == "/v2/":
@@ -506,7 +542,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		io.WriteString(w, `{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}`) //nolint:errcheck // Podman hung up
 		return
-	case kind == "blobs" && held != nil:
+	case held != nil:
 		select {
 		case <-held:
 		case <-request.Context().Done():
