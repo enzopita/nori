@@ -82,6 +82,7 @@ type documentFlags struct {
 	image     string
 	variables []string
 	files     []string
+	volumes   []string
 	health    healthFlags
 	timeout   string
 	stays     bool
@@ -92,6 +93,7 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	f.flags.StringArrayVar(&f.files, "secret-file", nil, "file of the app with the value of a secret, as NAME:/path or NAME:/path:user=999,group=999,mode=0400 (repeat it for each one)")
+	f.flags.StringArrayVar(&f.volumes, "volume", nil, "keep a folder of the app in a volume of the project, as in data:/var/lib/data (repeat it for each one)")
 	f.health.addTo(command)
 	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
 	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
@@ -114,6 +116,11 @@ func (f *documentFlags) change(document *app.Document) error {
 		return err
 	}
 	document.SecretFiles = placeSecretFiles(document.SecretFiles, files)
+	volumes, err := readVolumes(f.volumes)
+	if err != nil {
+		return err
+	}
+	document.Volumes = withVolumes(document.Volumes, volumes)
 	if f.flags.Changed("ready-timeout") {
 		document.ReadyTimeout = f.timeout
 	}
@@ -125,7 +132,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed, removedFiles []string
+	var removed, removedFiles, emptied []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -163,6 +170,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 			if err := removeSecretFiles(&change.Document, removedFiles); err != nil {
 				return err
 			}
+			if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
+				return err
+			}
 			if err := options.change(&change.Document); err != nil {
 				return err
 			}
@@ -177,6 +187,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
 	command.Flags().StringArrayVar(&removedFiles, "remove-secret-file", nil, "path of a file with a secret that the app does not have anymore (repeat it for each one)")
+	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
 	following.addTo(command)
 	return command
 }
@@ -276,9 +287,10 @@ func newAppRemoveCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "remove <project>/<app>",
 		Short: "Remove an app from its machine",
-		Long: `Remove an app from its machine: its container, and what Nori created for it. The
-image stays on the machine, and the containers that Nori did not create stay as they
-are. Another app can then have the name.
+		Long: `Remove an app from its machine: its container, and what Nori created for it. Its
+volumes stay with their data, and nori volume delete deletes them. The image stays on
+the machine, and the containers that Nori did not create stay as they are. Another app
+can then have the name.
 
 It shows the app and asks first. If someone changes the app meanwhile, or another app
 gets the name, it removes nothing, and asks again.
@@ -430,9 +442,15 @@ func shownVariables(variables map[string]string) string {
 // splitFullName splits the name of an app, such as blog/web, into the one of its
 // project and its own.
 func splitFullName(text string) (project, name string, err error) {
+	return splitName(text, "the name of an app needs the one of its project before it, as in blog/web")
+}
+
+// splitName splits the full name of something that belongs to a project. If it is
+// not one, the error is the hint.
+func splitName(text, hint string) (project, name string, err error) {
 	project, name, found := strings.Cut(text, "/")
 	if !found || strings.Contains(name, "/") {
-		return "", "", usageError{errors.New("the name of an app needs the one of its project before it, as in blog/web")}
+		return "", "", usageError{errors.New(hint)}
 	}
 	return project, name, nil
 }

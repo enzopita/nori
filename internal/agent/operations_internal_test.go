@@ -36,9 +36,23 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with an app called localhost":       func(o *app.Order) { o.App.Name = "localhost" },
 		"with a line in the project":         func(o *app.Order) { o.App.Project.Name = "blog\n[Service]" },
 		"with an image that is a flag":       func(o *app.Order) { o.Document = &app.Document{Image: "--root=/"} },
-		"that creates nothing":               func(o *app.Order) { o.Document = nil },
-		"that stops and configures":          func(o *app.Order) { o.Action = app.Stop },
-		"that changes nothing":               func(o *app.Order) { o.Action, o.Document = app.Change, nil },
+		"with a folder of the machine":       func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "/etc", Folder: "/data"}} },
+		"with an option for a volume":        func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data:dev"}} },
+		"with a volume over the whole app":   func(o *app.Order) { o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/"}} },
+		"with two volumes in one folder": func(o *app.Order) {
+			o.Volumes = []app.Mount{{Volume: "abcdefghijkl", Folder: "/data"}, {Volume: "mnopqrstuvwx", Folder: "/data"}}
+		},
+		"to delete a folder of the machine": func(o *app.Order) { o.Action, o.Document, o.Volume = app.DeleteVolume, nil, "/etc" },
+		"to delete no volume":               func(o *app.Order) { o.Action, o.Document = app.DeleteVolume, nil },
+		"without a volume of its document": func(o *app.Order) {
+			o.Document = &app.Document{Image: "nginx", Volumes: []app.UsedVolume{{Name: "data", Folder: "/data"}}}
+		},
+		"that stops and has a volume": func(o *app.Order) {
+			o.Action, o.Document, o.Volumes = app.Stop, nil, []app.Mount{{Volume: "abcdefghijkl", Folder: "/data"}}
+		},
+		"that creates nothing":      func(o *app.Order) { o.Document = nil },
+		"that stops and configures": func(o *app.Order) { o.Action = app.Stop },
+		"that changes nothing":      func(o *app.Order) { o.Action, o.Document = app.Change, nil },
 		"that keeps an image that can move": func(o *app.Order) {
 			o.Action, o.Image = app.Change, "docker.io/library/nginx:1.29"
 		},

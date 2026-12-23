@@ -60,7 +60,7 @@ With --json, an error has a code that tells more.`,
 	root.PersistentFlags().Bool("json", false, "answer in JSON")
 	//nolint:contextcheck // Cobra gives each command its context when it runs
 	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newAuthorityCommand(), newTokenCommand(), newAuditCommand(),
-		newMachineCommand(), newProjectCommand(), newAppCommand(), newImportCommand(), newRegistryCommand(), newSecretCommand(), newOperationCommand(), newContainerCommand(), newAgentCommand(), newDoctorCommand())
+		newMachineCommand(), newProjectCommand(), newAppCommand(), newVolumeCommand(), newImportCommand(), newRegistryCommand(), newSecretCommand(), newOperationCommand(), newContainerCommand(), newAgentCommand(), newDoctorCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)

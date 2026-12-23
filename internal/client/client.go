@@ -475,6 +475,40 @@ func appsOf(project string) (string, error) {
 	return api.ProjectsPath + "/" + url.PathEscape(project) + "/apps", nil
 }
 
+// Volumes lists the volumes of every project that the access token covers.
+func (c *Client) Volumes(ctx context.Context) (api.Volumes, error) {
+	return fetch[api.Volumes](ctx, c, http.MethodGet, api.VolumesPath, nil)
+}
+
+// Volume returns the volume with a name of a project.
+func (c *Client) Volume(ctx context.Context, project, name string) (api.Volume, error) {
+	path, err := pathOfVolume(project, name)
+	if err != nil {
+		return api.Volume{}, err
+	}
+	return fetch[api.Volume](ctx, c, http.MethodGet, path, nil)
+}
+
+// DeleteVolume starts the operation that deletes a volume with its data. It fails with
+// the code revision-changed if the volume with the name is not the one with this ID.
+func (c *Client) DeleteVolume(ctx context.Context, project, name, id string) (api.Operation, error) {
+	path, err := pathOfVolume(project, name)
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return fetch[api.Operation](ctx, c, http.MethodDelete, path+"?"+url.Values{"id": {id}}.Encode(), nil)
+}
+
+func pathOfVolume(project, name string) (string, error) {
+	if err := api.InvalidField("path.project", api.ProjectName(project).Check()); err != nil {
+		return "", err
+	}
+	if err := api.InvalidField("path.volume", api.VolumeName(name).Check()); err != nil {
+		return "", err
+	}
+	return api.ProjectsPath + "/" + url.PathEscape(project) + "/volumes/" + url.PathEscape(name), nil
+}
+
 // Operation returns the operation with an ID, as it is now.
 func (c *Client) Operation(ctx context.Context, id string) (api.Operation, error) {
 	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {

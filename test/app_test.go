@@ -29,7 +29,8 @@ type app struct {
 			Test []string `json:"test"`
 		} `json:"health_check"`
 	} `json:"document"`
-	Image    string `json:"image"`
+	Image    string         `json:"image"`
+	Volumes  []placedVolume `json:"volumes"`
 	Revision *struct {
 		Number    int    `json:"number"`
 		Tried     bool   `json:"tried"`
@@ -40,20 +41,24 @@ type app struct {
 
 // appOperation is what nori says about one operation.
 type appOperation struct {
-	ID      string   `json:"id"`
-	Action  string   `json:"action"`
-	Project string   `json:"project"`
-	App     string   `json:"app"`
-	AppID   string   `json:"app_id"`
-	Machine string   `json:"machine"`
-	Result  string   `json:"result"`
-	Reason  string   `json:"reason"`
-	Made    int      `json:"revision"`
-	Exposed []string `json:"exposed_secrets"`
-	Steps   []struct {
+	ID      string `json:"id"`
+	Action  string `json:"action"`
+	Project string `json:"project"`
+	App     string `json:"app"`
+	AppID   string `json:"app_id"`
+	// Volume and VolumeID are of the one that the operation deletes.
+	Volume   string   `json:"volume"`
+	VolumeID string   `json:"volume_id"`
+	Machine  string   `json:"machine"`
+	Result   string   `json:"result"`
+	Reason   string   `json:"reason"`
+	Made     int      `json:"revision"`
+	Exposed  []string `json:"exposed_secrets"`
+	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`
-	EndedAt string `json:"ended_at"`
+	Volumes []placedVolume `json:"volumes"`
+	EndedAt string         `json:"ended_at"`
 }
 
 func (o appOperation) steps() []string {
@@ -116,12 +121,18 @@ func (c *computer) operation(id string) appOperation {
 // still waits when the test ends, and takes its folder away, fails.
 func (c *computer) holdsDownloads() (release func()) {
 	c.t.Helper()
-	c.pullsWith(`until [ -e "$HOME/go-on" ]; do [ -e "$HOME/pull.sh" ] || exit 1; sleep 0.02; done`)
-	return func() {
-		c.t.Helper()
-		if err := os.WriteFile(filepath.Join(c.home, "go-on"), nil, 0o600); err != nil {
-			c.t.Fatal(err)
-		}
+	c.pullsWith(waitsToGoOn)
+	return c.goesOn
+}
+
+// waitsToGoOn is a script for a stand-in that waits until goesOn. It fails if the test
+// ends before, and takes its folder away.
+const waitsToGoOn = `until [ -e "$HOME/go-on" ]; do [ -e "$HOME" ] || exit 1; sleep 0.02; done`
+
+func (c *computer) goesOn() {
+	c.t.Helper()
+	if err := os.WriteFile(filepath.Join(c.home, "go-on"), nil, 0o600); err != nil {
+		c.t.Fatal(err)
 	}
 }
 

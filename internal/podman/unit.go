@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ const (
 	appLabel     = "nori.app"      // ID of the app
 	projectLabel = "nori.project"  // ID of the project
 	rangeLabel   = "nori.id-range" // number of the range of user IDs
+	// ID of the operation that created it
+	operationLabel = "nori.operation"
 )
 
 // LastIDRange is the number of the last range of user IDs that a project can have
@@ -138,7 +141,23 @@ type configuration struct {
 	variables []variable
 	files     []secretFile
 	check     []app.Hidden // what the health check of the document runs, if it has one
-	document  app.Document // for the options that need nothing else
+	mounts    []app.Mount
+	// dataFolders are the ones whose mounts are there only because of the image.
+	dataFolders []string
+	document    app.Document // for the options that need nothing else
+}
+
+// configurationOf is what an order gives to an app without its secrets, with the
+// version of the image and the folders where it keeps data and the order has no volume.
+func configurationOf(order app.Order, image string, dataFolders []string) configuration {
+	mounts := slices.Clone(order.Volumes)
+	for _, folder := range dataFolders {
+		mounts = append(mounts, app.Mount{Volume: app.DataVolume(order.Operation, folder), Folder: folder, New: true})
+	}
+	return configuration{
+		app: order.App, operation: order.Operation, image: image,
+		mounts: mounts, dataFolders: dataFolders, document: *order.Document,
+	}
 }
 
 // unit returns the unit of the app, which does not start with the machine.
@@ -167,6 +186,9 @@ func (c configuration) unit() ([]byte, error) {
 	u.set("UIDMap", mapping)
 	u.set("GIDMap", mapping)
 	u.set("NoNewPrivileges", "true")
+	for _, mount := range c.mounts {
+		u.set("Volume", volumeName(mount.Volume)+":"+mount.Folder)
+	}
 	for _, v := range c.variables {
 		if v.secret != "" {
 			u.set("Secret", v.secret+",type=env,target="+v.name)

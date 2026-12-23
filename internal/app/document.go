@@ -26,6 +26,8 @@ type Document struct {
 	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that ${NAME} becomes the value of the secret NAME of the project, and $${ becomes ${. Any other ${ is refused. A variable has at most 128 KiB, with its name and the values of its secrets, and all of them have at most 1 MiB together"`
 	// SecretFiles are for the programs that read a password or a key from a file.
 	SecretFiles []SecretFile `json:"secret_files,omitempty" maxItems:"100" doc:"Files of the app that have the whole value of a secret, and nothing else. The app can read them, and what it writes there is gone when it starts again. All of them have at most 1 MiB together"`
+	// Volumes can be more than one in different folders, also the same one twice.
+	Volumes []UsedVolume `json:"volumes,omitempty" doc:"Volumes of the project that the app uses, each one in a folder of its own. A volume outlives the app, and other apps of the project on the same machine can use it too"`
 	// HealthCheck is nil if nobody chose anything about it.
 	HealthCheck *HealthCheck `json:"health_check,omitempty" doc:"How the machine finds out whether the app works. Without it, the app has the health check of its image, if Podman finds one there"`
 	// ReadyTimeout is as a person wrote it. ReadyTime reads it.
@@ -70,7 +72,7 @@ func (d Document) Check() error {
 	if _, err := ReadyTime(d.ReadyTimeout); err != nil {
 		return InvalidError{"ready_timeout", err}
 	}
-	return nil
+	return CheckVolumes(d.Volumes)
 }
 
 // Is reports whether two documents say the same, however they were written.

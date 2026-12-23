@@ -54,6 +54,19 @@ func runAsApp(args []string) int {
 		}))
 		<-stop.Done()
 		return 0
+	case "count": // answers with how many times it started, which it keeps in a folder
+		file := filepath.Join(args[1], "starts")
+		starts, err := os.ReadFile(file)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		starts = append(starts, '.')
+		if err := os.WriteFile(file, starts, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return runAsApp([]string{"serve", strconv.Itoa(len(starts))})
 	case "end": // ends with an exit code after a while
 		code, codeErr := strconv.Atoi(args[1])
 		after, afterErr := time.ParseDuration(args[2])

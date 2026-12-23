@@ -1,13 +1,17 @@
 package app_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/enzopita/nori/internal/app"
 )
 
-const digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+const (
+	digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+	image  = "docker.io/library/nginx@" + digest
+)
 
 func TestImageIsCompletedAsInDocker(t *testing.T) {
 	t.Parallel()
@@ -91,24 +95,29 @@ func TestReasonIsOneShortLineThatATerminalCanShow(t *testing.T) {
 
 func TestProgressThatNoAgentSendsIsRefused(t *testing.T) {
 	t.Parallel()
-	const image = "docker.io/library/nginx@" + digest
 	for name, test := range map[string]struct {
 		progress app.Progress
 		valid    bool
 	}{
-		"that just began":                {app.Progress{}, true},
-		"that goes on":                   {app.Progress{Steps: []app.Step{app.Downloading, app.Starting}}, true},
-		"that succeeded":                 {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: image}}, true},
-		"that failed before the app":     {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "no"}}, true},
-		"that failed with the app":       {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "no", Applied: true, Image: image}}, true},
-		"with an unknown step":           {app.Progress{Steps: []app.Step{"\x1b[2J"}}, false},
-		"with too many steps":            {app.Progress{Steps: make([]app.Step, 1001)}, false},
-		"with an unknown result":         {app.Progress{Outcome: &app.Outcome{Result: "great"}}, false},
-		"that ended and still runs":      {app.Progress{Outcome: &app.Outcome{Result: app.Running}}, false},
-		"that succeeded without the app": {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded}}, false},
-		"with a reason in several lines": {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "a\nb"}}, false},
-		"with an image that is no name":  {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: "\x1b"}}, false},
-		"with an image that is not full": {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: "nginx"}}, false},
+		"that just began":                 {app.Progress{}, true},
+		"that goes on":                    {app.Progress{Steps: []app.Step{app.Downloading, app.Starting}}, true},
+		"that succeeded":                  {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: image}}, true},
+		"that failed before the app":      {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "no"}}, true},
+		"that failed with the app":        {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "no", Applied: true, Image: image}}, true},
+		"with an unknown step":            {app.Progress{Steps: []app.Step{"\x1b[2J"}}, false},
+		"with too many steps":             {app.Progress{Steps: make([]app.Step, 1001)}, false},
+		"with an unknown result":          {app.Progress{Outcome: &app.Outcome{Result: "great"}}, false},
+		"that ended and still runs":       {app.Progress{Outcome: &app.Outcome{Result: app.Running}}, false},
+		"that succeeded without the app":  {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded}}, false},
+		"with a reason in several lines":  {app.Progress{Outcome: &app.Outcome{Result: app.Failed, Reason: "a\nb"}}, false},
+		"with an image that is no name":   {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: "\x1b"}}, false},
+		"with an image that is not full":  {app.Progress{Outcome: &app.Outcome{Result: app.Succeeded, Applied: true, Image: "nginx"}}, false},
+		"with volumes for the image":      {app.Progress{Outcome: createdFor("/data", "/var/lib/data")}, true},
+		"with two volumes in a folder":    {app.Progress{Outcome: createdFor("/data", "/data")}, false},
+		"with a volume in no folder":      {app.Progress{Outcome: createdFor("data")}, false},
+		"with a volume in all of the app": {app.Progress{Outcome: createdFor("/")}, false},
+		"with a folder that is not safe":  {app.Progress{Outcome: createdFor("/\x1b[2J")}, false},
+		"with too many volumes":           {app.Progress{Outcome: createdFor(numberedFolders(101)...)}, false},
 		"with an image that can move": {app.Progress{Outcome: &app.Outcome{
 			Result: app.Succeeded, Applied: true, Image: "docker.io/library/nginx:latest",
 		}}, false},
@@ -125,5 +134,35 @@ func TestProgressThatNoAgentSendsIsRefused(t *testing.T) {
 				t.Error("it is accepted")
 			}
 		})
+	}
+}
+
+// createdFor is the outcome of an operation whose image keeps data in these folders.
+func createdFor(folders ...string) *app.Outcome {
+	return &app.Outcome{Result: app.Succeeded, Applied: true, Image: image, DataFolders: folders}
+}
+
+func numberedFolders(amount int) []string {
+	folders := make([]string, 0, amount)
+	for number := range amount {
+		folders = append(folders, fmt.Sprintf("/data-%d", number))
+	}
+	return folders
+}
+
+func TestVolumeForAFolderOfTheImageIsAlwaysTheSame(t *testing.T) {
+	t.Parallel()
+	const operation, folder = "abcdefghijkl", "/data"
+	made := app.DataVolume(operation, folder)
+	if !app.IsID(made) {
+		t.Errorf("made %q, which is not an ID", made)
+	}
+	if again := app.DataVolume(operation, folder); again != made {
+		t.Errorf("made %s, and then %s", made, again)
+	}
+	for _, other := range []string{app.DataVolume(operation, "/other"), app.DataVolume("mnopqrstuvwx", folder)} {
+		if other == made {
+			t.Errorf("made %s twice, for different volumes", made)
+		}
 	}
 }

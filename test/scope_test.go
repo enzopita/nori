@@ -435,6 +435,9 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/secrets":                           {forProject, `{"name":"PASSWORD","value":"x"}`},
 	"get /api/v1/projects/{project}/secrets/{secret}":                   {forProject, ""},
 	"delete /api/v1/projects/{project}/secrets/{secret}":                {forProject, "?id=aaaaaaaaaaaa"},
+	"get /api/v1/volumes":                                               {forAnyone, ""}, // only the ones of its projects
+	"get /api/v1/projects/{project}/volumes/{volume}":                   {forProject, ""},
+	"delete /api/v1/projects/{project}/volumes/{volume}":                {forProject, "?id=aaaaaaaaaaaa"},
 	"post /api/v1/projects":                                             {forInstallation, `{"name":"mine"}`},
 	"post /api/v1/import-plans":                                         {forInstallation, `{"file":"x"}`},
 	"post /api/v1/machines/{name}/accept":                               {forInstallation, `{"refusal":"x"}`},
