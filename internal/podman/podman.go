@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -91,10 +92,15 @@ func Containers(ctx context.Context) ([]api.ContainerDescription, error) {
 // first, it stops the command. Podman without root runs in a second process,
 // which ends only if the first one can pass the signal on, and which would
 // otherwise keep the output open.
-func run(ctx context.Context, args ...string) ([]byte, error) {
+func run(ctx context.Context, args ...string) ([]byte, error) { return runWith(ctx, nil, args...) }
+
+// runWith does what run does, and gives some open files to Podman, as the
+// descriptors from 3 on.
+func runWith(ctx context.Context, files []*os.File, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "podman", args...) //nolint:gosec // G204: only this file chooses the arguments
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = time.Second
+	command.ExtraFiles = files
 	output, err := command.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && len(exit.Stderr) > 0 {
 		return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))

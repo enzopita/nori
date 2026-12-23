@@ -348,6 +348,16 @@ func (p *process) exitCode() int {
 	return p.cmd.ProcessState.ExitCode()
 }
 
+// ended reports whether the process ended.
+func (p *process) ended() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
+}
+
 // waitUntil waits for a condition that a command can observe.
 func waitUntil(t *testing.T, what string, condition func() bool) {
 	t.Helper()
