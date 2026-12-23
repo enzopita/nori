@@ -23,9 +23,9 @@ It installs Podman and creates the user `nori`, which runs everything from then 
 sudo -iu nori nori doctor
 ```
 
-`nori doctor` changes nothing. When something is missing, it says why Nori needs it and which command of your system solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
+`nori doctor` changes nothing, and only writes a line in the journal of the system to check that it can read it back, because the logs of your apps are there. When something is missing, it says why Nori needs it and which command of your system solves it, and exits with 6. Running the script again repairs the machine too, and changes only what is missing.
 
-The script changes nothing on a system that it does not know, or that only offers a Podman that is too old. To prepare another system yourself, create the user `nori`, and solve what `nori doctor` finds.
+The script changes nothing on a system that it does not know, or that only offers a Podman that is too old. To prepare another system yourself, create the user `nori` as a regular one, because the journal does not show a system user its own lines, and solve what `nori doctor` finds.
 
 If `nori` already has containers, volumes or images, the script does not touch its range of user IDs, because their files belong to it. It stops and says what you can do.
 
@@ -111,11 +111,7 @@ The app receives each value exactly as you wrote it, also with quotes, `%`, `$` 
 
 Do not put a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Nori has no secrets yet.
 
-The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready. If it does not, it is `failed` and stays stopped. Find out why in its log, on the machine, as the user `nori`, with the ID that `nori app show` has:
-
-```sh
-journalctl --user --unit nori-app-<id>
-```
+The command shows what happens, and ends when the app is ready, which is when it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
 
 Creating an app is an operation, which goes on even if you close the terminal or the connection fails. Ctrl+C stops only the watching, and `--no-wait` does not watch at all. Both print how to follow the operation, which anyone who can read the project can do:
 
@@ -146,6 +142,22 @@ Removing an app removes its container and what Nori created for it. The image st
 An app has one operation at a time. Another one is refused with the code `operation-running` and the ID of the first, so that you can follow it.
 
 An app that ends by itself is `restarting`, and `nori app list` says how many times it failed. The machine starts it again after 1 second, then after about twice as long each time, up to 1 minute. It never gives up, so an app comes back by itself after a database that it needs does. Once the app ran for 10 minutes in a row, the count and the wait start over. `nori app start` tries again at once, and `nori app stop` ends the attempts.
+
+Read what an app wrote to its standard output and to its standard error, and follow what it writes from now on:
+
+```sh
+nori app logs blog/web
+nori app logs blog/web --since 10m --lines 1000
+nori app logs blog/web --follow
+```
+
+One answer has at most 1,000 lines and 256 KB, and says when there is more. Following has no time limit. It ends when you press Ctrl+C, when the access token is revoked, when the machine goes offline, or when nothing reads the output of the command for too long.
+
+Each configuration that an app had is a revision, and the lines remember which one wrote them. Read those of only one with `--revision`, or with `--operation` those of the operation that created the revision, also when it failed. `nori operation show` has the whole command.
+
+The logs stay in the journal of the machine, also after it restarts, for as long as the settings of its system say. The server has no copy, so you cannot read them while the machine is offline. If the machine cannot read its journal, the command says so, and `nori doctor` there says how to solve it. What could control your terminal is replaced, and `--json` has each line exactly as the app wrote it. If a line is not UTF-8, it has the bytes in `base64`.
+
+Everyone whose access token covers the project can read them, also with `read`. An app can write a secret to its own log, such as a password in an error, so look at what your app writes before you give someone access.
 
 An app starts with its machine, also when the server and the agent are stopped. Do not change its unit in `~/.config/containers/systemd`, its container, its network or the service `nori-shared-network`, which keeps the apps connected, by hand. Apps always use nftables, which the isolation of projects needs, even if the configuration of Podman on the machine says iptables. If a machine still has something of a project that was removed, a new project that got the same range of user IDs is refused there, and the error names what to remove.
 
@@ -282,6 +294,8 @@ nori server install --host nori.example.com
 To add another one later, give all of them again, each with its own `--host`, because they replace the ones before. The rest stays as you chose it.
 
 The server gives up on a tool that stalls. A request has 10 seconds to arrive as a whole, and the tool has 30 seconds, from when the header of the request arrived, to receive the whole answer. With HTTP/1.1, the connection ends then. With HTTP/2, the request ends, and the connection does after 2 minutes without another one.
+
+Following a log has no such limit. `/api/v1/projects/blog/apps/web/logs/follow` sends one JSON object in each line, and the last one says why it ended, with a `code` such as `too-slow`. The server drops a tool that leaves what it sends unread for 20 seconds, instead of keeping the lines for it, and follows at most 10 logs at the same time. To go on without missing a line, read `/api/v1/projects/blog/apps/web/logs`, and follow again with its `newest` as `after`.
 
 ## Keep it running
 

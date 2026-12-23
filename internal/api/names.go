@@ -68,6 +68,7 @@ var (
 	appNameRule         = textRule{"the name of an app", app.NamePattern, app.NameDescription, projectMaxLength}
 	operationIDRule     = textRule{"the ID of an operation", idPattern, idDescription, shortMaxLength}
 	appIDRule           = textRule{"the ID of an app", idPattern, idDescription, shortMaxLength}
+	logPositionRule     = textRule{"a position in a log", app.LogPositionPattern, "one that the answer to a request for a log has", 256}
 	registryNameRule    = textRule{
 		"a registry",
 		regexp.MustCompile(`^[a-z0-9.\[][a-z0-9.:\]-]*$`), // app.CheckRegistry knows the rest

@@ -19,10 +19,11 @@ func newDoctorCommand() *cobra.Command {
 		Short: "Check whether this machine is ready to run Nori",
 		Long: `Check whether this machine is ready to run Nori as the current user.
 
-It changes nothing. Each problem comes with the command that solves it, for
-someone who can use sudo. Nori knows the commands of Debian, Fedora, openSUSE,
-Arch Linux and the systems that derive from them. On another one, it says what to
-install instead.`,
+It changes nothing. It only writes a line in the journal of the system, to check
+that it can read it back, because the logs of the apps are there. Each problem
+comes with the command that solves it, for someone who can use sudo. Nori knows
+the commands of Debian, Fedora, openSUSE, Arch Linux and the systems that derive
+from them. On another one, it says what to install instead.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			found, err := doctor.Examine(command.Context())

@@ -27,6 +27,16 @@ import (
 // under another name.
 const appProgram = "app-of-tests"
 
+// What the app that writes to its log writes: something that controls a terminal,
+// something that is not UTF-8, a line that is too long for one entry of the journal,
+// and one that never ends.
+const (
+	appErrors    = "careful\n"
+	appLastWords = "goodbye"
+)
+
+var appOutput = "hello\n\x1b[31mred\x1b[0m\n\xff\x00\xfe\n" + strings.Repeat("long ", 10_000) + "\n"
+
 // runAsApp is what an app of the tests does in its container.
 func runAsApp(args []string) int {
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
@@ -73,6 +83,15 @@ func runAsApp(args []string) int {
 			return 1
 		}
 		return 0
+	case "write": // writes appOutput and appErrors, and appLastWords once something stops it
+		os.Stdout.WriteString(appOutput) //nolint:errcheck // the test finds that it is missing
+		os.Stderr.WriteString(appErrors) //nolint:errcheck // as above
+		<-stop.Done()
+		os.Stdout.WriteString(appLastWords) //nolint:errcheck // as above
+		return 0
+	case "fail": // says why, and ends
+		fmt.Fprintln(os.Stderr, args[1])
+		return 1
 	case "fetch": // prints what an address answers
 		if err := fetch(stop, args[1], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -142,6 +161,7 @@ type registry struct {
 type login struct {
 	password string // of the user octocat
 	token    string // what the registry gives for the password and then asks for, or empty if it asks for the password
+	repeats  int    // the status of an answer with what the registry received, to any request with a credential, or 0
 }
 
 // host is how the name of an image says that it is in the registry.
@@ -160,6 +180,10 @@ func (r *registry) allows(w http.ResponseWriter, request *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		fmt.Fprintf(w, `{"errors":[{"code":%q,"message":%q}]}`, code, message)
+		return false
+	}
+	if given && r.login.repeats != 0 {
+		http.Error(w, password+" "+request.Header.Get("Authorization"), r.login.repeats)
 		return false
 	}
 	if r.login.token == "" {
