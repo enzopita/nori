@@ -323,6 +323,122 @@ func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
 	}
 }
 
+func TestOperationThatDownloadsNothingNeedsNoCredential(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.createsPrivateApp()
+	i.damages(damagedCredentials)
+	i.admin.waitForMachine("web", true)
+
+	if r := i.admin.change("apply", "blog/web"); r.exitCode != 0 {
+		t.Errorf("app apply exited with %d: %s", r.exitCode, r.stderr)
+	}
+	if got := i.web.downloads(); got != 1 {
+		t.Errorf("the machine downloaded the image %d times, want only the one from before", got)
+	}
+}
+
+// createsPrivateApp creates the app blog/web from a private image, with the credential of
+// its registry.
+func (i *interruption) createsPrivateApp() app {
+	i.t.Helper()
+	i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+	i.web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+	return i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+}
+
+func TestAppWhoseImageIsGoneWaitsForItsCredential(t *testing.T) {
+	t.Parallel()
+	replaces := func(i *interruption) { i.admin.changeCredential("replace", "blog", "ghcr.io", registryPassword) }
+	for name, test := range map[string]struct {
+		meanwhile func(*interruption)
+		result    string
+		downloads int // in all
+	}{
+		"until someone replaces it": {replaces, "succeeded", 2},
+		"until someone removes it, and the image is public": {func(i *interruption) {
+			i.web.pullsWith("")
+			i.admin.changeCredential("remove", "blog", "ghcr.io", "")
+		}, "succeeded", 2},
+		"until someone cancels the operation": {func(i *interruption) {
+			if r := i.admin.cancel(i.operation); r.exitCode != 0 {
+				i.t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+		}, "cancelled", 1},
+		"also after its agent was killed": {func(i *interruption) {
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			i.admin.waitForMachine("web", false)
+			i.web.startAgent("agent")
+			i.admin.waitForMachine("web", true)
+			replaces(i)
+		}, "succeeded", 2},
+		"also after the server was killed": {func(i *interruption) {
+			kill(i.server.cmd)
+			<-i.server.exited
+			i.server = i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			i.admin.waitForMachine("web", true)
+			replaces(i)
+		}, "succeeded", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.createsPrivateApp()
+			i.web.losesImages()
+			i.damages(damagedCredentials)
+			i.admin.waitForMachine("web", true)
+
+			i.operation = readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+			waitUntil(t, "the operation has a reason", func() bool { return i.admin.operation(i.operation).Reason != "" })
+			waits := i.admin.operation(i.operation)
+			if want := "the server cannot read the credential of the project blog for ghcr.io, so the machine waits"; !strings.Contains(waits.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", waits.Reason, want)
+			}
+			if waits.Result != "running" || !slices.Equal(waits.steps(), []string{"downloading"}) {
+				t.Errorf("the operation is %s with the steps %v, want it to be running, and only downloading", waits.Result, waits.steps())
+			}
+			if got := i.web.downloads(); got != 1 {
+				t.Errorf("without the credential, the machine downloaded the image %d times, want only the one from before", got)
+			}
+
+			test.meanwhile(i)
+			if o := i.admin.ended(i.operation); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if got := i.web.downloads(); got != test.downloads {
+				t.Errorf("the machine downloaded the image %d times, want %d", got, test.downloads)
+			}
+			if now := i.admin.appNow(); now.State != "running" || now.Image != created.Image {
+				t.Errorf("the app is %s with the image %s, want it to be running with %s", now.State, now.Image, created.Image)
+			}
+		})
+	}
+}
+
+// The next connection begins as if nothing was downloaded yet, and the agent, which did not
+// stop, already waits for the credential.
+func TestCredentialComesAfterTheServerFailedBeforeItHeardOfTheDownload(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.createsPrivateApp()
+	i.web.losesImages()
+	i.web.breaksPodmanFor(`image\ inspect\ *`, waitsToGoOn)
+	i.operation = readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+	i.web.waitForRecord(i.operation, `"allowed":true`)
+	i.releaseData = holdsData(t, i.data)
+	i.web.goesOn()
+	i.web.waitForRecord(i.operation, `"steps":["downloading"]`)
+
+	i.killServer()
+	if o := i.admin.ended(i.operation); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if got := i.web.downloads(); got != 2 {
+		t.Errorf("the machine downloaded the image %d times, want 2", got)
+	}
+}
+
 func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 	t.Parallel()
 	for name, args := range map[string][]string{

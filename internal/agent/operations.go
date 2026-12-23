@@ -45,6 +45,12 @@ type attempt struct {
 	cancel context.CancelFunc
 	// stopped is closed once the operation has to start nothing else, as podman.Journal says.
 	stopped chan struct{}
+	// awaits says that the server sends the credential of the registry later. It is false
+	// again once the credential came, and then came is closed. The credential is nil if the
+	// project has none anymore.
+	awaits     bool
+	came       chan struct{}
+	credential *app.RegistryCredential
 }
 
 // record is what the agent keeps of an operation.
@@ -415,14 +421,18 @@ func checkConfidential(confidential app.Confidential) error {
 
 // Allow begins an operation, or goes on with it. What is confidential stays in memory,
 // and only while the operation needs it: the record never has it. The server sends it
-// again each time.
+// again each time, and what the operation waits for as soon as the server has seen that.
 func (o *operations) Allow(id string, confidential app.Confidential) error {
 	if err := checkConfidential(confidential); err != nil {
 		return err
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, works := o.working[id]; works {
+	if working, works := o.working[id]; works {
+		if working.awaits && !confidential.RegistryLater {
+			working.awaits, working.credential = false, confidential.Registry
+			close(working.came)
+		}
 		return nil
 	}
 	if _, err := o.find(id); err != nil {
@@ -471,7 +481,10 @@ func (o *operations) begin(id string, confidential app.Confidential, release fun
 	if err != nil {
 		return false, err
 	}
-	o.working[id] = &attempt{news: make(chan struct{}), stopped: make(chan struct{})}
+	o.working[id] = &attempt{
+		news: make(chan struct{}), stopped: make(chan struct{}),
+		awaits: confidential.RegistryLater, came: make(chan struct{}),
+	}
 	if kept.Stopped {
 		close(o.working[id].stopped)
 	}
@@ -840,6 +853,18 @@ func (j journal) Stopped() <-chan struct{} {
 	j.operations.mu.Lock()
 	defer j.operations.mu.Unlock()
 	return j.operations.working[j.operation].stopped
+}
+
+func (j journal) Credential(ctx context.Context) (*app.RegistryCredential, error) {
+	j.operations.mu.Lock()
+	working := j.operations.working[j.operation]
+	j.operations.mu.Unlock()
+	select {
+	case <-working.came:
+		return working.credential, nil // which nothing changes anymore
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (j journal) Made() (podman.Made, error) {

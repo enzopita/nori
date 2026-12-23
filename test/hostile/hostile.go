@@ -24,6 +24,7 @@ const (
 	number     = "/v1/number"
 	kept       = "/v1/operations"
 	operations = kept + "/"
+	permission = "/permission"
 	following  = "/logs/new"
 )
 
@@ -52,6 +53,9 @@ type Machine struct {
 	// Asked runs before the machine answers what the server asks of an operation, unless
 	// it is nil. The path ends with the ID of the operation, or has what follows it.
 	Asked func(method, path string)
+	// Allowed gets what the server sends each time that it lets the machine begin an
+	// operation, unless it is nil.
+	Allowed func(confidential string)
 	// WritesLog writes what the machine says while the server follows a log, until it
 	// returns. It is nil for a machine whose apps write nothing.
 	WritesLog func(server io.Writer)
@@ -99,6 +103,13 @@ func (m *Machine) Connect(server net.Conn) (stop func()) {
 func (m *Machine) answer(w http.ResponseWriter, r *http.Request, agent *http.Server) {
 	if m.Asked != nil && strings.HasPrefix(r.URL.Path, operations) {
 		m.Asked(r.Method, strings.TrimPrefix(r.URL.Path, operations))
+	}
+	if m.Allowed != nil && strings.HasPrefix(r.URL.Path, operations) && strings.HasSuffix(r.URL.Path, permission) {
+		confidential, err := io.ReadAll(r.Body)
+		if err != nil {
+			return // the server hung up
+		}
+		m.Allowed(string(confidential))
 	}
 	switch {
 	case r.URL.Path == number && r.Method == http.MethodGet:
