@@ -26,6 +26,10 @@ func containerName(appID string) string { return containerPrefix + appID }
 
 func networkName(projectID string) string { return "nori-project-" + projectID }
 
+// errorsFile is where Podman writes why it cannot start an app that has a secret in the
+// arguments of Podman.
+func errorsFile(appID string) string { return containerName(appID) + ".errors" }
+
 const containerPrefix = "nori-app-"
 
 // The labels of what Nori creates.
@@ -350,8 +354,8 @@ func (c configuration) unit() ([]byte, error) {
 		return nil, err
 	}
 	// The journal keeps the arguments of every program that writes to it, for longer
-	// than the app has the secret. So Podman writes nothing there while it starts an app
-	// with a secret in its arguments, except for why it cannot.
+	// than the app has the secret. So Podman writes nothing there about an app with a
+	// secret in its arguments. Another program copies there what Podman says.
 	exposes := len(c.document.ExposedSecrets()) > 0
 	if exposes {
 		u.set("GlobalArgs", "--events-backend=none")
@@ -368,7 +372,7 @@ func (c configuration) unit() ([]byte, error) {
 
 	u.section("Service")
 	if exposes {
-		u.set("StandardOutput", "null") // where Podman writes the ID of the container
+		u.text.WriteString(copiedErrors(errorsFile(of.ID)))
 	}
 	// %E is the folder of the configuration of the user.
 	u.text.WriteString("Environment=CONTAINERS_CONF_OVERRIDE=%E/containers/" + firewallFile + "\n")
@@ -417,6 +421,17 @@ func marked(unit, operation string) ([]byte, error) {
 		return nil, errors.New("someone changed how its log is marked in the unit of the app, which Nori does not replace")
 	}
 	return []byte(strings.Join(lines, "")), nil
+}
+
+// copiedErrors makes the service of an app send what Podman says to a file, except for
+// the ID of the container, and copy it to the journal when the app stops. systemd does
+// that also when the app does not start. %t is the folder for files of the user until the
+// machine turns off.
+func copiedErrors(file string) string {
+	return "StandardOutput=null\n" +
+		"StandardError=append:%t/" + file + "\n" +
+		"ExecStopPost=-systemd-cat --identifier=podman cat %t/" + file + "\n" +
+		"ExecStopPost=-truncate --size=0 %t/" + file + "\n"
 }
 
 // writeHealthCheck gives the unit the health check that a person chose, if they did.
@@ -639,7 +654,8 @@ func removeUnit(ctx context.Context, appID string) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path)); err != nil {
+	said := filepath.Join(systemd.RuntimeFolder(), errorsFile(appID))
+	if err := errors.Join(removeUnfinishedUnit(appID), private.Remove(path), private.Remove(said)); err != nil {
 		return err
 	}
 	if err := dropAdditions(ctx, appID); err != nil {
