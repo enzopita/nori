@@ -44,7 +44,7 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 		}
 	}
 	if o.order.Document.Job {
-		return changeJob(ctx, o.order, made, o.notes)
+		return o.changeJob(ctx, made)
 	}
 	if made.Failure == "" {
 		err := o.applyChange(ctx, made)

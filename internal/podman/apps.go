@@ -182,7 +182,7 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 		applied, err := restart(ctx, o.order, o.notes)
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
-		applied, err := o.apps.runAgain(ctx, o.order, o.confidential, o.notes)
+		applied, err := o.runAgain(ctx)
 		if errors.Is(err, errJobStopped) || errors.Is(err, ErrNeverStarted) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
@@ -276,7 +276,7 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 		return createdOnly(made, made.Unmet), nil
 	}
 	if o.order.Document.Job {
-		err = runJob(ctx, o.order.App.ID, o.notes)
+		err = o.runJob(ctx)
 	} else {
 		err = startUnit(ctx, o.order.App.ID, o.order.Document.ReadyTimeout, o.notes)
 		if err == nil {
