@@ -7,18 +7,19 @@ import (
 	"unicode"
 )
 
-// Action is what an operation does to an app.
+// Action is what an operation does to an app or to a volume.
 type Action string
 
 // The actions. A new one is a constant here, a case in each switch over the
 // actions, and a method of the project package that starts it.
 const (
-	Create  Action = "create"
-	Change  Action = "change"
-	Start   Action = "start"
-	Stop    Action = "stop"
-	Restart Action = "restart"
-	Remove  Action = "remove"
+	Create       Action = "create"
+	Change       Action = "change"
+	Start        Action = "start"
+	Stop         Action = "stop"
+	Restart      Action = "restart"
+	Remove       Action = "remove"
+	DeleteVolume Action = "delete-volume"
 )
 
 // Downloads reports whether the action downloads the image of the app. Only then does
@@ -49,8 +50,10 @@ func FullName(project, name string) string { return project + "/" + name }
 type Order struct {
 	Operation string    `json:"operation"` // its ID
 	Action    Action    `json:"action"`
-	App       App       `json:"app"`
+	App       App       `json:"app"`                // for DeleteVolume, only its project
 	Document  *Document `json:"document,omitempty"` // only for Create and Change
+	Volumes   []Mount   `json:"volumes,omitempty"`  // the ones that the app has, in every folder that the server knows
+	Volume    string    `json:"volume,omitempty"`   // ID of the one that DeleteVolume deletes
 	// Image is the exact version that the app has. It is only for Change, and only if
 	// the document names the same image as before, so that the app keeps the version.
 	Image string `json:"image,omitempty"`
@@ -62,6 +65,9 @@ type Order struct {
 	// back to that revision.
 	ReadyTimeout string `json:"ready_timeout,omitempty"`
 }
+
+// idLength is how many characters an ID has.
+const idLength = 12
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
 
@@ -79,6 +85,7 @@ const (
 	Starting    Step = "starting"
 	Checking    Step = "checking"
 	GoingBack   Step = "going-back"
+	Deleting    Step = "deleting"
 )
 
 // Result is how an operation ended, or that it did not.
@@ -105,9 +112,17 @@ type Outcome struct {
 	Result Result `json:"result"`           // Succeeded, Undone or Failed
 	Reason string `json:"reason,omitempty"` // for a person, if it did not succeed
 	// Applied says that the app is as the order says from now on, also if it does not
-	// work like that. Otherwise, what a person wanted of it before still holds.
+	// work like that, or that the volume is gone. Otherwise, what a person wanted before
+	// still holds.
 	Applied bool   `json:"applied"`
 	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
+	// KeepsVolumes says that the volumes that the operation created are on the machine
+	// although it was not applied, because the app had them for a while. They can have
+	// data. If it was applied, they are always there.
+	KeepsVolumes bool `json:"keeps_volumes,omitempty"`
+	// DataFolders are the ones where the image keeps data, and where the order had no
+	// volume. The agent created the DataVolume of each one, if the volumes are there.
+	DataFolders []string `json:"data_folders,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.
@@ -145,7 +160,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Stopping, Starting, Checking, GoingBack:
+		case Downloading, Stopping, Starting, Checking, GoingBack, Deleting:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -175,7 +190,7 @@ func (p Progress) Check() error {
 	if !IsExact(p.Outcome.Image) {
 		return errors.New("the operation ended with an image that is not an exact version")
 	}
-	return nil
+	return checkDataFolders(p.Outcome.DataFolders)
 }
 
 // maxReason is how many characters the reason of a result can have.

@@ -54,6 +54,8 @@ type Made struct {
 	// Image is the exact version of the image that the operation gives to the app. It
 	// is empty until all that the container needs is ready.
 	Image string `json:"image,omitempty"`
+	// DataFolders are the ones of app.Outcome.
+	DataFolders []string `json:"data_folders,omitempty"`
 	// Unit is the one that the app had before a change.
 	Unit string `json:"unit,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
@@ -96,6 +98,9 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	case app.Remove:
 		applied, err := a.remove(ctx, order.App, journal)
 		return outcomeOf(ctx, applied, err)
+	case app.DeleteVolume:
+		applied, err := deleteVolume(ctx, order.App.Project, order.Volume, journal)
+		return outcomeOf(ctx, applied, err)
 	default:
 		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
 	}
@@ -136,13 +141,12 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	image := made.Image
-	if image == "" {
-		if image, err = a.prepare(ctx, order, confidential, journal); err != nil {
+	if made.Image == "" {
+		if made, err = a.prepare(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order.App)))
+			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order)))
 		}
 	}
 	err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
@@ -153,7 +157,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image = image
+	outcome.Image, outcome.DataFolders = made.Image, made.DataFolders
 	if err != nil {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
@@ -162,32 +166,34 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	return outcome, nil
 }
 
-// prepare does all that comes before the container, and returns the exact version of
-// the image. It can run again after an interruption. If it fails, what is left goes
-// with clear, except for the image and the settings that all apps share.
-func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image string, err error) {
-	made, err := obtain(ctx, order, confidential, journal)
+// prepare does all that comes before the container, and returns what it made. It can
+// run again after an interruption. If it fails, what is left goes with clear, except
+// for the image and the settings that all apps share.
+func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (Made, error) {
+	c, err := obtain(ctx, order, confidential, journal)
 	if err != nil {
-		return "", err
+		return Made{}, err
 	}
-	content, err := made.unit()
+	content, err := c.unit()
 	if err != nil {
-		return "", err
+		return Made{}, err
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
 	if err := reserve(ctx, order.App); err != nil {
-		return "", err
+		return Made{}, err
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
-		return "", err
+		return Made{}, err
 	}
-	return made.image, journal.Keep(func(m *Made) { m.Image = made.image })
+	made := Made{Image: c.image, DataFolders: c.dataFolders}
+	return made, journal.Keep(func(m *Made) { m.Image, m.DataFolders = made.Image, made.DataFolders })
 }
 
 // obtain downloads the image of an order, and gives Podman what the unit of the app
 // needs besides it. It changes nothing that runs, and can run again after an
-// interruption. If it fails, what is left are the image and secrets of the operation.
+// interruption. If it fails, what is left are the image, secrets and volumes of the
+// operation.
 func obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order)
 	if err != nil {
@@ -200,18 +206,27 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	if err != nil {
 		return configuration{}, err
 	}
+	// The app would lose what it keeps in a folder of the image each time that it
+	// starts, so each one of them has a volume.
+	dataFolders := slices.DeleteFunc(image.folders, func(folder string) bool {
+		return slices.ContainsFunc(order.Volumes, func(m app.Mount) bool { return m.Folder == folder })
+	})
 	// The registry was asked whether the project can still have the version that the
 	// app keeps, which can have two digests.
-	c := configuration{app: order.App, operation: order.Operation, image: cmp.Or(order.Image, image), variables: variables, document: *order.Document}
+	c := configurationOf(order, cmp.Or(order.Image, image.exact), dataFolders, variables)
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}
-	return c, createSecrets(ctx, order.App, variables)
+	if err := createSecrets(ctx, order.App, variables); err != nil {
+		return configuration{}, err
+	}
+	return c, createVolumes(ctx, order, c.mounts)
 }
 
-// clear removes what prepare left of an app that will not exist, except for the image.
-// It goes on after a failure, so that as little as possible stays.
-func (a *Apps) clear(ctx context.Context, of app.App) error {
+// clear removes what prepare left of the app of an order, which will not exist, except
+// for the image. It goes on after a failure, so that as little as possible stays.
+func (a *Apps) clear(ctx context.Context, order app.Order) error {
+	of := order.App
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
 	written, err := units()
@@ -222,7 +237,7 @@ func (a *Apps) clear(ctx context.Context, of app.App) error {
 	if slices.ContainsFunc(written, func(unit thing) bool { return unit.labels[appLabel] == of.ID }) {
 		err = errors.Join(err, removeUnit(ctx, of.ID))
 	}
-	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeUnusedNetwork(ctx, of.Project))
+	return errors.Join(err, removeSecrets(ctx, ofApp(of.ID)), removeVolumesOf(ctx, order.Operation), removeUnusedNetwork(ctx, of.Project))
 }
 
 // start makes an app run from now on, and waits until it is ready. One that runs
@@ -296,8 +311,8 @@ func restart(ctx context.Context, order app.Order, journal Journal) (applied boo
 }
 
 // remove removes an app with all that Nori created for it, and the network of its
-// project with the last app. The image stays. Doing it again after it failed removes
-// what is left.
+// project with the last app. The image and the volumes stay. Doing it again after it
+// failed removes what is left.
 func (a *Apps) remove(ctx context.Context, of app.App, journal Journal) (applied bool, err error) {
 	if err := journal.Begin(app.Stopping); err != nil {
 		return false, err
