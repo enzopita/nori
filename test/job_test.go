@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -407,4 +408,21 @@ func TestJobKeepsItsDataInVolumes(t *testing.T) {
 	if volumes := admin.volumes(); len(volumes) != 3 {
 		t.Errorf("the server has the volumes %+v, want 3", volumes)
 	}
+}
+
+func TestJobKeepsItsPorts(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	ports := admin.createdApp("blog/web", "--job", "--port", "80").Ports
+	admin.checkPorts(web, ports, "the creation, although the job ended")
+
+	added := openPort(freePort(t), 443)
+	admin.changed("change", "blog/web", "--port", fmt.Sprintf("%d:443", added.Machine), "--run")
+	admin.checkPorts(web, append(ports, added), "a change that ran the job")
+	admin.changed("run", "blog/web")
+	admin.checkPorts(web, append(ports, added), "another run")
+
+	admin.changed("change", "blog/web", "--remove-port", "443")
+	admin.checkPorts(web, ports, "a change that did not run the job")
+	admin.checkFree([]appPort{added})
 }
