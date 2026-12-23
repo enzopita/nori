@@ -107,13 +107,13 @@ func TestPodmanJobReceivesTheNewValueOfASecretTheNextTimeThatItRuns(t *testing.T
 	m := newPodmanMachine(t)
 	_, admin, _ := m.joinWithProjects("blog")
 	first, second, third := rand.Text(), rand.Text(), rand.Text()
-	admin.createSecret("blog/KEY", first)
+	admin.createSecret("blog/PASSWORD", first)
 	started := readJSON[appOperation](admin, "app", "create", "blog/migrate", "--job", "--no-wait",
 		"--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}),
-		"-e", "KEY="+asSecret("KEY"), "--secret-file", "KEY:/run/secrets/key", "--volume", "data:/data")
+		"-e", "A="+asSecret("PASSWORD"), "--secret-file", "PASSWORD:/run/secrets/password", "--volume", "data:/data")
 	replaces := func(value string) {
 		t.Helper()
-		if r := admin.replaceSecret("KEY", value); r.exitCode != 0 {
+		if r := admin.replaceSecret("PASSWORD", value); r.exitCode != 0 {
 			t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
 		}
 		if got, want := admin.operation(admin.lastReplacement()).results(), map[string]string{"migrate": "prepared"}; !maps.Equal(got, want) {
@@ -124,8 +124,8 @@ func TestPodmanJobReceivesTheNewValueOfASecretTheNextTimeThatItRuns(t *testing.T
 	ends := func(value string) app {
 		t.Helper()
 		job := admin.jobNow()
-		m.checkEnvironment(job, map[string]string{"KEY": value})
-		if _, content := m.fileOf(job, "/run/secrets/key"); content != value {
+		m.checkEnvironment(job, map[string]string{"A": value})
+		if _, content := m.fileOf(job, "/run/secrets/password"); content != value {
 			t.Errorf("the file of the job has another value than %q", value)
 		}
 		m.checkShowsNoSecret(job)
