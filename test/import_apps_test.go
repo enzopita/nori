@@ -61,9 +61,9 @@ func (c *computer) endedImport(id string) importOperation {
 }
 
 // startsImport starts to import a Compose file, and does not wait for it.
-func (c *computer) startsImport(text string, beside map[string]string, args ...string) importOperation {
+func (c *computer) startsImport(text string, beside map[string]string) importOperation {
 	c.t.Helper()
-	return readJSON[importOperation](c, append([]string{"import", c.writeCompose(text, beside), "--yes", "--no-wait"}, args...)...)
+	return readJSON[importOperation](c, "import", c.writeCompose(text, beside), "--yes", "--no-wait")
 }
 
 // checkNothingImported fails the test if the server or a machine has something of the

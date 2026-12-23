@@ -294,8 +294,10 @@ func check(order app.Order) error {
 // checkImport returns why what an order says of an import cannot be, if it cannot.
 func checkImport(order app.Order) error {
 	switch {
-	case order.Import != "" && (order.Action != app.Create || !app.IsID(order.Import) || order.Image == ""):
-		return errors.New("the server sent an order that is not one of an import, and says that it is")
+	case order.Import != "" && (order.Action != app.Create && order.Action != app.Download || !app.IsID(order.Import)),
+		order.Import == "" && order.Action == app.Download,
+		order.Import != "" && (order.Action == app.Create) != (order.Image != ""):
+		return errors.New("the server sent an order that does not say clearly whether it is one of an import")
 	case (order.Action == app.Download) != (len(order.Images) > 0):
 		return errors.New("the server sent an order that does not say clearly which images it downloads")
 	}
@@ -478,7 +480,7 @@ func (o *operations) Cancel(id string) error {
 	case err != nil:
 		return err
 	case tooLate && kept.Order.Action == app.Run, // which does nothing else
-		kept.Order.Import != "": // whose app is created anyway
+		kept.Order.Import != "" && kept.Order.Action == app.Create: // whose app is created anyway
 		return o.startNothingElse(kept)
 	case tooLate || kept.Outcome != nil || kept.Cancelled:
 		return nil

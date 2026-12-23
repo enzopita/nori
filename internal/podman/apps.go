@@ -81,7 +81,7 @@ type Made struct {
 	Checked bool `json:"checked,omitempty"`
 	// Image is the exact version of the image that the operation gives to the app. It
 	// is empty until all that the container needs is ready. ImageID is the ID that Podman
-	// gives to it.
+	// gives to it, from when the machine has it.
 	Image   string `json:"image,omitempty"`
 	ImageID string `json:"image_id,omitempty"`
 	// DataFolders are the ones of app.Outcome.
@@ -338,8 +338,6 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 // interruption. If it fails, what is left goes with clear, except for the settings that
 // all apps share. DeleteUnusedImages deletes the image.
 func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
-	a.images.getting.RLock()
-	defer a.images.getting.RUnlock()
 	prepared, err := a.obtain(ctx, order, confidential, journal)
 	if err != nil {
 		return err
@@ -370,8 +368,7 @@ var errNoNewerImage = errors.New("the app has the newest version of its image")
 // obtain gets the image of an order, waits for the apps that it depends on, and gives
 // Podman what the unit of the app needs besides the image. It changes nothing that runs,
 // and can run again after an interruption. If it fails, what is left are the image, and
-// the config files, secrets and volumes of the operation. The caller holds images.getting
-// until the journal has the image.
+// the config files, secrets and volumes of the operation.
 func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (configuration, error) {
 	variables, err := deliver(order, confidential.Secrets)
 	if err != nil {
@@ -438,8 +435,18 @@ func (a *Apps) obtain(ctx context.Context, order app.Order, confidential app.Con
 }
 
 // imageFor gets the image that an order gives to the app, from the registry unless the
-// app keeps it on the machine.
+// app keeps it on the machine. From then on, the journal says that the operation needs it.
 func (a *Apps) imageFor(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
+	a.images.getting.RLock()
+	defer a.images.getting.RUnlock()
+	got, err := a.keptOrDownloaded(ctx, order, credential, journal)
+	if err != nil {
+		return image{}, err
+	}
+	return got, journal.Keep(func(m *Made) { m.ImageID = got.id })
+}
+
+func (a *Apps) keptOrDownloaded(ctx context.Context, order app.Order, credential *app.RegistryCredential, journal Journal) (image, error) {
 	if order.Action == app.GoBack || order.Action == app.Apply || order.Import != "" {
 		kept, found, err := keptImage(ctx, order)
 		if err != nil || found {

@@ -38,9 +38,10 @@ type downloaded struct {
 	Held map[string]time.Time `json:"held,omitempty"`
 }
 
-// heldFor is how long an import keeps an image that none of its apps has yet. The machine
-// does not hear of an import that ends right after its downloads. One that takes longer,
-// because of a job, downloads the image again if something deleted it.
+// heldFor is how long an import keeps an image that no operation of its apps needs yet.
+// They come right after the downloads, unless the machine loses the server. It does not
+// hear of an import that ends between both. An app that comes later downloads its image
+// again.
 const heldFor = 7 * 24 * time.Hour
 
 // isHeld reports whether an import still needs the image for an app.
