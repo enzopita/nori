@@ -40,7 +40,11 @@ func TestAgentThatOnlyChecksWhetherItIsAcceptedDoesNothingElse(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if err := ask(t.Context()); err == nil || errors.Is(err, app.ErrUnknownOperation) {
+			err := ask(t.Context())
+			if err == nil {
+				t.Error("the agent answered without an error")
+			}
+			if errors.Is(err, app.ErrUnknownOperation) {
 				t.Errorf("the agent answered with the error %v, want one that says only that it failed", err)
 			}
 		})
