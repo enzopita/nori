@@ -1,7 +1,9 @@
 package test
 
 import (
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,12 +18,17 @@ func createdWith(t *testing.T, image appImage, options ...string) (*podmanMachin
 	return m, admin.createdApp("blog/web", append([]string{"--image", name}, options...)...)
 }
 
-func TestPodmanAppRunsAsItsOptionsSay(t *testing.T) {
-	t.Parallel()
-	m, created := createdWith(t, appImage{command: []string{"serve", "hello"}},
-		"--user", "1000:1001", "--working-directory", "/etc", "--memory", "256m", "--cpus", "0.29", "--processes", "100", "--shm-size", "1536k",
-		"--tmpfs", "/cache:size=4m,mode=700", "--tmpfs", "/other", "--ulimit", "nofile=1000:2000", "--ulimit", "core=0", "--init", "--read-only",
-		"--extra-host", "db.example:10.0.0.1", "--extra-host", "six:fd00::1", "--extra-host", "machine:host-gateway")
+// everyOption gives an app each option that checkEveryOption looks for in its container.
+var everyOption = []string{
+	"--user", "1000:1001", "--working-directory", "/etc", "--memory", "256m", "--cpus", "0.29", "--processes", "100", "--shm-size", "1536k",
+	"--tmpfs", "/cache:size=4m,mode=700", "--tmpfs", "/other", "--ulimit", "nofile=1000:2000", "--ulimit", "core=0", "--init", "--read-only",
+	"--extra-host", "db.example:10.0.0.1", "--extra-host", "six:fd00::1", "--extra-host", "machine:host-gateway",
+}
+
+// checkEveryOption checks that a container does what everyOption says. The app runs the
+// command serve hello.
+func (m *podmanMachine) checkEveryOption(of app) {
+	m.t.Helper()
 	// The first program is the one of --init, and the second one is the app, which changes
 	// its own limit of open files, as every program in Go does.
 	files := map[string]string{}
@@ -29,7 +36,7 @@ func TestPodmanAppRunsAsItsOptionsSay(t *testing.T) {
 		"/proc/2/status", "/proc/2/cwd/hosts", "/proc/1/limits", "/proc/1/cmdline", "/proc/mounts", "/etc/hosts",
 		"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.swap.max", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/pids.max",
 	} {
-		files[file] = m.read(created, file)
+		files[file] = m.read(of, file)
 	}
 	for name, test := range map[string]struct{ file, want string }{
 		"user":                     {"/proc/2/status", `(?m)^Uid:\t1000\t1000\t1000\t1000$`},
@@ -50,12 +57,58 @@ func TestPodmanAppRunsAsItsOptionsSay(t *testing.T) {
 		"extra_hosts of IPv6":      {"/etc/hosts", `(?m)^fd00::1\s+six$`},
 		"extra_hosts, the machine": {"/etc/hosts", `(?m)^[0-9a-f.:]+\s+machine$`},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := files[test.file]; !regexp.MustCompile(test.want).MatchString(got) {
-				t.Errorf("%s of the app has %q, want it to match %s", test.file, got, test.want)
-			}
-		})
+		if got := files[test.file]; !regexp.MustCompile(test.want).MatchString(got) {
+			m.t.Errorf("%s: %s of the app has %q, want it to match %s", name, test.file, got, test.want)
+		}
+	}
+}
+
+func TestPodmanAppRunsAsItsOptionsSay(t *testing.T) {
+	t.Parallel()
+	m, created := createdWith(t, appImage{command: []string{"serve", "hello"}}, everyOption...)
+	m.checkEveryOption(created)
+}
+
+func TestPodmanChangeGivesOptionsAndGoingBackKeepsThem(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"serve", "of the image"}})
+	conf := func(content string) string { return admin.personFile("app.conf", content, 0o600) + ":/etc/app.conf" }
+	created := admin.createdApp("blog/web", "--image", image, "--file", conf("first"))
+
+	admin.changed("change", "blog/web", slices.Concat(everyOption, []string{
+		"--file", conf("second"), "--entrypoint", "/" + appProgram, "--stop-signal", "SIGINT", "--stop-timeout", "1m30s", "--", "serve", "hello",
+	})...)
+	changed, unit := admin.appNow(), m.unitOf(created.ID)
+	check := func() {
+		t.Helper()
+		m.checkEveryOption(changed)
+		if got, want := m.read(changed, "/etc/app.conf"), "second"; got != want {
+			t.Errorf("the app reads %q in its config file, want %q", got, want)
+		}
+		if got, want := m.property(changed, "TimeoutStopUSec"), "2min 30s"; got != want {
+			t.Errorf("systemd ends the container after %s, want %s", got, want)
+		}
+		if got, want := m.inspect(changed, "{{.Config.StopSignal}}"), "SIGINT"; got != want {
+			t.Errorf("the signal that stops the app is %s, want %s", got, want)
+		}
+		operations, err := filepath.Glob(filepath.Join(m.filesOf(appPrefix+changed.ID), "*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{filepath.Join(m.filesOf(appPrefix+changed.ID), changed.Revision.Operation)}; !slices.Equal(operations, want) {
+			t.Errorf("the machine has the files %q, want only %q", operations, want)
+		}
+	}
+	check()
+
+	r := admin.change("change", "blog/web", "--ready-timeout", "15s", "--user", "0", "--memory", "", "--read-only=false", "--init=false",
+		"--remove-tmpfs", "/cache", "--stop-signal", "", "--file", conf("third"), "--json", "--", "fail", "no such file")
+	checkFailure(t, r, "undone", "went back to the revision that it had, and it runs", "with the exit code 1")
+	check()
+	if got := m.unitOf(created.ID); got != unit {
+		t.Errorf("the machine has the unit\n%s\nwant\n%s", got, unit)
 	}
 }
 
