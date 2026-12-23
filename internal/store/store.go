@@ -338,13 +338,13 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	memory.AlsoGiveBack(giveBackMemory)
 	// SQLite keeps the newest data in the second file, and creates the third with it.
 	files := []string{path, path + "-wal", path + "-shm", filepath.Join(dir, keyName)}
 	s := &Store{db: db, sealer: sealer, files: files}
 	if err := s.migrate(ctx, dir); err != nil {
 		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
 	}
+	memory.AlsoGiveBack(s.giveBackMemory)
 	return s, nil
 }
 
