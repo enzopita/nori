@@ -11,6 +11,7 @@ import (
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
+	"github.com/enzopita/nori/internal/store"
 )
 
 // AppName is the name of an app, which is also its host name for the other apps of
@@ -53,11 +54,26 @@ type App struct {
 	Machine  MachineName  `json:"machine" doc:"Name of the machine where the app is"`
 	State    AppState     `json:"state" doc:"What happens to the app now. It is starting until it is ready for the first time. Then an app with a health check is healthy or unhealthy, and one without it is running. It is restarting if it ended by itself and is not ready again yet, failed if nothing starts it again although nobody stopped it, and unknown if its machine does not answer"`
 	Failures int          `json:"failures,omitempty" doc:"How many times the app ended by itself, since someone started it or since it last ran for 10 minutes in a row. It is missing if it did not"`
+	Drift    []Drift      `json:"drift,omitempty" doc:"What is not as Nori recorded it, because someone changed it outside Nori, or because of an operation that was abandoned. It is missing if nothing is, or if the machine does not answer. Until someone applies the app again, Nori only does that or removes it"`
 	Document app.Document `json:"document" doc:"What a person chose for the app"`
 	Ports    []OpenPort   `json:"ports" doc:"Ports of the app that are open on its machine, with the ones that Nori chose"`
 	Volumes  []AppVolume  `json:"volumes" doc:"Which volume is in each folder of the app, also the ones that nobody chose. The document has only the ones that a person chose"`
 	Image    string       `json:"image,omitempty" doc:"Exact version of the image that the app runs. It is missing while the app is being created"`
 	Revision *Revision    `json:"revision,omitempty" doc:"Current revision, which has the document. It is missing while the app is being created"`
+}
+
+// Drift is one way in which an app is not as Nori recorded it.
+type Drift struct {
+	Kind    app.DriftKind `json:"kind" enum:"unit-missing,unit-changed,container-changed,stopped,started,file-missing,file-changed" doc:"What is different. With unit-missing, the file from which systemd runs the app is gone. With unit-changed, a file changes how systemd runs it. With container-changed, the container is not as the revision says. With stopped, the app is stopped and should run. With started, it runs and should be stopped. With file-missing or file-changed, a config file is gone or is another one"`
+	File    string        `json:"file,omitempty" doc:"Path of the file on the machine, if the difference is in one"`
+	Options []string      `json:"options,omitempty" doc:"Names of what is different, as systemd or Podman calls them. It never has a value, which can be a password. It is missing if nobody knows"`
+}
+
+func driftOf(drift []app.Drift) []Drift {
+	if len(drift) == 0 {
+		return nil
+	}
+	return each(drift, func(d app.Drift) Drift { return Drift(d) })
 }
 
 // Revision describes a revision of an app.
@@ -69,17 +85,20 @@ type Revision struct {
 	CreatedAt time.Time `json:"created_at" doc:"When the revision was made"`
 }
 
+func revisionOf(r store.Revision) Revision {
+	return Revision{Number: r.Number, Tried: r.Tried, Ready: r.Ready, Operation: r.Operation, CreatedAt: r.CreatedAt}
+}
+
 func appOf(a project.App) App {
 	described := App{
 		ID: a.ID, Project: ProjectName(a.Project.Name), Name: AppName(a.Name), Machine: MachineName(a.Machine.Name),
-		State: AppState(a.State), Failures: a.Failures, Document: a.Document, Ports: openPorts(a.Document, a.App),
+		State: AppState(a.State), Failures: a.Failures, Drift: driftOf(a.Drift), Document: a.Document, Ports: openPorts(a.Document, a.App),
 		Volumes: each(a.Volumes, appVolumeOf),
 	}
 	if a.Revision != nil {
 		described.Image = a.Revision.Image
-		described.Revision = &Revision{
-			Number: a.Revision.Number, Tried: a.Revision.Tried, Ready: a.Revision.Ready, Operation: a.Revision.Operation, CreatedAt: a.Revision.CreatedAt,
-		}
+		current := revisionOf(*a.Revision)
+		described.Revision = &current
 	}
 	return described
 }
@@ -124,6 +143,12 @@ func (a *App) Seen() SeenApp {
 type ChangedApp struct {
 	SeenApp               // from which the document was made
 	Document app.Document `json:"document" doc:"What the app will be. It replaces the whole document that the app has"`
+}
+
+// BackToRevision is what a caller sends to make an app go back.
+type BackToRevision struct {
+	SeenApp       // that the caller knows
+	BackTo  int64 `json:"back_to" minimum:"1" doc:"Number of the older revision that the app will be like"`
 }
 
 // whyNotStarted is why an operation with a document did not start. If a port of the
@@ -218,32 +243,75 @@ func (r routes) registerApps() {
 		Description: "The document replaces the whole one of the app. The ID and the revision are the ones that the app had when the caller read it. " +
 			"If they are not the current ones anymore, nothing changes, and the answer says which ones are. " +
 			"The operation succeeds once the app is ready. If it does not become ready in time, the machine goes back to the revision that the app had. " +
-			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed. " +
+			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed. The answer then says what is not as Nori recorded it, if anything. " +
+			"Any other change of an app like that is refused, until someone applies it again. " +
 			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, machineOffline, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
 	},
-	) (project.Operation, error) {
+	) (project.StartedChange, error) {
 		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
-			return project.Operation{}, err
+			return project.StartedChange{}, err
 		}
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
 		started, err := r.projects.ChangeApp(ctx, by, string(request.Project), string(request.App), from, request.Body.Document)
 		return started, whyNotStarted(err)
 	})
 
-	r.registerAppChange("start", "Start the operation that starts an app", []failure{dependencyGone},
+	registerChange(r, huma.Operation{
+		OperationID: "go-back-app",
+		Method:      http.MethodPost,
+		Path:        ProjectsPath + "/{project}/apps/{app}/go-back",
+		Summary:     "Start the operation that gives an app again what an older revision had",
+		Description: "The app gets the document and the exact version of the image of that revision, as a new revision. Its data stays as it is. " +
+			"It cannot if a volume or a secret of that revision was deleted, if something else has one of its ports, or if the app cannot wait for the apps that it depended on. " +
+			"Everything else is as when an app changes, with the ID and the revision that the caller knows.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, drift, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		Body    BackToRevision
+	},
+	) (project.StartedChange, error) {
+		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
+		return r.projects.GoBack(ctx, by, string(request.Project), string(request.App), from, request.Body.BackTo)
+	})
+
+	registerChange(r, huma.Operation{
+		OperationID: "update-image-app",
+		Method:      http.MethodPost,
+		Path:        ProjectsPath + "/{project}/apps/{app}/update-image",
+		Summary:     "Start the operation that gives an app the newest version of its image",
+		Description: "The machine asks the registry which version the name of the image has now. If the app has another one, it gets that one, as a new revision. " +
+			"Otherwise, the operation succeeds without a revision, and nothing changed. " +
+			"Everything else is as when an app changes, with the ID and the revision that the caller knows.",
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, drift, dependencyGone, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+		Body    SeenApp
+	},
+	) (project.StartedChange, error) {
+		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
+		return r.projects.UpdateImage(ctx, by, string(request.Project), string(request.App), from)
+	})
+
+	r.registerAppChange("start", "Start the operation that starts an app", []failure{drift, dependencyGone},
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
-	r.registerAppChange("stop", "Start the operation that stops an app", nil,
+	r.registerAppChange("stop", "Start the operation that stops an app", []failure{drift},
 		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
-	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{dependencyGone},
+	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{drift, dependencyGone},
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
+	r.registerAppChange("apply", "Start the operation that makes an app as Nori recorded it again", []failure{dependencyGone},
+		"The app gets its current revision again with a new container, and loses what is not as Nori recorded it. "+
+			"It keeps its volumes, and nothing changes if the machine does not have one of them. "+
+			"An app that should be stopped stays stopped. Otherwise, the operation ends as the one that starts an app does.", r.projects.ApplyApp)
 
 	registerChange(r, huma.Operation{
 		OperationID:   "remove-app",
@@ -252,13 +320,13 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that removes an app",
 		Description:   "It removes the container of the app and what Nori created for it on the machine, except its volumes, which stay with their data. The name is then free for another app. An app that others depend on cannot be removed.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, appInUse, operationRunning, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, appInUse, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project  ProjectName `path:"project" doc:"Name of the project"`
 		App      AppName     `path:"app" doc:"Name of the app"`
 		ID       AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
 		Revision int64       `query:"revision" required:"true" minimum:"0" doc:"Number of the revision that the app had when it was confirmed, or 0 if it had none. If it has another one now, nothing is removed"`
 	},
-	) (project.Operation, error) {
+	) (project.StartedChange, error) {
 		confirmed := project.Seen{App: string(request.ID), Revision: request.Revision}
 		return r.projects.RemoveApp(ctx, by, string(request.Project), string(request.App), confirmed)
 	})
@@ -266,7 +334,7 @@ func (r routes) registerApps() {
 
 // registerAppChange registers an operation that starts one of Nori, on an app that
 // exists.
-func (r routes) registerAppChange(action, summary string, also []failure, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
+func (r routes) registerAppChange(action, summary string, also []failure, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.StartedChange, error)) {
 	registerChange(r, huma.Operation{
 		OperationID:   action + "-app",
 		Method:        http.MethodPost,
@@ -274,11 +342,11 @@ func (r routes) registerAppChange(action, summary string, also []failure, descri
 		Summary:       summary,
 		Description:   description,
 		DefaultStatus: http.StatusAccepted,
-	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), operationOf, func(ctx context.Context, by access.Identity, request *struct {
+	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), startedOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 	},
-	) (project.Operation, error) {
+	) (project.StartedChange, error) {
 		return start(ctx, by, string(request.Project), string(request.App))
 	})
 }

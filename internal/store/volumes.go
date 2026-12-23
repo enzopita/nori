@@ -242,6 +242,26 @@ func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
 }
 
+// PlaceVolumesOf gives an operation that this change started exactly the volumes that its
+// app had in an older revision, and returns it with them. The caller knows that none was
+// deleted. It returns a BusyVolumeError if another operation is deleting one.
+func (c *ProjectChange) PlaceVolumesOf(ctx context.Context, operation Operation, old WholeRevision) (Operation, error) {
+	for _, volume := range old.Volumes {
+		var deleter sql.NullString
+		if err := c.tx.QueryRowContext(ctx, `SELECT `+volumeDeleter+` FROM volumes WHERE id = ?`, volume.ID).Scan(&deleter); err != nil {
+			return Operation{}, err
+		}
+		if deleter.Valid {
+			return Operation{}, BusyVolumeError{Volume: volume.Name, Operation: deleter.String}
+		}
+		volume.Created = false
+		if err := useVolume(ctx, c.tx, operation.ID, volume.PlacedVolume); err != nil {
+			return Operation{}, err
+		}
+	}
+	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+}
+
 // volumeOfImage is a volume that an app got only because an image keeps data in the
 // folder.
 type volumeOfImage struct {
@@ -332,15 +352,19 @@ func (c *OperationChange) RemoveCreatedVolumes(ctx context.Context) error {
 }
 
 // AddDataVolumes records the volumes that the machine created because the image keeps
-// data in these folders. A folder where the operation already has a volume is not one
-// of them.
+// data in these folders. A folder where the app already has a volume is not one of them.
+// They are of the operation that made the revision, which for one that applies it again is
+// an older one.
 func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) error {
-	of := c.Operation.App
+	of, made, placed := c.Operation.App, c.Operation.ID, c.Operation.Volumes
+	if c.Operation.Action == app.Apply {
+		made, placed = of.Revision.Operation, of.Volumes
+	}
 	for _, folder := range folders {
-		if slices.ContainsFunc(c.Operation.Volumes, func(v PlacedVolume) bool { return v.Folder == folder }) {
+		if slices.ContainsFunc(placed, func(v PlacedVolume) bool { return v.Folder == folder }) {
 			continue
 		}
-		volume := PlacedVolume{ID: app.DataVolume(c.Operation.ID, folder), Folder: folder, Created: true, FromImage: true}
+		volume := PlacedVolume{ID: app.DataVolume(made, folder), Folder: folder, Created: true, FromImage: true}
 		var err error
 		if volume.Name, err = c.freeVolumeName(ctx, of.Name+"-"+path.Base(folder)); err != nil {
 			return err
@@ -348,7 +372,7 @@ func (c *OperationChange) AddDataVolumes(ctx context.Context, folders []string) 
 		if err := addVolume(ctx, c.tx, volume, of); err != nil {
 			return err
 		}
-		if err := useVolume(ctx, c.tx, c.Operation.ID, volume); err != nil {
+		if err := useVolume(ctx, c.tx, made, volume); err != nil {
 			return err
 		}
 	}

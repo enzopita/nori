@@ -84,12 +84,9 @@ func units() ([]thing, error) {
 		if err != nil {
 			return nil, err
 		}
-		unit := thing{kind: "unit", name: filepath.Base(file), labels: map[string]string{}}
+		unit := thing{kind: "unit", name: filepath.Base(file), labels: labelsIn(string(content))}
 		for line := range strings.Lines(string(content)) {
 			switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
-			case "Label":
-				name, value, _ := strings.Cut(value, "=")
-				unit.labels[name] = value
 			case "NetworkAlias":
 				unit.app = value
 			case "Volume":
@@ -100,6 +97,18 @@ func units() ([]thing, error) {
 		found = append(found, unit)
 	}
 	return found, nil
+}
+
+// labelsIn returns the labels that a unit gives to its container.
+func labelsIn(unit string) map[string]string {
+	labels := map[string]string{}
+	for line := range strings.Lines(unit) {
+		if label, isLabel := strings.CutPrefix(strings.TrimSpace(line), "Label="); isLabel {
+			name, value, _ := strings.Cut(label, "=")
+			labels[name] = value
+		}
+	}
+	return labels
 }
 
 // list reads what a command of Podman answers in JSON.
@@ -132,11 +141,15 @@ func workloads(ctx context.Context) ([]thing, error) {
 
 // reserve makes sure that a new app has its name and its range of user IDs for
 // itself on a machine with these volumes, and that its project has its network. What
-// an interrupted attempt left of the same app is not in the way.
-func reserve(ctx context.Context, a app.App) error {
+// an interrupted attempt left of the same app is not in the way. If the app gets another
+// unit, whatever the one that it has says is not in the way either.
+func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 	working, err := workloads(ctx)
 	if err != nil {
 		return err
+	}
+	if replacesUnit {
+		working = slices.DeleteFunc(working, func(t thing) bool { return t.kind == "unit" && t.name == containerName(a.ID)+".container" })
 	}
 	connected, err := networks(ctx)
 	if err != nil {

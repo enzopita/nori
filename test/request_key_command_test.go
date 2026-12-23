@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,7 +30,24 @@ var changingCommands = map[string]struct {
 	"app start":      {args: []string{"app", "start", "blog/web"}, prepare: createsWeb},
 	"app stop":       {args: []string{"app", "stop", "blog/web"}, prepare: createsWeb},
 	"app restart":    {args: []string{"app", "restart", "blog/web"}, prepare: createsWeb},
-	"app remove":     {args: []string{"app", "remove", "blog/web", "--yes"}, prepare: createsWeb},
+	"app apply":      {args: []string{"app", "apply", "blog/web"}, prepare: createsWeb},
+	"app go-back": {
+		args: []string{"app", "go-back", "blog/web", "1"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.createdApp("blog/web")
+			admin.changed("change", "blog/web", "--port", "80")
+			return nil
+		},
+	},
+	"app update-image": {
+		args: []string{"app", "update-image", "blog/web"},
+		prepare: func(_ *testing.T, admin, web *computer) []string {
+			admin.createdApp("blog/web")
+			web.downloadsVersion(version2, runtime.GOARCH)
+			return nil
+		},
+	},
+	"app remove": {args: []string{"app", "remove", "blog/web", "--yes"}, prepare: createsWeb},
 	"volume delete": {
 		args: []string{"volume", "delete", "blog/data", "--yes"},
 		prepare: func(_ *testing.T, admin, _ *computer) []string {

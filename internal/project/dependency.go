@@ -17,7 +17,7 @@ var (
 	ErrAppInUse = errors.New("other apps depend on the app, and nothing changed")
 	// ErrDependencyGone means that an app depends on one that its project does not have
 	// anymore. That can only be so after an operation was abandoned.
-	ErrDependencyGone = errors.New("the app depends on one that the project does not have anymore, and nothing changed. Change what it depends on first")
+	ErrDependencyGone = errors.New("the app depends on one that the project does not have anymore, and nothing changed. Create an app with that name, or change what this one depends on")
 
 	errDependsOnItself  = errors.New("an app cannot depend on itself")
 	errNoSuchDependency = errors.New("the project has no app with this name")
@@ -36,19 +36,24 @@ func (AppInUseError) Unwrap() error { return ErrAppInUse }
 
 // awaitedBy returns the apps for which a machine waits before an operation starts its
 // app. It runs in the transaction that accepts the operation, so that nothing can remove
-// one of them from then on. If the operation gives the app a document, it returns an
-// app.InvalidError if the app cannot depend on them.
+// one of them from then on. If the operation gives the app another document, it returns
+// an app.InvalidError if the app cannot depend on them, and a CannotGoBackError if that
+// document is of an older revision.
 func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Operation) ([]app.Awaited, error) {
 	document, starts := operation.Document, true
 	switch operation.Action {
 	case app.Create:
-	case app.Change:
+	case app.Change, app.GoBack:
 		starts = operation.App.ShouldRun
 		if err := keepsHealthCheck(ctx, change, operation); err != nil {
-			return nil, err
+			return nil, whyNotAwaited(operation, err)
 		}
+	case app.UpdateImage:
+		starts = operation.App.ShouldRun
 	case app.Start, app.Restart:
 		document = &operation.App.Document
+	case app.Apply:
+		document, starts = &operation.App.Document, operation.App.ShouldRun
 	case app.Stop, app.Remove, app.DeleteVolume:
 		return nil, nil
 	}
@@ -56,21 +61,44 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 	for i, d := range document.Dependencies {
 		found, err := awaitedApp(ctx, change, operation, d, starts)
 		if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-			if operation.Document == nil {
-				return nil, access.RefusedError{Reason: ErrDependencyGone}
-			}
 			invalid.Option = fmt.Sprintf("dependencies[%d].%s", i, invalid.Option)
-			return nil, invalid
+			if operation.Action == app.GoBack { // whose reason does not have the option
+				invalid.Reason = fmt.Errorf("it depended on the app %s: %w", d.App, invalid.Reason)
+			}
+			err = invalid
 		}
 		if err != nil {
-			return nil, err
+			return nil, whyNotAwaited(operation, err)
 		}
 		awaited = append(awaited, found)
 	}
-	if len(awaited) == 0 || operation.Document == nil {
+	if len(awaited) == 0 || !hasNewDocument(operation) {
 		return awaited, nil
 	}
-	return awaited, checkCircle(ctx, change)
+	return awaited, whyNotAwaited(operation, checkCircle(ctx, change))
+}
+
+// hasNewDocument reports whether an operation gives its app a document that the app does
+// not have, so that what it depends on can be new too.
+func hasNewDocument(operation Operation) bool {
+	return operation.Document != nil && operation.Action != app.UpdateImage
+}
+
+// whyNotAwaited says of an app.InvalidError about the apps for which an operation waits
+// what it means for whoever started that operation. Only someone who wrote a document can
+// correct it.
+func whyNotAwaited(operation Operation, err error) error {
+	invalid, ok := errors.AsType[app.InvalidError](err)
+	switch {
+	case !ok:
+		return err
+	case operation.Action == app.GoBack:
+		return cannotGoBack(operation.BackTo.Number, invalid.Reason)
+	case !hasNewDocument(operation):
+		return access.RefusedError{Reason: ErrDependencyGone}
+	default:
+		return invalid
+	}
 }
 
 // awaitedApp returns the app of a dependency of the one of an operation, which starts it
@@ -101,10 +129,10 @@ func awaitedApp(ctx context.Context, change *store.ProjectChange, operation Oper
 	if running.Action == app.Remove || running.Action == app.Create && !starts {
 		return app.Awaited{}, access.RefusedError{Reason: BusyError{What: "the app " + found.Name, Operation: running.ID}}
 	}
-	lacksCheck := lacksHealthCheck(found, found.Document) || running.Document != nil && lacksHealthCheck(found, *running.Document)
-	// The check of an image can go with a change of that image. An operation without a
+	lacksCheck := lacksHealthCheck(found, found.Document) || willLackHealthCheck(running)
+	// The check of an image can go with a change of that image. An operation without a new
 	// document then learns it from the machine, because the dependency is not new.
-	if operation.Document != nil && d.Until == app.UntilHealthy && lacksCheck {
+	if hasNewDocument(operation) && d.Until == app.UntilHealthy && lacksCheck {
 		return app.Awaited{}, app.InvalidError{Option: "until", Reason: errNoHealthCheck}
 	}
 	return app.Awaited{ID: found.ID, Name: found.Name, Until: d.Until, ReadyTimeout: found.Document.ReadyTimeout, Operation: running.ID}, nil
@@ -130,7 +158,7 @@ func checkCircle(ctx context.Context, change *store.ProjectChange) error {
 // keepsHealthCheck returns an app.InvalidError if an operation takes the health check
 // from an app while others wait until it is healthy.
 func keepsHealthCheck(ctx context.Context, change *store.ProjectChange, operation Operation) error {
-	if !lacksHealthCheck(operation.App, *operation.Document) {
+	if !willLackHealthCheck(operation) {
 		return nil
 	}
 	dependents, err := change.Dependents(ctx)
@@ -152,6 +180,19 @@ func lacksHealthCheck(a store.App, document app.Document) bool {
 		return check.Disabled
 	}
 	return a.Revision != nil && a.Revision.ImageLacksCheck && app.IsSameImage(document.Image, a.Document.Image)
+}
+
+// willLackHealthCheck reports whether it is known that an app has no health check once it
+// has the document of an operation.
+func willLackHealthCheck(operation Operation) bool {
+	switch {
+	case !hasNewDocument(operation): // a newer version of an image can have another check
+		return false
+	case operation.Action == app.GoBack && operation.Document.HealthCheck == nil:
+		return operation.BackTo.ImageLacksCheck
+	default:
+		return lacksHealthCheck(operation.App, *operation.Document)
+	}
 }
 
 // checkNotNeeded returns an AppInUseError if other apps depend on one.

@@ -265,6 +265,15 @@ var migrations = []string{
 		PRIMARY KEY (operation_id, secret_id)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX secret_uses ON operation_secrets (secret_id);`,
+
+	// Number of the revision of the app that the operation goes back to, if it does.
+	`ALTER TABLE operations ADD COLUMN back_to INTEGER;`,
+
+	// How Nori left the unit of an app on its machine, and whether the machine starts the
+	// app, which is not so for one that a person wants to run and that was never ready.
+	// Both are NULL while nobody knows.
+	`ALTER TABLE apps ADD COLUMN unit TEXT;
+	ALTER TABLE apps ADD COLUMN starts INTEGER;`,
 }
 
 // Store is an open database.

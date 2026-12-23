@@ -146,6 +146,51 @@ func TestPodmanChangesKeepTheDataOfAnApp(t *testing.T) {
 	}
 }
 
+func TestPodmanAppGoesBackToItsDataAndUpdatesWithIt(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	registry := m.startRegistry()
+	counts := []string{"count", "/data"}
+	admin.createdApp("blog/web", "--image", registry.push("1", appImage{command: counts, volume: "/data"}))
+	registry.push("1", appImage{command: counts}) // the tag has a newer version now
+	for _, step := range []struct {
+		args   []string
+		starts string // with the data that the app has after the step
+	}{
+		{[]string{"change", "blog/web", "--volume", "other:/data"}, "1"},
+		{[]string{"go-back", "blog/web", "1"}, "2"},
+		{[]string{"update-image", "blog/web"}, "3"},
+	} {
+		admin.changed(step.args[0], step.args[1], step.args[2:]...)
+		now := admin.appNow()
+		if got := m.counted(now); got != step.starts {
+			t.Errorf("after app %s, the app started %s times with its data, want %s", step.args[0], got, step.starts)
+		}
+		m.checkVolumes(now)
+	}
+}
+
+func TestPodmanApplyingAgainKeepsTheDataOfAnApp(t *testing.T) {
+	t.Parallel()
+	m := newPodmanMachine(t)
+	_, admin, _ := m.joinWithProjects("blog")
+	image := m.startRegistry().push("1", appImage{command: []string{"count", "/data"}, volume: "/data"})
+	created := admin.createdApp("blog/web", "--image", image, "--volume", "files:/files")
+	unit := m.unitOf(created.ID)
+
+	admin.changed("apply", "blog/web")
+	now := admin.appNow()
+	if got := m.counted(now); got != "2" {
+		t.Errorf("the app started %s times, want 2", got)
+	}
+	m.checkVolumes(now)
+	m.checkDrift(admin)
+	if got := m.unitOf(created.ID); got != unit {
+		t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
+	}
+}
+
 func TestPodmanVolumeIsSharedOnlyInItsProject(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
