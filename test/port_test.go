@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/enzopita/nori/test/hostile"
 )
 
@@ -59,22 +61,32 @@ func TestNoriChoosesAPortThatItsDocumentDoesNotHave(t *testing.T) {
 }
 
 // freePort returns a port of this computer that nothing uses. Linux gives none of
-// these to outgoing connections, and Nori does not choose them.
+// these to outgoing connections, and Nori does not choose them. It never listens on the
+// port, because a process that another test starts at that moment would keep it.
 func freePort(t *testing.T) int {
 	t.Helper()
 	for range 100 {
 		port := 10000 + rand.IntN(10000)
-		listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
-		if err != nil {
-			continue
+		if isFree(t, port) {
+			return port
 		}
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return port
 	}
 	t.Fatal("this computer has no free port from 10000 to 19999")
 	return 0
+}
+
+// isFree reports whether nothing listens on a port of any address of this computer.
+func isFree(t *testing.T, port int) bool {
+	t.Helper()
+	socket, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(socket)
+	if err := unix.SetsockoptInt(socket, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
+		t.Fatal(err)
+	}
+	return unix.Bind(socket, &unix.SockaddrInet4{Port: port}) == nil
 }
 
 func TestAnswerShowsHowToOpenTheAppFromAnotherComputer(t *testing.T) {
@@ -263,7 +275,10 @@ func usesPort(t *testing.T, address string) (port int, stop func()) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	return port, func() { listener.Close() }
+	return port, func() {
+		listener.Close()
+		waitUntil(t, "nothing has the port anymore", func() bool { return isFree(t, port) })
+	}
 }
 
 func TestPortOfAnotherProgramIsRefused(t *testing.T) {
