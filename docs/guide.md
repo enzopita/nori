@@ -109,9 +109,28 @@ Give the app variables with `--variable`, or `-e`, once for each one:
 nori app create blog/web --image nginx:1.29 -e TZ=America/Sao_Paulo -e 'GREETING=Hello, "world"'
 ```
 
-The app receives each value exactly as you wrote it, also with quotes, `%`, `$` or several lines. Only `${` is different, because it is kept for secrets: write `$${` where the app has to receive `${`, between single quotes so that your shell does not change it. A name has up to 255 letters, digits, `_`, `.` and `-`, and starts with a letter or `_`. A variable can have 128 KiB with its name, because Linux starts no program with a larger one. All of them together can have 1 MiB, and an app can have 1000.
+The app receives each value exactly as you wrote it, also with quotes, `%`, `$` or several lines. Only `${` is different, because it is for [secrets](#secrets): write `$${` where the app has to receive `${`, between single quotes so that your shell does not change it. A name has up to 255 letters, digits, `_`, `.` and `-`, and starts with a letter or `_`. A variable can have 128 KiB with its name, because Linux starts no program with a larger one. All of them together can have 1 MiB, and an app can have 1000.
 
-Do not put a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Nori has no secrets yet.
+Do not write a password in a variable: `nori app show` prints them to everyone who can read the project, and your shell can keep the command in its history. Use a secret.
+
+How the app runs is up to you too. The names are the ones of Docker, and `nori app create --help` has them all:
+
+```sh
+nori app create blog/web --image nginx:1.29 --memory 512m --cpus 1.5 --read-only --tmpfs /cache:size=64m
+nori app create blog/job --image alpine:3.22 --user 1000:1000 --stop-timeout 1m30s -- sleep infinity
+```
+
+What follows `--` is the command, with one argument in each word: no shell reads it, unless the command is one. `--entrypoint` takes the place of the program of the image, and then the app does not run the command of the image either. Each argument reaches the app exactly as you wrote it, except that `${` is for [secrets](#secrets) and `$${` is `${`, as in a variable. The entrypoint and the command can have 128 KiB together.
+
+Give the app config files of your computer with `--file`, once for each one, with the place in the app after the colon:
+
+```sh
+nori app create blog/web --image nginx:1.29 --file ./nginx.conf:/etc/nginx/nginx.conf
+```
+
+The app can read the file and not change it, and reads exactly what you wrote: nothing is replaced inside it, not even `${`. A file that you can run is one that the app can run too. It has to be text in UTF-8, with at most 256 KiB, and an app can have 1 MiB of them. The file becomes part of the app, so changing the one on your computer later does nothing. Do not put a password in it: like the variables, everyone who can read the project can read it with `nori app show --json`.
+
+An option that Nori does not know, or a value that makes no sense, is refused before anything changes. So is a limit that the machine cannot apply, which Podman would ignore without a word: `--memory`, `--cpus` and `--processes` need what `nori doctor` checks, and `--ulimit` cannot give more than the user `nori` has. With `--read-only`, the app can still write in memory: in the folders of `--tmpfs`, and in `/tmp`, `/var/tmp`, `/run` and `/dev/shm`. When the whole machine stops, an app has only as long as systemd gives to all of them, even if its `--stop-timeout` is longer.
 
 The command shows what happens, and ends when the app is ready, which is when its [health check](#health-checks) passes. An app without one is ready once it ran for 10 seconds in a row. An app that ends before that starts again, as below, and has 2 minutes to become ready, or as long as you say with `--ready-timeout 5m`. If it does not, it is `failed` and stays stopped, and the command says how to read what it wrote.
 
@@ -143,6 +162,14 @@ nori app change blog/web --image nginx:1.30 -e LEVEL=debug --remove-variable TZ
 ```
 
 The machine downloads the image and prepares everything before it stops the app, so a download that fails changes nothing. If the app then does not become ready, Nori goes back once to what it had, by itself, and the command exits with 7. That restores the configuration and the image, but never data: what the new version wrote or converted stays as it left it. If the app does not become ready after that either, its machine goes on starting it. To stay with the change instead of going back, set `--stay-after-failure`, and `--stay-after-failure=false` undoes that. The app keeps both this option and its `--ready-timeout` for the changes to come.
+
+The options of how the app runs change in the same way, and what follows `--` is its new command. An empty value takes an option out, `--init=false` turns one off, and an option that you can repeat changes only what has the same name in the app:
+
+```sh
+nori app change blog/web --memory "" --file ./nginx.conf:/etc/nginx/nginx.conf --remove-tmpfs /cache
+```
+
+The app has its config files as they were when you gave them, so give a file again after you change it. Going back brings back the ones from before too.
 
 The app keeps the exact version of its image until you name another one, also when the registry has a newer one with the same tag. Nori asks the registry on each change whether the project can still have the image, so a change needs the registry, even if it names no image. A stopped app is changed without being started, so nobody knows yet whether the change works. The same options again change nothing, and restart nothing.
 
@@ -234,7 +261,7 @@ Nori creates the volume when an app first names it, empty or with the files that
 
 A volume belongs to the project, and is on one machine. Other apps of the project on that machine can use it at the same time, with the same option. An app on another machine is refused, and an app of another project cannot read it, even if its volume has the same name.
 
-Many images, such as those of databases, declare the folders where they keep data. If you mention no volume for one of them, Nori creates it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
+Many images, such as those of databases, declare the folders where they keep data. If you put neither a volume nor `--tmpfs` in one of them, Nori creates a volume for it, with the names of the app and of the folder, such as `db-data`. So a database keeps its data, even if you did not know that it needs a volume.
 
 A change gives an app more volumes, or another one in the same folder, and takes one out by its folder:
 
@@ -294,6 +321,55 @@ What happens to the database later does not touch the app: stopping, restarting 
 
 An app that others depend on cannot be removed. The code is `in-use`, and the error names them: remove those first, or take the dependency from them.
 
+### Secrets
+
+A secret is a password, a key or a token that the apps of a project use by its name. Storing one needs `admin` over the project. `nori` asks for the value without showing it:
+
+```sh
+nori secret create blog/DB_PASSWORD
+nori app create blog/web --image ghcr.io/octocat/site:1 -e 'DB_URL=postgres://blog:${DB_PASSWORD}@db/blog'
+```
+
+The app receives the value in the place of `${DB_PASSWORD}`, exactly as it is. Nori does not encode it, so a password with an `@` or a `/` breaks an address like this one. Use single quotes, or your shell replaces `${DB_PASSWORD}` before `nori` sees it. A name that the project does not have is refused before anything changes, and so is any other use of `${`.
+
+In a script, send the value through the standard input: `nori secret create blog/TLS_KEY <key.pem`. A value of one line loses the line break at its end, which `echo` and most editors add. A value of several lines, such as a private key, stays exactly as it is. A secret is a text in UTF-8 of up to 256 KiB, and its name has up to 255 letters, digits and `_`, and starts with a letter or `_`.
+
+The server can also make the value, of 32 letters and digits. Nobody sees it, unless you add `--show`, which prints it only this once:
+
+```sh
+nori secret create blog/DB_PASSWORD --generate
+```
+
+For a program that reads a password, a key or a certificate from a file, give it the whole secret as one, with the user, the group and the mode that the program needs. Without them, the file is of root, and every user of the app can read it:
+
+```sh
+nori app create blog/db --image ghcr.io/octocat/db:1 -e PASSWORD_FILE=/run/secrets/password \
+  --secret-file DB_PASSWORD:/run/secrets/password \
+  --secret-file TLS_KEY:/run/secrets/tls.key:user=999,group=999,mode=0400
+```
+
+The user and the group are the numbers that they have in the image. An app can have 100 of these files, with 1 MiB together. A secret that is too large for a variable fits in a file. `nori app change` replaces the file that has the same path, and removes one with `--remove-secret-file /run/secrets/password`.
+
+The command, the entrypoint and a [health check](#health-checks) can have `${DB_PASSWORD}` too, but every user of the machine then sees the value, in the list of the programs that run. `nori` warns you before each creation and each change that does this. Give the app the secret in a variable or in a file instead, if its program can read it from there. A command cannot have a secret with a character that systemd does not take, such as U+0080, and then nothing changes.
+
+`nori secret list` shows which apps use each secret and when it changed, and needs only `read`. A secret that an app or an operation uses cannot be deleted, and storing one whose name exists is refused:
+
+```sh
+nori secret list blog
+nori secret delete blog/DB_PASSWORD
+```
+
+A new secret with the name of a deleted one is another secret.
+
+The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`. If that key or the database is damaged, an operation that needs a secret waits, and `nori operation show` says why. Then cancel the operation, delete the secret and store it again.
+
+This has limits:
+
+- On the machine of the app, Podman keeps the secrets. They are neither in the units nor in what `podman inspect` shows of the app, unless its entrypoint, its command or its health check has them, but whoever can act as the user `nori` there can read them, because the apps need them.
+- An app can write a secret to its own log.
+- The journal of the machine keeps the arguments of the programs that write to it. Podman starts an app with a secret in its entrypoint, its command or its health check without writing there, but the error of a start that fails can still bring the secret with it.
+- Whoever can create an app can make it reveal the secrets of the project. That is why it needs `admin`.
+
 ### Private images
 
 To use images from a private registry, give the project a credential for it, which needs `admin` over the project. `nori` asks for the password without showing it:
@@ -315,7 +391,7 @@ nori registry remove blog ghcr.io
 
 The server keeps the password encrypted, and no command shows it. A machine receives it only to download an image, in memory, and keeps nothing of it. A download always asks the registry, so another project cannot use a private image just because the machine has it, and what you did with `podman login` on a machine does not count. The apps that exist go on without the credential and without the registry, also when they restart with their machine.
 
-If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer.
+If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer. If the server cannot read a credential anymore, for example because `nori.key` or the database is damaged, an operation that needs it waits, and `nori operation show` says why. It goes on once you replace or remove the credential.
 
 ### Compose files
 
@@ -327,7 +403,7 @@ nori import ~/umami/docker-compose.yml --project umami
 
 Without a path, it takes the Compose file of the folder where you are. The plan has the apps and jobs, their ports, volumes, files and secrets, every choice that Nori made, what is different from Docker, and all that stops the import, at once. Two things are known only after a download: the exact version of each image, and the volumes that it declares.
 
-To change the plan, run the command again with the option that it names. `nori import --help` lists them:
+To change the plan, run the command again with the option that it names. If no option does it, as for a port, the plan says what to change in the Compose file or in the `.env`. `nori import --help` lists the options:
 
 ```sh
 nori import --without traefik --folder conf=files --not-secret KEYBOARD
@@ -337,7 +413,7 @@ nori import --without traefik --folder conf=files --not-secret KEYBOARD
 - **Values:** they come only from the `.env`, and never from your shell or from the server. In a terminal, `nori import` asks for the ones that are missing, and can create a password where one looks like a secret. Elsewhere, it names them all and exits with 1.
 - **Secrets:** a variable becomes one if its name has `PASSWORD`, `PASSWD`, `SECRET`, `TOKEN`, `KEY` or `CREDENTIAL`. Change that with `--secret` and `--not-secret`. The plan never shows the value of a secret, or of anything that comes from the `.env`, also with `--json`: it shows the name, as in `${DB_PASSWORD}`. It points out each secret inside a command or a health check: every user of the machine who can list its processes can read it there, as with Docker.
 - **Files and folders:** a file becomes a configuration file, and a folder that is empty or not there becomes a volume. A folder with something in it stops the import until `--folder` says whether it becomes files or a volume. Every volume starts without the data that you have in Docker.
-- **Ports:** they open only on `127.0.0.1` of the machine. The plan keeps the port of the file if it is free, and shows the new one if it is not. An app opens each of its ports once, and only over TCP, so a port of UDP stops the import.
+- **Ports:** they open only on `127.0.0.1` of the machine. The plan keeps the port of the file if it is free, and is 80 or more. If not, it shows the new one, and why. To choose another one, change `ports` in the Compose file. An app opens each of its ports once, and only over TCP, so a port of UDP stops the import.
 - **Jobs:** a service that another one waits for until it ends well, or that has `restart: "no"`, becomes a job, which runs once. Change that with `--job` and `--not-job`.
 
 If something stops the import, the command exits with 1 after it shows the plan. With `--json`, the code is `import-stopped`, or `missing-values`.
@@ -398,7 +474,7 @@ If the connection breaks before the answer to a change, the code is `answer-lost
 nori app create blog/web --image nginx:1.29 --request-key <key>
 ```
 
-It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token or a join token is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
+It shows what the first command did. If that one did nothing, it does it now, so nothing is ever done twice. The key works for 7 days, with the same access token, and only for the same command: with another argument or option, or another content in the config file of a `--file`, it is refused and nothing changes. Only `--json`, `--yes` and `--no-wait` can differ. An access token, a join token or a secret that the server generated is never shown a second time. If the answer that had it was lost, the command says so, and how to replace it.
 
 An error names the field that is wrong, and never repeats what you wrote there, because it can be a password in the wrong place.
 
@@ -428,7 +504,7 @@ Then call the API:
 curl --cacert nori-ca.pem --header @header.txt https://100.64.0.1:6674/api/v1/machines
 ```
 
-A request that changes something can have a key too, in the header `Request-Key`: up to 64 letters, digits, dots, hyphens and underscores, and another one for each change. If the tool loses the answer, it sends the same request with the same key again. The server then gives the same answer and changes nothing, except for an access token or a join token, which only the first answer has. The same key with something else is refused with `request-key-reused`. `GET /api/v1/request-keys/<key>` says what the request did, and answers `request-key-not-found` if it changed nothing. A key belongs to the access token that used it, and lasts 7 days.
+A request that changes something can have a key too, in the header `Request-Key`: up to 64 letters, digits, dots, hyphens and underscores, and another one for each change. If the tool loses the answer, it sends the same request with the same key again. The server then gives the same answer and changes nothing, except for an access token, a join token or a secret that it generated, which only the first answer has. The same key with something else is refused with `request-key-reused`. `GET /api/v1/request-keys/<key>` says what the request did, and answers `request-key-not-found` if it changed nothing. A key belongs to the access token that used it, and lasts 7 days.
 
 ```sh
 curl --cacert nori-ca.pem --header @header.txt --header 'Request-Key: shop-1' \

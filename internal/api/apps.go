@@ -96,6 +96,15 @@ type NewApp struct {
 	Document app.Document `json:"document" doc:"What the app is"`
 }
 
+const (
+	// maxWithDocument is how many bytes a request with the document of an app can have:
+	// a whole document, and room for what is beside it.
+	maxWithDocument = app.MaxDocument + 16<<10
+	// documentTimeout is how long a document can take to arrive. The server ends the
+	// connection 30 seconds after the request began, and has to answer before that.
+	documentTimeout = 20 * time.Second
+)
+
 // SeenApp says which revision of an app someone knows.
 type SeenApp struct {
 	ID       AppID `json:"id" doc:"ID of the app"`
@@ -123,7 +132,7 @@ func whyNotStarted(err error) error {
 	if inUse, ok := errors.AsType[project.PortInUseError](err); ok {
 		return portInUse.inField("body.document."+inUse.Option, inUse.Reason)
 	}
-	return invalidDocument(err)
+	return InvalidDocument(err)
 }
 
 func (r routes) registerApps() {
@@ -182,8 +191,9 @@ func (r routes) registerApps() {
 		Summary:       "Start the operation that creates an app",
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
-		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+		MaxBodyBytes:  maxWithDocument,
+		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, secretNotFound, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
@@ -191,7 +201,7 @@ func (r routes) registerApps() {
 		if err := InvalidField("body.name", request.Body.Name.Check()); err != nil {
 			return project.Operation{}, err
 		}
-		if err := invalidDocument(request.Body.Document.Check()); err != nil {
+		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
 			return project.Operation{}, err
 		}
 		started, err := r.projects.CreateApp(ctx, by, string(request.Project), project.NewApp{
@@ -211,14 +221,15 @@ func (r routes) registerApps() {
 			"If the app has this document already, the operation of the answer ended, without any step, and nothing changed. " +
 			"In a folder where the document has no volume, the app keeps the one that it got there because of an image.",
 		DefaultStatus: http.StatusAccepted,
-		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, volumeElsewhere, operationRunning, machineOffline, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
+		MaxBodyBytes:  maxWithDocument,
+		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, machineOffline, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 		Body    ChangedApp
 	},
 	) (project.Operation, error) {
-		if err := invalidDocument(request.Body.Document.Check()); err != nil {
+		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
 			return project.Operation{}, err
 		}
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
@@ -272,10 +283,18 @@ func (r routes) registerAppChange(action, summary string, also []failure, descri
 	})
 }
 
-// invalidDocument is how the API refuses a document, for a reason of its Check.
-func invalidDocument(err error) error {
-	if invalid, ok := errors.AsType[app.InvalidError](err); ok {
-		return InvalidField("body.document."+invalid.Option, invalid.Reason)
+// InvalidDocument is how the API refuses a document, if that is what the error is about.
+// A client that checks a document itself fails in the same way.
+func InvalidDocument(err error) error {
+	invalid, ok := errors.AsType[app.InvalidError](err)
+	if !ok {
+		return err
 	}
-	return err
+	location := "body.document." + invalid.Option
+	if errors.Is(invalid, app.ErrUnknownSecret) {
+		refused := secretNotFound.answer(errors.New("the app uses a secret that the project does not have, and nothing changed"))
+		refused.Errors = []FieldError{{Location: location, Message: invalid.Reason.Error()}}
+		return refused
+	}
+	return InvalidField(location, invalid.Reason)
 }

@@ -69,6 +69,15 @@ func (s systemd) run(args []string) error {
 	case "show --property=ActiveState --value":
 		fmt.Println(s.activeState(unit))
 		return nil
+	case "show": // the limits that it can give, whose names are the last argument
+		for name := range strings.SplitSeq(strings.TrimPrefix(unit, "--property="), ",") {
+			limit, found := map[string]string{"DefaultLimitNOFILE": "524288", "DefaultLimitMEMLOCK": "8388608"}[name]
+			if !found {
+				limit = "infinity"
+			}
+			fmt.Println(name + "=" + limit)
+		}
+		return nil
 	case "show --property=SystemState": // about no unit, and --value is the last one
 		state := "running"
 		if _, err := os.Stat(s.state("stopping")); err == nil {

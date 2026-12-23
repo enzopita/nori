@@ -55,7 +55,11 @@ func TestFollowingBeginsWithTheLinesThatWereAskedFor(t *testing.T) {
 	two := admin.followsLogs("--lines", "2")
 	none := admin.followsLogs("--lines", "0")
 	two.waitForOutput("line 4\nline 5\n")
-	waitUntil(t, "nori says that there are older lines", func() bool { return two.stderr.String() == saysThatThereAreOlderLines })
+	// It says this before the lines, but the two arrive apart.
+	two.waitForMessage(saysThatThereAreOlderLines)
+	if want := saysThatThereAreOlderLines; two.stderr.String() != want {
+		t.Errorf("app logs said %q, want %q", two.stderr.String(), want)
+	}
 	// Nothing shows when the second one began, so the app writes until it shows a line.
 	waitUntil(t, "the one without lines shows a new one", func() bool {
 		web.appWrites(created.ID, written{text: "new"})

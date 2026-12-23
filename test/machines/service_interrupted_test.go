@@ -59,6 +59,7 @@ func (i *interrupted) operation(t *testing.T, id string) listedOperation {
 // on for 10 seconds from there.
 func (i *interrupted) startChecking(t *testing.T, name string) listedOperation {
 	t.Helper()
+	i.waitForMachine(t, i.on, true) // what failed before can still be coming back
 	started := i.start(t, name)
 	waitUntil(t, "the container of "+name+" runs", func() bool { return len(i.operation(t, started.ID).Steps) == 3 })
 	return started

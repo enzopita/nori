@@ -138,6 +138,17 @@ func placesOf(findings []importFinding) []string {
 	return places
 }
 
+// textAbout returns what the first finding about an option of a service says, or nothing
+// if there is none.
+func textAbout(findings []importFinding, service, option string) string {
+	for _, finding := range findings {
+		if finding.Service == service && finding.Option == option {
+			return finding.Text
+		}
+	}
+	return ""
+}
+
 // writeCompose writes a Compose file in a folder umami, with what is beside it, and
 // returns its path.
 func (c *computer) writeCompose(text string, beside map[string]string) string {
@@ -196,8 +207,14 @@ Secrets
   DB_PASSWORD, of db, umami, from the .env or a file of env_file
 
 Nori decided
+  name: the file does not name the project, so it is umami, as its folder
+      --project <name>
+  restart: the file does not say whether these end by themselves, so each becomes an app, which runs all the time: db. If one ends, make it a job
+      --job db
   secrets: DB_PASSWORD is a secret, because its name looks like the one of a secret
       --not-secret DB_PASSWORD
+  secrets: the other variables are not secrets, so whoever can read the project sees their values
+      --secret <variable>
 
 Different from Docker
   umami ports: it opens only on 127.0.0.1, and not to the network. An SSH tunnel reaches it
@@ -211,6 +228,26 @@ Nothing was created.
 `, port)
 	if r.stdout != want {
 		t.Errorf("import printed:\n%s\nwant:\n%s", r.stdout, want)
+	}
+}
+
+func TestImportShowsTheFoldersInMemory(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  web:
+    image: nginx
+    tmpfs: ["/cache:size=64m,mode=0700", "/hidden:size=${SIZE}", /run]
+`, map[string]string{".env": "SIZE=32m\n"})
+
+	want := `
+  In memory:     /cache, up to 64 MiB, with the mode 0700
+                 /hidden, up to ${SIZE}
+                 /run
+`
+	if r := admin.nori("", "import", path); !strings.Contains(r.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have:\n%s", r.stdout, want)
 	}
 }
 
@@ -238,7 +275,7 @@ func TestImportShowsAPlanToATool(t *testing.T) {
 	if len(plan.Volumes) != 1 {
 		t.Errorf("the volumes are %+v, want only data", plan.Volumes)
 	}
-	if got, want := placesOf(plan.Choices), []string{"secrets"}; !slices.Equal(got, want) {
+	if got, want := placesOf(plan.Choices), []string{"name", "restart", "secrets", "secrets"}; !slices.Equal(got, want) {
 		t.Errorf("the choices are about %q, want %q", got, want)
 	}
 }
@@ -325,6 +362,39 @@ func TestEverythingThatStopsAnImportIsListedAtOnce(t *testing.T) {
 			t.Errorf("the differences are about %q, want %q", got, want)
 		}
 	})
+}
+
+// Without its rule, an address is the path of a file that is not there, and a mount of it
+// becomes an empty volume.
+func TestImportStopsAtFilesOfAnAddress(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	path := admin.writeCompose(`
+services:
+  web:
+    image: nginx
+    env_file: https://example.com/app.env
+    volumes: [{type: bind, source: "https://example.com/nginx.conf", target: /etc/nginx/nginx.conf}]
+    configs: [site]
+    secrets: [key]
+configs: {site: {file: "https://example.com/site.conf"}}
+secrets: {key: {file: "https://example.com/key"}}
+`, nil)
+
+	plan := admin.planOf(path)
+	places := placesOf(plan.Stops)
+	slices.Sort(places)
+	if want := []string{"web configs.site.file", "web env_file", "web secrets.key.file", "web volumes"}; !slices.Equal(places, want) {
+		t.Errorf("the stops are about %q, want %q", places, want)
+	}
+	for _, stop := range plan.Stops {
+		if want := "it is at an address"; !strings.Contains(stop.Text, want) {
+			t.Errorf("%s says %q, want it to say %q", stop.Option, stop.Text, want)
+		}
+	}
+	if len(plan.Volumes) != 0 {
+		t.Errorf("the plan has the volumes %+v, want none", plan.Volumes)
+	}
 }
 
 func TestImportStopsAtTheNameOfAProjectThatExists(t *testing.T) {
@@ -458,10 +528,15 @@ services:
 	if got["third"] < 80 {
 		t.Errorf("third has the port %d, which nori cannot open", got["third"])
 	}
-	places := placesOf(plan.Choices)
-	slices.Sort(places)
-	if want := []string{"second ports", "third ports"}; !slices.Equal(places, want) {
-		t.Errorf("the choices are about %q, want %q", places, want)
+	const change = ". To choose another one, change it in ports of the Compose file"
+	for service, want := range map[string]string{
+		"first":  "",
+		"second": fmt.Sprintf("it is %d and not %d, because first has it already%s", got["second"], port, change),
+		"third":  fmt.Sprintf("it is %d and not 22, because the user nori cannot open a port below 80%s", got["third"], change),
+	} {
+		if text := textAbout(plan.Choices, service, "ports"); text != want {
+			t.Errorf("the plan says about the port of %s: %q, want %q", service, text, want)
+		}
 	}
 }
 
@@ -831,7 +906,7 @@ func TestImportSendsAtMost4MiB(t *testing.T) {
 		if len(plan.Stops) == 0 {
 			t.Fatal("nothing stops the import")
 		}
-		if want := "/large has more than 256 KiB"; !strings.HasPrefix(plan.Stops[0].Text, want) {
+		if want := "/large: a config file can have at most 256 KiB"; !strings.HasPrefix(plan.Stops[0].Text, want) {
 			t.Errorf("the plan says %q, want %q", plan.Stops[0].Text, want)
 		}
 	})
@@ -968,6 +1043,7 @@ services:
     working_dir: /${TRACKER}
     ports: ["${PORT}:${PORT}"]
     mem_limit: ${PORT}m
+    tmpfs: ["/cache:size=${PORT}k", "/run:mode=${PORT}"]
     extra_hosts: ["host:${ADDRESS}"]
     network_mode: ${TRACKER}
     pid: ${TRACKER}

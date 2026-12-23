@@ -22,10 +22,16 @@ type app struct {
 	State    string `json:"state"`
 	Failures int    `json:"failures"`
 	Document struct {
-		Image        string            `json:"image"`
-		Variables    map[string]string `json:"variables"`
-		Ports        []appPort         `json:"ports"`
-		Dependencies []dependency      `json:"dependencies"`
+		Image      string            `json:"image"`
+		Entrypoint []string          `json:"entrypoint"`
+		Command    []string          `json:"command"`
+		Variables  map[string]string `json:"variables"`
+		Files      []secretFile      `json:"secret_files"`
+		Ports      []appPort         `json:"ports"`
+		Health     struct {
+			Test []string `json:"test"`
+		} `json:"health_check"`
+		Dependencies []dependency `json:"dependencies"`
 	} `json:"document"`
 	Image    string         `json:"image"`
 	Ports    []appPort      `json:"ports"`
@@ -53,6 +59,7 @@ type appOperation struct {
 	Result   string    `json:"result"`
 	Reason   string    `json:"reason"`
 	Made     int       `json:"revision"`
+	Exposed  []string  `json:"exposed_secrets"`
 	Steps    []struct {
 		Step string `json:"step"`
 	} `json:"steps"`

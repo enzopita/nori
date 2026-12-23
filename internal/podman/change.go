@@ -17,7 +17,7 @@ import (
 //
 // Until its container is replaced, a failure leaves the app as it was. If the app does
 // not become ready after that, it gets its unit from before again, once. The journal
-// has that unit, so that the machine can go on or go back after an interruption. The
+// has both units, so that the machine can go on or go back after an interruption. The
 // volumes that the change created then stay, because the app can have written in them.
 func change(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (app.Outcome, error) {
 	made, err := journal.Made()
@@ -77,12 +77,17 @@ func change(ctx context.Context, order app.Order, confidential app.Confidential,
 
 // prepareChange does all that comes before the container of an app is replaced. It
 // changes nothing that the app has, and can run again after an interruption. If it
-// fails, what is left are the image, the secrets and the volumes of the operation.
+// fails, what is left are the image, and the config files, secrets and volumes of the
+// operation.
 func prepareChange(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
 	if err := refuseContainerOfOthers(ctx, order.App.ID); err != nil {
 		return err
 	}
 	prepared, err := obtain(ctx, order, confidential, journal)
+	if err != nil {
+		return err
+	}
+	next, err := prepared.unit()
 	if err != nil {
 		return err
 	}
@@ -96,32 +101,27 @@ func prepareChange(ctx context.Context, order app.Order, confidential app.Confid
 		return err
 	}
 	return journal.Keep(func(m *Made) {
-		m.Image, m.DataFolders, m.ImageHasCheck, m.Unit = prepared.image, prepared.dataFolders, prepared.imageHasCheck, unit
+		m.Image, m.DataFolders, m.ImageHasCheck = prepared.image, prepared.dataFolders, prepared.imageHasCheck
+		m.Unit, m.Next = unit, string(next)
 	})
 }
 
 // clearChange removes what prepareChange left of a change that will not happen, except
-// for the image. The app has its unit from before.
+// for the image. The app has its unit from before. It goes on after a failure, so that as
+// little as possible stays.
 func clearChange(ctx context.Context, order app.Order) error {
-	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeVolumesOf(ctx, order.Operation))
+	return errors.Join(removeSecrets(ctx, ofOperation(order)), removeFilesOf(order.App.ID, ofOperation(order)),
+		removeVolumesOf(ctx, order.Operation))
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
 // replaces the container, and returns why the app did not become ready, if it did not.
 func applyChange(ctx context.Context, order app.Order, made Made, journal Journal) error {
-	variables, err := deliver(order)
-	if err != nil {
-		return err
-	}
-	content, err := configurationOf(order, made.Image, made.DataFolders, variables).unit()
-	if err != nil {
-		return err
-	}
 	if order.Stopped {
 		if err := journal.Commit(); err != nil {
 			return err
 		}
-		return writeUnit(ctx, order.App.ID, content)
+		return writeUnit(ctx, order.App.ID, []byte(made.Next))
 	}
 	if !made.Replaced {
 		if err := journal.Begin(app.Stopping); err != nil {
@@ -129,7 +129,7 @@ func applyChange(ctx context.Context, order app.Order, made Made, journal Journa
 		}
 		// systemd learns the unit while the container from before still runs, so that the
 		// app is down for as little as possible.
-		if err := writeUnit(ctx, order.App.ID, startingWithMachine(string(content))); err != nil {
+		if err := writeUnit(ctx, order.App.ID, startingWithMachine(made.Next)); err != nil {
 			return err
 		}
 		if err := stopUnit(ctx, order.App.ID); err != nil {
@@ -194,15 +194,15 @@ func startingWithMachine(unit string) []byte {
 	return []byte(unit)
 }
 
-// cleanBefore is cleanAfter for a change that stays: the secrets from before it go.
+// cleanBefore is cleanAfter for a change that stays: what the app had before it goes.
 func cleanBefore(ctx context.Context, order app.Order) {
 	cleanAfter(ctx, order, func(name string) bool { return ofApp(order.App.ID)(name) && !ofOperation(order)(name) })
 }
 
-// cleanAfter removes the secrets that the app does not need after a change. If that
-// fails, they stay until the app is changed again or removed.
+// cleanAfter removes the secrets and the config files that the app does not need after a
+// change. If that fails, they stay until the app is changed again or removed.
 func cleanAfter(ctx context.Context, order app.Order, doomed func(name string) bool) {
-	if err := removeSecrets(ctx, doomed); err != nil {
-		slog.Error("could not remove the secrets that an app does not need anymore", "app", order.App.ID, "error", err)
+	if err := errors.Join(removeSecrets(ctx, doomed), removeFilesOf(order.App.ID, doomed)); err != nil {
+		slog.Error("could not remove the secrets and the config files that an app does not need anymore", "app", order.App.ID, "error", err)
 	}
 }

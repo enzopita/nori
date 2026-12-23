@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -190,7 +189,6 @@ func (c *converter) convertService(name string) {
 		}
 	}
 	slices.SortFunc(s.document.Variables, func(a, b Variable) int { return strings.Compare(a.Name, b.Name) })
-	s.checkFiles()
 }
 
 func boolText(value bool) string {
@@ -223,7 +221,7 @@ func (s *service) expandPlain(key, text string) (Text, bool) {
 	}
 	for _, p := range found.parts {
 		if p.kind == secretPart {
-			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", "--not-secret "+p.use.variable)
+			s.stopAt(key, refusesIt+", and "+p.use.variable+" is one", s.notSecret(p.use.variable)...)
 			return Text{}, false
 		}
 	}
@@ -408,10 +406,7 @@ func (s *service) options(key string, value any) {
 	case "user":
 		d.User = loaded.text(loaded.User)
 	case "working_dir":
-		d.WorkingDirectory = loaded.text(loaded.WorkingDir)
-		if !path.IsAbs(loaded.WorkingDir) {
-			s.stopAt(key, "it is not a path from the root of the app, such as /app")
-		}
+		d.WorkingDirectory = loaded.cleaned(loaded.WorkingDir)
 	case "stop_signal":
 		d.StopSignal = loaded.text(loaded.StopSignal)
 	case "stop_grace_period":
@@ -427,7 +422,11 @@ func (s *service) options(key string, value any) {
 	case "cpus":
 		d.CPUs = number(loaded, decimal(loaded.CPUS))
 	case "pids_limit":
-		d.Processes = number(loaded, max(loaded.PidsLimit, 0)) // -1 is for no limit
+		if loaded.PidsLimit <= 0 { // no limit
+			s.differ(s.name, key, "an app always has a limit of processes and threads, which is 2048 without another one")
+			return
+		}
+		d.Processes = number(loaded, loaded.PidsLimit)
 	case "shm_size":
 		d.ShmSize = number(loaded, int64(loaded.ShmSize))
 	case "ulimits":
@@ -549,6 +548,9 @@ func (s *service) restart(key, restart string) {
 	if restart == restartNo {
 		s.runsOnce[s.name] = key
 		return
+	}
+	if !strings.HasPrefix(restart, "on-failure") { // which says nothing about one that ends well
+		s.runsAlways[s.name] = true
 	}
 	s.differ(s.name, key, whenItRuns)
 }

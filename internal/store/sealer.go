@@ -127,10 +127,14 @@ func (s sealer) seal(label string, secret []byte) []byte {
 	return s.aead.Seal(nil, nil, secret, []byte(label)) //nolint:gosec // G407: this AEAD creates its own nonce
 }
 
+// ErrUnreadable means that the key of the server does not open a secret, because one of
+// the two is damaged, or of another server.
+var ErrUnreadable = errors.New(keyName + " does not belong to this data")
+
 func (s sealer) open(label string, sealed []byte) ([]byte, error) {
 	secret, err := s.aead.Open(nil, nil, sealed, []byte(label))
 	if err != nil {
-		return nil, fmt.Errorf("decrypt the %s: %s does not belong to this data", label, keyName)
+		return nil, fmt.Errorf("decrypt the %s: %w", label, ErrUnreadable)
 	}
 	return secret, nil
 }

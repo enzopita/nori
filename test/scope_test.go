@@ -33,7 +33,11 @@ func scopeOver(projects ...project) scope {
 // readJSON reads the output of a command in JSON.
 func readJSON[T any](c *computer, args ...string) T {
 	c.t.Helper()
-	r := c.nori("", append(args, "--json")...)
+	end := slices.Index(args, "--") // what follows is for an app
+	if end < 0 {
+		end = len(args)
+	}
+	r := c.nori("", slices.Insert(slices.Clone(args), end, "--json")...)
 	if r.exitCode != 0 {
 		c.t.Fatalf("%v exited with %d: %s", args, r.exitCode, r.stderr)
 	}
@@ -432,21 +436,25 @@ var operationUsers = map[string]struct{ who, body string }{
 	"post /api/v1/projects/{project}/registry-credentials":              {forProject, `{"registry":"ghcr.io","user":"octocat","password":"x"}`},
 	"put /api/v1/projects/{project}/registry-credentials/{registry}":    {forProject, `{"password":"x"}`},
 	"delete /api/v1/projects/{project}/registry-credentials/{registry}": {forProject, ""},
-	"get /api/v1/volumes":                                {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects/{project}/volumes/{volume}":    {forProject, ""},
-	"delete /api/v1/projects/{project}/volumes/{volume}": {forProject, "?id=aaaaaaaaaaaa"},
-	"post /api/v1/projects":                              {forInstallation, `{"name":"mine"}`},
-	"post /api/v1/import-plans":                          {forInstallation, `{"file":"x"}`},
-	"post /api/v1/machines/{name}/accept":                {forInstallation, `{"refusal":"x"}`},
-	"delete /api/v1/machines/{name}":                     {forInstallation, ""},
-	"post /api/v1/join-tokens":                           {forInstallation, ""},
-	"post /api/v1/join":                                  {forJoinToken, `{}`},
-	"get /api/v1/access-tokens":                          {forInstallation, ""},
-	"post /api/v1/access-tokens":                         {forInstallation, `{"name":"mine","permission":"admin","scope":{"kind":"installation"}}`},
-	"delete /api/v1/access-tokens/{name}":                {forInstallation, ""},
-	"get /api/v1/audit-log":                              {forInstallation, ""},
-	"post /api/v1/operations/{operation}/cancel":         {forOperation, ""},
-	"get /api/v1/request-keys/{key}":                     {forKeyOwner, ""},
+	"get /api/v1/projects/{project}/secrets":                            {forProject, ""},
+	"post /api/v1/projects/{project}/secrets":                           {forProject, `{"name":"PASSWORD","value":"x"}`},
+	"get /api/v1/projects/{project}/secrets/{secret}":                   {forProject, ""},
+	"delete /api/v1/projects/{project}/secrets/{secret}":                {forProject, "?id=aaaaaaaaaaaa"},
+	"get /api/v1/volumes":                                               {forAnyone, ""}, // only the ones of its projects
+	"get /api/v1/projects/{project}/volumes/{volume}":                   {forProject, ""},
+	"delete /api/v1/projects/{project}/volumes/{volume}":                {forProject, "?id=aaaaaaaaaaaa"},
+	"post /api/v1/projects":                                             {forInstallation, `{"name":"mine"}`},
+	"post /api/v1/import-plans":                                         {forInstallation, `{"file":"x"}`},
+	"post /api/v1/machines/{name}/accept":                               {forInstallation, `{"refusal":"x"}`},
+	"delete /api/v1/machines/{name}":                                    {forInstallation, ""},
+	"post /api/v1/join-tokens":                                          {forInstallation, ""},
+	"post /api/v1/join":                                                 {forJoinToken, `{}`},
+	"get /api/v1/access-tokens":                                         {forInstallation, ""},
+	"post /api/v1/access-tokens":                                        {forInstallation, `{"name":"mine","permission":"admin","scope":{"kind":"installation"}}`},
+	"delete /api/v1/access-tokens/{name}":                               {forInstallation, ""},
+	"get /api/v1/audit-log":                                             {forInstallation, ""},
+	"post /api/v1/operations/{operation}/cancel":                        {forOperation, ""},
+	"get /api/v1/request-keys/{key}":                                    {forKeyOwner, ""},
 }
 
 func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {

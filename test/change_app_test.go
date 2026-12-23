@@ -50,6 +50,7 @@ func TestAppChangesInSeveralOptionsWithOneInterruption(t *testing.T) {
 // of an app.
 func (tool *tool) replace(from app, document string) *http.Response {
 	tool.t.Helper()
+	tool.http.Timeout = answerLimit // as in createWith
 	return tool.send(http.MethodPut, "/api/v1/projects/blog/apps/web", "Bearer "+tool.server.token(),
 		strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":%d,"document":%s}`, from.ID, from.Revision.Number, document)))
 }

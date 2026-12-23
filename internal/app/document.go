@@ -22,9 +22,29 @@ import (
 // podman package writes, and a flag of nori app create.
 type Document struct {
 	Image string `json:"image" maxLength:"1024" doc:"Image of the app, written as for Docker, such as nginx:1.29 or ghcr.io/owner/site:2. Without a registry it is of Docker Hub, and without a tag it is latest"`
+	// Entrypoint and Command are as a person wrote them, and nil for the ones of the
+	// image. Arguments says what the app receives.
+	Entrypoint []string `json:"entrypoint,omitzero" maxItems:"1000" doc:"Program that the app runs, and arguments that go before the command. Without it, the app has the one of the image, and an empty list is none. As in Docker, an app with an entrypoint of its own does not run the command of the image. In each argument, ${NAME} becomes the value of the secret NAME of the project, which every user of the machine can then see, and $${ becomes ${. Any other ${ is refused"`
+	Command    []string `json:"command,omitzero" maxItems:"1000" doc:"Arguments of the entrypoint, or the program with its arguments if there is no entrypoint. Without it, the app has the one of the image, and an empty list is none. Nothing reads it as a shell does. ${NAME} and $${ mean what they do in the entrypoint. Both have at most 128 KiB together, with the values of their secrets"`
 	// Variables are as a person wrote them. Environment says what the app receives.
-	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that $${ becomes ${. Any other ${ is refused, because it is kept for secrets. A variable has at most 128 KiB, with its name, and all of them have at most 1 MiB together"`
-	Ports     []Port            `json:"ports,omitempty" maxItems:"100" doc:"Ports of the container that are also open on 127.0.0.1 of the machine, and on no other address"`
+	Variables map[string]string `json:"variables,omitempty" maxProperties:"1000" doc:"Variables that the app receives, by name. A name has up to 255 letters, digits, _, . and -, and starts with a letter or _. The app receives each value exactly as it is here, except that ${NAME} becomes the value of the secret NAME of the project, and $${ becomes ${. Any other ${ is refused. A variable has at most 128 KiB, with its name and the values of its secrets, and all of them have at most 1 MiB together, with the entrypoint and the command"`
+	// SecretFiles are for the programs that read a password or a key from a file.
+	SecretFiles      []SecretFile `json:"secret_files,omitempty" maxItems:"100" doc:"Files of the app that have the whole value of a secret, and nothing else. The app can read them, and what it writes there is gone when it starts again. All of them have at most 1 MiB together"`
+	Ports            []Port       `json:"ports,omitempty" maxItems:"100" doc:"Ports of the container that are also open on 127.0.0.1 of the machine, and on no other address"`
+	User             string       `json:"user,omitempty" minLength:"1" maxLength:"129" doc:"User that the app runs as, by its ID or by its name in the image, such as 1000, 1000:1001 with a group, or postgres. Without it, the one of the image. No user of an app is one of the machine, not even root"`
+	WorkingDirectory string       `json:"working_directory,omitempty" minLength:"1" maxLength:"1024" doc:"Folder where the app starts, which the image has. Without it, the one of the image"`
+	Memory           int64        `json:"memory,omitempty" minimum:"1" doc:"How many bytes of memory the app can use, at least 6 MiB, and as much of the swap. Linux ends the app if it needs more. Without it, there is no limit"`
+	CPUs             float64      `json:"cpus,omitempty" exclusiveMinimum:"0" doc:"How much of the CPUs of the machine the app can use: 1.5 is all the time of one and half of another. Without it, there is no limit"`
+	Processes        int64        `json:"processes,omitempty" minimum:"1" doc:"How many processes and threads the app can have at the same time. Without it, 2048"`
+	ShmSize          int64        `json:"shm_size,omitempty" minimum:"1" doc:"How many bytes /dev/shm can have, which is the memory that programs share. Without it, 64 MB"`
+	Tmpfs            []Tmpfs      `json:"tmpfs,omitempty" doc:"Folders of the app that are in memory, and empty each time that it starts"`
+	Ulimits          []Ulimit     `json:"ulimits,omitempty" doc:"Limits of each process of the app. The others are the ones of the machine"`
+	Init             bool         `json:"init,omitempty" doc:"Whether a small program starts the one of the app, passes signals to it, and collects the processes that end. It is for an app that does not do this itself"`
+	ReadOnly         bool         `json:"read_only,omitempty" doc:"Whether the app can write only to its volumes and in memory, which are the folders of tmpfs, /tmp, /var/tmp, /run and /dev/shm"`
+	ExtraHosts       []ExtraHost  `json:"extra_hosts,omitempty" doc:"Hosts that the app reaches by a name, although no DNS server knows them"`
+	StopSignal       string       `json:"stop_signal,omitempty" minLength:"1" maxLength:"64" doc:"Signal that asks the app to stop, such as SIGINT. Without it, the one of the image, or SIGTERM"`
+	StopTimeout      string       `json:"stop_timeout,omitempty" minLength:"1" maxLength:"64" doc:"How long the app has to stop before Linux ends it, such as 1m30s, up to 1 hour. Without it, 10 seconds"`
+	Files            []File       `json:"files,omitempty" doc:"Config files of the app, which can read them and not change them. Each one can have 256 KiB, and all of them 1 MiB together, as the app reads them"`
 	// Volumes can be more than one in different folders, also the same one twice.
 	Volumes []UsedVolume `json:"volumes,omitempty" doc:"Volumes of the project that the app uses, each one in a folder of its own. A volume outlives the app, and other apps of the project on the same machine can use it too"`
 	// HealthCheck is nil if nobody chose anything about it.
@@ -47,14 +67,21 @@ func (e InvalidError) Error() string { return fmt.Sprintf("%s: %s", e.Option, e.
 
 func (e InvalidError) Unwrap() error { return e.Reason }
 
-// Check returns an InvalidError if the document has an option that no app can have.
-// The server checks a document before it keeps it, and the agent checks it again,
-// because it trusts nothing that the server says.
+// Check returns an InvalidError if the document has an option that no app can have,
+// whatever the values of its secrets are. The server checks a document before it keeps
+// it, and the agent checks it again, because it trusts nothing that the server says.
 func (d Document) Check() error {
 	if _, err := FullImage(d.Image); err != nil {
 		return InvalidError{"image", err}
 	}
-	if _, err := d.Environment(); err != nil {
+	if err := d.checkSecretFiles(); err != nil {
+		return err
+	}
+	if err := d.checkOptions(); err != nil {
+		return err
+	}
+	// Without the values of the secrets, only what the person wrote counts.
+	if _, _, err := d.parseTexts(func(string) (int, bool) { return 0, true }); err != nil {
 		return err
 	}
 	if d.HealthCheck != nil {
@@ -66,9 +93,6 @@ func (d Document) Check() error {
 		return InvalidError{"ready_timeout", err}
 	}
 	if err := d.CheckPorts(); err != nil {
-		return err
-	}
-	if err := CheckVolumes(d.Volumes); err != nil {
 		return err
 	}
 	return checkDependencies(d.Dependencies)

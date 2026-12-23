@@ -42,7 +42,15 @@ var changingCommands = map[string]struct {
 		args: []string{"registry", "replace", "blog", "ghcr.io"}, stdin: registryPassword, prepare: addsCredential,
 	},
 	"registry remove": {args: []string{"registry", "remove", "blog", "ghcr.io"}, prepare: addsCredential},
-	"token create":    {args: []string{"token", "create", "mine", "--permission", "operate"}, shownOnce: true},
+	"secret create":   {args: []string{"secret", "create", "blog/PASSWORD"}, stdin: secretValue},
+	"secret delete": {
+		args: []string{"secret", "delete", "blog/PASSWORD", "--yes"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.createSecret("blog/PASSWORD", secretValue)
+			return nil
+		},
+	},
+	"token create": {args: []string{"token", "create", "mine", "--permission", "operate"}, shownOnce: true},
 	"token revoke": {
 		args: []string{"token", "revoke", "mine"},
 		prepare: func(_ *testing.T, admin, _ *computer) []string {
@@ -143,26 +151,130 @@ func checkTokenLost(t *testing.T, r result) {
 
 func TestCommandRepeatedWithAnotherPasswordIsRefused(t *testing.T) {
 	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	admin.createProject("blog")
-	add := func(password string) result {
-		return admin.nori(password, "registry", "add", "blog", "ghcr.io", "--user", "octocat", "--json", "--request-key", "key-1")
-	}
-	if r := add(registryPassword); r.exitCode != 0 {
-		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
-	}
+	for name, args := range map[string][]string{
+		"registry add":  {"registry", "add", "blog", "ghcr.io", "--user", "octocat"},
+		"secret create": {"secret", "create", "blog/PASSWORD"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin := startServerAndSignIn(t)
+			admin.createProject("blog")
+			add := func(password string) result {
+				return admin.nori(password, append(slices.Clone(args), "--json", "--request-key", "key-1")...)
+			}
+			if r := add(registryPassword); r.exitCode != 0 {
+				t.Fatalf("exited with %d: %s", r.exitCode, r.stderr)
+			}
 
-	r := add("another-password")
-	if got, want := parseFailure(t, r.stderr).Code, "request-key-reused"; got != want {
-		t.Errorf("the code is %q, want %q: %s", got, want, r.stderr)
+			r := add("another-password")
+			if got, want := parseFailure(t, r.stderr).Code, "request-key-reused"; got != want {
+				t.Errorf("the code is %q, want %q: %s", got, want, r.stderr)
+			}
+			for _, password := range []string{registryPassword, "another-password"} {
+				if strings.Contains(r.stdout+r.stderr, password) {
+					t.Errorf("the refusal has a password: %s", r.stdout+r.stderr)
+				}
+			}
+			if again := add(registryPassword); again.exitCode != 0 {
+				t.Errorf("with the password of the first time, it exited with %d: %s", again.exitCode, again.stderr)
+			}
+		})
 	}
-	for _, password := range []string{registryPassword, "another-password"} {
-		if strings.Contains(r.stdout+r.stderr, password) {
-			t.Errorf("the refusal has a password: %s", r.stdout+r.stderr)
+}
+
+// The person wants what a config file has, and the command only says where it is.
+func TestAppCommandRepeatedWithSomethingElseIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(admin *computer, args []string) []string{
+		"another content of a config file": func(admin *computer, args []string) []string {
+			admin.personFile("x.conf", "new", 0o600)
+			return args
+		},
+		"a command that is empty": func(_ *computer, args []string) []string { return append(args, "--") },
+	} {
+		for _, action := range []string{"create", "change"} {
+			t.Run(action+" with "+name, func(t *testing.T) {
+				t.Parallel()
+				_, admin, web := startServerWithMachine(t)
+				if action == "change" {
+					admin.createdApp("blog/web")
+				}
+				args := []string{
+					"app", action, "blog/web", "--image", "nginx:1.30", "--file", admin.personFile("x.conf", "old", 0o600) + ":/x",
+					"--json", "--request-key", "key-1",
+				}
+				first := readJSON[appOperation](admin, args...)
+
+				r := admin.nori("", change(admin, slices.Clone(args))...)
+				if got, want := parseFailure(t, r.stderr).Code, "request-key-reused"; got != want {
+					t.Errorf("the code is %q, want %q: %s", got, want, r.stderr)
+				}
+				admin.personFile("x.conf", "old", 0o600)
+				if again := readJSON[appOperation](admin, args...); again.ID != first.ID {
+					t.Errorf("the same command answered with the operation %s, want %s", again.ID, first.ID)
+				}
+				if got, want := web.filesOfApps(), []string{"old"}; !slices.Equal(got, want) {
+					t.Errorf("the machine has files with %q, want %q", got, want)
+				}
+			})
 		}
 	}
-	if again := add(registryPassword); again.exitCode != 0 {
-		t.Errorf("with the password of the first time, it exited with %d: %s", again.exitCode, again.stderr)
+}
+
+// Apps can use the secret, so the command says that it is there, and never its value.
+func TestGeneratedSecretIsNotShownAgain(t *testing.T) {
+	t.Parallel()
+	_, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	create := func(args ...string) result {
+		return admin.nori("", append([]string{"secret", "create", "blog/PASSWORD", "--generate", "--show", "--request-key", "key-1"}, args...)...)
+	}
+	if r := create(); r.exitCode != 0 {
+		t.Fatalf("secret create exited with %d: %s", r.exitCode, r.stderr)
+	}
+
+	// Whatever a command of the test prints is searched for the value.
+	again := create()
+	if again.exitCode != exitFailure || again.stdout != "" {
+		t.Errorf("the second time, it exited with %d and printed %q, want %d and nothing", again.exitCode, again.stdout, exitFailure)
+	}
+	if want := "nori secret delete blog/PASSWORD"; !strings.Contains(again.stderr, want) {
+		t.Errorf("printed %q, want it to say %q", again.stderr, want)
+	}
+	if got, want := parseFailure(t, create("--json").stderr).Code, "secret-lost"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
+	if got := admin.secretNames("blog"); !slices.Equal(got, []string{"PASSWORD"}) {
+		t.Errorf("the project has the secrets %q, want the one from the first time", got)
+	}
+}
+
+// Nobody saw this value, so the test learns it from the app that receives it.
+func TestGeneratedSecretThatNobodyAskedToSeeIsNotKept(t *testing.T) {
+	t.Parallel()
+	s, admin, web := startServerWithMachine(t)
+	create := []string{"secret", "create", "blog/PASSWORD", "--generate", "--json", "--request-key", "key-1"}
+	first := admin.nori("", create...)
+	if first.exitCode != 0 {
+		t.Fatalf("secret create exited with %d: %s", first.exitCode, first.stderr)
+	}
+	created := admin.createdApp("blog/web", "--variable", "PASSWORD="+asSecret("PASSWORD"), "--request-key", "key-2")
+	value := web.variablesInSecrets(created.ID)["PASSWORD"]
+	if !generatedPattern.MatchString(value) {
+		t.Fatalf("the app receives a value of %d bytes, want 32 letters and digits", len(value))
+	}
+	// From now on, whatever a command prints and the data of the server are searched for it.
+	searchFor(t, value)
+
+	if again := admin.nori("", create...); again.stdout != first.stdout {
+		t.Errorf("the second time, it printed %q, want %q", again.stdout, first.stdout)
+	}
+	for _, key := range []string{"key-1", "key-2"} {
+		status, answer := newTool(t, s).askAboutKey("Bearer "+s.token(), key, "")
+		if status != http.StatusOK {
+			t.Errorf("the server answered %d about %s: %s", status, key, answer)
+		}
+		checkNoSecret(t, "what the server says about "+key, []byte(answer))
 	}
 }
 

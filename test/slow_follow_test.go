@@ -114,20 +114,28 @@ func (l *endlessLog) waits() time.Duration { return time.Since(time.Unix(0, l.ta
 // machineThatNeverStopsWriting connects a machine whose app blog/web has an endless log.
 func machineThatNeverStopsWriting(t *testing.T) (*server, *computer, *endlessLog) {
 	t.Helper()
+	log := &endlessLog{line: fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
+		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))}
+	s, admin := machineThatWritesLog(t, log.write)
+	return s, admin, log
+}
+
+// machineThatWritesLog connects a machine that someone else controls, with the app
+// blog/web, which says this while the server follows the log of the app.
+func machineThatWritesLog(t *testing.T, writesLog func(server io.Writer)) (*server, *computer) {
+	t.Helper()
 	const created = `{"steps":["downloading"],"outcome":{"result":"succeeded","applied":true,"image":"docker.io/library/nginx@` + digestOfImage + `"}}`
 	s, admin := startServerAndSignIn(t)
 	admin.createProject("blog")
-	log := &endlessLog{line: fmt.Sprintf(`{"at":"2026-01-01T00:00:00Z","stream":"stdout","text":%q,"operation":"aaaaaaaaaaaa","container":"0123456789ab"}`+"\n",
-		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1000))))}
 	t.Cleanup(connectHostile(t, s, &hostile.Machine{
 		Certificate: admin.joinByHand(s, "web"),
 		Answers:     map[string]string{hostile.Description: hostile.HonestMachine, hostile.Apps: "{}"},
 		Progress:    created,
-		WritesLog:   log.write,
+		WritesLog:   writesLog,
 	}))
 	admin.waitForMachine("web", true)
 	admin.createdApp("blog/web")
-	return s, admin, log
+	return s, admin
 }
 
 func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // the server gives up on every caller at the same time
