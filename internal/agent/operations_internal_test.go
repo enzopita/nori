@@ -55,6 +55,23 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 		"with a variable that has NUL": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A": "x\x00B=y"})
 		},
+		"that waits for an app with an ID for a flag": waitingFor(func(d *app.Awaited) { d.ID = "--all" }),
+		"that waits for an app with a line in it":     waitingFor(func(d *app.Awaited) { d.Name = "db\nWants=x" }),
+		"that waits for the app itself":               waitingFor(func(d *app.Awaited) { d.ID = validOrder.App.ID }),
+		"that waits until something unknown":          waitingFor(func(d *app.Awaited) { d.Until = "happy" }),
+		"that waits for too long": waitingFor(func(d *app.Awaited) {
+			d.ReadyTimeout = "9000h"
+		}),
+		"that waits for an operation that leaves the directory": waitingFor(func(d *app.Awaited) { d.Operation = "../../../x" }),
+		"that waits for an app that its document does not name": func(o *app.Order) {
+			o.Dependencies = []app.Awaited{awaitedApp}
+		},
+		"that does not say which app its document names": func(o *app.Order) {
+			o.Document = &app.Document{Image: "nginx:1.29", Dependencies: []app.Dependency{{App: "db", Until: app.UntilHealthy}}}
+		},
+		"that stops after another app": func(o *app.Order) {
+			o.Action, o.Document, o.Dependencies = app.Stop, nil, []app.Awaited{awaitedApp}
+		},
 		"with a variable that is too large": func(o *app.Order) {
 			o.Document = withVariables(map[string]string{"A": strings.Repeat("x", 128<<10)})
 		},
@@ -71,6 +88,29 @@ func TestAgentRefusesAnOrderThatTheServerDoesNotSend(t *testing.T) {
 				t.Errorf("wrote %v down", files)
 			}
 		})
+	}
+}
+
+// awaitedApp is an app that another one can wait for.
+var awaitedApp = app.Awaited{ID: "bcdefghijklm", Name: "db", Until: app.UntilHealthy}
+
+// waitingFor makes an order wait for another app, with one thing about it that is not as
+// a server sends it.
+func waitingFor(change func(*app.Awaited)) func(*app.Order) {
+	awaited := awaitedApp
+	change(&awaited)
+	return func(o *app.Order) {
+		o.Document = &app.Document{Image: "nginx:1.29", Dependencies: []app.Dependency{{App: awaited.Name, Until: awaited.Until}}}
+		o.Dependencies = []app.Awaited{awaited}
+	}
+}
+
+func TestAgentAcceptsAnOrderThatWaitsForAnotherApp(t *testing.T) {
+	t.Parallel()
+	order := validOrder
+	waitingFor(func(d *app.Awaited) { d.ReadyTimeout, d.Operation = "5m", "cdefghijklmn" })(&order)
+	if err := check(order); err != nil {
+		t.Errorf("refuses an order that the server sends: %v", err)
 	}
 }
 

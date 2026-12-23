@@ -54,6 +54,8 @@ type Made struct {
 	// Image is the exact version of the image that the operation gives to the app. It
 	// is empty until all that the container needs is ready.
 	Image string `json:"image,omitempty"`
+	// ImageHasCheck says whether that image has a health check.
+	ImageHasCheck bool `json:"image_has_check,omitempty"`
 	// Unit is the one that the app had before a change.
 	Unit string `json:"unit,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
@@ -136,13 +138,15 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	image := made.Image
-	if image == "" {
-		if image, err = a.prepare(ctx, order, confidential, journal); err != nil {
+	if made.Image == "" {
+		if err := a.prepare(ctx, order, confidential, journal); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
 			return outcomeOf(ctx, false, errors.Join(err, a.clear(ctx, order.App)))
+		}
+		if made, err = journal.Made(); err != nil {
+			return app.Outcome{}, err
 		}
 	}
 	err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, journal)
@@ -153,7 +157,7 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	outcome.Image = image
+	outcome.Image, outcome.ImageHasCheck = made.Image, made.ImageHasCheck
 	if err != nil {
 		if err := stopUnit(ctx, order.App.ID); err != nil {
 			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
@@ -162,27 +166,27 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 	return outcome, nil
 }
 
-// prepare does all that comes before the container, and returns the exact version of
-// the image. It can run again after an interruption. If it fails, what is left goes
-// with clear, except for the image and the settings that all apps share.
-func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (image string, err error) {
-	made, err := obtain(ctx, order, confidential, journal)
+// prepare does all that comes before the container. It can run again after an
+// interruption. If it fails, what is left goes with clear, except for the image and the
+// settings that all apps share.
+func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) error {
+	prepared, err := obtain(ctx, order, confidential, journal)
 	if err != nil {
-		return "", err
+		return err
 	}
-	content, err := made.unit()
+	content, err := prepared.unit()
 	if err != nil {
-		return "", err
+		return err
 	}
 	a.reserving.Lock()
 	defer a.reserving.Unlock()
 	if err := reserve(ctx, order.App); err != nil {
-		return "", err
+		return err
 	}
 	if err := writeUnit(ctx, order.App.ID, content); err != nil {
-		return "", err
+		return err
 	}
-	return made.image, journal.Keep(func(m *Made) { m.Image = made.image })
+	return journal.Keep(func(m *Made) { m.Image, m.ImageHasCheck = prepared.image, prepared.imageHasCheck })
 }
 
 // obtain downloads the image of an order, and gives Podman what the unit of the app
@@ -196,13 +200,14 @@ func obtain(ctx context.Context, order app.Order, confidential app.Confidential,
 	if err := journal.Begin(app.Downloading); err != nil {
 		return configuration{}, err
 	}
-	image, err := download(ctx, order, confidential.Registry)
+	got, err := download(ctx, order, confidential.Registry)
 	if err != nil {
 		return configuration{}, err
 	}
 	// The registry was asked whether the project can still have the version that the
 	// app keeps, which can have two digests.
-	c := configuration{app: order.App, operation: order.Operation, image: cmp.Or(order.Image, image), variables: variables, document: *order.Document}
+	c := configurationOf(order, cmp.Or(order.Image, got.exact), variables)
+	c.imageHasCheck = got.hasCheck
 	if _, err := c.unit(); err != nil {
 		return configuration{}, err
 	}

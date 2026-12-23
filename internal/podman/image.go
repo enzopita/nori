@@ -14,24 +14,29 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// download downloads the image of an order, and returns the exact version that the
-// machine got. It fails if an app cannot run it here. If the app keeps the version that
-// it has, it downloads that one.
+// downloaded is what the machine got of an image.
+type downloaded struct {
+	exact    string // the version
+	hasCheck bool   // whether the image has a health check of its own
+}
+
+// download downloads the image of an order. It fails if an app cannot run it here. If
+// the app keeps the version that it has, it downloads that one.
 //
 // It asks the registry even if the machine has the image already, because another
 // project can have downloaded it with a credential that this one does not have.
-func download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (exact string, err error) {
+func download(ctx context.Context, order app.Order, credential *app.RegistryCredential) (downloaded, error) {
 	full, err := app.FullImage(cmp.Or(order.Image, order.Document.Image))
 	if err != nil {
-		return "", err
+		return downloaded{}, err
 	}
 	id, err := pull(ctx, source{image: full, project: order.App.Project.Name, credential: credential})
 	if err != nil {
-		return "", err
+		return downloaded{}, err
 	}
 	output, err := run(ctx, "image", "inspect", id)
 	if err != nil {
-		return "", fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
+		return downloaded{}, fmt.Errorf("the image %s was downloaded, and Podman cannot read it: %w", full, err)
 	}
 	var found []struct {
 		Digest       string `json:"Digest"`
@@ -40,25 +45,27 @@ func download(ctx context.Context, order app.Order, credential *app.RegistryCred
 		Config       struct {
 			Volumes map[string]struct{} `json:"Volumes"`
 		} `json:"Config"`
+		Healthcheck *healthcheck `json:"Healthcheck"`
 	}
 	if err := json.Unmarshal(output, &found); err != nil {
-		return "", fmt.Errorf("cannot read what Podman says of the image %s: %w", full, err)
+		return downloaded{}, fmt.Errorf("cannot read what Podman says of the image %s: %w", full, err)
 	}
 	if len(found) != 1 {
-		return "", fmt.Errorf("the image %s was downloaded, and Podman does not have it", full)
+		return downloaded{}, fmt.Errorf("the image %s was downloaded, and Podman does not have it", full)
 	}
 	// Podman downloads an image that has only one version whatever that one is for.
 	if found[0].OS != runtime.GOOS || found[0].Architecture != runtime.GOARCH {
-		return "", noVersion(full)
+		return downloaded{}, noVersion(full)
 	}
 	if folders := slices.Sorted(maps.Keys(found[0].Config.Volumes)); len(folders) > 0 {
-		return "", fmt.Errorf("the image %s keeps data in %s, and Nori has no volumes yet: the app would lose that data each time that it starts",
+		return downloaded{}, fmt.Errorf("the image %s keeps data in %s, and Nori has no volumes yet: the app would lose that data each time that it starts",
 			full, strings.Join(folders, ", "))
 	}
 	// An image for several architectures has a digest, and each of its versions has
 	// another. This is one of the two, as the version of Podman prefers. Neither ever
 	// means another image, but two digests can mean the same one.
-	return app.ExactImage(full, found[0].Digest)
+	exact, err := app.ExactImage(full, found[0].Digest)
+	return downloaded{exact: exact, hasCheck: found[0].Healthcheck.exists()}, err
 }
 
 // pull downloads an image, and returns its ID.

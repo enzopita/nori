@@ -61,6 +61,9 @@ type Order struct {
 	// its document has it. It is only for Start and Restart, and for Change, which can go
 	// back to that revision.
 	ReadyTimeout string `json:"ready_timeout,omitempty"`
+	// Dependencies are the apps for which this one waits before it starts, in the order
+	// of the document that it gets or has. It is only for the actions that start an app.
+	Dependencies []Awaited `json:"dependencies,omitempty"`
 }
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
@@ -108,6 +111,9 @@ type Outcome struct {
 	// work like that. Otherwise, what a person wanted of it before still holds.
 	Applied bool   `json:"applied"`
 	Image   string `json:"image,omitempty"` // exact version that the app has, if Create or Change was applied
+	// ImageHasCheck says whether the image has a health check, if Create or Change was
+	// applied.
+	ImageHasCheck bool `json:"image_has_check,omitempty"`
 }
 
 // Progress is how far an agent is with an operation.

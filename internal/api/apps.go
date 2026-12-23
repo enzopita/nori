@@ -181,7 +181,7 @@ func (r routes) registerApps() {
 		Description:   "The answer comes before the app exists. The operation says when the app is ready, or why it is not.",
 		DefaultStatus: http.StatusAccepted,
 		MaxBodyBytes:  app.MaxDocument,
-	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		Body    NewApp
 	},
@@ -196,7 +196,7 @@ func (r routes) registerApps() {
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
 		if err != nil {
-			return nil, err
+			return nil, invalidDocument(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
@@ -224,17 +224,17 @@ func (r routes) registerApps() {
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
 		started, err := r.projects.ChangeApp(ctx, identityFrom(ctx), string(request.Project), string(request.App), from, request.Body.Document)
 		if err != nil {
-			return nil, err
+			return nil, invalidDocument(err)
 		}
 		return &operationResponse{Body: operationOf(started)}, nil
 	})
 
-	r.registerAppChange("start", "Start the operation that starts an app",
+	r.registerAppChange("start", "Start the operation that starts an app", []failure{dependencyGone},
 		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
 		r.projects.StartApp)
-	r.registerAppChange("stop", "Start the operation that stops an app",
+	r.registerAppChange("stop", "Start the operation that stops an app", nil,
 		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
-	r.registerAppChange("restart", "Start the operation that stops an app and starts it again",
+	r.registerAppChange("restart", "Start the operation that stops an app and starts it again", []failure{dependencyGone},
 		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
 
 	register(r.api, huma.Operation{
@@ -262,7 +262,7 @@ func (r routes) registerApps() {
 
 // registerAppChange registers an operation that starts one of Nori, on an app that
 // exists.
-func (r routes) registerAppChange(action, summary, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
+func (r routes) registerAppChange(action, summary string, also []failure, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
 	register(r.api, huma.Operation{
 		OperationID:   action + "-app",
 		Method:        http.MethodPost,
@@ -270,7 +270,7 @@ func (r routes) registerAppChange(action, summary, description string, start fun
 		Summary:       summary,
 		Description:   description,
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), func(ctx context.Context, request *struct {
 		Project ProjectName `path:"project" doc:"Name of the project"`
 		App     AppName     `path:"app" doc:"Name of the app"`
 	},

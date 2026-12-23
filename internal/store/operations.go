@@ -23,7 +23,11 @@ type Operation struct {
 	Result   app.Result
 	Reason   string // why it did not succeed, if it ended like that
 	// Allowed says that the machine may have changed something.
-	Allowed   bool
+	Allowed bool
+	// Awaited are the apps for which the machine waits before it starts this one. They
+	// are here only until the operation is given to the machine, right after it was
+	// accepted, because the machine has them from then on.
+	Awaited   []app.Awaited
 	CreatedAt time.Time
 	EndedAt   time.Time // zero while it runs
 }
@@ -210,6 +214,14 @@ func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, 
 		return err
 	}
 	_, err = c.tx.ExecContext(ctx, `UPDATE apps SET revision = (SELECT max(number) FROM revisions WHERE app_id = apps.id) WHERE id = ?`, c.Operation.App.ID)
+	return err
+}
+
+// SetImageHasCheck records whether the image of the current revision of the app has a
+// health check.
+func (c *OperationChange) SetImageHasCheck(ctx context.Context, has bool) error {
+	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET image_has_check = ?2
+		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID, has)
 	return err
 }
 

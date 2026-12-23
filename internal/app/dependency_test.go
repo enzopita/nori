@@ -62,3 +62,16 @@ func TestAppsThatWaitForEachOtherHaveNoOrder(t *testing.T) {
 		})
 	}
 }
+
+// The command line refuses these before a document has them.
+func TestDocumentNamesEachDependencyOnce(t *testing.T) {
+	t.Parallel()
+	document := app.Document{Image: "nginx:1.29", Dependencies: []app.Dependency{{App: "db", Until: app.UntilStarted}, {App: "db", Until: app.UntilHealthy}}}
+	invalid, ok := errors.AsType[app.InvalidError](document.Check())
+	if !ok {
+		t.Fatal("the document is valid, want it to be refused")
+	}
+	if want := "dependencies[1].app"; invalid.Option != want {
+		t.Errorf("the refused option is %q, want %q", invalid.Option, want)
+	}
+}

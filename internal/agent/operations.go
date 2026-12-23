@@ -207,6 +207,9 @@ func check(order app.Order) error {
 	if order.Image != "" && !app.IsExact(order.Image) {
 		return errors.New("the server sent an order to keep a version of an image that is not exact")
 	}
+	if err := checkDependencies(order); err != nil {
+		return err
+	}
 	for _, id := range []string{order.Operation, order.App.ID, order.App.Project.ID} {
 		if !app.IsID(id) {
 			return errors.New("the server sent an order with an ID that it does not create")
@@ -216,6 +219,35 @@ func check(order app.Order) error {
 		return errors.New("the server sent an order with a range of user IDs that does not exist")
 	}
 	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check())
+}
+
+// checkDependencies returns why the apps for which an order waits are not ones that this
+// machine can wait for.
+func checkDependencies(order app.Order) error {
+	starts := order.Action == app.Start || order.Action == app.Restart
+	if len(order.Dependencies) > 0 && order.Document == nil && !starts {
+		return errors.New("the server sent an order that waits for other apps with an action that starts none")
+	}
+	named := make([]app.Dependency, 0, len(order.Dependencies))
+	for _, d := range order.Dependencies {
+		if !app.IsID(d.ID) || d.Operation != "" && !app.IsID(d.Operation) {
+			return errors.New("the server sent an order that waits for an app with an ID that it does not create")
+		}
+		if d.ID == order.App.ID {
+			return errors.New("the server sent an order for an app that waits for itself")
+		}
+		if err := errors.Join(api.AppName(d.Name).Check(), d.Until.Check()); err != nil {
+			return err
+		}
+		if _, err := app.ReadyTime(d.ReadyTimeout); err != nil {
+			return fmt.Errorf("the server sent an order that waits for an app with a time to become ready that no app has: %w", err)
+		}
+		named = append(named, app.Dependency{App: d.Name, Until: d.Until})
+	}
+	if order.Document != nil && !slices.Equal(named, order.Document.Dependencies) {
+		return errors.New("the server sent an order that waits for other apps than its configuration")
+	}
+	return nil
 }
 
 // resume goes on with the operations that stopped the container of an app when the agent

@@ -40,16 +40,21 @@ var (
 	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
 	// ErrBusy means that an app has an operation that did not end. A BusyError says
 	// which one.
-	ErrBusy = errors.New("the app has another operation that did not end yet, and nothing changed")
+	ErrBusy = errors.New("another operation did not end yet")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
 )
 
 // BusyError is ErrBusy with the ID of the operation that did not end.
-type BusyError struct{ Operation string }
+type BusyError struct {
+	What      string // the app
+	Operation string
+}
 
-func (BusyError) Error() string { return ErrBusy.Error() }
+func (e BusyError) Error() string {
+	return e.What + " has another operation that did not end yet, and nothing changed"
+}
 
 func (BusyError) Unwrap() error { return ErrBusy }
 
@@ -231,9 +236,11 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 				return access.RefusedError{Reason: ErrAppNameTaken}
 			case errors.Is(err, store.ErrNotFound):
 				return access.ErrMachineNotFound
-			default:
+			case err != nil:
 				return err
 			}
+			started.Awaited, err = awaitedBy(ctx, change, started)
+			return err
 		})
 	if err != nil {
 		return Operation{}, err
@@ -340,7 +347,7 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 		}
 		started, err = start(ctx, change, found)
 		if busy, ok := errors.AsType[store.BusyError](err); ok {
-			return access.RefusedError{Reason: BusyError{busy.Operation}}
+			return access.RefusedError{Reason: BusyError{What: "the app", Operation: busy.Operation}}
 		}
 		if errors.Is(err, ErrRevisionChanged) {
 			return access.RefusedError{Reason: err}
@@ -350,6 +357,9 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 		}
 		if !started.EndedAt.IsZero() {
 			return nil
+		}
+		if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
+			return err
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation

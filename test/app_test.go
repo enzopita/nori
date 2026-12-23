@@ -22,8 +22,9 @@ type app struct {
 	State    string `json:"state"`
 	Failures int    `json:"failures"`
 	Document struct {
-		Image     string            `json:"image"`
-		Variables map[string]string `json:"variables"`
+		Image        string            `json:"image"`
+		Variables    map[string]string `json:"variables"`
+		Dependencies []dependency      `json:"dependencies"`
 	} `json:"document"`
 	Image    string `json:"image"`
 	Revision *struct {

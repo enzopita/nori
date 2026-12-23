@@ -81,6 +81,7 @@ type documentFlags struct {
 	image     string
 	variables []string
 	health    healthFlags
+	needs     []string
 	timeout   string
 	stays     bool
 }
@@ -90,6 +91,7 @@ func (f *documentFlags) addTo(command *cobra.Command) {
 	f.flags.StringVar(&f.image, "image", "", "image of the app, such as nginx:1.29")
 	f.flags.StringArrayVarP(&f.variables, "variable", "e", nil, "variable that the app receives, as NAME=value (repeat it for each one)")
 	f.health.addTo(command)
+	f.flags.StringArrayVar(&f.needs, "depends-on", nil, "other app of the project that has to start before this one, as db, or to be healthy, as db=healthy (repeat it for each one)")
 	f.flags.StringVar(&f.timeout, "ready-timeout", "", "how long the app has to become ready, such as 5m (2m without this)")
 	f.flags.BoolVar(&f.stays, "stay-after-failure", false, "do not go back by itself after a change that does not become ready")
 }
@@ -106,6 +108,11 @@ func (f *documentFlags) change(document *app.Document) error {
 		document.Variables = map[string]string{}
 	}
 	maps.Copy(document.Variables, variables)
+	dependencies, err := readDependencies(f.needs)
+	if err != nil {
+		return err
+	}
+	addDependencies(document, dependencies)
 	if f.flags.Changed("ready-timeout") {
 		document.ReadyTimeout = f.timeout
 	}
@@ -117,7 +124,7 @@ func (f *documentFlags) change(document *app.Document) error {
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed []string
+	var removed, unneeded []string
 	var following followFlags
 	command := &cobra.Command{
 		Use:   "change <project>/<app>",
@@ -152,6 +159,9 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				}
 				delete(change.Document.Variables, variable)
 			}
+			if err := removeDependencies(&change.Document, unneeded); err != nil {
+				return err
+			}
 			if err := options.change(&change.Document); err != nil {
 				return err
 			}
@@ -164,6 +174,7 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	}
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
+	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	following.addTo(command)
 	return command
 }
@@ -224,7 +235,7 @@ func newAppShowCommand() *cobra.Command {
 			}
 			text := fmt.Sprintf("Name:     %s\nID:       %s\nMachine:  %s\nState:    %s\nImage:    %s\nVersion:  %s\nRevision: %s\n",
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision)
-			return answer(command, found, text+shownReadiness(found.Document)+shownVariables(found.Document.Variables))
+			return answer(command, found, text+shownReadiness(found.Document)+shownDependencies(found.Document.Dependencies)+shownVariables(found.Document.Variables))
 		}),
 	}
 }

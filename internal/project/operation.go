@@ -193,7 +193,7 @@ func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, 
 // orderOf is what the machine of an operation is asked to do. The app is still as it
 // was when the operation was accepted, because it has only one at a time.
 func orderOf(operation Operation) app.Order {
-	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document}
+	order := app.Order{Operation: operation.ID, Action: operation.Action, App: operation.App.App, Document: operation.Document, Dependencies: operation.Awaited}
 	switch operation.Action {
 	case app.Start, app.Restart, app.Change:
 		order.ReadyTimeout = operation.App.Document.ReadyTimeout
@@ -400,13 +400,12 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
-		return change.AddRevision(ctx, outcome.Image, true, outcome.Result == app.Succeeded)
+		return addRevision(ctx, change, outcome, true)
 	case app.Change:
 		if !outcome.Applied || outcome.Result == app.Abandoned {
 			return nil // of an abandoned one, only the revision from before is known
 		}
-		tried := change.Operation.App.ShouldRun
-		return change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded)
+		return addRevision(ctx, change, outcome, change.Operation.App.ShouldRun)
 	case app.Start, app.Restart:
 		if !outcome.Applied {
 			return nil
@@ -428,4 +427,16 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 	default:
 		return fmt.Errorf("nobody knows what the action %q leaves", action)
 	}
+}
+
+// addRevision makes a revision of what an operation gave to its app, which was started
+// with it or not.
+func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
+	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+		return err
+	}
+	if outcome.Image == "" {
+		return nil // nobody knows what the image has
+	}
+	return change.SetImageHasCheck(ctx, outcome.ImageHasCheck)
 }
