@@ -127,9 +127,10 @@ func TestDriftStaysAfterTheMachineRestarts(t *testing.T) {
 			restart(other, t)
 			i.waitForMachine(t, other, true)
 			// The server asks while the machine still starts its apps, so this looks more than once.
-			for seen := ""; seen != "running"; seen = other.app(t, "same").State {
+			waitUntil(t, "the app that nobody changed runs again", func() bool {
 				other.checkDrift(t, "while the machine starts its apps", "same")
-			}
+				return other.app(t, "same").State == "running"
+			})
 			other.checkDrift(t, "after the machine started", "same")
 			other.checkDrift(t, "after the machine started", "stopped")
 			if state := other.app(t, "stopped").State; state != "stopped" {
