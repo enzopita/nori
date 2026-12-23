@@ -89,8 +89,6 @@ func TestIdleNoriWithLargeSecretsStaysWithinTheMemoryBudget(t *testing.T) {
 	if !testsRelease() {
 		t.Skip("mise run test:memory measures the binary that is released")
 	}
-	// Remove this with the change that gives back the memory of a large document (#51).
-	t.Skip("the server keeps the memory of a large order, and uses up to 37 MB")
 	what := fmt.Sprintf("an idle server and one agent with 6 apps, %v after one of them got 4 secrets of the largest size", settleTime)
 	checkMemory(t, what, startWithLargeSecrets)
 }
