@@ -142,6 +142,7 @@ type registry struct {
 type login struct {
 	password string // of the user octocat
 	token    string // what the registry gives for the password and then asks for, or empty if it asks for the password
+	repeats  int    // the status of an answer with what the registry received, to any request with a credential, or 0
 }
 
 // host is how the name of an image says that it is in the registry.
@@ -160,6 +161,10 @@ func (r *registry) allows(w http.ResponseWriter, request *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		fmt.Fprintf(w, `{"errors":[{"code":%q,"message":%q}]}`, code, message)
+		return false
+	}
+	if given && r.login.repeats != 0 {
+		http.Error(w, password+" "+request.Header.Get("Authorization"), r.login.repeats)
 		return false
 	}
 	if r.login.token == "" {
