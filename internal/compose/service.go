@@ -21,6 +21,8 @@ type service struct {
 	document   *Document
 	targets    map[string]said // what is at each path of the app, by the key that puts it there
 	hasToBuild bool            // whether its policy says that Docker builds the image each time
+
+	limitsProcesses bool // whether the file says how many processes it can have, or that it has no limit
 }
 
 // keyRule says what Nori does with a key of a service.
@@ -193,6 +195,7 @@ func (c *converter) convertService(name string) {
 			}
 		}
 	}
+	s.checkProcesses()
 	slices.SortFunc(s.document.Variables, func(a, b Variable) int { return strings.Compare(a.Name, b.Name) })
 }
 
@@ -420,15 +423,12 @@ func (s *service) options(key said, value any) {
 	case "read_only":
 		d.ReadOnly = number(loaded, loaded.ReadOnly)
 	case "mem_limit":
-		d.Memory = number(loaded, int64(loaded.MemLimit))
+		setLimit(s, key, &d.Memory, number(loaded, int64(loaded.MemLimit)))
 	case "cpus":
-		d.CPUs = number(loaded, decimal(loaded.CPUS))
+		setLimit(s, key, &d.CPUs, number(loaded, decimal(loaded.CPUS)))
 	case "pids_limit":
-		if loaded.PidsLimit <= 0 { // no limit
-			s.differ(s.name, key, "an app always has a limit of processes and threads, which is 2048 without another one")
-			return
-		}
-		d.Processes = number(loaded, loaded.PidsLimit)
+		setLimit(s, key, &d.Processes, number(loaded, loaded.PidsLimit))
+		s.limitsProcesses = true
 	case "shm_size":
 		d.ShmSize = number(loaded, int64(loaded.ShmSize))
 	case "ulimits":
@@ -442,7 +442,7 @@ func (s *service) options(key said, value any) {
 			s.stopAt(key, oneOfEach)
 		}
 	case "deploy":
-		s.deploy(loaded)
+		s.deploy(loaded, value)
 	case "restart":
 		s.restart(key, loaded.Restart)
 	case "network_mode":
@@ -508,7 +508,9 @@ func (s *service) protections(key said, loaded option) {
 	}
 }
 
-func (s *service) deploy(loaded option) {
+// deploy converts what is in deploy. The library does not tell a limit of 0 from none, so
+// the value of the file says which ones are there.
+func (s *service) deploy(loaded option, value any) {
 	deploy := loaded.Deploy
 	if deploy == nil {
 		return
@@ -529,19 +531,54 @@ func (s *service) deploy(loaded option) {
 		}
 		s.restart("deploy.restart_policy", condition)
 	}
-	limits := deploy.Resources.Limits
+	limits, inFile := deploy.Resources.Limits, limitsOfDeploy(value)
 	if limits == nil {
 		return
 	}
-	if limits.NanoCPUs != 0 {
-		s.document.CPUs = number(loaded, decimal(limits.NanoCPUs.Value()))
+	if inFile["cpus"] != nil {
+		setLimit(s, "cpus", &s.document.CPUs, number(loaded, decimal(limits.NanoCPUs.Value())))
 	}
-	if limits.MemoryBytes != 0 {
-		s.document.Memory = number(loaded, int64(limits.MemoryBytes))
+	if inFile["memory"] != nil {
+		setLimit(s, "mem_limit", &s.document.Memory, number(loaded, int64(limits.MemoryBytes)))
 	}
-	if limits.Pids > 0 {
-		s.document.Processes = number(loaded, limits.Pids)
+	if inFile["pids"] != nil {
+		setLimit(s, "pids_limit", &s.document.Processes, number(loaded, limits.Pids))
+		s.limitsProcesses = true
 	}
+}
+
+// limitsOfDeploy returns the limits in the deploy of a service, as the file has them.
+func limitsOfDeploy(deploy any) map[string]any {
+	options, _ := deploy.(map[string]any)
+	resources, _ := options["resources"].(map[string]any)
+	limits, _ := resources["limits"].(map[string]any)
+	return limits
+}
+
+// setLimit gives an app a limit that the file can say in two places: its own key and
+// deploy. As in Compose, 0 is no limit, and two that are not the same are a mistake.
+func setLimit[T int64 | float64](s *service, key said, limit *Number[T], wanted Number[T]) {
+	if limit.Value != 0 && wanted.Value != 0 && limit.Value != wanted.Value {
+		s.stopAt(key, "it is not the same as deploy.resources.limits, and Compose accepts only one limit")
+	}
+	if wanted.Value != 0 {
+		limit.Value = wanted.Value
+	}
+	for _, name := range wanted.Given {
+		if !slices.Contains(limit.Given, name) {
+			limit.Given = append(limit.Given, name)
+		}
+	}
+}
+
+// checkProcesses says that an app has a limit of processes also if the file wants none. It
+// says so too if the .env decides, or whoever reads the plan could tell.
+func (s *service) checkProcesses() {
+	limit := &s.document.Processes
+	if s.limitsProcesses && (limit.Value <= 0 || len(limit.Given) != 0) {
+		s.differ(s.name, s.limitKey(s.name, "pids_limit", "pids"), "an app always has a limit of processes and threads, which is 2048 without another one")
+	}
+	limit.Value = max(limit.Value, 0)
 }
 
 // restartNo is the restart of a service that Docker never starts again.

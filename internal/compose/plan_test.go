@@ -514,6 +514,70 @@ services:
 	}
 }
 
+// A file can say each limit in two places. As in Compose, 0 is no limit, and two limits that
+// are not the same are a mistake.
+func TestLimitsInTwoPlaces(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		own, ofDeploy string
+		want          string // the CPUs, the bytes and the processes of the app
+		stop          string // key that stops the import, if any
+	}{
+		"the same":               {"cpus: 0.5, mem_limit: 1g, pids_limit: 50", "cpus: '0.5', memory: 1G, pids: 50", "0.5 1073741824 50", ""},
+		"other CPUs":             {"cpus: 1", "cpus: '2'", "", "cpus"},
+		"other memory":           {"mem_limit: 1g", "memory: 2g", "", "mem_limit"},
+		"other processes":        {"pids_limit: 50", "pids: 60", "", "pids_limit"},
+		"no limit and one":       {"cpus: 0, mem_limit: 0, pids_limit: 0", "cpus: '0.5', memory: 1G, pids: 50", "0.5 1073741824 50", ""},
+		"one and no limit":       {"cpus: 0.5, mem_limit: 1g, pids_limit: 50", "cpus: '0', memory: '0', pids: 0", "0.5 1073741824 50", ""},
+		"no limit of the kernel": {"pids_limit: 50", "pids: -1", "", "pids_limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := convert(t, source(withKey(test.own+", deploy: {resources: {limits: {"+test.ofDeploy+"}}}"), nil), compose.Choices{})
+			if test.stop != "" {
+				if want := (finding{"web", test.stop, "it is not the same as deploy.resources.limits", ""}); !want.isIn(plan.Stops) {
+					t.Errorf("the import is stopped by %+v, want %+v", plan.Stops, want)
+				}
+				return
+			}
+			if len(plan.Stops) != 0 {
+				t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+			}
+			if d := appOf(t, plan, "web").Document; fmt.Sprint(d.CPUs, d.Memory, d.Processes) != test.want {
+				t.Errorf("the app has the limits %v %v %v, want %s", d.CPUs, d.Memory, d.Processes, test.want)
+			}
+		})
+	}
+}
+
+func TestAnAppAlwaysHasALimitOfProcesses(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ service, key string }{
+		"none":                      {"pids_limit: 0", "pids_limit"},
+		"none of the kernel":        {"pids_limit: -1", "pids_limit"},
+		"none of deploy":            {"deploy: {resources: {limits: {pids: 0}}}", "deploy.resources.limits.pids"},
+		"none of the kernel, there": {"deploy: {resources: {limits: {pids: -1}}}", "deploy.resources.limits.pids"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, source(withKey(test.service), nil), compose.Choices{})
+			if want := (finding{"web", test.key, "2048", ""}); !want.isIn(plan.Differences) {
+				t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
+			}
+			if got := appOf(t, plan, "web").Document.Processes.Value; got != 0 {
+				t.Errorf("the app can have %d processes, want the limit of every app", got)
+			}
+		})
+	}
+	t.Run("and a file that says nothing is no difference", func(t *testing.T) {
+		t.Parallel()
+		plan := planOf(t, source(withKey("deploy: {resources: {limits: {cpus: '1'}}}"), nil), compose.Choices{})
+		if len(plan.Differences) != 0 {
+			t.Errorf("the differences are %+v, want none", plan.Differences)
+		}
+	})
+}
+
 func TestLimitsOfDeploy(t *testing.T) {
 	t.Parallel()
 	const file = "services: {web: {image: nginx, deploy: {resources: {limits: {cpus: '0.5', memory: 1G, pids: 50}}}}}"
