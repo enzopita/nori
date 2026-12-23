@@ -76,7 +76,7 @@ func (r routes) registerFollowLogs() {
 		by := identityFrom(ctx)
 		stream, err := r.projects.FollowLogs(ctx, by, string(request.Project), string(request.App), request.source(), app.LogPosition(request.After))
 		if err != nil {
-			return nil, err
+			return nil, request.refused(err)
 		}
 		return &response{Body: func(ctx huma.Context) {
 			defer stream.Close()

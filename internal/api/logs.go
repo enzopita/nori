@@ -75,6 +75,14 @@ func (s LogSource) check() error {
 	return nil
 }
 
+// refused returns why a request for a log failed, as the API says it.
+func (s LogSource) refused(err error) error {
+	if errors.Is(err, project.ErrNoConfiguration) {
+		return InvalidField("query.operation", project.ErrNoConfiguration)
+	}
+	return err
+}
+
 func (s LogSource) source() project.LogSource {
 	return project.LogSource{Revision: s.Revision, Operation: string(s.Operation)}
 }
@@ -105,7 +113,7 @@ func (r routes) registerLogs() {
 			Since:     request.Since, Before: app.LogPosition(request.Before), Lines: request.Lines,
 		})
 		if err != nil {
-			return nil, err
+			return nil, request.refused(err)
 		}
 		return &response{Body: Logs{Lines: each(found.Lines, logLineOf), Older: LogPosition(found.Older), Newest: LogPosition(found.Newest)}}, nil
 	})

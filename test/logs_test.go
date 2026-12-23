@@ -457,6 +457,8 @@ func TestLogsNeedARevisionOfTheApp(t *testing.T) {
 	t.Parallel()
 	_, admin, _, _ := startServerWithApp(t)
 	other := admin.createdApp("blog/db")
+	admin.changed("restart", "blog/web")
+	restart := admin.auditLog("--limit", "1")[0].Operation
 	for name, test := range map[string]struct {
 		args []string
 		code string
@@ -465,6 +467,7 @@ func TestLogsNeedARevisionOfTheApp(t *testing.T) {
 		"that is a number":        {[]string{"--revision", "one"}, "invalid-command"},
 		"from 1 on":               {[]string{"--revision", "0"}, "invalid-request"},
 		"or an operation of it":   {[]string{"--operation", other.Revision.Operation}, "operation-not-found"},
+		"or one that gave it one": {[]string{"--operation", restart}, "invalid-request"},
 		"or one that is an ID":    {[]string{"--operation", "../x"}, "invalid-request"},
 		"and not both":            {[]string{"--revision", "1", "--operation", other.Revision.Operation}, "invalid-command"},
 		"or one that is not none": {[]string{"--operation", ""}, "invalid-request"},
@@ -503,6 +506,36 @@ func TestFailedCreationLeadsToItsLog(t *testing.T) {
 	}
 	if got, want := admin.logsOf(strings.Fields(logs)[3:]...).stdout, "no such file: config.yml\n"; got != want {
 		t.Errorf("that command printed %q, want %q", got, want)
+	}
+}
+
+// Starting an app again keeps its configuration, and so the mark of its lines. An
+// operation that does so has to lead to a log that has them.
+func TestStartingAgainLeadsToTheWholeLog(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	const command = "nori app logs blog/web"
+	leadsToLog := func(action string) {
+		t.Helper()
+		shown := admin.nori("", "operation", "show", admin.auditLog("--limit", "1")[0].Operation).stdout
+		if want := "Log:     " + command + "\n"; !strings.Contains(shown, want) {
+			t.Errorf("after app %s, operation show printed %q, want it to have %q", action, shown, want)
+		}
+	}
+	admin.changed("restart", "blog/web")
+	leadsToLog("restart")
+	admin.changed("stop", "blog/web")
+	web.failsToRunApps()
+	r := admin.change("start", "blog/web")
+	if want := "To see what the app wrote: " + command + "\n"; !strings.HasSuffix(r.stderr, want) {
+		t.Errorf("app start said %q, want %q at the end", r.stderr, want)
+	}
+	leadsToLog("start")
+
+	web.appWrites(created.ID, written{text: "no such file: config.yml", stderr: true})
+	got := parseLogs(t, admin.logsOf("blog/web", "--json").stdout)
+	if len(got.Lines) != 1 || got.Lines[0].Operation != created.Revision.Operation {
+		t.Errorf("the log has %+v, want one line of the operation %s", got.Lines, created.Revision.Operation)
 	}
 }
 

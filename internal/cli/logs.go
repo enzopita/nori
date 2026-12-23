@@ -205,12 +205,18 @@ func (w *waitingWriter) Write(text []byte) (int, error) {
 }
 
 // logCommand is how a person reads what an app wrote with the configuration of an
-// operation. It is empty if the operation did not run the app.
+// operation. It is empty if the operation did not run the app. An operation without a
+// configuration, such as one that starts an app again, has no lines of its own, so it
+// leads to all of them.
 func logCommand(o api.Operation) string {
 	if !ranApp(o) {
 		return ""
 	}
-	return fmt.Sprintf("nori app logs %s --operation %s", fullName(o.Project, o.App), o.ID)
+	command := "nori app logs " + fullName(o.Project, o.App)
+	if o.Document == nil {
+		return command
+	}
+	return command + " --operation " + o.ID
 }
 
 // sinceFlag is a moment that a person gives as itself, or as how long ago it was.

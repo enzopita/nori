@@ -384,9 +384,10 @@ func waitUntilReady(ctx context.Context, appID string) error {
 	}
 }
 
-// whereToLook says how a person finds out what happened to an app.
+// whereToLook says how a person finds out what happened to an app, besides what the app
+// wrote itself.
 func whereToLook(appID string) string {
-	return "Its log on the machine says why: journalctl --user --unit " + service(appID)
+	return "What systemd and Podman say about it is on the machine: journalctl --user --unit " + service(appID)
 }
 
 // times says how often an app ended, before the exit code that it ended with.

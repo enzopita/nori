@@ -14,6 +14,10 @@ import (
 // ErrRevisionNotFound means that an app has no revision with a number.
 var ErrRevisionNotFound = errors.New("the app has no revision with this number")
 
+// ErrNoConfiguration means that no line is of an operation, because the app went on with
+// the configuration that it had.
+var ErrNoConfiguration = errors.New("this operation gave the app no configuration, so it has no lines of its own. Read the log without an operation")
+
 // LogSource says which part of the log of an app to read. The zero value is for all of
 // it.
 type LogSource struct {
@@ -35,8 +39,9 @@ type LogQuery struct {
 // machine has. It returns access.ErrProjectNotFound if there is no such project that
 // the access token covers, ErrAppNotFound if the project has no such app,
 // ErrRevisionNotFound or ErrOperationNotFound if the app has none like that,
-// ErrMachineOffline if the machine is not connected, and app.ErrLogsUnreadable if the
-// machine cannot read what its apps wrote.
+// ErrNoConfiguration if no line can be of the operation, ErrMachineOffline if the
+// machine is not connected, and app.ErrLogsUnreadable if the machine cannot read what
+// its apps wrote.
 func (m *Manager) Logs(ctx context.Context, by access.Identity, project, name string, query LogQuery) (app.Logs, error) {
 	found, source, err := m.sourceOf(ctx, by, project, name, query.LogSource)
 	if err != nil {
@@ -74,6 +79,9 @@ func (m *Manager) sourceOf(ctx context.Context, by access.Identity, project, nam
 		operation, err = m.control.View(by).Operation(ctx, wanted.Operation)
 		if errors.Is(err, store.ErrNotFound) || err == nil && operation.App.ID != found.ID {
 			err = m.control.NotFound(ctx, by, access.ActionReadLogs, wanted.Operation, ErrOperationNotFound)
+		}
+		if err == nil && operation.Document == nil {
+			err = ErrNoConfiguration
 		}
 	}
 	if err != nil {
