@@ -21,6 +21,7 @@ type Operation struct {
 	// and its machine, and one that covers several machines only its project.
 	App      App
 	Document *app.Document  // the one that the operation gives to the app, if it does
+	document int64          // ID of the document, or 0
 	Volumes  []PlacedVolume // the ones that the operation gives to the app
 	Deletes  VolumeName     // the volume that the operation deletes, if it does
 	// Removes are the IDs of the apps that the machine still has of the project that the
@@ -72,7 +73,7 @@ type BegunStep struct {
 }
 
 const (
-	operationColumns = appColumns + `, operations.id, operations.action, operations.document, operations.steps, operations.result,
+	operationColumns = appColumns + `, operations.id, operations.action, coalesce(operations.document_id, 0), coalesce(given.outline, 'null'), operations.steps, operations.result,
 		operations.reason, operations.allowed_at IS NOT NULL,
 		operations.cancelled_at IS NOT NULL AND operations.ended_at IS NULL, operations.created_at, operations.ended_at, (` + placedVolumes + `operations.id),
 		coalesce((SELECT made.number FROM revisions AS made WHERE made.app_id = apps.id AND made.operation_id = operations.id), 0),
@@ -89,11 +90,24 @@ const (
 		JOIN projects ON projects.id = coalesce(apps.project_id, deleted.project_id, operations.project_id)
 		LEFT JOIN machines ON machines.id = coalesce(apps.machine_id, deleted.machine_id, operations.machine_id)
 		` + lastOfApps + `
+		LEFT JOIN documents AS given ON given.id = operations.document_id
 		LEFT JOIN revisions AS older ON older.app_id = operations.app_id AND older.number = operations.back_to`
 )
 
-// operations returns the ones of a condition, the oldest first, each one with its parts.
+// operations returns the ones of a condition, the oldest first, each one with its parts and
+// with whole documents.
 func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
+	found, err := operationsInOutline(ctx, db, condition, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err := readWhole(ctx, db, found); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+func operationsInOutline(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
 	found, err := operationsWithoutParts(ctx, db, condition, args...)
 	if err != nil {
 		return nil, err
@@ -119,18 +133,18 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 	var found []Operation
 	for rows.Next() {
 		var o Operation
-		var document, steps, volumes, removes string
+		var outline, steps, volumes, removes string
 		var createdAt int64
 		var endedAt, backTo sql.NullInt64
 		var oldImage sql.NullString
 		var oldLacksCheck bool
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &document, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
+		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &o.document, &outline, &steps, &o.Result, &o.Reason, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
 			&o.Run, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf,
 			&backTo, &oldImage, &oldLacksCheck)
 		if err != nil {
 			return nil, err
 		}
-		if err := errors.Join(json.Unmarshal([]byte(document), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
+		if err := errors.Join(json.Unmarshal([]byte(outline), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
 			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes)); err != nil {
 			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
@@ -150,12 +164,21 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 }
 
 func findOperation(ctx context.Context, db querier, condition string, args ...any) (Operation, error) {
-	found, err := operations(ctx, db, condition, args...)
+	return first(operations(ctx, db, condition, args...))
+}
+
+func findOperationInOutline(ctx context.Context, db querier, condition string, args ...any) (Operation, error) {
+	return first(operationsInOutline(ctx, db, condition, args...))
+}
+
+// first returns the first one of what was found, or ErrNotFound if there is none.
+func first[T any](found []T, err error) (T, error) {
+	var none T
 	if err != nil {
-		return Operation{}, err
+		return none, err
 	}
 	if len(found) == 0 {
-		return Operation{}, ErrNotFound
+		return none, ErrNotFound
 	}
 	return found[0], nil
 }
@@ -174,12 +197,12 @@ func (s *Store) UnfinishedOperations(ctx context.Context) ([]Operation, error) {
 // UnfinishedOperationsOf returns every operation that did not end on the machine whose
 // certificate has a fingerprint, the oldest first.
 func (s *Store) UnfinishedOperationsOf(ctx context.Context, fingerprint [sha256.Size]byte) ([]Operation, error) {
-	return unfinishedOperationsOf(ctx, s.db, fingerprint)
+	return operations(ctx, s.db, unfinishedOfMachine, fingerprint[:])
 }
 
-func unfinishedOperationsOf(ctx context.Context, db querier, fingerprint [sha256.Size]byte) ([]Operation, error) {
-	return operations(ctx, db, `operations.ended_at IS NULL AND machines.fingerprint = ?`, fingerprint[:])
-}
+// unfinishedOfMachine is the condition for the operations that did not end on the machine
+// whose certificate has a fingerprint.
+const unfinishedOfMachine = `operations.ended_at IS NULL AND machines.fingerprint = ?`
 
 // accepted is the result in the first entry of an operation in the audit log. The
 // other entry has the one of the operation.
@@ -195,31 +218,50 @@ func (e BusyError) Error() string {
 
 // StartOperation starts an operation on the app of the project with an ID. A
 // document is only for an operation that gives one to the app, which then needs
-// PlaceVolumes too. What it relaxes is then in Relaxed. It returns a BusyError if the app
-// has an operation that did not end.
+// PlaceVolumes too. What it relaxes is then in Relaxed. In what it returns, the document of
+// the app is in outline, as App returns it. It returns a BusyError if the app has an
+// operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
-	written, err := json.Marshal(document)
-	if err != nil {
-		return Operation{}, err
-	}
 	id := newID()
-	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, app_id, action, document, steps, result, reason, created_at)
-		SELECT ?, id, ?, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
-		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, action, string(written), app.Running, appID, c.Project.ID)
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, app_id, action, steps, result, reason, created_at)
+		SELECT ?, id, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
+		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, action, app.Running, appID, c.Project.ID)
 	if err != nil {
 		return Operation{}, err
 	}
 	if !started {
-		busy, err := findOperation(ctx, c.tx, `operations.app_id = ? AND operations.ended_at IS NULL`, appID)
+		busy, err := c.UnfinishedOperation(ctx, appID)
 		if err != nil {
 			return Operation{}, err
 		}
 		return Operation{}, BusyError{cmp.Or(busy.PartOf, busy.ID)}
 	}
-	if document != nil && document.Relaxed().Any() { // one that relaxes nothing hides no other
+	c.entry.Operation, c.entry.Result = id, accepted
+	if document != nil {
+		kept, err := addDocument(ctx, c.tx, *document)
+		if err != nil {
+			return Operation{}, err
+		}
+		return c.give(ctx, id, kept, *document)
+	}
+	return findOperationInOutline(ctx, c.tx, `operations.id = ?`, id)
+}
+
+// give makes an operation that this change started give a document to its app, which the
+// store keeps with an ID.
+func (c *ProjectChange) give(ctx context.Context, operation string, id int64, document app.Document) (Operation, error) {
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET document_id = ? WHERE id = ?`, id, operation); err != nil {
+		return Operation{}, err
+	}
+	if document.Relaxed().Any() { // one that relaxes nothing hides no other
 		c.relax(document.Relaxed())
 	}
-	return c.accept(ctx, id)
+	given, err := findOperationInOutline(ctx, c.tx, `operations.id = ?`, operation)
+	if err != nil {
+		return Operation{}, err
+	}
+	given.Document = &document
+	return given, nil
 }
 
 // accept returns the operation that the change started. The entry of the change in the
@@ -229,27 +271,52 @@ func (c *change) accept(ctx context.Context, operation string) (Operation, error
 	return findOperation(ctx, c.tx, `operations.id = ?`, operation)
 }
 
+// again returns an operation that this change read or started as it is now, with the
+// documents that it has, because those never change.
+func (c *change) again(ctx context.Context, operation Operation) (Operation, error) {
+	now, err := findOperationInOutline(ctx, c.tx, `operations.id = ?`, operation.ID)
+	if err != nil {
+		return Operation{}, err
+	}
+	now.Document, now.App.Document = operation.Document, operation.App.Document
+	return now, nil
+}
+
 // StartGoingBack starts an operation that gives an app again what one of its revisions
 // had, as StartOperation does.
 func (c *ProjectChange) StartGoingBack(ctx context.Context, appID string, to WholeRevision) (Operation, error) {
-	started, err := c.StartOperation(ctx, appID, app.GoBack, &to.Document)
+	started, err := c.StartOperation(ctx, appID, app.GoBack, nil)
 	if err != nil {
 		return Operation{}, err
 	}
 	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET back_to = ? WHERE id = ?`, to.Number, started.ID); err != nil {
 		return Operation{}, err
 	}
-	return findOperation(ctx, c.tx, `operations.id = ?`, started.ID)
+	return c.give(ctx, started.ID, to.document, to.Document)
+}
+
+// StartImageUpdate starts an operation that gives an app the document that it has already,
+// as StartOperation does.
+func (c *ProjectChange) StartImageUpdate(ctx context.Context, of App) (Operation, error) {
+	started, err := c.StartOperation(ctx, of.ID, app.UpdateImage, nil)
+	if err != nil {
+		return Operation{}, err
+	}
+	document, err := c.Document(ctx, of)
+	if err != nil {
+		return Operation{}, err
+	}
+	return c.give(ctx, started.ID, of.document, document)
 }
 
 // RunJob records that an operation that this change started runs its app, which is a job.
 func (c *ProjectChange) RunJob(ctx context.Context, operation Operation) (Operation, error) {
 	if _, err := c.tx.ExecContext(ctx, `INSERT INTO job_runs (app_id, operation_id, revision)
-		SELECT apps.id, operations.id, iif(operations.document = 'null', apps.revision, NULL)
+		SELECT apps.id, operations.id, iif(operations.document_id IS NULL, apps.revision, NULL)
 		FROM operations JOIN apps ON apps.id = operations.app_id WHERE operations.id = ?`, operation.ID); err != nil {
 		return Operation{}, err
 	}
-	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+	return c.again(ctx, operation)
 }
 
 // LastEndedRun returns the number of the last time that the job with an ID ran until its
@@ -275,14 +342,16 @@ func (c *change) EndAtOnce(ctx context.Context, operation Operation) (Operation,
 	}
 	c.entry.Result = string(app.Succeeded)
 	c.relax(app.Relaxed{}) // the app is as it was
-	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+	return c.again(ctx, operation)
 }
 
 // OperationChange is an open change to an operation that did not end. The server
 // makes it on its own, because of what someone was allowed to start.
 type OperationChange struct {
-	tx        *sql.Tx
-	sealer    sealer
+	tx     *sql.Tx
+	sealer sealer
+	// Operation has its documents in outline: without the config files, the variables, the
+	// entrypoint and the command.
 	Operation Operation
 	// RemovedApps are the IDs of the apps that the change removed.
 	RemovedApps []string
@@ -291,7 +360,7 @@ type OperationChange struct {
 // Whole returns the change to the operation that this one is a part of, in the same
 // transaction, as this change left it.
 func (c *OperationChange) Whole(ctx context.Context) (*OperationChange, error) {
-	whole, err := findOperation(ctx, c.tx, `operations.id = ? AND operations.ended_at IS NULL`, c.Operation.PartOf)
+	whole, err := findOperationInOutline(ctx, c.tx, `operations.id = ? AND operations.ended_at IS NULL`, c.Operation.PartOf)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +377,7 @@ func (s *Store) ChangeOperation(ctx context.Context, id string, do func(*Operati
 }
 
 func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, do func(*OperationChange) error) error {
-	operation, err := findOperation(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
+	operation, err := findOperationInOutline(ctx, tx, `operations.id = ? AND operations.ended_at IS NULL`, id)
 	if err != nil {
 		return err
 	}
@@ -318,7 +387,8 @@ func changeOperation(ctx context.Context, tx *sql.Tx, sealer sealer, id string, 
 // ChangeOperation changes an operation on an app of the project because someone asked
 // for it, as Store.ChangeOperation does. It returns ErrNotFound also for an operation of
 // another project. The entry of the change in the audit log then names the operation, and
-// says that it was accepted. It returns the operation as it is after that.
+// says that it was accepted. It returns the operation as it is after that, with its app as
+// StartOperation does.
 func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(*OperationChange) error) (Operation, error) {
 	c.entry.Operation, c.entry.Result = id, accepted
 	err := changeOperation(ctx, c.tx, c.sealer, id, func(change *OperationChange) error {
@@ -330,7 +400,16 @@ func (c *ProjectChange) ChangeOperation(ctx context.Context, id string, do func(
 	if err != nil {
 		return Operation{}, err
 	}
-	return findOperation(ctx, c.tx, `operations.id = ?`, id)
+	after, err := findOperationInOutline(ctx, c.tx, `operations.id = ?`, id)
+	if err != nil || after.Document == nil {
+		return after, err
+	}
+	documents, err := wholeDocuments(ctx, c.tx, after.document)
+	if err != nil {
+		return Operation{}, err
+	}
+	*after.Document = documents[after.document]
+	return after, nil
 }
 
 // Cancel records that someone cancelled the operation, for the machine to hear.
@@ -380,8 +459,8 @@ func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 // AddRevision gives the app the document of the operation, as its new current
 // revision. It says whether the app was tried with it, and whether it became ready.
 func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, ready bool) error {
-	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document, image, tried_at, ready, created_at)
-		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document, ?,
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document_id, image, tried_at, ready, created_at)
+		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document_id, ?,
 			iif(?, unixepoch(), NULL), ?, unixepoch()
 		FROM operations WHERE id = ?`, image, tried, ready, c.Operation.ID)
 	if err != nil {

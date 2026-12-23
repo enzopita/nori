@@ -193,6 +193,14 @@ func (c *Control) AskInstallation(ctx context.Context, by Identity, action, targ
 // recordRefusal records in the audit log that a change was refused, if that is why
 // it failed. It returns what the caller of the change receives.
 func (c *Control) recordRefusal(ctx context.Context, by Identity, action, target string, err error) error {
+	if repeated, ok := errors.AsType[RepeatedError](err); ok {
+		document, err := c.store.DocumentOf(ctx, repeated.Used)
+		if err != nil {
+			return err
+		}
+		repeated.Used.Document = document
+		return repeated
+	}
 	if errors.Is(err, store.ErrRevoked) {
 		return c.deny(ctx, by, action, target, ErrUnauthenticated)
 	}

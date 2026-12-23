@@ -152,7 +152,11 @@ func (m *Manager) GoBack(ctx context.Context, by access.Identity, project, name 
 			if err != nil {
 				return Operation{}, err
 			}
-			if old.Document.Is(found.Document) && old.Image == found.Revision.Image && hasVolumes(found, old.Volumes) {
+			same, err := isLike(ctx, change, found, old)
+			if err != nil {
+				return Operation{}, err
+			}
+			if same {
 				return change.EndAtOnce(ctx, started)
 			}
 			if unusable != nil {
@@ -196,7 +200,7 @@ func (m *Manager) UpdateImage(ctx context.Context, by access.Identity, project, 
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
 			}
-			started, err := change.StartOperation(ctx, found.ID, app.UpdateImage, &found.Document)
+			started, err := change.StartImageUpdate(ctx, found)
 			if err != nil {
 				return Operation{}, err
 			}
@@ -205,6 +209,21 @@ func (m *Manager) UpdateImage(ctx context.Context, by access.Identity, project, 
 			}
 			return change.PlaceVolumes(ctx, started)
 		})
+}
+
+// isLike reports whether an app is already as one of its revisions made it.
+func isLike(ctx context.Context, change *store.ProjectChange, a store.App, old store.WholeRevision) (bool, error) {
+	if old.Image != a.Revision.Image || !hasVolumes(a, old.Volumes) {
+		return false, nil
+	}
+	if old.Number == a.Revision.Number {
+		return true, nil
+	}
+	has, err := change.Document(ctx, a)
+	if err != nil {
+		return false, err
+	}
+	return old.Document.Is(has), nil
 }
 
 // hasVolumes reports whether an app has exactly the volumes of a revision.

@@ -477,6 +477,9 @@ func (m *Manager) ApplyApp(ctx context.Context, by access.Identity, project, nam
 			if err != nil {
 				return Operation{}, err
 			}
+			if started.App.Document, err = change.Document(ctx, found); err != nil { // the machine gets all of it again
+				return Operation{}, err
+			}
 			return started, change.UseSecretsAgain(ctx, started)
 		})
 }
@@ -523,15 +526,27 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 			if runs && !document.Job {
 				return Operation{}, ErrRunsOnlyJob
 			}
-			if runs && document.Is(found.Document) {
-				return startRun(ctx, change, found)
+			if runs {
+				has, err := change.Document(ctx, found)
+				if err != nil {
+					return Operation{}, err
+				}
+				if document.Is(has) {
+					return startRun(ctx, change, found)
+				}
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
 			if err != nil {
 				return Operation{}, err
 			}
-			if document.Is(found.Document) {
-				return change.EndAtOnce(ctx, started)
+			if !runs {
+				has, err := change.Document(ctx, found)
+				if err != nil {
+					return Operation{}, err
+				}
+				if document.Is(has) {
+					return change.EndAtOnce(ctx, started)
+				}
 			}
 			if unusable != nil {
 				return Operation{}, unusable
@@ -596,7 +611,8 @@ func seenOf(a store.App) Seen {
 	return seen
 }
 
-// starting starts an operation on an app that was found, or says why not.
+// starting starts an operation on an app that was found, or says why not. The document of the
+// app is in outline.
 type starting func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error)
 
 // plainly starts an operation that needs nothing but its action.

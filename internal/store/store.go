@@ -25,7 +25,7 @@ const databaseName = "nori.db"
 
 // firstVersion is the version of the data that the first migration makes. Nori
 // does not read the ones before it, which no release had.
-const firstVersion = 41
+const firstVersion = 80
 
 // migrations bring a database from any version since the first one to the current
 // one. A released migration never changes: add a new one instead.
@@ -120,10 +120,18 @@ var migrations = []string{
 		removed_at INTEGER
 	) STRICT;
 	CREATE UNIQUE INDEX volume_names ON volumes (project_id, name) WHERE removed_at IS NULL;
+	-- A document never changes, and an operation and the revision that it makes have the
+	-- same one. The outline is the document without what can be large. Both are in JSON.
+	-- The content is the last column, because SQLite reads all that comes before a column.
+	CREATE TABLE documents (
+		id      INTEGER PRIMARY KEY,
+		outline TEXT NOT NULL,
+		content TEXT NOT NULL
+	) STRICT;
 	-- An operation is about an app, about the volume that it deletes, or about a project.
 	-- It is allowed once its machine wrote it down, and only from then on can the machine
-	-- change anything. The document is null if the operation gives none to the app. The
-	-- steps are a list. Both are in JSON.
+	-- change anything. The document is NULL if the operation gives none to the app. The
+	-- steps are a list in JSON.
 	--
 	-- An operation that covers several machines is about a project, has no machine, and is
 	-- never allowed. Each of its parts is an operation too, which one machine carries out.
@@ -136,7 +144,7 @@ var migrations = []string{
 		machine_id INTEGER REFERENCES machines (id), -- only of a part that is about a project
 		deletes_volumes INTEGER, -- only of one that removes a project: whether a person confirmed that
 		action     TEXT NOT NULL,
-		document   TEXT NOT NULL,
+		document_id INTEGER REFERENCES documents (id),
 		steps      TEXT NOT NULL,
 		result     TEXT NOT NULL,
 		reason     TEXT NOT NULL,
@@ -168,7 +176,7 @@ var migrations = []string{
 		app_id       TEXT NOT NULL REFERENCES apps (id),
 		number       INTEGER NOT NULL,
 		operation_id TEXT NOT NULL REFERENCES operations (id),
-		document     TEXT NOT NULL,
+		document_id  INTEGER NOT NULL REFERENCES documents (id),
 		image        TEXT NOT NULL,
 		ready        INTEGER NOT NULL,
 		created_at   INTEGER NOT NULL,

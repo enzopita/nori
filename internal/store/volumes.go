@@ -241,7 +241,7 @@ func (c *ProjectChange) PlaceVolumes(ctx context.Context, operation Operation) (
 			return Operation{}, err
 		}
 	}
-	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+	return c.again(ctx, operation)
 }
 
 // PlaceVolumesOf gives an operation that this change started exactly the volumes that its
@@ -261,7 +261,7 @@ func (c *ProjectChange) PlaceVolumesOf(ctx context.Context, operation Operation,
 			return Operation{}, err
 		}
 	}
-	return findOperation(ctx, c.tx, `operations.id = ?`, operation.ID)
+	return c.again(ctx, operation)
 }
 
 // volumeOfImage is a volume that an app got only because an image keeps data in the
@@ -331,8 +331,8 @@ func (c *ProjectChange) DeleteVolume(ctx context.Context, volume Volume) (Operat
 		return Operation{}, BusyVolumeError{Volume: volume.Name, Operation: busy.String}
 	}
 	id := newID()
-	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, volume_id, action, document, steps, result, reason, created_at)
-		VALUES (?, ?, ?, 'null', '[]', ?, '', unixepoch())`, id, volume.ID, app.DeleteVolume, app.Running); err != nil {
+	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, volume_id, action, steps, result, reason, created_at)
+		VALUES (?, ?, ?, '[]', ?, '', unixepoch())`, id, volume.ID, app.DeleteVolume, app.Running); err != nil {
 		return Operation{}, err
 	}
 	return c.accept(ctx, id)
