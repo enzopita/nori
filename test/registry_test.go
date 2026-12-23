@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -105,6 +106,7 @@ type registry struct {
 	types     map[string]string // of each manifest
 	blobs     map[string][]byte // by digest
 	held      chan struct{}     // while it is open, nobody receives a blob
+	waiting   atomic.Int32      // how many times someone waited for a blob
 }
 
 // appImage is what the config of an image says.
@@ -255,6 +257,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		io.WriteString(w, `{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}`) //nolint:errcheck // Podman hung up
 		return
 	case kind == "blobs" && held != nil:
+		r.waiting.Add(1)
 		select {
 		case <-held:
 		case <-request.Context().Done():
