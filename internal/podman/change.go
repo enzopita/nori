@@ -143,13 +143,20 @@ func clearChange(ctx context.Context, order app.Order) error {
 }
 
 // applyChange gives a prepared app its new unit. If someone wants the app to run, it
-// replaces the container, and returns why the app did not become ready, if it did not.
+// replaces the container, and returns why the app did not become ready, if it did not. It
+// does nothing if the app got that far before.
 func applyChange(ctx context.Context, order app.Order, made Made, journal Journal) error {
+	if made.Stays {
+		return nil
+	}
 	if order.Stopped {
 		if err := journal.Commit(); err != nil {
 			return err
 		}
-		return writeUnit(ctx, order.App.ID, []byte(made.Next))
+		if err := writeUnit(ctx, order.App.ID, []byte(made.Next)); err != nil {
+			return err
+		}
+		return staysFromNowOn(journal)
 	}
 	if !made.Replaced {
 		if err := journal.Begin(app.Stopping); err != nil {

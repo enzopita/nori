@@ -59,12 +59,15 @@ func runJob(ctx context.Context, appID string, journal Journal) error {
 // runAgain runs a job as it is, or with everything that it receives as that is now if the
 // order GivesAgain. What the job writes has the mark of this operation, so that each time
 // that it ran can be read apart.
+//
+// If someone stops the job before it begins, nothing of the operation was applied: the job
+// did not run, although its unit can be the one of the operation already.
 func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.Confidential, journal Journal) (applied bool, err error) {
 	made, err := journal.Made()
 	if err != nil {
 		return false, err
 	}
-	if made.Tried.IsZero() {
+	if made.Began.IsZero() && !made.Stays {
 		if order.GivesAgain() {
 			err = a.prepareRunAnew(ctx, order, confidential, journal)
 			if err != nil && !interrupted(ctx) {
@@ -77,7 +80,11 @@ func (a *Apps) runAgain(ctx context.Context, order app.Order, confidential app.C
 			return false, err
 		}
 	}
-	return true, runJob(ctx, order.App.ID, journal)
+	if made.Began.IsZero() && order.GivesAgain() {
+		cleanBefore(ctx, order)
+	}
+	err = runJob(ctx, order.App.ID, journal)
+	return !errors.Is(err, ErrNeverStarted), err
 }
 
 // prepareRun gives the unit of a job the mark of the operation that runs it.
@@ -91,7 +98,7 @@ func prepareRun(ctx context.Context, order app.Order, journal Journal) error {
 	if err := checkOnce(ctx, order.App, journal, checkImage); err != nil {
 		return err
 	}
-	if err := journal.Begin(app.Starting); err != nil {
+	if err := journal.Commit(); err != nil {
 		return err
 	}
 	unit, err := readUnit(order.App.ID)
@@ -121,10 +128,10 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 			return err
 		}
 	}
-	if err := journal.Begin(app.Starting); err != nil {
+	if err := journal.Commit(); err != nil {
 		return err
 	}
-	before, err := readUnit(order.App.ID)
+	before, err := unitBefore(order.App.ID, journal)
 	if err != nil {
 		return err
 	}
@@ -138,17 +145,33 @@ func (a *Apps) prepareRunAnew(ctx context.Context, order app.Order, confidential
 		}
 		return err
 	}
-	cleanBefore(ctx, order)
-	return nil
+	return staysFromNowOn(journal)
+}
+
+// unitBefore returns the unit that an app had before its operation wrote one, also if an
+// interruption came after that.
+func unitBefore(appID string, journal Journal) (string, error) {
+	made, err := journal.Made()
+	if err != nil || made.Unit != "" {
+		return made.Unit, err
+	}
+	unit, err := readUnit(appID)
+	if err != nil {
+		return "", err
+	}
+	return unit, journal.Keep(func(m *Made) { m.Unit = unit })
 }
 
 // changeJob gives a job that is prepared its new unit, and runs it if the order says so.
 // Whatever the job then does, the change stays.
 func changeJob(ctx context.Context, order app.Order, made Made, journal Journal) (app.Outcome, error) {
-	if made.Tried.IsZero() {
+	if !made.Stays {
 		if err := configureJob(ctx, order, made, journal); err != nil {
 			return outcomeOf(ctx, false, err)
 		}
+	}
+	if made.Began.IsZero() {
+		cleanBefore(ctx, order)
 	}
 	var err error
 	if !order.Stopped {
@@ -174,26 +197,21 @@ func configureJob(ctx context.Context, order app.Order, made Made, journal Journ
 		}
 		return err
 	}
-	cleanBefore(ctx, order)
-	return nil
+	return staysFromNowOn(journal)
 }
 
-// startJob starts the container of a job, unless the operation did that before.
+// startJob starts the container of a job, unless the operation did that before. If something
+// interrupts it right before the start, the job counts as one that began.
 func startJob(ctx context.Context, appID string, journal Journal) error {
 	made, err := journal.Made()
-	if err != nil || !made.Tried.IsZero() {
-		return err
-	}
-	if err := journal.Begin(app.Starting); err != nil {
+	if err != nil || !made.Began.IsZero() {
 		return err
 	}
 	boot, err := bootID()
 	if err != nil {
 		return err
 	}
-	// It comes before the start, unlike for an app that goes on: if something interrupts
-	// the two, the job counts as one that began.
-	if err := journal.Keep(func(m *Made) { m.Tried, m.Boot = time.Now(), boot }); err != nil {
+	if err := journal.Start(boot); err != nil {
 		return err
 	}
 	if _, err := systemd.Control(ctx, "start", service(appID)); err != nil {
@@ -247,7 +265,7 @@ func waitForJob(ctx context.Context, appID string, made Made, stop <-chan struct
 		case <-ctx.Done():
 			return false, "", ctx.Err()
 		case <-stop:
-		case <-time.After(min(max(checkInterval, time.Since(made.Tried)/20), longestJobInterval)):
+		case <-time.After(min(max(checkInterval, time.Since(made.Began)/20), longestJobInterval)):
 		}
 	}
 }
