@@ -272,7 +272,7 @@ nori app change blog/db --remove-volume /files
 
 What you do not name stays as it is. The volume that Nori created because of the image stays too, also with a new version or with another image, unless you put yours in its folder. If the app does not become ready and goes back, it has the volumes from before again, with whatever the new version wrote in them. The new volumes stay as well, without an app, because the new version may have written there, and the command names them. A volume that an app does not use anymore keeps its data, and `--volume` gives it to an app again.
 
-The list shows where each volume is, which apps use it, and which one used it last if none does now:
+The list shows where each volume is, which apps use it, and which one used it last if none does now, also if it only had the volume during a change that did not work:
 
 ```sh
 nori volume list
@@ -284,7 +284,7 @@ A volume stays until someone deletes it, also when its app is removed. Deleting 
 nori volume delete blog/data
 ```
 
-It is refused while an app uses the volume, even if the app is stopped or still being created. A new volume with the same name is another one, and starts without the old data.
+It is refused while an app uses the volume, even if the app is stopped or still being created. The machine refuses it as well if an app still has the volume there, which can be after a change whose end nobody knows: change or remove that app first. A new volume with the same name is another one, and starts without the old data.
 
 ### Health checks
 

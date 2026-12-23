@@ -421,15 +421,25 @@ func TestFolderWhereTheImageKeepsDataGetsAVolume(t *testing.T) {
 	}
 }
 
-func TestFolderInMemoryWhereTheImageKeepsDataGetsNoVolume(t *testing.T) {
+func TestPlaceThatAPersonFilledGetsNoVolumeForTheImage(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	web.keepsDataIn("/data")
-	if created := admin.createdApp("blog/web", "--tmpfs", "/data"); len(created.Volumes) != 0 {
-		t.Errorf("the app has the volumes %+v, want none", created.Volumes)
+	for name, args := range map[string][]string{
+		"in-memory": {"--tmpfs", "/data"},
+		"file":      {"--file", admin.personFile("app.conf", "a", 0o600) + ":/data"},
+	} {
+		if created := admin.createdApp("blog/"+name, args...); len(created.Volumes) != 0 {
+			t.Errorf("the app %s has the volumes %+v, want none", name, created.Volumes)
+		}
 	}
 	if kept := web.keptVolumes(); len(kept) != 0 {
 		t.Errorf("the machine has the volumes %v, want none", kept)
+	}
+	// Something inside the folder does not fill it.
+	created := admin.createdApp("blog/inside", "--file", admin.personFile("b.conf", "b", 0o600)+":/data/b.conf", "--tmpfs", "/data/cache")
+	if got, want := placed(created.Volumes), []string{"/data inside-data"}; !slices.Equal(got, want) {
+		t.Errorf("the app inside has the volumes %q, want %q", got, want)
 	}
 }
 
