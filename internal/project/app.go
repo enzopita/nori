@@ -287,6 +287,9 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 			if current := seenOf(found); current != confirmed {
 				return Operation{}, OtherRevisionError{confirmed, current}
 			}
+			if err := checkNotNeeded(ctx, change, name); err != nil {
+				return Operation{}, err
+			}
 			return change.StartOperation(ctx, found.ID, app.Remove, nil)
 		})
 }

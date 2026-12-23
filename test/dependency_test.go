@@ -12,6 +12,12 @@ type dependency struct {
 	Until string `json:"until"`
 }
 
+// waitForResult waits until an operation has a result.
+func (c *computer) waitForResult(id, result string) {
+	c.t.Helper()
+	waitUntil(c.t, "the operation "+result, func() bool { return c.operation(id).Result == result })
+}
+
 func TestAppSaysWhichOnesMustBeReadyFirst(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
@@ -169,5 +175,59 @@ func TestCommandNamesEachDependencyOnce(t *testing.T) {
 		if refused := parseFailure(t, r.stderr); refused.Code != "invalid-command" {
 			t.Errorf("%s: the code is %q, want invalid-command", name, refused.Code)
 		}
+	}
+}
+
+func TestAppThatOthersDependOnIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	db := admin.createdApp("blog/db")
+	admin.createdApp("blog/web", "--depends-on", "db")
+	release := web.holdsDownloads()
+	api := readJSON[appOperation](admin, "app", "create", "blog/api", "--image", "nginx:1.29", "--depends-on", "db", "--no-wait")
+
+	// The one that is still being created counts too.
+	r := admin.change("remove", "blog/db", "--json")
+	if want := 8; r.exitCode != want {
+		t.Errorf("app remove exited with %d, want %d", r.exitCode, want)
+	}
+	refused := parseFailure(t, r.stderr)
+	if want := "in-use"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if want := "these apps depend on the app, and nothing changed: api, web"; refused.Error != want {
+		t.Errorf("printed %q, want %q", refused.Error, want)
+	}
+	if state := readJSON[app](admin, "app", "show", "blog/db").State; state != "running" {
+		t.Errorf("the app is %s, want it to run", state)
+	}
+	if unit := web.unitOfApp(db.ID); unit == "" {
+		t.Error("the unit of the app is empty, want it as it was")
+	}
+
+	release()
+	admin.waitForResult(api.ID, "succeeded")
+	admin.changed("remove", "blog/api")
+	admin.changed("change", "blog/web", "--remove-dependency", "db")
+	admin.changed("remove", "blog/db")
+}
+
+func TestNoAppDependsOnOneThatIsBeingRemoved(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/db")
+	release := web.makesSystemd("reloads-held")
+	defer release()
+	removal := readJSON[appOperation](admin, "app", "remove", "blog/db", "--yes", "--no-wait")
+
+	refused := parseFailure(t, admin.createApp("blog/web", "--image", "nginx:1.29", "--depends-on", "db", "--json").stderr)
+	if want := "operation-running"; refused.Code != want {
+		t.Errorf("the code is %q, want %q", refused.Code, want)
+	}
+	if refused.Operation != removal.ID {
+		t.Errorf("the operation is %q, want %q", refused.Operation, removal.ID)
+	}
+	if want := "the app db has another operation that did not end yet, and nothing changed"; !strings.HasPrefix(refused.Error, want) {
+		t.Errorf("printed %q, want it to begin with %q", refused.Error, want)
 	}
 }

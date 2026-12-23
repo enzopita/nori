@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
@@ -11,6 +12,9 @@ import (
 )
 
 var (
+	// ErrAppInUse means that an app cannot be removed. An AppInUseError says which ones
+	// depend on it.
+	ErrAppInUse = errors.New("other apps depend on the app, and nothing changed")
 	// ErrDependencyGone means that an app depends on one that its project does not have
 	// anymore. That can only be so after an operation was abandoned.
 	ErrDependencyGone = errors.New("the app depends on one that the project does not have anymore, and nothing changed. Change what it depends on first")
@@ -19,6 +23,16 @@ var (
 	errNoSuchDependency = errors.New("the project has no app with this name")
 	errNoHealthCheck    = errors.New("the app has no health check, neither one of its own nor one that its image is known to have, so nobody can say when it is healthy. Give it one first, or wait only until it started")
 )
+
+// AppInUseError is ErrAppInUse with the names of the apps that depend on it, in their
+// current revision or in an operation that did not end.
+type AppInUseError struct{ Apps []string }
+
+func (e AppInUseError) Error() string {
+	return "these apps depend on the app, and nothing changed: " + strings.Join(e.Apps, ", ")
+}
+
+func (AppInUseError) Unwrap() error { return ErrAppInUse }
 
 // awaitedBy returns the apps for which a machine waits before an operation starts its
 // app. It runs in the transaction that accepts the operation, so that nothing can remove
@@ -134,4 +148,22 @@ func lacksHealthCheck(a store.App, document app.Document) bool {
 		return check.Disabled
 	}
 	return a.Revision != nil && a.Revision.ImageLacksCheck && app.IsSameImage(document.Image, a.Document.Image)
+}
+
+// checkNotNeeded returns an AppInUseError if other apps depend on one.
+func checkNotNeeded(ctx context.Context, change *store.ProjectChange, name string) error {
+	dependents, err := change.Dependents(ctx)
+	if err != nil {
+		return err
+	}
+	var apps []string
+	for _, d := range dependents {
+		if d.On.App == name && (len(apps) == 0 || apps[len(apps)-1] != d.App) { // which are by name
+			apps = append(apps, d.App)
+		}
+	}
+	if len(apps) > 0 {
+		return access.RefusedError{Reason: AppInUseError{apps}}
+	}
+	return nil
 }

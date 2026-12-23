@@ -242,9 +242,9 @@ func (r routes) registerApps() {
 		Method:        http.MethodDelete,
 		Path:          ProjectsPath + "/{project}/apps/{app}",
 		Summary:       "Start the operation that removes an app",
-		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app.",
+		Description:   "It removes the container of the app and what Nori created for it on the machine. The name is then free for another app. An app that others depend on cannot be removed.",
 		DefaultStatus: http.StatusAccepted,
-	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, appInUse, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
 		Project  ProjectName `path:"project" doc:"Name of the project"`
 		App      AppName     `path:"app" doc:"Name of the app"`
 		ID       AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`

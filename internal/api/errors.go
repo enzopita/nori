@@ -100,6 +100,7 @@ var (
 	registryCredentialNotFound = failure{status: http.StatusNotFound, code: "registry-credential-not-found", cause: project.ErrRegistryCredentialNotFound}
 	revisionChanged            = failure{status: http.StatusConflict, code: "revision-changed", cause: project.ErrRevisionChanged}
 	operationRunning           = failure{status: http.StatusConflict, code: "operation-running", cause: project.ErrBusy}
+	appInUse                   = failure{status: http.StatusConflict, code: "in-use", cause: project.ErrAppInUse}
 	dependencyGone             = failure{status: http.StatusConflict, code: "dependency-gone", cause: project.ErrDependencyGone}
 	operationNotFound          = failure{status: http.StatusNotFound, code: "operation-not-found", cause: project.ErrOperationNotFound}
 	machineRequired            = failure{status: http.StatusUnprocessableEntity, code: "machine-required", cause: project.ErrMachineRequired}
