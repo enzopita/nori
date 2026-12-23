@@ -1,0 +1,179 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// privateRegistry is a registry that gives its images only to who logs in. It is a
+// container on one of the machines.
+type privateRegistry struct {
+	home     *machine
+	host     string // how the name of an image says that it is there
+	password string // of the user octocat, whose credential Nori has
+}
+
+// startPrivateRegistry starts a registry on a machine, with the image owner/site:1,
+// which each of these machines can download.
+func startPrivateRegistry(t *testing.T, home *machine, on []*machine) *privateRegistry {
+	t.Helper()
+	r := &privateRegistry{home: home, host: home.private + ":5000", password: rand.Text()}
+	builder := rand.Text() // of the one who pushes, whose password stays in the log of sudo
+	var users strings.Builder
+	for user, password := range map[string]string{"octocat": r.password, "builder": builder} {
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&users, "%s:%s\n", user, hash)
+	}
+	const directory = "/home/nori/.config/containers/registries.conf.d"
+	const settings = directory + "/tests.conf"
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
+		defer cancel()
+		if t.Failed() {
+			said, err := home.execute(ctx, "sudo -iu nori podman logs registry 2>&1 | tail -n 30", nil, nil)
+			t.Logf("the log of the registry, with the error %v:\n%s", err, said.stdout)
+		}
+		if err := atOnce(on, func(m *machine) error {
+			_, err := m.execute(ctx, "sudo rm -f "+settings, nil, nil)
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, m := range on {
+		m.must(t, fmt.Sprintf(`printf '[[registry]]\nlocation = %q\ninsecure = true\n' | sudo -u nori sh -c 'mkdir -p %s && cat >%s'`, r.host, directory, settings))
+	}
+	// In the network that Podman chooses by itself, this machine would not reach the
+	// container by its private address, because the container has that address too.
+	home.must(t, "sudo -iu nori podman run --detach --name registry --network bridge --publish "+r.host+":5000"+
+		" --env REGISTRY_AUTH=htpasswd --env REGISTRY_AUTH_HTPASSWD_REALM=tests --env REGISTRY_AUTH_HTPASSWD_PATH=/users"+
+		" --entrypoint sh docker.io/library/registry:2 -c 'echo "+base64.StdEncoding.EncodeToString([]byte(users.String()))+
+		" | base64 -d >/users; exec registry serve /etc/docker/registry/config.yml'")
+	waitUntil(t, "the registry answers", func() bool {
+		return home.run(t, "curl --silent --output /dev/null --write-out '%{http_code}' http://"+r.host+"/v2/").stdout == "401"
+	})
+	home.must(t, "sudo -iu nori podman pull --quiet docker.io/library/"+webImage+
+		" && sudo -iu nori podman push --quiet --creds builder:"+builder+" docker.io/library/"+webImage+" "+r.host+"/owner/site:1")
+	return r
+}
+
+// findPassword lists where a machine has the password of octocat: files of the user
+// nori and temporary ones, processes with their open files in memory, and the log.
+func (m *machine) findPassword(t *testing.T, password string) string {
+	t.Helper()
+	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("octocat:"+password)), "=")
+	// In an argument, the search would find itself.
+	r := m.runWith(t, `cat >patterns && sudo sh -c '
+grep -rlsF --devices=skip --exclude-dir=overlay --exclude-dir=volumes -f patterns /home/nori /run/user /tmp /var/tmp /etc
+for process in /proc/[0-9]*; do
+	grep -lsF -f patterns $process/environ $process/cmdline
+	for file in $process/fd/*; do
+		case "$(readlink $file)" in /memfd:*) grep -lsF -f patterns $file ;; esac
+	done
+done
+journalctl --no-pager --output export | grep -qF -f patterns && echo the journal
+true'; rm patterns`, strings.NewReader(password+"\n"+encoded+"\n"), nil)
+	if r.exitCode != 0 {
+		t.Fatalf("looking for the password exited with %d: %s", r.exitCode, r.stderr)
+	}
+	return r.stdout
+}
+
+func (m *machine) checkKeepsNothing(t *testing.T, password string) {
+	t.Helper()
+	if found := m.findPassword(t, password); found != "" {
+		t.Errorf("%s has the password here:\n%s", m.system, found)
+	}
+}
+
+func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
+	home := machines[0]
+	// Every system has a kernel, a systemd and a Podman of its own.
+	step := func(t *testing.T, name string, do func(*testing.T, *machine)) {
+		t.Helper()
+		if !t.Run(name, func(t *testing.T) { onEach(t, do) }) {
+			t.FailNow()
+		}
+	}
+	step(t, "prepare", func(t *testing.T, m *machine) { m.prepare(t) })
+	i := install(t, home, machines...)
+	for _, m := range machines {
+		i.join(t, m)
+	}
+	registry := startPrivateRegistry(t, home, machines)
+	image := registry.host + "/owner/site:1"
+	home.must(t, "nori project create blog && nori project create shop")
+	if r := home.runWith(t, "nori registry add blog "+registry.host+" --user octocat", strings.NewReader(registry.password), nil); r.exitCode != 0 {
+		t.Fatalf("registry add exited with %d: %s", r.exitCode, r.stderr)
+	}
+	const failed = 7 // how nori exits when an operation did not work
+
+	step(t, "create", func(t *testing.T, m *machine) {
+		m.must(t, m.create("site", image))
+		if state := m.app(t, "site").State; state != "running" {
+			t.Errorf("the app is %s, want running", state)
+		}
+		m.checkKeepsNothing(t, registry.password)
+	})
+	step(t, "refused to another project", func(t *testing.T, m *machine) {
+		r := m.run(t, strings.Replace(m.create("site", image), "blog/", "shop/", 1))
+		if r.exitCode != failed {
+			t.Errorf("app create exited with %d, want %d", r.exitCode, failed)
+		}
+		if want := "the project shop has no credential for " + registry.host; !strings.Contains(r.stderr, want) {
+			t.Errorf("printed %q, want it to say %q", r.stderr, want)
+		}
+	})
+
+	home.must(t, "sudo -iu nori podman pause registry") // it takes connections, and answers nothing
+	step(t, "when the agent is killed while it downloads", func(t *testing.T, m *machine) {
+		m.must(t, m.create("late", image)+" --no-wait")
+		waitUntil(t, "Podman of "+m.system+" has the credential", func() bool {
+			return strings.Contains(m.findPassword(t, registry.password), "/fd/")
+		})
+		before := m.property(t, "nori-agent", "MainPID")
+		m.must(t, userSystemctl+"kill --kill-whom=main --signal=KILL nori-agent")
+		waitUntil(t, "the agent of "+m.system+" starts again", func() bool {
+			return m.property(t, "nori-agent", "ActiveState") == "active" && m.property(t, "nori-agent", "MainPID") != before
+		})
+		m.checkKeepsNothing(t, registry.password)
+	})
+
+	home.must(t, "sudo -iu nori podman unpause registry && sudo -iu nori podman rm --force --time 0 registry && nori registry remove blog "+registry.host)
+	step(t, "without the registry", func(t *testing.T, m *machine) {
+		i.waitForMachine(t, m, true)
+		r := m.run(t, m.create("other", image))
+		if r.exitCode != failed {
+			t.Errorf("app create exited with %d, want %d", r.exitCode, failed)
+		}
+		if want := "the registry " + registry.host + " does not answer"; !strings.Contains(r.stderr, want) {
+			t.Errorf("printed %q, want it to say %q", r.stderr, want)
+		}
+	})
+	site := map[*machine]string{}
+	for _, m := range machines {
+		site[m] = m.app(t, "site").ID
+	}
+	step(t, "after a restart without the registry and the credential", func(t *testing.T, m *machine) {
+		m.restart(t)
+		waitUntil(t, "the app runs on "+m.system, func() bool {
+			return m.property(t, "nori-app-"+site[m], "ActiveState") == "active"
+		})
+		m.checkKeepsNothing(t, registry.password)
+	})
+	for _, m := range machines {
+		i.waitForMachine(t, m, true)
+		if state := m.app(t, "site").State; state != "running" {
+			t.Errorf("the app on %s is %s, want running", m.system, state)
+		}
+	}
+}
