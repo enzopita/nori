@@ -83,6 +83,17 @@ func TestFollowingMissesNothingAndRepeatsNothing(t *testing.T) {
 	following.waitForOutput(textOf(numbered(1, last)))
 }
 
+func TestFollowingGoesOnThroughAChange(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, written{text: "of the first"})
+	following := admin.followsLogs()
+	following.waitForOutput("of the first\n")
+	admin.changed("change", "blog/web", "--variable", "A=1")
+	web.appWrites(created.ID, written{text: "of the second"})
+	following.waitForOutput("of the first\nof the second\n")
+}
+
 func TestFollowingInJSONGivesAnObjectForEachLine(t *testing.T) {
 	t.Parallel()
 	_, admin, web, created := startServerWithApp(t)

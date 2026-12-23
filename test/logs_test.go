@@ -76,6 +76,19 @@ func (c *computer) logsOf(args ...string) result {
 	return r
 }
 
+// logOfOperation runs the command that nori operation show gives for the log of an
+// operation, and returns what it prints.
+func (c *computer) logOfOperation(id string) string {
+	c.t.Helper()
+	shown := c.nori("", "operation", "show", id).stdout
+	_, command, found := strings.Cut(shown, "\nLog:     nori app logs ")
+	if !found {
+		c.t.Fatalf("operation show printed %q, want a command that shows the log", shown)
+	}
+	command, _, _ = strings.Cut(command, "\n")
+	return c.logsOf(strings.Fields(command)...).stdout
+}
+
 // startServerWithApp starts a server with the app blog/web on the machine web.
 func startServerWithApp(t *testing.T) (s *server, admin, web *computer, created app) {
 	t.Helper()
@@ -517,16 +530,31 @@ func TestFailedCreationLeadsToItsLog(t *testing.T) {
 	r, failed := failedCreation(t, admin, web)
 	web.appWrites(failed.AppID, written{text: "no such file: config.yml", stderr: true})
 
-	logs := "nori app logs blog/web --operation " + failed.ID
-	if !strings.Contains(r.stderr, logs) {
+	if logs := "nori app logs blog/web --operation " + failed.ID; !strings.Contains(r.stderr, logs) {
 		t.Errorf("app create said %q, want it to lead to %q", r.stderr, logs)
 	}
-	shown := admin.nori("", "operation", "show", failed.ID).stdout
-	if want := "Log:     " + logs + "\n"; !strings.Contains(shown, want) {
-		t.Errorf("operation show printed %q, want it to have %q", shown, want)
+	if got, want := admin.logOfOperation(failed.ID), "no such file: config.yml\n"; got != want {
+		t.Errorf("the log of the operation is %q, want %q", got, want)
 	}
-	if got, want := admin.logsOf(strings.Fields(logs)[3:]...).stdout, "no such file: config.yml\n"; got != want {
-		t.Errorf("that command printed %q, want %q", got, want)
+}
+
+func TestUndoneChangeLeadsToItsLog(t *testing.T) {
+	t.Parallel()
+	_, admin, web, created := startServerWithApp(t)
+	web.appWrites(created.ID, written{text: "before"})
+	web.failsToRunAppsWith("BAD=1")
+	admin.change("change", "blog/web", "--variable", "BAD=1")
+	undone := admin.operation(admin.auditLog("--limit", "1")[0].Operation)
+	web.appWrites(created.ID, written{text: "no such file: config.yml", stderr: true, operation: undone.ID}, written{text: "after"})
+
+	if undone.Result != "undone" {
+		t.Fatalf("the operation is %+v, want it undone", undone)
+	}
+	if got, want := admin.logOfOperation(undone.ID), "no such file: config.yml\n"; got != want {
+		t.Errorf("the log of the operation is %q, want %q", got, want)
+	}
+	if got, want := admin.logsOf("blog/web", "--revision", "1").stdout, "before\nafter\n"; got != want {
+		t.Errorf("the log of the revision is %q, want %q", got, want)
 	}
 }
 
