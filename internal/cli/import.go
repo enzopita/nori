@@ -181,7 +181,10 @@ func (f *importFlags) run(command *cobra.Command, c *client.Client, with *client
 		}
 		source = complete
 		if !plan.Importable || !asks && !f.yes {
-			return imported{onlyPlan: true}, showOnlyPlan(command, plan)
+			if err := showOnlyPlan(command, plan); err != nil {
+				return imported{}, err
+			}
+			return imported{onlyPlan: true}, nil
 		}
 		if f.yes {
 			report(command, shownPlan(plan))
@@ -241,8 +244,10 @@ func collectSource(args []string, source api.ImportSource) (api.ImportSource, er
 		return api.ImportSource{}, err
 	}
 	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
-	source.Beside, err = besideOf(source, folder)
-	return source, err
+	if source.Beside, err = besideOf(source, folder); err != nil {
+		return api.ImportSource{}, err
+	}
+	return source, nil
 }
 
 // showOnlyPlan answers with a plan that nothing is created from, and returns why that is

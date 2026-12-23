@@ -216,7 +216,10 @@ func readLine(command *cobra.Command, file *os.File, question string) (string, e
 	input, err := waitFor(command.Context(), func() ([]byte, error) {
 		line := make([]byte, 4*typedLimit) // each character has up to 4 bytes
 		n, err := file.Read(line)          // a terminal gives one line at a time
-		return line[:n], err
+		if err != nil {
+			return nil, err
+		}
+		return line[:n], nil
 	})
 	if err != nil {
 		return "", err
