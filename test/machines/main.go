@@ -61,6 +61,9 @@ func run() int {
 	}
 	if err := test(ctx, flags); err != nil {
 		fmt.Fprintln(os.Stderr, "machines:", err)
+		if errors.Is(err, errNoAddress) {
+			fmt.Fprintln(os.Stderr, `machines: see "When no machine gets an address" in docs/agents/virtual-machines.md`)
+		}
 		return 1
 	}
 	return 0
@@ -200,26 +203,24 @@ type blueprint struct {
 // createMachine reports whether Multipass may have created the machine, which
 // it also does before it fails.
 //
-// A machine that does not start in time is created again, because the kernel can
-// panic in the first start too, as surviveKernelPanics says. Multipass counts the
-// time by the name of the machine, so the second one gets only what is left of
-// the time of the first, which is seldom enough. The third one gets all of it.
+// A machine that gets no address is created again, because the kernel can panic
+// in the first start too, as surviveKernelPanics says. It hardly does so twice,
+// so after that the fault is of the service that gives the addresses.
 func createMachine(ctx context.Context, b blueprint) (bool, error) {
 	fmt.Printf("Creating %s. If this run is killed, delete it with: multipass delete --purge %[1]s\n", b.name)
-	for attempt := 1; ; attempt++ {
-		output, err := launch(ctx, b)
-		if err == nil {
-			return true, nil
-		}
-		if attempt == 3 || !strings.Contains(strings.ToLower(string(output)), "timed out") {
-			taken := strings.Contains(string(output), "already exists")
-			return !taken, fmt.Errorf("cannot create %s: %w\n%s", b.name, err, output)
-		}
-		fmt.Println(b.name, "did not start, so it is created again")
+	output, err := launch(ctx, b)
+	if errors.Is(err, errNoAddress) {
+		fmt.Println(b.name, "got no address, so it is created again")
 		if err := deleteMachine(ctx, b.name); err != nil {
 			return true, err
 		}
+		output, err = launch(ctx, b)
 	}
+	if err != nil {
+		taken := strings.Contains(string(output), "already exists")
+		return !taken, fmt.Errorf("cannot create %s: %w\n%s", b.name, err, output)
+	}
+	return true, nil
 }
 
 // launch creates a machine, waits until it is ready, and returns what Multipass
@@ -233,9 +234,22 @@ func launch(ctx context.Context, b blueprint) ([]byte, error) {
 	if b.zone != "" {
 		args = append(args, "--zone", b.zone)
 	}
+	ctx, giveUp := context.WithCancelCause(ctx)
+	defer giveUp(nil)
+	if onHyperV() {
+		go func() {
+			if err := awaitAddress(ctx, b.name); err != nil {
+				giveUp(err)
+			}
+		}()
+	}
 	command := multipass(ctx, args...)
 	command.Stdin = strings.NewReader("#cloud-config\nssh_authorized_keys:\n  - " + b.publicKey)
-	return command.CombinedOutput()
+	output, err := command.CombinedOutput()
+	if err != nil && errors.Is(context.Cause(ctx), errNoAddress) {
+		return output, errNoAddress
+	}
+	return output, err
 }
 
 // deleteMachines deletes machines that this run created, even if the run was

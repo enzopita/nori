@@ -7,26 +7,35 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // On Windows, the machines of Multipass are in the zones of Hyper-V networks,
-// and a service of Windows, SharedAccess, gives them their addresses. Two
+// and a service of Windows, SharedAccess, gives them their addresses. Three
 // things about it shape this file:
 //
 //   - Some seconds after a machine is created, Windows cuts the network of its
 //     whole zone for a moment. So each run has a zone of its own.
 //   - An address stays taken for 7 days, also after its machine is deleted or
 //     gives it back. A zone has 253, so many runs can use them up.
+//   - The service can stop giving addresses, until an administrator restarts it.
 
 // onHyperV reports whether what this file says about Windows applies here.
 func onHyperV() bool { return runtime.GOOS == "windows" || onWSL() }
+
+// addressTime is how long a machine has to get an address after it is switched
+// on, which takes some seconds.
+const addressTime = 2 * time.Minute
+
+var errNoAddress = errors.New("no address from Windows")
 
 // zone is a network of Multipass with machines in it.
 type zone struct {
@@ -201,4 +210,37 @@ func (l leases) in(subnet netip.Prefix) int {
 		}
 	}
 	return count
+}
+
+// has reports whether a machine has an address.
+func (l leases) has(machine string) bool {
+	return slices.Contains(slices.Collect(maps.Values(l)), machine)
+}
+
+// awaitAddress waits until Windows gives an address to a machine that is being
+// created. It returns errNoAddress if that takes too long.
+func awaitAddress(ctx context.Context, name string) error {
+	var gaveUp <-chan time.Time // nothing while Multipass prepares the machine, which can include a download
+	for {
+		// The file can be busy, because Windows writes it for every machine.
+		if leases, err := readLeases(); err == nil && leases.has(name) {
+			return nil
+		}
+		if gaveUp == nil && isListed(ctx, name) {
+			gaveUp = time.After(addressTime)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-gaveUp:
+			return errNoAddress
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// isListed reports whether Multipass says that it has a machine.
+func isListed(ctx context.Context, name string) bool {
+	machines, err := listMachines(ctx)
+	return err == nil && slices.Contains(slices.Concat(slices.Collect(maps.Values(machines))...), name)
 }

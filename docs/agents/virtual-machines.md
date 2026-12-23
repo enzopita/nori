@@ -10,6 +10,16 @@ Run it where Multipass is installed. It works from Windows and from WSL, which h
 - **Each machine takes an address for 7 days**, even if it lives for a minute, and a zone has 253 of them. The run says how many are free, and stops before it creates anything if they are too few.
 - A zone where other people have machines is the last choice, because the cuts reach those machines too.
 
+## When no machine gets an address
+
+On Windows, a run gives up on a machine that has no address after 2 minutes, and creates it again once. If the second one has none either, the service of Windows that gives the addresses, `SharedAccess`, probably stopped working, as it did on 2026-12-23 after many runs at the same time. Nothing but starting it again helps, and that needs an administrator, so ask the person, and create no machines until then:
+
+```powershell
+Restart-Service SharedAccess -Force
+```
+
+The machines that run lose their network for some seconds. PowerShell can say that the service did not stop although it did, so judge only by whether a new machine gets an address: `mise run test:podman:machine -run TestNothing` creates one and deletes it, in about a minute.
+
 ## Steps
 
 1. **Add a test** in `test/machines` for every behavior that the change adds or alters between machines, and for the failures it handles: a server or an agent that stops, a machine that restarts, a network that drops. Done when each one has a test.
