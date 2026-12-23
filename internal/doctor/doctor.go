@@ -1,5 +1,5 @@
-// Package doctor checks whether a machine is ready to run Nori. It never
-// changes anything.
+// Package doctor checks whether a machine is ready to run Nori. It changes nothing,
+// besides writing a line in the journal.
 package doctor
 
 import (
@@ -37,6 +37,7 @@ func Examine(ctx context.Context) (Examination, error) {
 		m.checkFirstPort(),
 		m.checkLingering(),
 		m.checkResourceLimits(),
+		m.checkJournal(ctx),
 	} {
 		if problem != nil {
 			problems = append(problems, *problem)
