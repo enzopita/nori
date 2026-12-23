@@ -417,27 +417,29 @@ func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs acces
 var errTouched = errors.New("the app has another operation since its machine was asked about it, and nothing changed")
 
 func (m *Manager) startChange(ctx context.Context, by access.Identity, needs access.Permission, audited, project, name string, start starting) (StartedChange, error) {
-	for attempt := 1; ; attempt++ {
+	for range attempts {
 		// Asking takes a while, so it comes before the transaction. Whoever asks for the
 		// change can read the app, or is refused below.
 		asked, err := m.withStates(ctx, func() ([]store.App, error) { return m.control.View(by).AppsNamed(ctx, project, name) })
 		if err != nil {
 			return StartedChange{}, err
 		}
-		var now App // the zero one if there is none
+		var seen App // the zero one if there is none
 		if len(asked) > 0 {
-			now = asked[0]
+			seen = asked[0]
 		}
-		started, err := m.startIfUntouched(ctx, by, needs, audited, project, name, now, start)
-		if !errors.Is(err, errTouched) || attempt == attempts {
+		started, err := m.startAsSeen(ctx, by, needs, audited, project, name, &seen, start)
+		if !errors.Is(err, errTouched) {
 			return started, err
 		}
 	}
+	return m.startAsSeen(ctx, by, needs, audited, project, name, nil, start)
 }
 
-// startIfUntouched does what changeApp does, for an app as its machine just said that it
-// is. It returns errTouched if Nori did something to the app since.
-func (m *Manager) startIfUntouched(ctx context.Context, by access.Identity, needs access.Permission, audited, project, name string, now App, start starting) (StartedChange, error) {
+// startAsSeen does what changeApp does, for an app as its machine just said that it is. It
+// returns errTouched if Nori did something to the app since. Without what the machine
+// said, only the machine finds out whether the app has drift, before it begins.
+func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, needs access.Permission, audited, project, name string, seen *App, start starting) (StartedChange, error) {
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return StartedChange{}, err
@@ -461,15 +463,19 @@ func (m *Manager) startIfUntouched(ctx context.Context, by access.Identity, need
 		if err != nil {
 			return err
 		}
-		if !isUntouched(now.App, found) {
-			return errTouched // which undoes the operation, as each error below does
+		var drift []app.Difference
+		if seen != nil {
+			if !isUntouched(seen.App, found) {
+				return errTouched // which undoes the operation, as each error below does
+			}
+			drift = seen.Drift
 		}
 		if !started.EndedAt.IsZero() {
-			started.Drift = now.Drift
+			started.Drift = drift
 			return nil
 		}
-		if started.Action.NeedsNoDrift() && len(now.Drift) > 0 {
-			return access.RefusedError{Reason: DriftError{app.DriftError{Drift: now.Drift}, app.FullName(project, name)}}
+		if started.Action.NeedsNoDrift() && len(drift) > 0 {
+			return access.RefusedError{Reason: DriftError{app.DriftError{Drift: drift}, app.FullName(project, name)}}
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return access.RefusedError{Reason: ErrMachineOffline}

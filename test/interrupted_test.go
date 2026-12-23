@@ -653,6 +653,7 @@ func TestAgentFinishesTheReplacementOfAContainerWithoutTheServer(t *testing.T) {
 		"when the new revision works":         {[]string{"change", "blog/web", "--variable", "A=2"}, "succeeded", `Environment="A=2"`},
 		"when the new revision does not work": {[]string{"change", "blog/web", "--variable", "BROKEN=1"}, "undone", `Environment="A=1"`},
 		"when the app was only restarting":    {[]string{"restart", "blog/web"}, "succeeded", `Environment="A=1"`},
+		"when the app was applied again":      {[]string{"apply", "blog/web"}, "succeeded", `Environment="A=1"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
