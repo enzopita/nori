@@ -135,9 +135,10 @@ type Finding struct {
 
 // MissingValue is a variable without a value.
 type MissingValue struct {
-	Name     string   `json:"name" doc:"Name of the variable"`
-	Secret   bool     `json:"secret" doc:"Whether it looks like a secret"`
-	Services []string `json:"services" doc:"Names of the services that use it"`
+	Name      string   `json:"name" doc:"Name of the variable"`
+	Secret    bool     `json:"secret" doc:"Whether it looks like a secret"`
+	Services  []string `json:"services" doc:"Names of the services that use it"`
+	MayBePath bool     `json:"may_be_path,omitempty" doc:"Whether the app may need the path of a file there, because the name of the variable, or of one that it gives a value to, ends in _FILE. A new password is no value for it. It is missing if not"`
 }
 
 // PlannedVolume is a volume that a project would have.
@@ -409,7 +410,7 @@ func importPlanOf(p project.ImportPlan) ImportPlan {
 			return PlannedRegistry{Registry: RegistryName(r.Name), User: RegistryUser(r.User), Apps: r.Apps}
 		}),
 		Missing: each(p.Missing, func(m compose.Missing) MissingValue {
-			return MissingValue{Name: m.Name, Secret: m.Secret, Services: each(m.Services, func(s string) string { return s })}
+			return MissingValue{Name: m.Name, Secret: m.Secret, Services: each(m.Services, func(s string) string { return s }), MayBePath: m.MayBePath}
 		}),
 		Stops: each(p.Stops, findingOf), Differences: each(p.Differences, findingOf),
 		Warnings: each(p.Warnings, findingOf), Choices: each(p.Choices, findingOf),

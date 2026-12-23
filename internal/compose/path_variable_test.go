@@ -143,13 +143,106 @@ func TestThePathOfAFileCanBeNoSecretBecauseAPersonSaysSo(t *testing.T) {
 	}
 }
 
-// Without a value, nothing says that it would be the path.
-func TestAMissingPathOfAFileIsAskedForAsASecret(t *testing.T) {
+// Without a value, nothing says that it would be the path, so it stays hidden. But no new
+// password is a path.
+func TestAMissingValueThatMayBeAPath(t *testing.T) {
 	t.Parallel()
-	source := withMounts("environment: {DB_PASSWORD_FILE: '${DB_PASSWORD_FILE}'}, secrets: [pw]", "")
-	plan := compose.Convert(source, compose.Choices{}, compose.Machine{Architecture: "amd64"})
-	want := []compose.Missing{{Name: "DB_PASSWORD_FILE", Secret: true, Services: []string{"web"}}}
-	if !reflect.DeepEqual(plan.Missing, want) {
-		t.Errorf("what is missing is %+v, want %+v", plan.Missing, want)
+	missing := func(name string, isSecret, mayBePath bool, services ...string) []compose.Missing {
+		if len(services) == 0 {
+			services = []string{"web"}
+		}
+		return []compose.Missing{{Name: name, Secret: isSecret, Services: services, MayBePath: mayBePath}}
+	}
+	for name, test := range map[string]struct {
+		service string
+		other   string // service, which has its name before the one of web
+		values  string // of .env and app.env
+		typed   map[string]string
+		choices compose.Choices
+		want    []compose.Missing
+	}{
+		"a path":                         {service: "environment: {DB_PASSWORD_FILE: '${DB_PASSWORD_FILE}'}", want: missing("DB_PASSWORD_FILE", true, true)},
+		"without a value in the file":    {service: "environment: [DB_PASSWORD_FILE]", want: missing("DB_PASSWORD_FILE", true, true)},
+		"with a name in another case":    {service: "environment: {PW: '${db_password_File}'}", want: missing("db_password_File", true, true)},
+		"in a command":                   {service: "command: 'cat ${DB_PASSWORD_FILE}'", want: missing("DB_PASSWORD_FILE", true, true)},
+		"that looks like no secret":      {service: "environment: {CONFIG_FILE: '${CONFIG_FILE}'}", want: missing("CONFIG_FILE", false, true)},
+		"of another name":                {service: "environment: {DB_PASSWORD_FILE: '${WHERE}'}", want: missing("WHERE", true, true)},
+		"of another name, in a list":     {service: "environment: ['db_password_File=${WHERE}']", want: missing("WHERE", true, true)},
+		"with another service before it": {service: "environment: {DB_PASSWORD_FILE: '${WHERE}'}", other: "environment: {API_TOKEN: '${WHERE}'}", want: missing("WHERE", true, true, "a", "web")},
+		"with another service after it":  {service: "environment: {API_TOKEN: '${WHERE}'}", other: "environment: {DB_PASSWORD_FILE: '${WHERE}'}", want: missing("WHERE", true, true, "a", "web")},
+		"with a part of it in the file":  {service: "environment: {DB_PASSWORD_FILE: '/run/secrets/${WHERE}'}", want: missing("WHERE", false, true)},
+		"with a default":                 {service: "environment: {DB_PASSWORD_FILE: '${DB_PASSWORD_FILE:-/run/secrets/pw}'}"},
+		"in a default":                   {service: "environment: {DB_PASSWORD_FILE: '${DB_PASSWORD_FILE:-${WHERE}}'}", want: missing("WHERE", true, true)},
+		"that cannot be empty":           {service: "environment: {DB_PASSWORD_FILE: '${WHERE:?say where}'}", typed: map[string]string{"WHERE": ""}, want: missing("WHERE", true, true)},
+		"that can be empty":              {service: "environment: {DB_PASSWORD_FILE: '${WHERE}'}", typed: map[string]string{"WHERE": ""}},
+		"in a file of variables":         {service: "env_file: app.env", values: "DB_PASSWORD_FILE=${SECRET_PLACE}", want: missing("SECRET_PLACE", true, true, "web")},
+		"in one, that cannot be empty":   {service: "env_file: app.env", values: "DB_PASSWORD_FILE=${SECRET_PLACE:?say where}", want: missing("SECRET_PLACE", true, true, "web")},
+		"with --secret":                  {service: "environment: {CONFIG_FILE: '${WHERE}'}", choices: compose.Choices{Secrets: []string{"WHERE"}}, want: missing("WHERE", true, true)},
+		"with --not-secret":              {service: "environment: {DB_PASSWORD_FILE: '${WHERE}'}", choices: compose.Choices{NotSecrets: []string{"WHERE"}}, want: missing("WHERE", false, true)},
+		"which a password is not":        {service: "environment: {DB_PASSWORD: '${WHERE}', DB_PASSWORD_FILE: /run/secrets/pw}", want: missing("WHERE", true, false)},
+		"which its folder is not":        {service: "environment: {DB_PASSWORD_FILES: '${WHERE}'}", want: missing("WHERE", true, false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := withMounts(test.service+", secrets: [pw]", test.values)
+			delete(source.Found, ".env") // app.env has the values
+			if test.other != "" {
+				source.File = strings.Replace(source.File, "{services: {", "{services: {a: {image: nginx, "+test.other+"}, ", 1)
+			}
+			source.Folder, source.Values = "shop", map[string]compose.Answer{}
+			for name, value := range test.typed {
+				source.Values[name] = compose.Answer{Value: value}
+			}
+			plan := compose.Convert(source, test.choices, compose.Machine{Architecture: "amd64"})
+			if !reflect.DeepEqual(plan.Missing, test.want) {
+				t.Errorf("what is missing is %+v, want %+v", plan.Missing, test.want)
+			}
+			if len(plan.Stops) != 0 {
+				t.Errorf("the import is stopped by %+v, want nothing", plan.Stops)
+			}
+		})
+	}
+	t.Run("in the .env", func(t *testing.T) {
+		t.Parallel()
+		plan := compose.Convert(withMounts("secrets: [pw]", "DB_PASSWORD_FILE=${SECRET_PLACE}"), compose.Choices{}, compose.Machine{Architecture: "amd64"})
+		if want := []compose.Missing{{Name: "SECRET_PLACE", Secret: true, MayBePath: true}}; !reflect.DeepEqual(plan.Missing, want) {
+			t.Errorf("what is missing is %+v, want %+v", plan.Missing, want)
+		}
+	})
+}
+
+// The one that a person types is as hidden as the ones of the .env.
+func TestAPathThatAPersonTypes(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		typed   string
+		secrets []string
+	}{
+		"of the file":     {"/run/secrets/pw", []string{"pw"}},
+		"of nothing":      {"/nowhere/to-be-seen", []string{"WHERE", "pw"}},
+		"that is nothing": {"", []string{"pw"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := withMounts("environment: {DB_PASSWORD_FILE: '${WHERE}'}, secrets: [pw]", "")
+			source.Values = map[string]compose.Answer{"WHERE": {Value: test.typed}}
+			plan := planOf(t, source, compose.Choices{})
+			if got := secretsOf(plan); !slices.Equal(got, test.secrets) {
+				t.Errorf("the secrets are %q, want %q", got, test.secrets)
+			}
+			want := "${WHERE}"
+			if test.typed == "" {
+				want = ""
+			}
+			if got := variable(t, plan, "web", "DB_PASSWORD_FILE").Shown(); got != want {
+				t.Errorf("the plan shows %q, want %q", got, want)
+			}
+			if shown := fmt.Sprintf("%+v", plan); strings.Contains(shown, "to-be-seen") {
+				t.Errorf("the plan shows what the person typed: %s", shown)
+			}
+			if got := appOf(t, plan, "web").Created.Variables["DB_PASSWORD_FILE"]; len(test.secrets) == 1 && got != test.typed {
+				t.Errorf("the app is created with %q, want %q", got, test.typed)
+			}
+		})
 	}
 }

@@ -444,7 +444,9 @@ func (s *service) options(key said, value any) {
 	case "deploy":
 		s.deploy(loaded, value)
 	case "restart":
-		s.restart(key, loaded.Restart)
+		if !s.restartsAsInDeploy() {
+			s.restart(key, loaded.Restart)
+		}
 	case "network_mode":
 		s.networkMode(key, loaded.NetworkMode)
 	case "pull_policy":
@@ -579,6 +581,13 @@ func (s *service) checkProcesses() {
 		s.differ(s.name, s.limitKey(s.name, "pids_limit", "pids"), "an app always has a limit of processes and threads, which is 2048 without another one")
 	}
 	limit.Value = max(limit.Value, 0)
+}
+
+// restartsAsInDeploy reports whether deploy says when the service starts again. Compose then
+// does not look at restart.
+func (s *service) restartsAsInDeploy() bool {
+	deploy, _ := s.services[s.name]["deploy"].(map[string]any)
+	return deploy["restart_policy"] != nil
 }
 
 // restartNo is the restart of a service that Docker never starts again.

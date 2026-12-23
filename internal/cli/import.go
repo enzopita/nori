@@ -343,10 +343,14 @@ func askValue(command *cobra.Command, terminal *os.File, missing api.MissingValu
 	if len(missing.Services) != 0 {
 		question += " (" + printable(strings.Join(missing.Services, ", ")) + ")"
 	}
+	takesPassword := missing.Secret && !missing.MayBePath // no new password is the path of a file
 	var err error
-	if missing.Secret {
+	switch {
+	case takesPassword:
 		given.Value, err = readHiddenLine(command, terminal, question+", hidden, or Enter for a new password: ")
-	} else {
+	case missing.Secret:
+		given.Value, err = readHiddenLine(command, terminal, question+", hidden: ")
+	default:
 		given.Value, err = readLine(command, terminal, question+": ")
 	}
 	switch {
@@ -358,7 +362,7 @@ func askValue(command *cobra.Command, terminal *os.File, missing api.MissingValu
 		return api.GivenValue{}, err
 	case !utf8.ValidString(given.Value):
 		return api.GivenValue{}, fmt.Errorf("the value of %s is not text in UTF-8", printable(missing.Name))
-	case missing.Secret && given.Value == "":
+	case takesPassword && given.Value == "":
 		return api.GivenValue{Name: missing.Name, Value: string(app.NewSecretValue()), Generated: true}, nil
 	default:
 		return given, nil
