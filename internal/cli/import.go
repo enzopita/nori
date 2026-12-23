@@ -216,9 +216,11 @@ func askValue(command *cobra.Command, terminal *os.File, missing api.MissingValu
 	case !utf8.ValidString(given.Value):
 		return api.GivenValue{}, fmt.Errorf("the value of %s is not text in UTF-8", printable(missing.Name))
 	case missing.Secret && given.Value == "":
-		given.Generated = true
-		given.Value, err = newPassword()
-		return given, err
+		password, err := newPassword()
+		if err != nil {
+			return api.GivenValue{}, err
+		}
+		return api.GivenValue{Name: missing.Name, Value: password, Generated: true}, nil
 	default:
 		return given, nil
 	}
