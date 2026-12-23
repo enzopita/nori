@@ -169,7 +169,7 @@ func refuseDrift(ctx context.Context, order app.Order) error {
 func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 	switch o.order.Action {
 	case app.Create:
-		return o.apps.create(ctx, o.order, o.confidential, o.notes)
+		return o.create(ctx)
 	case app.Change, app.GoBack, app.UpdateImage:
 		return o.apps.change(ctx, o.order, o.confidential, o.notes)
 	case app.Start:
@@ -254,45 +254,45 @@ func interrupted(ctx context.Context) bool {
 // before its container starts for the first time: if it does not become ready then, it
 // stays stopped, also when the machine starts again. In an import, it also exists without
 // having started, if Made.Unmet says why.
-func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
-	made, err := notes.Made()
+func (o *operation) create(ctx context.Context) (app.Outcome, error) {
+	made, err := o.notes.Made()
 	if err != nil {
 		return app.Outcome{}, err
 	}
 	if !made.isPrepared() {
-		if err := a.prepare(ctx, order, confidential, notes); err != nil {
+		if err := o.prepare(ctx); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			a.letGoImage(order)
-			return outcomeOf(ctx, false, withCleanup(err, a.clear(ctx, order)))
+			o.apps.letGoImage(o.order)
+			return outcomeOf(ctx, false, withCleanup(err, o.apps.clear(ctx, o.order)))
 		}
-		if made, err = notes.Made(); err != nil {
+		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
 	}
-	a.letGoImage(order)
+	o.apps.letGoImage(o.order)
 	if made.Unmet != "" {
 		return createdOnly(made, made.Unmet), nil
 	}
-	if order.Document.Job {
-		err = runJob(ctx, order.App.ID, notes)
+	if o.order.Document.Job {
+		err = runJob(ctx, o.order.App.ID, o.notes)
 	} else {
-		err = startUnit(ctx, order.App.ID, order.Document.ReadyTimeout, notes)
+		err = startUnit(ctx, o.order.App.ID, o.order.Document.ReadyTimeout, o.notes)
 		if err == nil {
-			_, err = startWithMachine(ctx, order.App.ID, true)
+			_, err = startWithMachine(ctx, o.order.App.ID, true)
 		}
 	}
-	if order.Import != "" && errors.Is(err, ErrNeverStarted) {
+	if o.order.Import != "" && errors.Is(err, ErrNeverStarted) {
 		return createdOnly(made, errImportCancelled.Error()), nil
 	}
 	outcome, interruption := outcomeOf(ctx, true, err)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	if err != nil && !order.Document.Job {
-		if err := stopUnit(ctx, order.App.ID); err != nil {
-			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
+	if err != nil && !o.order.Document.Job {
+		if err := stopUnit(ctx, o.order.App.ID); err != nil {
+			slog.Error("could not stop an app that did not become ready", "app", o.order.App.ID, "error", err)
 		}
 	}
 	return made.withImage(outcome), nil
@@ -306,8 +306,8 @@ func createdOnly(made Made, why string) app.Outcome {
 // prepare does all that comes before the container. It can run again after an
 // interruption. If it fails, what is left goes with clear, except for the settings that
 // all apps share. DeleteUnusedImages deletes the image.
-func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) error {
-	prepared, err := a.obtain(ctx, order, confidential, notes)
+func (o *operation) prepare(ctx context.Context) error {
+	prepared, err := o.apps.obtain(ctx, o.order, o.confidential, o.notes)
 	if err != nil {
 		return err
 	}
@@ -315,20 +315,20 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, confidential app.Co
 	if err != nil {
 		return err
 	}
-	a.reserving.Lock()
-	defer a.reserving.Unlock()
+	o.apps.reserving.Lock()
+	defer o.apps.reserving.Unlock()
 	if prepared.unmet == "" { // otherwise, whoever starts the app opens them
-		if err := checkPorts(ctx, order.App.ID, order.Document.Ports); err != nil {
+		if err := checkPorts(ctx, o.order.App.ID, o.order.Document.Ports); err != nil {
 			return err
 		}
 	}
-	if err := reserve(ctx, order.App, false); err != nil {
+	if err := reserve(ctx, o.order.App, false); err != nil {
 		return err
 	}
-	if err := writeUnit(ctx, order.App.ID, content); err != nil {
+	if err := writeUnit(ctx, o.order.App.ID, content); err != nil {
 		return err
 	}
-	return notes.Keep(prepared.keepIn)
+	return o.notes.Keep(prepared.keepIn)
 }
 
 // errNoNewerImage means that the app of an order to update its image has the newest one.
