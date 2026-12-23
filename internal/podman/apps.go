@@ -136,7 +136,8 @@ func (a *Apps) create(ctx context.Context, order app.Order, journal Journal) (ap
 }
 
 // prepare does all that comes before the container, and returns the exact version of
-// the image. It can run again after an interruption.
+// the image. It can run again after an interruption. If it fails, what is left goes
+// with clear, except for the image and the settings that all apps share.
 func (a *Apps) prepare(ctx context.Context, order app.Order, journal Journal) (image string, err error) {
 	variables, err := deliver(order)
 	if err != nil {
