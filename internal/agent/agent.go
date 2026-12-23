@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/enzopita/nori/internal/api"
@@ -66,8 +67,11 @@ func Run(ctx context.Context, config Config, connected func(Machine) error) erro
 		return err
 	}
 	refused := false
-	return stayConnected(ctx, m.Server, func() error {
-		err := m.connect(ctx, apps, connected)
+	return stayConnected(ctx, m.Server, func(accepted func()) error {
+		err := m.connect(ctx, apps, func(m Machine) error {
+			accepted()
+			return connected(m)
+		})
 		refused = refused || errors.Is(err, ErrNotAccepted)
 		// The server says which operations still count. An agent that it refused can be a
 		// copy, so it does nothing alone after that, not even once the server is away.
@@ -149,6 +153,8 @@ func (m membership) connect(ctx context.Context, apps link.Apps, connected func(
 	}
 	err = link.Serve(ctx, conn, machine, func() error { return connected(m.machine()) })
 	switch {
+	case errors.Is(err, link.ErrUndecided):
+		return fmt.Errorf("%w: %w", errAway, err)
 	case errors.Is(err, ErrRefused):
 		return fmt.Errorf("%w: it was removed, or %s does not know it. "+
 			"Join it again with the command that nori machine add prints", err, m.Server)
@@ -214,7 +220,8 @@ var (
 // errNotConnected means that the agent could not connect to its server.
 var errNotConnected = errors.New("cannot connect")
 
-// errAway is errNotConnected because the server did not answer at its address.
+// errAway is errNotConnected because the server did not answer at its address, or did not
+// say there whether it accepts the agent.
 var errAway = fmt.Errorf("%w", errNotConnected)
 
 // How long the agent waits before it tries to connect again. The wait doubles
@@ -225,16 +232,17 @@ const (
 )
 
 // stayConnected calls connect, which returns when the connection ends, until ctx
-// is done or connect fails for a reason that another attempt does not change.
+// is done or connect fails for a reason that another attempt does not change. For
+// connect to call accepted means that the server accepted the agent.
 //
 // Another server at the address is not such a reason. The agent sends nothing to
 // it, and whoever controls the network for a moment could otherwise keep the
 // machine offline until someone starts the agent again.
-func stayConnected(ctx context.Context, server string, connect func() error) error {
+func stayConnected(ctx context.Context, server string, connect func(accepted func()) error) error {
 	wait := shortestWait
 	for {
-		began := time.Now()
-		err := connect()
+		var since atomic.Pointer[time.Time] // when the server accepted the agent
+		err := connect(func() { since.Store(new(time.Now())) })
 		if ctx.Err() != nil {
 			return nil //nolint:nilerr // the agent was asked to stop, which ends the connection
 		}
@@ -242,8 +250,9 @@ func stayConnected(ctx context.Context, server string, connect func() error) err
 			return err
 		}
 		// A server that accepts the agent and then fails, again and again, does
-		// not start the waits over.
-		if time.Since(began) > longestWait {
+		// not start the waits over. Neither does one that never decides, however
+		// long the agent waits for it.
+		if accepted := since.Load(); accepted != nil && time.Since(*accepted) > longestWait {
 			wait = shortestWait
 		}
 		slog.Warn("not connected to the server", "server", server, "error", err, "next_attempt_in", wait)
