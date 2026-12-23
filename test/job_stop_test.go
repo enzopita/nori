@@ -224,3 +224,53 @@ func TestJobHasTheTimeToStopThatItAsksFor(t *testing.T) {
 		}
 	}
 }
+
+// The agent is killed after it gave the job its unit for this run, and before the job
+// starts. Whoever cancelled the run since expects that it never happens.
+func TestRunThatIsCancelledBeforeItsJobStartsNeverRuns(t *testing.T) {
+	t.Parallel()
+	for name, replaced := range map[string]bool{"as it is": false, "with the new value of a secret": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.createSecret("blog/PASSWORD", secretValue)
+			job := i.admin.createdApp("blog/migrate", "--job", "-e", "A="+asSecret("PASSWORD"))
+			if replaced { // the job receives it the next time that it runs
+				release := i.web.holdsJobs()
+				running := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+				i.admin.waitForStep(running.ID, "running")
+				i.admin.replaceSecret("PASSWORD", "another value")
+				i.web.endsJob(job.ID, 0)
+				i.admin.ended(running.ID)
+				release()
+			}
+			before, containers := i.admin.jobNow().LastRun, i.web.containersOf(job.ID)
+			release := i.web.makesSystemd("reloads-held")
+			started := readJSON[appOperation](i.admin, "app", "run", "blog/migrate", "--no-wait")
+			waitUntil(t, "systemd is asked to read the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			i.admin.waitForMachine("web", false)
+			if r := i.admin.cancel(started.ID, "--no-wait"); r.exitCode != 0 {
+				t.Errorf("operation cancel exited with %d: %s", r.exitCode, r.stderr)
+			}
+
+			release()
+			i.web.startAgent("agent")
+			if o := i.admin.ended(started.ID); o.Result != "cancelled" {
+				t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
+			}
+			if got := i.web.containersOf(job.ID) - containers; got != 0 {
+				t.Errorf("the job ran %d times after someone cancelled that, want none", got)
+			}
+			now := i.admin.jobNow()
+			if now.State != "finished" || *now.LastRun != *before {
+				t.Errorf("the job is %s with the last run %+v, want finished with still %+v", now.State, now.LastRun, before)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the job has the drift %+v, want none", now.Drift)
+			}
+			i.admin.changed("run", "blog/migrate")
+		})
+	}
+}

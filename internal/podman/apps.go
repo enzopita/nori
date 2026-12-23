@@ -66,6 +66,11 @@ type Journal interface {
 	// Commit does what Begin does for a step that replaces what runs, for an operation
 	// that changes an app without any such step: from here on, it is too late to cancel.
 	Commit() error
+	// Start does what Begin does for the step in which the operation starts the container
+	// that it gives the app, and writes Made.Began and Made.Boot down with it. If the
+	// operation has to start nothing else, it fails with ErrNeverStarted, and the container
+	// must not start. It does nothing if the operation did that before.
+	Start(boot string) error
 	// Stopped is closed once someone stops the job that the operation runs, or cancels the
 	// import that it is a part of, so that it has to start nothing else.
 	Stopped() <-chan struct{}
@@ -117,15 +122,17 @@ type Made struct {
 	Failure string `json:"failure,omitempty"`
 	// Restored says that the change stopped its own container for good.
 	Restored bool `json:"restored,omitempty"`
-	// Tried is when the first attempt to start the container ended, and TriedAgain is
-	// the same for the one that a change goes back to. From then on, systemd starts it
-	// again if it ends. The time that the app has to become ready counts from there,
-	// however often the operation is interrupted. For a job, Tried is right before that
-	// attempt, and nothing starts the job again from then on.
+	// Began is right before the operation asked systemd to start the container for the first
+	// time, and Boot is the ID that Linux gave to that start of the machine. Nothing starts a
+	// job again from then on.
+	Began time.Time `json:"began,omitzero"`
+	Boot  string    `json:"boot,omitempty"`
+	// Tried is when the first attempt to start the container of an app that is not a job
+	// ended, and TriedAgain is the same for the one that a change goes back to. From then on,
+	// systemd starts it again if it ends. The time that the app has to become ready counts
+	// from there, however often the operation is interrupted.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
-	// Boot is the ID that Linux gave to the start of the machine in which a job began.
-	Boot string `json:"boot,omitempty"`
 	// Ended says that the job ended, whether well or not, and Stopped that this was
 	// because someone stopped it.
 	Ended   bool `json:"ended,omitempty"`
@@ -134,6 +141,10 @@ type Made struct {
 	// out that it can. Podman forgets a volume before it deletes its files.
 	Doomed []string `json:"doomed,omitempty"`
 }
+
+// ErrNeverStarted means that someone stopped a job, or cancelled the import that an app is
+// a part of, before its container started.
+var ErrNeverStarted = errors.New("someone stopped it before it began")
 
 // ErrInterrupted means that Nori or the machine is stopping, so that nobody knows how
 // an operation would have ended.
@@ -229,7 +240,7 @@ func (a *Apps) carryOut(ctx context.Context, order app.Order, confidential app.C
 		return outcomeOf(ctx, applied, err)
 	case app.Run:
 		applied, err := a.runAgain(ctx, order, confidential, journal)
-		if errors.Is(err, errJobStopped) {
+		if errors.Is(err, errJobStopped) || errors.Is(err, ErrNeverStarted) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
 		return outcomeOf(ctx, applied, err)
@@ -318,17 +329,8 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 		}
 	}
 	a.letGoImage(order)
-	if order.Import != "" && made.Unmet == "" && made.Tried.IsZero() && isClosed(journal.Stopped()) {
-		made.Unmet = errImportCancelled.Error()
-		if err := journal.Keep(func(m *Made) { m.Unmet = made.Unmet }); err != nil {
-			return app.Outcome{}, err
-		}
-	}
 	if made.Unmet != "" {
-		return app.Outcome{
-			Result: app.Failed, Reason: app.Printable(made.Unmet), Applied: true,
-			Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
-		}, nil
+		return createdOnly(made, made.Unmet), nil
 	}
 	if order.Document.Job {
 		err = runJob(ctx, order.App.ID, journal)
@@ -337,6 +339,9 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 		if err == nil {
 			_, err = startWithMachine(ctx, order.App.ID, true)
 		}
+	}
+	if order.Import != "" && errors.Is(err, ErrNeverStarted) {
+		return createdOnly(made, errImportCancelled.Error()), nil
 	}
 	outcome, interruption := outcomeOf(ctx, true, err)
 	if interruption != nil {
@@ -349,6 +354,14 @@ func (a *Apps) create(ctx context.Context, order app.Order, confidential app.Con
 		}
 	}
 	return outcome, nil
+}
+
+// createdOnly is how the creation of an app ended that did not start it, for a reason.
+func createdOnly(made Made, why string) app.Outcome {
+	return app.Outcome{
+		Result: app.Failed, Reason: app.Printable(why), Applied: true,
+		Image: made.Image, DataFolders: made.DataFolders, ImageHasCheck: made.ImageHasCheck,
+	}
 }
 
 // prepare does all that comes before the container. It can run again after an
@@ -712,7 +725,11 @@ func stopUnit(ctx context.Context, appID string) error {
 // startUnit starts the container of an app that does not run, and returns why the
 // app did not become ready in its time, if it did not. systemd goes on trying then.
 func startUnit(ctx context.Context, appID, timeout string, journal Journal) error {
-	if err := journal.Begin(app.Starting); err != nil {
+	boot, err := bootID()
+	if err != nil {
+		return err
+	}
+	if err := journal.Start(boot); err != nil {
 		return err
 	}
 	if _, err := startOnce(ctx, appID, journal, tried); err != nil {
