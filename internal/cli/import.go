@@ -269,20 +269,24 @@ func portChoice(text string) (api.PortChoice, error) {
 		return api.PortChoice{}, errPortChoice
 	}
 	ofMachine, ofContainer, _ := strings.Cut(text[at+1:], ":")
-	choice := api.PortChoice{Service: text[:at], Machine: portIn(ofMachine), Container: portIn(ofContainer)}
-	if choice.Machine < app.FirstPort || choice.Container == 0 {
+	machine, isPort := portIn(ofMachine)
+	if !isPort || machine < app.FirstPort {
 		return api.PortChoice{}, errPortChoice
 	}
-	return choice, nil
+	container, isPort := portIn(ofContainer)
+	if !isPort {
+		return api.PortChoice{}, errPortChoice
+	}
+	return api.PortChoice{Service: text[:at], Machine: machine, Container: container}, nil
 }
 
-// portIn returns the port that a text is, or 0 if it is none.
-func portIn(text string) int {
+// portIn returns the port that a text is, and whether it is one.
+func portIn(text string) (int, bool) {
 	port, err := strconv.ParseUint(text, 10, 16) // which takes no sign
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return int(port)
+	return int(port), port != 0
 }
 
 // planImport asks the server for the plan of a source. In a terminal, it asks the person

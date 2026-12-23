@@ -208,8 +208,9 @@ var errNotWords = errors.New("it is not a command that Compose can split into wo
 
 // letter is a character of a text, or a whole secret, which nothing splits.
 type letter struct {
-	r     rune // 0 for a secret
-	index int  // of its part
+	r        rune // unless it is a secret
+	isSecret bool
+	index    int // of its part
 }
 
 // words splits a command into words as Compose does. The library does not say where
@@ -218,11 +219,11 @@ func (t Text) words() ([]Text, error) {
 	var letters []letter
 	for i, p := range t.parts {
 		if p.kind == secretPart {
-			letters = append(letters, letter{index: i})
+			letters = append(letters, letter{isSecret: true, index: i})
 			continue
 		}
 		for _, r := range p.value {
-			letters = append(letters, letter{r, i})
+			letters = append(letters, letter{r: r, index: i})
 		}
 	}
 	var (
@@ -285,16 +286,15 @@ scan:
 // textOf returns the text that some letters of t make.
 func (t Text) textOf(letters []letter) Text {
 	var parts []part
-	last := -1
-	for _, l := range letters {
-		if l.r == 0 {
-			parts, last = append(parts, t.parts[l.index]), -1
+	for i, l := range letters {
+		if l.isSecret {
+			parts = append(parts, t.parts[l.index])
 			continue
 		}
-		if l.index != last {
+		if i == 0 || letters[i-1].index != l.index {
 			from := t.parts[l.index]
 			from.value = ""
-			parts, last = append(parts, from), l.index
+			parts = append(parts, from)
 		}
 		parts[len(parts)-1].value += string(l.r)
 	}

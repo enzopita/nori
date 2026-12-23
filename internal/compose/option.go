@@ -179,14 +179,17 @@ func documentsOf(texts []Text) []string {
 	return all
 }
 
-// idOf returns the number of a user or of a group, or one that no document can have.
+// invalidID is a number that no user and no group of a document can have.
+const invalidID = -1
+
+// idOf returns the number of a user or of a group, or invalidID if the text is none.
 func idOf(text Text) int {
 	if text.Value() == "" {
 		return 0
 	}
 	id, err := strconv.Atoi(text.Value())
 	if err != nil {
-		return -1
+		return invalidID
 	}
 	return id
 }
