@@ -58,6 +58,9 @@ type record struct {
 	Closed    bool         `json:"closed"` // as link.Apps says
 }
 
+// forget deletes what only an operation that goes on needs. What the person wrote is there.
+func (r *record) forget() { r.Order.Document, r.Made = nil, podman.Made{} }
+
 const (
 	operationsName = "operations"
 	recordName     = "record.json"
@@ -278,26 +281,42 @@ func checkDependencies(order app.Order) error {
 	return nil
 }
 
-// resume goes on with the operations that stopped the container of an app when the agent
-// ended, without waiting for the server: the app comes back only once they end, and it
+// resume goes on, while the server is away, with the operations that had stopped the
+// container of an app when the agent ended: the app comes back only once they end, and it
 // does not depend on the server (ADR 0003). They have all that they need on the machine.
-// The other operations wait for Allow, because the server can have ended them since.
-func (o *operations) resume() error {
+//
+// The others wait for Allow. So does one that the machine does not show: the agent can be
+// from a backup, and the server can have ended the operation long ago.
+func (o *operations) resume(ctx context.Context) {
 	records, err := o.all()
 	if err != nil {
-		return err
+		slog.Error("could not find out which operations had stopped an app", "error", err)
 	}
 	for id, kept := range records {
+		if o.carriesOut(id) {
+			continue
+		}
 		replaces := kept.Order.Action == app.Change || kept.Order.Action == app.Restart
 		if !kept.Allowed || kept.Closed || kept.Outcome != nil || !replaces || !slices.Contains(kept.Steps, app.Stopping) {
 			continue
 		}
-		slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
-		if err := o.Allow(id, app.Confidential{}); err != nil {
+		stopped, err := podman.StoppedBy(ctx, kept.Order, kept.Made)
+		if err == nil && stopped {
+			slog.Info("going on with an operation that had stopped an app", "operation", id, "app", kept.Order.App.FullName())
+			err = o.Allow(id, app.Confidential{})
+		}
+		if err != nil {
 			slog.Error("could not go on with an operation before the server asks for it", "operation", id, "error", err)
 		}
 	}
-	return nil
+}
+
+// carriesOut reports whether this process carries an operation out.
+func (o *operations) carriesOut(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, works := o.working[id]
+	return works
 }
 
 // checkConfidential does what check does, for what is confidential. The error has no
@@ -409,7 +428,8 @@ func (o *operations) Cancel(id string) error {
 }
 
 // finish carries an order out until it ends or is cancelled, and keeps how it ends. If
-// the agent stops first, the operation goes on when the server allows it again.
+// the agent stops first, the operation goes on when the server allows it again, or before
+// that as resume says.
 func (o *operations) finish(ctx context.Context, order app.Order, confidential app.Confidential) {
 	defer memory.GiveBackSoon() // an order can have megabytes
 	var outcome app.Outcome
@@ -420,7 +440,12 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 	if ended {
 		// Without its result, the operation would be carried out again.
 		insist(ctx, order.Operation, func() error {
-			return o.update(order.Operation, func(r *record) { r.Outcome = &outcome })
+			return o.update(order.Operation, func(r *record) {
+				r.Outcome = &outcome
+				if r.Closed {
+					r.forget()
+				}
+			})
 		})
 	}
 }
@@ -552,7 +577,8 @@ func (o *operations) Close(id string) error {
 	defer memory.GiveBackSoon() // the record still has the whole order
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, works := o.working[id]; !works {
+	_, works := o.working[id]
+	if !works {
 		release, err := o.take(id)
 		if err != nil && !errors.Is(err, app.ErrUnknownOperation) {
 			return err
@@ -569,7 +595,11 @@ func (o *operations) Close(id string) error {
 		return err
 	}
 	kept.Closed = true
-	kept.Order.Document, kept.Made = nil, podman.Made{} // nobody needs what the person wrote in them anymore
+	// The server can close an operation that still goes on, if it is from a backup and does
+	// not know it. To give the app back what it had, the operation needs what it kept.
+	if !works || kept.Outcome != nil {
+		kept.forget()
+	}
 	// An agent that something killed while it wrote the record left a part of it. If this
 	// fails, the operation is not closed yet, so the server asks again.
 	if err := private.RemoveUnfinished(filepath.Join(o.folder(id), recordName)); err != nil {

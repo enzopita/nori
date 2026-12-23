@@ -175,7 +175,7 @@ The app keeps the exact version of its image until you name another one, also wh
 
 If someone else changes the app between the moment when the command reads it and the moment when it changes it, nothing happens, and the code is `revision-changed`. Look at the app again before you repeat it.
 
-If the agent or the machine stops while a change or a restart has the app stopped, the agent finishes it, or goes back, as soon as it runs again, without waiting for the server.
+If the agent or the machine stops while a change or a restart has the app stopped, the agent finishes it, or goes back, as soon as it runs again. If it cannot connect to the server, it does not wait for it.
 
 Starting, stopping and restarting an app need `operate` over its project, and removing one needs `admin`:
 

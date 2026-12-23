@@ -85,6 +85,9 @@ func (s systemd) run(args []string) error {
 		}
 		fmt.Println(state)
 		return nil
+	case "show --property=UserspaceTimestampMonotonic": // likewise
+		fmt.Println(s.started())
+		return nil
 	case "stop":
 		return s.stop(unit)
 	case "enable --now":
@@ -104,6 +107,15 @@ func (s systemd) run(args []string) error {
 		}
 	}
 	return fmt.Errorf("the stand-in for systemctl does not know %v", args)
+}
+
+// started returns when systemd started, in microseconds of the monotonic clock.
+func (s systemd) started() string {
+	started, err := os.ReadFile(s.state("started"))
+	if err != nil { // the machine did not restart in the test
+		return "20126164"
+	}
+	return string(started)
 }
 
 // lock keeps the units that systemd knows as they are until the caller calls unlock.

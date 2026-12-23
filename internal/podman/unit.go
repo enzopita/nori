@@ -370,13 +370,18 @@ func (c configuration) writeHealthCheck(u *unit) error {
 		u.set("HealthCmd", "none")
 		return nil
 	}
-	// Podman reads a list in JSON as a program with its arguments, and gives any other
-	// text to a shell. Quadlet does not take a text with quotes in HealthCmd.
+	// Podman reads a list in JSON as a program with its arguments. It gives a list with
+	// only a program to a shell, as any other text that does not start with CMD.
 	list, err := json.Marshal(c.check)
 	if err != nil {
 		return err
 	}
-	u.setText("PodmanArgs", "--health-cmd="+escapeForUnit(list))
+	test := escapeForUnit(list)
+	if len(c.check) == 1 {
+		test = "CMD " + string(c.check[0])
+	}
+	// Quadlet does not take a text with quotes in HealthCmd.
+	u.setText("PodmanArgs", "--health-cmd="+test)
 	times, err := check.Times()
 	if err != nil {
 		return err
@@ -478,6 +483,11 @@ func readUnit(appID string) (string, error) {
 	return string(content), nil
 }
 
+// isOfOperation reports whether an operation gave an app the configuration in its unit.
+func isOfOperation(unit, operation string) bool {
+	return strings.Contains(unit, "\nLogOpt=tag="+operation+"\n")
+}
+
 // unitPath returns where Quadlet looks for the unit of an app.
 func unitPath(appID string) (string, error) {
 	directory, err := unitDirectory()
@@ -497,7 +507,13 @@ func unitDirectory() (string, error) {
 
 // writeUnit replaces the unit of an app as a whole, with the settings and the service
 // that it needs, and makes systemd read them. A container that runs goes on as it is.
+//
+// It refuses a unit without a container, with which the app would be gone the next time
+// that it stops. Whatever led to one, the unit that the app has is better.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
+	if !strings.Contains("\n"+string(content), "\n[Container]\n") {
+		return errors.New("the unit that Nori would write has no container, so the app keeps the one that it has")
+	}
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return err
