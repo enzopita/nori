@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,7 +15,8 @@ import (
 )
 
 func newAppCommand() *cobra.Command {
-	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand())
+	return newGroupCommand("app", "Manage apps", newAppCreateCommand(), newAppListCommand(), newAppShowCommand(),
+		newAppStartCommand(), newAppStopCommand(), newAppRestartCommand())
 }
 
 func newAppCreateCommand() *cobra.Command {
@@ -113,6 +115,60 @@ func newAppShowCommand() *cobra.Command {
 				fullName(found.Project, found.Name), found.ID, found.Machine, stateText(&found), found.Document.Image, cmp.Or(found.Image, "-"), revision))
 		}),
 	}
+}
+
+func newAppStartCommand() *cobra.Command {
+	return newAppChangeCommand("start", "Start an app, and wait until it is ready", `Start an app, and wait until it is ready, which is when it ran for 10 seconds in a
+row. From then on, it also starts with its machine.
+
+An app that is running goes on as it is. One that is waiting for its next attempt
+after it failed starts at once.
+
+If the app does not become ready within 2 minutes, the command exits with 7, and the
+machine goes on starting it. To end that, stop the app.
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StartApp)
+}
+
+func newAppStopCommand() *cobra.Command {
+	return newAppChangeCommand("stop", "Stop an app until someone starts it", `Stop an app until someone starts it. It stays stopped when its machine starts again.
+Its configuration and its revision stay as they are.
+
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).StopApp)
+}
+
+func newAppRestartCommand() *cobra.Command {
+	return newAppChangeCommand("restart", "Stop an app and start it again, and wait until it is ready", `Stop an app and start it again, and wait until it is ready. An app that was stopped
+starts. It ends as nori app start does.
+
+Ctrl+C stops only the watching: the operation goes on.`, (*client.Client).RestartApp)
+}
+
+// newAppChangeCommand returns a command that starts an operation on an app that
+// exists.
+func newAppChangeCommand(action, short, long string,
+	start func(c *client.Client, ctx context.Context, project, name string) (api.Operation, error),
+) *cobra.Command {
+	var following followFlags
+	command := &cobra.Command{
+		Use:     action + " <project>/<app>",
+		Short:   short,
+		Long:    long,
+		Example: "  nori app " + action + " blog/web",
+		Args:    cobra.ExactArgs(1),
+		RunE: signedIn(func(command *cobra.Command, c *client.Client, args []string) error {
+			project, name, err := splitFullName(args[0])
+			if err != nil {
+				return err
+			}
+			started, err := start(c, command.Context(), project, name)
+			if err != nil {
+				return err
+			}
+			return following.follow(command, c, started)
+		}),
+	}
+	following.addTo(command)
+	return command
 }
 
 // stateText says what happens to an app, and how often it failed. An app that runs

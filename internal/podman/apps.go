@@ -34,26 +34,52 @@ var (
 // checkInterval is how often Nori looks at an app that has to become ready.
 const checkInterval = 500 * time.Millisecond
 
-// Create creates the app of an order, which was checked, and waits until the app is
-// ready. It calls begin before each step, and gives up if begin fails.
+// CarryOut does what an order says, which was checked. It calls begin before each
+// step, and gives up if begin fails.
+func (a *Apps) CarryOut(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
+	switch order.Action {
+	case app.Create:
+		return a.create(ctx, order, begin)
+	case app.Start:
+		return outcomeOf(start(ctx, order.App.ID, begin))
+	case app.Stop:
+		return outcomeOf(stop(ctx, order.App.ID, begin))
+	case app.Restart:
+		return outcomeOf(restart(ctx, order.App.ID, begin))
+	default:
+		return outcomeOf(false, errors.New("the machine does not know the action of the operation"))
+	}
+}
+
+// outcomeOf is how an action ended that either failed for a reason or worked.
+func outcomeOf(applied bool, err error) app.Outcome {
+	if err != nil {
+		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error()), Applied: applied}
+	}
+	return app.Outcome{Result: app.Succeeded, Applied: true}
+}
+
+// create creates an app, and waits until it is ready.
 //
 // Until the container starts for the first time, a failure leaves nothing. From then
 // on the app exists: if it does not become ready, it stays stopped, also when the
 // machine starts again.
-func (a *Apps) Create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
+func (a *Apps) create(ctx context.Context, order app.Order, begin func(app.Step) error) app.Outcome {
 	image, err := a.prepare(ctx, order, begin)
 	if err != nil {
-		return app.Outcome{Result: app.Failed, Reason: app.Printable(err.Error())}
+		return outcomeOf(false, err)
 	}
-	outcome := app.Outcome{Result: app.Succeeded, Applied: true, Image: image}
-	if err := a.startFirst(ctx, order.App, image, begin); err != nil {
-		outcome.Result, outcome.Reason = app.Failed, app.Printable(err.Error())
-		if ctx.Err() != nil {
-			return outcome // the agent is stopping, and the app can still become ready
-		}
-		if _, err := systemd.Control(ctx, "stop", service(order.App.ID)); err != nil {
-			slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
-		}
+	err = startUnit(ctx, order.App.ID, begin)
+	if err == nil {
+		_, err = startWithMachine(ctx, order.App.ID, true)
+	}
+	outcome := outcomeOf(true, err)
+	outcome.Image = image
+	if err == nil || ctx.Err() != nil { // the agent is stopping, and the app can still become ready
+		return outcome
+	}
+	if err := stopUnit(ctx, order.App.ID); err != nil {
+		slog.Error("could not stop an app that did not become ready", "app", order.App.ID, "error", err)
 	}
 	return outcome
 }
@@ -68,7 +94,7 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 	if err != nil {
 		return "", err
 	}
-	content, err := appUnit(order.App, image, false)
+	content, err := appUnit(order.App, image)
 	if err != nil {
 		return "", err
 	}
@@ -91,22 +117,85 @@ func (a *Apps) prepare(ctx context.Context, order app.Order, begin func(app.Step
 	return image, nil
 }
 
-// startFirst starts the container of a new app, and returns why the app did not
-// become ready, if it did not. The app starts with the machine only once it is.
-func (a *Apps) startFirst(ctx context.Context, of app.App, image string, begin func(app.Step) error) error {
-	if err := start(ctx, of.ID, begin); err != nil {
-		return err
+// start makes an app run from now on, and waits until it is ready. One that runs
+// already goes on as it is. One that is waiting for its next attempt gets it at once.
+// If the app does not become ready, systemd goes on trying.
+func start(ctx context.Context, appID string, begin func(app.Step) error) (applied bool, err error) {
+	if err := refuseContainerOfOthers(ctx, appID); err != nil {
+		return false, err
 	}
-	content, err := appUnit(of, image, true)
+	now, err := look(ctx, appID)
+	if err != nil {
+		return false, err
+	}
+	if _, err := startWithMachine(ctx, appID, true); err != nil {
+		return false, err
+	}
+	if now.phase == running {
+		return true, checkUntilReady(ctx, appID, begin)
+	}
+	if now.phase == waiting {
+		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
+			return true, err
+		}
+	}
+	return true, startUnit(ctx, appID, begin)
+}
+
+// stop makes an app stay stopped until someone starts it, also when the machine
+// starts again.
+func stop(ctx context.Context, appID string, begin func(app.Step) error) (applied bool, err error) {
+	if err := begin(app.Stopping); err != nil {
+		return false, err
+	}
+	changed, err := startWithMachine(ctx, appID, false)
+	if err != nil {
+		return false, err
+	}
+	if err := stopUnit(ctx, appID); err != nil {
+		if changed && ctx.Err() == nil {
+			_, undoErr := startWithMachine(ctx, appID, true)
+			err = errors.Join(err, undoErr)
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// restart stops the container of an app, if it runs, and then does what start does.
+func restart(ctx context.Context, appID string, begin func(app.Step) error) (applied bool, err error) {
+	if err := begin(app.Stopping); err != nil {
+		return false, err
+	}
+	if err := stopUnit(ctx, appID); err != nil {
+		return false, err
+	}
+	return start(ctx, appID, begin)
+}
+
+// refuseContainerOfOthers fails if the machine has a container with the name of the
+// one of an app, and Nori did not create it. Starting the unit would remove it.
+func refuseContainerOfOthers(ctx context.Context, appID string) error {
+	listed, err := listContainers(ctx)
 	if err != nil {
 		return err
 	}
-	return writeUnit(ctx, of.ID, content)
+	for _, c := range listed {
+		if c.name() == containerName(appID) && c.appID() == "" {
+			return fmt.Errorf("the machine has the container %s, which Nori did not create and does not replace", c.name())
+		}
+	}
+	return nil
 }
 
-// start starts the container of an app that does not run, and returns why the app
-// did not become ready, if it did not. systemd goes on trying then.
-func start(ctx context.Context, appID string, begin func(app.Step) error) error {
+func stopUnit(ctx context.Context, appID string) error {
+	_, err := systemd.Control(ctx, "stop", service(appID))
+	return err
+}
+
+// startUnit starts the container of an app that does not run, and returns why the
+// app did not become ready, if it did not. systemd goes on trying then.
+func startUnit(ctx context.Context, appID string, begin func(app.Step) error) error {
 	if err := begin(app.Starting); err != nil {
 		return err
 	}
@@ -114,6 +203,10 @@ func start(ctx context.Context, appID string, begin func(app.Step) error) error 
 		// Only the first attempt failed, so whether systemd makes another one decides.
 		slog.Warn("an app did not start at once", "app", appID, "error", err)
 	}
+	return checkUntilReady(ctx, appID, begin)
+}
+
+func checkUntilReady(ctx context.Context, appID string, begin func(app.Step) error) error {
 	if err := begin(app.Checking); err != nil {
 		return err
 	}

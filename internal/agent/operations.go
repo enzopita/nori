@@ -151,6 +151,16 @@ func (o *operations) Accept(order app.Order) error {
 func check(order app.Order) error {
 	switch order.Action {
 	case app.Create:
+		if order.Document == nil {
+			return errors.New("the server sent an order to create an app without its configuration")
+		}
+		if err := order.Document.Check(); err != nil {
+			return err
+		}
+	case app.Start, app.Stop, app.Restart:
+		if order.Document != nil {
+			return errors.New("the server sent an order with a configuration that its action does not use")
+		}
 	default:
 		return errors.New("the server sent an order for an action that this agent does not know")
 	}
@@ -162,7 +172,7 @@ func check(order app.Order) error {
 	if order.App.Project.IDRange < 0 || order.App.Project.IDRange > podman.LastIDRange {
 		return errors.New("the server sent an order with a range of user IDs that does not exist")
 	}
-	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check(), order.Document.Check())
+	return errors.Join(api.ProjectName(order.App.Project.Name).Check(), api.AppName(order.App.Name).Check())
 }
 
 func (o *operations) Allow(id string) error {
@@ -186,7 +196,7 @@ func (o *operations) Allow(id string) error {
 // carryOut does what an order says, and keeps how it ends.
 func (o *operations) carryOut(ctx context.Context, order app.Order) {
 	id := order.Operation
-	outcome := o.apps.Create(ctx, order, func(step app.Step) error {
+	outcome := o.apps.CarryOut(ctx, order, func(step app.Step) error {
 		return o.update(id, func(r *record) { r.Steps = append(r.Steps, step) })
 	})
 	if ctx.Err() != nil {

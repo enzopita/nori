@@ -13,7 +13,10 @@ type Action string
 // The actions. A new one is a constant here, a case in each switch over the
 // actions, and a method of the project package that starts it.
 const (
-	Create Action = "create"
+	Create  Action = "create"
+	Start   Action = "start"
+	Stop    Action = "stop"
+	Restart Action = "restart"
 )
 
 // Project is what a machine needs to know of the project of an app.
@@ -38,10 +41,10 @@ func FullName(project, name string) string { return project + "/" + name }
 
 // Order is what the server asks of an agent in an operation.
 type Order struct {
-	Operation string   `json:"operation"` // its ID
-	Action    Action   `json:"action"`
-	App       App      `json:"app"`
-	Document  Document `json:"document"`
+	Operation string    `json:"operation"` // its ID
+	Action    Action    `json:"action"`
+	App       App       `json:"app"`
+	Document  *Document `json:"document,omitempty"` // only for Create
 }
 
 var idPattern = regexp.MustCompile("^[a-z2-7]{12}$")
@@ -56,6 +59,7 @@ type Step string
 // The steps.
 const (
 	Downloading Step = "downloading"
+	Stopping    Step = "stopping"
 	Starting    Step = "starting"
 	Checking    Step = "checking"
 )
@@ -74,10 +78,10 @@ const (
 type Outcome struct {
 	Result Result `json:"result"`           // Succeeded or Failed
 	Reason string `json:"reason,omitempty"` // for a person, if it failed
-	// Applied says that the app has the configuration of the order from now on, also
-	// if it does not work with it. Otherwise, the machine is as it was before.
+	// Applied says that the app is as the order says from now on, also if it does not
+	// work like that. Otherwise, what a person wanted of it before still holds.
 	Applied bool   `json:"applied"`
-	Image   string `json:"image,omitempty"` // exact version that the app has, if it was applied
+	Image   string `json:"image,omitempty"` // exact version that the app has, if Create was applied
 }
 
 // Progress is how far an agent is with an operation.
@@ -97,7 +101,7 @@ func (p Progress) Check() error {
 	}
 	for _, step := range p.Steps {
 		switch step {
-		case Downloading, Starting, Checking:
+		case Downloading, Stopping, Starting, Checking:
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
@@ -114,11 +118,11 @@ func (p Progress) Check() error {
 	if Printable(p.Outcome.Reason) != p.Outcome.Reason {
 		return errors.New("the reason of the result is not safe to show")
 	}
-	if !p.Outcome.Applied {
+	if p.Outcome.Image == "" {
 		return nil
 	}
 	if full, err := FullImage(p.Outcome.Image); err != nil || full != p.Outcome.Image {
-		return errors.New("the operation ended without the exact version of the image")
+		return errors.New("the operation ended with an image that is not an exact version")
 	}
 	return nil
 }

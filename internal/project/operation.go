@@ -176,7 +176,23 @@ func settle(ctx context.Context, change *store.OperationChange, outcome app.Outc
 		if !outcome.Applied {
 			return change.RemoveApp(ctx) // it never existed on the machine
 		}
+		if outcome.Image == "" {
+			return errors.New("the machine does not say which version of the image the app has")
+		}
 		return change.AddRevision(ctx, outcome.Image, outcome.Result == app.Succeeded)
+	case app.Start, app.Restart:
+		if !outcome.Applied {
+			return nil
+		}
+		if err := change.SetShouldRun(ctx, true); err != nil || outcome.Result != app.Succeeded {
+			return err
+		}
+		return change.MarkReady(ctx)
+	case app.Stop:
+		if !outcome.Applied {
+			return nil
+		}
+		return change.SetShouldRun(ctx, false)
 	default:
 		return errors.New("nobody knows what the action of the operation leaves")
 	}

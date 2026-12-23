@@ -178,6 +178,14 @@ func (c *computer) failsToRunApps() {
 	}
 }
 
+// runsAppsAgain undoes failsToRunApps, for the next time that an app starts.
+func (c *computer) runsAppsAgain() {
+	c.t.Helper()
+	if err := os.Remove(c.systemd().state("apps-fail")); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // endsApp makes the app with an ID end by itself for the nth time.
 func (c *computer) endsApp(id string, times int) {
 	c.t.Helper()

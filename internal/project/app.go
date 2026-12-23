@@ -35,10 +35,20 @@ var (
 	ErrAppNameTaken = errors.New("another app of the project already has this name")
 	// ErrMachineRequired means that the server cannot choose the machine of an app.
 	ErrMachineRequired = errors.New("the app needs a machine")
+	// ErrBusy means that an app has an operation that did not end. A BusyError says
+	// which one.
+	ErrBusy = errors.New("the app has another operation that did not end yet, and nothing changed")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
 )
+
+// BusyError is ErrBusy with the ID of the operation that did not end.
+type BusyError struct{ Operation string }
+
+func (BusyError) Error() string { return ErrBusy.Error() }
+
+func (BusyError) Unwrap() error { return ErrBusy }
 
 // Apps describes every app that the access token covers.
 func (m *Manager) Apps(ctx context.Context, by access.Identity) ([]App, error) {
@@ -147,6 +157,10 @@ func (s *machineStates) of(a store.App) app.Status {
 		return app.Status{State: app.StateStarting} // the operation that creates it did not end
 	case goesOn:
 		return status
+	case a.Changing == app.Stop:
+		return app.Status{State: app.StateStopped} // the server did not record it yet
+	case a.Changing == app.Start, a.Changing == app.Restart:
+		return app.Status{State: app.StateStarting}
 	case a.ShouldRun:
 		return app.Status{State: app.StateFailed}
 	default:
@@ -189,8 +203,70 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 	if err != nil {
 		return Operation{}, err
 	}
-	// If the server is stopping, it ends the operation when it starts again.
+	m.begin(started)
+	return started, nil
+}
+
+// begin makes the machine of an operation that was accepted carry it out. If the
+// server is stopping, it ends the operation when it starts again.
+func (m *Manager) begin(started Operation) {
 	_ = m.work.Go(func(ctx context.Context) { m.carryOut(ctx, started) }) //nolint:errcheck // see above
+}
+
+// StartApp starts the operation that makes an app run from now on, and returns it.
+// It needs operate permission over the project. It returns
+// access.ErrProjectNotFound if there is no such project that the access token
+// covers, ErrAppNotFound if the project has no such app, a BusyError if the app has
+// an operation that did not end, and ErrMachineOffline if the machine is not
+// connected. It records in the audit log what it accepted or denied.
+func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStartApp, app.Start, project, name)
+}
+
+// StopApp starts the operation that makes an app stay stopped until someone starts
+// it, as StartApp does.
+func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionStopApp, app.Stop, project, name)
+}
+
+// RestartApp starts the operation that stops an app, if it runs, and starts it
+// again, as StartApp does.
+func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (Operation, error) {
+	return m.changeApp(ctx, by, access.PermissionOperate, access.ActionRestartApp, app.Restart, project, name)
+}
+
+// changeApp starts an operation on an app that exists. The audit log has it under
+// the name audited.
+func (m *Manager) changeApp(ctx context.Context, by access.Identity, needs access.Permission, audited string, action app.Action, project, name string) (Operation, error) {
+	machines, err := m.control.Machines(ctx)
+	if err != nil {
+		return Operation{}, err
+	}
+	var started Operation
+	err = m.control.ChangeProject(ctx, by, needs, audited, project, app.FullName(project, name), func(change *store.ProjectChange) error {
+		found, err := change.App(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrAppNotFound
+		}
+		if err != nil {
+			return err
+		}
+		started, err = change.StartOperation(ctx, found.ID, action, nil)
+		if busy, ok := errors.AsType[store.BusyError](err); ok {
+			return access.RefusedError{Reason: BusyError{busy.Operation}}
+		}
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
+			return access.RefusedError{Reason: ErrMachineOffline} // which undoes the operation
+		}
+		return nil
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	m.begin(started)
 	return started, nil
 }
 

@@ -69,9 +69,9 @@ func (u *unit) content() ([]byte, error) {
 	return []byte(u.text.String()), nil
 }
 
-// appUnit returns the unit of an app that runs the exact version of an image. If it
-// starts with the machine, systemd starts it without the help of Nori (ADR 0003).
-func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
+// appUnit returns the unit of an app that runs the exact version of an image, and
+// that does not start with the machine.
+func appUnit(of app.App, image string) ([]byte, error) {
 	name, ids := containerName(of.ID), strconv.Itoa(of.Project.IDRange)
 	var u unit
 	u.text.WriteString("# Written by nori, which replaces it.\n")
@@ -105,11 +105,35 @@ func appUnit(of app.App, image string, startsWithMachine bool) ([]byte, error) {
 	u.set("RestartSec", "1")
 	u.set("RestartSteps", "6")
 	u.set("RestartMaxDelaySec", "60")
-	if startsWithMachine {
-		u.section("Install")
-		u.set("WantedBy", "default.target")
-	}
 	return u.content()
+}
+
+// installSection is the end of the unit of an app that starts with the machine.
+// systemd then starts it without the help of Nori (ADR 0003).
+const installSection = "\n[Install]\nWantedBy=default.target\n"
+
+// startWithMachine makes an app start with the machine or not, and reports whether
+// that changed something. The rest of its unit stays as it is.
+func startWithMachine(ctx context.Context, appID string, starts bool) (changed bool, err error) {
+	path, err := unitPath(appID)
+	if err != nil {
+		return false, err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("cannot read the unit of the app: %w", err)
+	}
+	rest, did := strings.CutSuffix(string(content), installSection)
+	if did == starts {
+		return false, nil
+	}
+	if strings.Contains(rest, "\n[Install]") {
+		return false, fmt.Errorf("someone changed when the app starts in %s, which Nori does not replace", path)
+	}
+	if starts {
+		rest += installSection
+	}
+	return true, writeUnit(ctx, appID, []byte(rest))
 }
 
 // unitPath returns where Quadlet looks for the unit of an app.

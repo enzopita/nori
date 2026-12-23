@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 )
@@ -164,6 +165,37 @@ func (r routes) registerApps() {
 		started, err := r.projects.CreateApp(ctx, identityFrom(ctx), string(request.Project), project.NewApp{
 			Name: string(request.Body.Name), Machine: string(request.Body.Machine), Document: request.Body.Document,
 		})
+		if err != nil {
+			return nil, err
+		}
+		return &operationResponse{Body: operationOf(started)}, nil
+	})
+
+	r.registerAppChange("start", "Start the operation that starts an app",
+		"The operation succeeds once the app is ready. If it does not become ready in time, the operation fails, and the machine goes on starting it.",
+		r.projects.StartApp)
+	r.registerAppChange("stop", "Start the operation that stops an app",
+		"The app stays stopped until someone starts it, also when its machine starts again.", r.projects.StopApp)
+	r.registerAppChange("restart", "Start the operation that stops an app and starts it again",
+		"It also starts an app that was stopped, and ends as the operation that starts an app does.", r.projects.RestartApp)
+}
+
+// registerAppChange registers an operation that starts one of Nori, on an app that
+// exists.
+func (r routes) registerAppChange(action, summary, description string, start func(ctx context.Context, by access.Identity, project, name string) (project.Operation, error)) {
+	register(r.api, huma.Operation{
+		OperationID:   action + "-app",
+		Method:        http.MethodPost,
+		Path:          ProjectsPath + "/{project}/apps/{app}/" + action,
+		Summary:       summary,
+		Description:   description,
+		DefaultStatus: http.StatusAccepted,
+	}, []failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, func(ctx context.Context, request *struct {
+		Project ProjectName `path:"project" doc:"Name of the project"`
+		App     AppName     `path:"app" doc:"Name of the app"`
+	},
+	) (*operationResponse, error) {
+		started, err := start(ctx, identityFrom(ctx), string(request.Project), string(request.App))
 		if err != nil {
 			return nil, err
 		}
