@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/enzopita/nori/internal/access"
@@ -250,7 +251,7 @@ func (e unreadableError) Unwrap() error { return e.err }
 // see. It is what the project has at this moment. It returns an unreadableError if the
 // server has that, and cannot read it.
 func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Confidential, error) {
-	if !change.Operation.Action.Downloads() {
+	if !change.Operation.Action.Downloads() || hasImage(change.Operation) {
 		return app.Confidential{}, nil
 	}
 	registry, err := app.RegistryOf(change.Operation.Document.Image)
@@ -273,6 +274,19 @@ func confidentialFor(ctx context.Context, change *store.OperationChange) (app.Co
 		return app.Confidential{}, err
 	}
 	return app.Confidential{Registry: &credential}, nil
+}
+
+// hasImage reports whether the machine of an operation has the image already, because the
+// operation began a step that comes after the download.
+func hasImage(operation Operation) bool {
+	return slices.ContainsFunc(operation.Steps, func(begun store.BegunStep) bool {
+		switch begun.Step {
+		case app.Stopping, app.Starting, app.Checking, app.GoingBack:
+			return true
+		case app.Downloading:
+		}
+		return false
+	})
 }
 
 const (

@@ -276,6 +276,36 @@ func TestOperationSaysThatTheServerCannotReadItsCredential(t *testing.T) {
 	}
 }
 
+func TestOperationNeedsNoCredentialOnceTheMachineHasTheImage(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"to create": {"create", "blog/web", "--image", "ghcr.io/owner/site:2"},
+		"to change": {"change", "blog/web", "--variable", "A=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			i.web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+			if args[0] == "change" {
+				i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2")
+			}
+			i.startsPrivate("starting", i.web.holdsStarts(), args...)
+			i.damagesCredentials()
+			downloads := i.web.downloads()
+
+			i.web.startAgent("agent")
+			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+			if o := i.admin.operation(i.operation); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if got := i.web.downloads(); got != downloads {
+				t.Errorf("the machine downloaded the image %d times, want %d", got, downloads)
+			}
+		})
+	}
+}
+
 // saysMissingOperation is what the agent writes when the server refuses it because it
 // has no permission for an operation that the server let it begin.
 const saysMissingOperation = "no record of an operation that the server let it begin"
