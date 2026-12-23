@@ -7,27 +7,43 @@ import (
 	"errors"
 
 	"github.com/enzopita/nori/internal/access"
+	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/background"
 	"github.com/enzopita/nori/internal/store"
 )
 
 // Project is what the server knows of a project.
-type Project = store.Project
+type Project struct {
+	store.Project
+	State State // at this moment
+}
+
+// State says whether a project is there to stay.
+type State string
+
+// The states. Nothing but its removal can change a project that is not active.
+const (
+	Active State = "active"
+	// Removing means that its machines are removing what they have of it.
+	Removing State = "removing"
+	// PartlyRemoved means that some machine removed something of it, or may have, and that
+	// the rest waits for a machine to come back, or for someone to remove it again.
+	PartlyRemoved State = "partly-removed"
+)
 
 // Manager decides about the projects of one server. It reaches the data only
 // through the access control, which checks what each access token covers.
 type Manager struct {
-	control *access.Control
-	agents  Agents
-	work    *background.Group
-	// followers has something for each log that someone follows.
-	followers chan struct{}
+	control   *access.Control
+	agents    Agents
+	work      *background.Group
+	followers *followers
 }
 
 // New returns the manager of the projects of the server with this access control and
 // these agents. The operations that it starts run in work.
 func New(control *access.Control, agents Agents, work *background.Group) *Manager {
-	return &Manager{control: control, agents: agents, work: work, followers: make(chan struct{}, maxFollowers)}
+	return &Manager{control: control, agents: agents, work: work, followers: &followers{following: map[*follower]struct{}{}}}
 }
 
 var (
@@ -39,13 +55,49 @@ var (
 
 // Projects describes every project that the access token covers.
 func (m *Manager) Projects(ctx context.Context, by access.Identity) ([]Project, error) {
-	return m.control.View(by).Projects(ctx)
+	stored, err := m.control.View(by).Projects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	described := make([]Project, 0, len(stored))
+	for i := range stored {
+		project, err := m.describe(ctx, by, stored[i])
+		if err != nil {
+			return nil, err
+		}
+		described = append(described, project)
+	}
+	return described, nil
+}
+
+// describe adds to what the server keeps of a project the state that it has now.
+func (m *Manager) describe(ctx context.Context, by access.Identity, stored store.Project) (Project, error) {
+	switch {
+	case stored.Remover == "" && stored.PartlyRemoved:
+		return Project{stored, PartlyRemoved}, nil
+	case stored.Remover == "":
+		return Project{stored, Active}, nil
+	case !stored.PartlyRemoved:
+		return Project{stored, Removing}, nil
+	}
+	removal, err := m.control.View(by).Operation(ctx, stored.Remover)
+	if err != nil {
+		return Project{}, err
+	}
+	if m.now(removal).Result == app.Unknown {
+		return Project{stored, PartlyRemoved}, nil
+	}
+	return Project{stored, Removing}, nil
 }
 
 // Project describes the project with a name. It returns access.ErrProjectNotFound
 // if there is none that the access token covers.
 func (m *Manager) Project(ctx context.Context, by access.Identity, name string) (Project, error) {
-	return m.control.Project(ctx, by, access.ActionReadProject, name, name)
+	stored, err := m.control.Project(ctx, by, access.ActionReadProject, name, name)
+	if err != nil {
+		return Project{}, err
+	}
+	return m.describe(ctx, by, stored)
 }
 
 // Create creates a project, and gives it a range of user IDs. It needs admin
@@ -61,7 +113,7 @@ func (m *Manager) Create(ctx context.Context, by access.Identity, name string) (
 		case errors.Is(err, store.ErrNoIDRange):
 			return Project{}, access.RefusedError{Reason: ErrTooMany}
 		default:
-			return created, err
+			return Project{created, Active}, err
 		}
 	})
 }

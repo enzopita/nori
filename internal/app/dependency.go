@@ -12,7 +12,7 @@ import (
 // the same machine, has to get somewhere.
 type Dependency struct {
 	App   string    `json:"app" minLength:"1" maxLength:"63" doc:"Name of the other app"`
-	Until Condition `json:"until" enum:"started,healthy" doc:"Where the other app has to get. With started, its container runs, and did not just end by itself. With healthy, its health check passes, so it needs one"`
+	Until Condition `json:"until" enum:"started,healthy,ended-well" doc:"Where the other app has to get. With started, its container runs, and did not just end by itself. With healthy, its health check passes, so it needs one. With ended-well, it is a job, and it ended well the last time that it ran, whichever revision it had. A job takes only that one"`
 }
 
 // Condition is where an app has to get before the ones that depend on it start.
@@ -23,15 +23,18 @@ type Condition string
 const (
 	UntilStarted Condition = "started"
 	UntilHealthy Condition = "healthy"
+	// UntilEndedWell is about the last time that a job ran. If the job is running, that is
+	// this time.
+	UntilEndedWell Condition = "ended-well"
 )
 
 // Check returns why an app cannot wait for the condition, if it cannot.
 func (c Condition) Check() error {
 	switch c {
-	case UntilStarted, UntilHealthy:
+	case UntilStarted, UntilHealthy, UntilEndedWell:
 		return nil
 	default:
-		return errors.New("an app can wait until another one is started or healthy, and for nothing else")
+		return errors.New("an app can wait until another one is started or healthy, or until a job ended well, and for nothing else")
 	}
 }
 
@@ -73,6 +76,11 @@ type Awaited struct {
 	// Operation is the ID of the one that the app had when the server accepted the order,
 	// or empty if it had none. The machine can hear of that one later.
 	Operation string `json:"operation,omitempty"`
+	// Run is the number of the last time that the job had ended when the server accepted
+	// the order, or 0 if there was none, and EndedWell says how it did. They are only for
+	// UntilEndedWell. The machine knows about the times after that one.
+	Run       int64 `json:"run,omitempty"`
+	EndedWell bool  `json:"ended_well,omitempty"`
 }
 
 // CircleError means that apps depend on each other, so that none of them could be the

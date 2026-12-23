@@ -43,6 +43,11 @@ type app struct {
 		Ready     bool   `json:"ready"`
 		Operation string `json:"operation"`
 	} `json:"revision"`
+	LastRun *struct {
+		Operation string `json:"operation"`
+		Result    string `json:"result"`
+		EndedAt   string `json:"ended_at"`
+	} `json:"last_run"`
 }
 
 // appOperation is what nori says about one operation.
@@ -69,6 +74,14 @@ type appOperation struct {
 	EndedAt         string         `json:"ended_at"`
 	Drift           []drift        `json:"drift"`
 	CancelRequested bool           `json:"cancel_requested"`
+	Parts           []struct {
+		Machine string `json:"machine"`
+		Result  string `json:"result"`
+		Reason  string `json:"reason"`
+		Steps   []struct {
+			Step string `json:"step"`
+		} `json:"steps"`
+	} `json:"parts"`
 }
 
 func (o appOperation) steps() []string {
@@ -550,9 +563,9 @@ func TestProjectShowsItsAppsAndMachines(t *testing.T) {
 		t.Errorf("project show printed %q, want it to end with %q", text, want)
 	}
 	checkLines(t, admin.nori("", "project", "list").stdout,
-		`^NAME +ID +APPS +MACHINES$`,
-		`^blog +\S+ +api, db, web +db, web$`,
-		`^shop +\S+ +- +-$`,
+		`^NAME +ID +STATE +APPS +MACHINES$`,
+		`^blog +\S+ +active +api, db, web +db, web$`,
+		`^shop +\S+ +active +- +-$`,
 	)
 }
 

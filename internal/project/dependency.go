@@ -21,6 +21,8 @@ var (
 
 	errDependsOnItself  = errors.New("an app cannot depend on itself")
 	errNoSuchDependency = errors.New("the project has no app with this name")
+	errOnlyEndsWell     = errors.New("the app is a job, so another one can only wait until it ended well")
+	errNeverEndsWell    = errors.New("the app is not a job, so it never ends well. Wait until it started or is healthy")
 	errNoHealthCheck    = errors.New("the app has no health check, neither one of its own nor one that its image is known to have, so nobody can say when it is healthy. Give it one first, or wait only until it started")
 )
 
@@ -44,17 +46,17 @@ func awaitedBy(ctx context.Context, change *store.ProjectChange, operation Opera
 	switch operation.Action {
 	case app.Create:
 	case app.Change, app.GoBack:
-		starts = operation.App.ShouldRun
+		starts = operation.App.ShouldRun || operation.Run != 0
 		if err := keepsHealthCheck(ctx, change, operation); err != nil {
 			return nil, whyNotAwaited(operation, err)
 		}
 	case app.UpdateImage:
 		starts = operation.App.ShouldRun
-	case app.Start, app.Restart:
+	case app.Start, app.Restart, app.Run:
 		document = &operation.App.Document
 	case app.Apply:
 		document, starts = &operation.App.Document, operation.App.ShouldRun
-	case app.Stop, app.Remove, app.DeleteVolume:
+	case app.Stop, app.Remove, app.DeleteVolume, app.RemoveProject:
 		return nil, nil
 	}
 	awaited := make([]app.Awaited, 0, len(document.Dependencies))
@@ -125,9 +127,26 @@ func awaitedApp(ctx context.Context, change *store.ProjectChange, operation Oper
 		return app.Awaited{}, err
 	}
 	// An app that is being removed is as good as gone. One that is being created can still
-	// turn out not to exist, which only an operation that waits for it finds out.
-	if running.Action == app.Remove || running.Action == app.Create && !starts {
+	// turn out not to exist, until its container starts. Only an operation that waits for
+	// it finds that out.
+	if running.Action == app.Remove || running.Action == app.Create && !starts && !replaces(running) {
 		return app.Awaited{}, access.RefusedError{Reason: BusyError{What: "the app " + found.Name, Operation: running.ID}}
+	}
+	if hasNewDocument(operation) && found.Document.Job != (d.Until == app.UntilEndedWell) {
+		reason := errNeverEndsWell
+		if found.Document.Job {
+			reason = fmt.Errorf("%w: --depends-on %s=%s", errOnlyEndsWell, found.Name, app.UntilEndedWell)
+		}
+		return app.Awaited{}, app.InvalidError{Option: "until", Reason: reason}
+	}
+	awaited := app.Awaited{ID: found.ID, Name: found.Name, Until: d.Until, ReadyTimeout: found.Document.ReadyTimeout, Operation: running.ID}
+	if found.Document.Job {
+		number, result, err := change.LastEndedRun(ctx, found.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return app.Awaited{}, err
+		}
+		awaited.Run, awaited.EndedWell = number, result == app.Succeeded
+		return awaited, nil
 	}
 	lacksCheck := lacksHealthCheck(found, found.Document) || willLackHealthCheck(running)
 	// The check of an image can go with a change of that image. An operation without a new
@@ -135,7 +154,7 @@ func awaitedApp(ctx context.Context, change *store.ProjectChange, operation Oper
 	if hasNewDocument(operation) && d.Until == app.UntilHealthy && lacksCheck {
 		return app.Awaited{}, app.InvalidError{Option: "until", Reason: errNoHealthCheck}
 	}
-	return app.Awaited{ID: found.ID, Name: found.Name, Until: d.Until, ReadyTimeout: found.Document.ReadyTimeout, Operation: running.ID}, nil
+	return awaited, nil
 }
 
 // checkCircle returns an app.InvalidError if apps of the project depend on each other,

@@ -22,6 +22,7 @@ const (
 	// These are for the module that decides about projects and what they have.
 	ActionCreateProject   = "create-project"
 	ActionReadProject     = "read-project"
+	ActionRemoveProject   = "remove-project"
 	ActionCreateApp       = "create-app"
 	ActionReadApp         = "read-app"
 	ActionChangeApp       = "change-app"
@@ -30,6 +31,7 @@ const (
 	ActionStartApp        = "start-app"
 	ActionStopApp         = "stop-app"
 	ActionRestartApp      = "restart-app"
+	ActionRunApp          = "run-app"
 	ActionApplyApp        = "apply-app"
 	ActionRemoveApp       = "remove-app"
 	ActionReadLogs        = "read-logs"

@@ -60,7 +60,7 @@ func (r routes) registerFollowLogs() {
 		Path:        ProjectsPath + "/{project}/apps/{app}/logs/follow",
 		Summary:     "Send the lines that an app writes, as it writes them",
 		Description: "The answer has an object of JSON in each line, and no end: it goes on until the caller hangs up, or until it says why it ends. " +
-			"It ends if the access token is revoked, if the machine goes offline, if the server stops, and if the caller does not read for too long.",
+			"It ends if the app is removed, if the access token is revoked, if the machine goes offline, if the server stops, and if the caller does not read for too long.",
 		Responses: map[string]*huma.Response{strconv.Itoa(http.StatusOK): {
 			Description: "Lines of the log",
 			Content:     map[string]*huma.MediaType{recordsType: {Schema: record}},

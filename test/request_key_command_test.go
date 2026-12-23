@@ -25,12 +25,20 @@ var changingCommands = map[string]struct {
 	shownOnce bool
 }{
 	"project create": {args: []string{"project", "create", "shop"}},
+	"project remove": {args: []string{"project", "remove", "blog", "--yes"}, prepare: createsWeb},
 	"app create":     {args: []string{"app", "create", "blog/web", "--image", "nginx", "--port", "80"}},
 	"app change":     {args: []string{"app", "change", "blog/web", "--image", "nginx:1.30", "--port", "80"}, prepare: createsWeb},
 	"app start":      {args: []string{"app", "start", "blog/web"}, prepare: createsWeb},
 	"app stop":       {args: []string{"app", "stop", "blog/web"}, prepare: createsWeb},
 	"app restart":    {args: []string{"app", "restart", "blog/web"}, prepare: createsWeb},
-	"app apply":      {args: []string{"app", "apply", "blog/web"}, prepare: createsWeb},
+	"app run": {
+		args: []string{"app", "run", "blog/migrate"},
+		prepare: func(_ *testing.T, admin, _ *computer) []string {
+			admin.createdApp("blog/migrate", "--job")
+			return nil
+		},
+	},
+	"app apply": {args: []string{"app", "apply", "blog/web"}, prepare: createsWeb},
 	"app go-back": {
 		args: []string{"app", "go-back", "blog/web", "1"},
 		prepare: func(_ *testing.T, admin, _ *computer) []string {

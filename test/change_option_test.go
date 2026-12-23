@@ -167,6 +167,7 @@ func TestOptionThatAnAppDoesNotHaveCannotBeTakenOut(t *testing.T) {
 		"a tmpfs twice":   {[]string{"--remove-tmpfs", "/tmp", "--remove-tmpfs", "/tmp"}, "invalid-command", `no tmpfs "/tmp"`},
 		"a config file":   {[]string{"--remove-file", "/x"}, "invalid-command", `no config file "/x"`},
 		"a limit":         {[]string{"--remove-ulimit", "core"}, "invalid-command", `no ulimit "core"`},
+		"a capability":    {[]string{"--remove-capability", "NET_ADMIN"}, "invalid-command", `no capability "NET_ADMIN"`},
 		"a host":          {[]string{"--remove-extra-host", "db"}, "invalid-command", `no extra host "db"`},
 		"with more names": {[]string{"nginx"}, "invalid-command", "goes after --"},
 	} {

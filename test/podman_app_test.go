@@ -194,6 +194,24 @@ func TestPodmanAppThatEndsLeavesTheNetworkOfTheOthers(t *testing.T) { //nolint:p
 	}
 }
 
+// checkRange checks that the user and group IDs of an app are the ones of the range of
+// its project.
+func (m *podmanMachine) checkRange(of app, idRange int) {
+	m.t.Helper()
+	process := "/proc/" + m.inspect(of, "{{.State.Pid}}")
+	first := 1 + idRange*65536 // the ID 0 of Podman is the user itself
+	for _, kind := range []string{"uid_map", "gid_map"} {
+		content, err := os.ReadFile(filepath.Join(process, kind))
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		want := fmt.Sprintf("0 %d 65536", idOnMachine(m.t, m.run("podman", "unshare", "cat", "/proc/self/"+kind), first))
+		if got := strings.Join(strings.Fields(string(content)), " "); got != want {
+			m.t.Errorf("the %s of the app is %q, want %q", kind, got, want)
+		}
+	}
+}
+
 func TestPodmanAppIsKeptApartFromTheMachine(t *testing.T) {
 	t.Parallel()
 	m := newPodmanMachine(t)
@@ -201,19 +219,8 @@ func TestPodmanAppIsKeptApartFromTheMachine(t *testing.T) {
 	image := m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}})
 	created := admin.createdApp("blog/web", "--image", image)
 
-	process := "/proc/" + m.inspect(created, "{{.State.Pid}}")
-	first := 1 + admin.projects()[0].IDRange*65536 // the ID 0 of Podman is the user itself
-	for _, kind := range []string{"uid_map", "gid_map"} {
-		content, err := os.ReadFile(filepath.Join(process, kind))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := fmt.Sprintf("0 %d 65536", idOnMachine(t, m.run("podman", "unshare", "cat", "/proc/self/"+kind), first))
-		if got := strings.Join(strings.Fields(string(content)), " "); got != want {
-			t.Errorf("the %s of the app is %q, want %q", kind, got, want)
-		}
-	}
-	if status := m.run("cat", process+"/status"); !strings.Contains(status, "NoNewPrivs:\t1\n") {
+	m.checkRange(created, admin.projects()[0].IDRange)
+	if status := m.run("cat", "/proc/"+m.inspect(created, "{{.State.Pid}}")+"/status"); !strings.Contains(status, "NoNewPrivs:\t1\n") {
 		t.Errorf("the app can gain privileges:\n%s", status)
 	}
 }

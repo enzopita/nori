@@ -46,6 +46,14 @@ var (
 	// ErrBusy means that another operation has to end first. A BusyError says which
 	// one.
 	ErrBusy = errors.New("another operation did not end yet")
+	// ErrJob means that an app is a job, which does not go on.
+	ErrJob = errors.New("the app is a job, which runs once and ends, and nothing changed. To run it: nori app run")
+	// ErrNotJob means that an app is not a job, and goes on instead.
+	ErrNotJob = errors.New("the app is not a job, and nothing changed. To start it: nori app start")
+	// ErrRunsOnlyJob means that a change should run an app that is not a job.
+	ErrRunsOnlyJob = errors.New("the app is not a job. A change starts it again by itself, unless it is stopped")
+
+	errOtherKind = errors.New("whether an app is a job cannot change. Create another app instead")
 )
 
 // BusyError is ErrBusy with the ID of the operation that did not end.
@@ -200,10 +208,16 @@ func (m *Manager) withStates(ctx context.Context, read func() ([]store.App, erro
 	}
 }
 
-// isUntouched reports whether Nori did nothing to an app between two moments.
+// isUntouched reports whether Nori did nothing to an app between two moments. The removal
+// of its project is no operation of the app.
 func isUntouched(before, after store.App) bool {
-	return before.ID == after.ID && before.LastOperation == after.LastOperation && before.Changing == "" && after.Changing == ""
+	return before.ID == after.ID && before.LastOperation == after.LastOperation && isAsRecorded(before) && isAsRecorded(after)
 }
+
+// isAsRecorded reports whether an app has to be on its machine as the server recorded it.
+// While Nori changes it or removes its project, and after it removed only a part of the
+// project, what is different says nothing about what someone else did.
+func isAsRecorded(a store.App) bool { return a.Changing == "" && !a.Removing }
 
 func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 	machines := map[trust.Fingerprint]*machineStates{}
@@ -214,7 +228,7 @@ func (m *Manager) askForStates(ctx context.Context, stored []store.App) []App {
 			machine = &machineStates{machine: a.Machine, recorded: app.Recorded{}}
 			machines[a.Machine.Fingerprint] = machine
 		}
-		if a.Revision != nil && a.Changing == "" { // otherwise, the app does not have to be as it was recorded
+		if a.Revision != nil && isAsRecorded(*a) {
 			machine.recorded[a.ID] = a.Unit
 		}
 	}
@@ -262,11 +276,17 @@ func (s *machineStates) of(a store.App) app.Status {
 		status, isKnown = app.Status{}, false // someone else controls the machine
 	}
 	switch {
+	case a.Document.Job:
+		// The machine says that a job is stopped only if it has drift.
+		if !isKnown || status.State == app.StateStopped || status.State == app.StateFailed {
+			status.State = stateOfJob(a)
+		}
+		return status
 	case a.Revision == nil:
 		return app.Status{State: app.StateStarting} // the operation that creates it did not end
 	case isKnown:
 		return status
-	case a.Changing == app.Stop, a.Changing == app.Remove:
+	case a.Changing == app.Stop, a.Changing == app.Remove, a.Removing:
 		return app.Status{State: app.StateStopped} // the server did not record it yet
 	case a.Changing == app.Start, a.Changing == app.Restart, (a.Changing.Changes() || a.Changing == app.Apply) && a.ShouldRun:
 		return app.Status{State: app.StateStarting}
@@ -274,6 +294,28 @@ func (s *machineStates) of(a store.App) app.Status {
 		return app.Status{State: app.StateFailed}
 	default:
 		return app.Status{State: app.StateStopped}
+	}
+}
+
+// stateOfJob is the state of a job that its machine does not run. The server knows how
+// the last time ended, and nothing runs the job again by itself.
+func stateOfJob(a store.App) app.State {
+	run := a.LastRun
+	if run == nil {
+		return app.StateStopped
+	}
+	switch run.Result {
+	case app.Running:
+		if run.Began {
+			return app.StateRunning // the server did not record the end yet
+		}
+		return app.StateStarting
+	case app.Succeeded:
+		return app.StateFinished
+	case app.Abandoned:
+		return app.StateUnknown
+	default:
+		return app.StateFailed
 	}
 }
 
@@ -316,6 +358,11 @@ func (m *Manager) CreateApp(ctx context.Context, by access.Identity, project str
 			if err := useSecrets(ctx, change, started); err != nil {
 				return Operation{}, err
 			}
+			if wanted.Document.Job {
+				if started, err = change.RunJob(ctx, started); err != nil {
+					return Operation{}, err
+				}
+			}
 			// An app of Nori has its port here too, so this comes after the store named it.
 			if refusal := ports.check(by, wanted.Document, started.App.ChosenPorts); refusal != nil {
 				return Operation{}, access.RefusedError{Reason: refusal}
@@ -341,23 +388,83 @@ func (m *Manager) begin(started Operation) {
 // StartApp starts the operation that makes an app run from now on, and returns it.
 // It needs operate permission over the project. It returns
 // access.ErrProjectNotFound if there is no such project that the access token
-// covers, ErrAppNotFound if the project has no such app, a BusyError if the app has
-// an operation that did not end, and ErrMachineOffline if the machine is not
-// connected. It records in the audit log what it accepted or denied.
+// covers, ErrAppNotFound if the project has no such app, ErrJob if the app is a job, a
+// BusyError if the app has an operation that did not end, and ErrMachineOffline if the
+// machine is not connected. It records in the audit log what it accepted or denied.
 func (m *Manager) StartApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
-	return m.changeApp(ctx, by, app.Start, access.ActionStartApp, project, name, plainly(app.Start))
+	return m.changeApp(ctx, by, app.Start, access.ActionStartApp, project, name, unlessJob(plainly(app.Start)))
 }
 
 // StopApp starts the operation that makes an app stay stopped until someone starts
-// it, as StartApp does.
+// it, as StartApp does. For a job that an operation runs, it stops only the job, and
+// returns that operation, which then ends as if the job had not ended well. An operation
+// that does nothing else ends as app.Cancelled.
 func (m *Manager) StopApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
-	return m.changeApp(ctx, by, app.Stop, access.ActionStopApp, project, name, plainly(app.Stop))
+	return m.changeApp(ctx, by, app.Stop, access.ActionStopApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			if found.Document.Job {
+				return stopJob(ctx, change, found)
+			}
+			return plainly(app.Stop)(ctx, change, found)
+		})
+}
+
+// stopJob records that someone stopped a job, and returns the operation that runs it. If
+// none does, it returns one that ended, because there is nothing to stop.
+func stopJob(ctx context.Context, change *store.ProjectChange, job store.App) (Operation, error) {
+	holder, err := change.UnfinishedOperation(ctx, job.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return Operation{}, err
+	}
+	if holder.Action == app.Run {
+		return cancel(ctx, change, holder.ID)
+	}
+	if holder.Run != 0 && replaces(holder) {
+		return change.ChangeOperation(ctx, holder.ID, func(change *store.OperationChange) error { return change.StopJob(ctx) })
+	}
+	started, err := change.StartOperation(ctx, job.ID, app.Stop, nil)
+	if err != nil || job.LastRun != nil && job.LastRun.Result == app.Abandoned { // it may run without the server knowing it
+		return started, err
+	}
+	return change.EndAtOnce(ctx, started)
 }
 
 // RestartApp starts the operation that stops an app, if it runs, and starts it
 // again, as StartApp does.
 func (m *Manager) RestartApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
-	return m.changeApp(ctx, by, app.Restart, access.ActionRestartApp, project, name, plainly(app.Restart))
+	return m.changeApp(ctx, by, app.Restart, access.ActionRestartApp, project, name, unlessJob(plainly(app.Restart)))
+}
+
+// unlessJob returns ErrJob for a job, which only RunApp starts, and otherwise does what
+// start does.
+func unlessJob(start starting) starting {
+	return func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+		if found.Document.Job {
+			return Operation{}, access.RefusedError{Reason: ErrJob}
+		}
+		return start(ctx, change, found)
+	}
+}
+
+// RunApp starts the operation that runs a job once, as StartApp does. It returns
+// ErrNotJob if the app is not a job.
+func (m *Manager) RunApp(ctx context.Context, by access.Identity, project, name string) (StartedChange, error) {
+	return m.changeApp(ctx, by, app.Run, access.ActionRunApp, project, name,
+		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
+			if !found.Document.Job {
+				return Operation{}, access.RefusedError{Reason: ErrNotJob}
+			}
+			return startRun(ctx, change, found)
+		})
+}
+
+// startRun starts an operation that runs a job as it is.
+func startRun(ctx context.Context, change *store.ProjectChange, job store.App) (Operation, error) {
+	started, err := change.StartOperation(ctx, job.ID, app.Run, nil)
+	if err != nil {
+		return Operation{}, err
+	}
+	return change.RunJob(ctx, started)
 }
 
 // ApplyApp starts the operation that makes an app as Nori recorded it again, as StartApp
@@ -399,13 +506,25 @@ func (m *Manager) RemoveApp(ctx context.Context, by access.Identity, project, na
 // does not have, or if the values of its secrets are too large. If the app has that
 // document already, the operation ended when it returns, and did nothing. The answer then
 // says what is not as Nori recorded it, which stays like that.
-func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document) (StartedChange, error) {
+//
+// A job runs with its new document only if runs says so, and then also if it has that
+// document already. For an app that is not a job, runs is refused with ErrRunsOnlyJob.
+func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, name string, from Seen, document app.Document, runs bool) (StartedChange, error) {
 	// As in CreateApp, the caller learns what this found only if they can change the app.
 	ports, unusable := m.portsForChange(ctx, by, project, name, func(store.App) (app.Document, error) { return document, nil })
 	return m.changeApp(ctx, by, app.Change, access.ActionChangeApp, project, name,
 		func(ctx context.Context, change *store.ProjectChange, found store.App) (Operation, error) {
 			if current := seenOf(found); current != from {
 				return Operation{}, OtherRevisionError{from, current}
+			}
+			if document.Job != found.Document.Job {
+				return Operation{}, app.InvalidError{Option: "job", Reason: errOtherKind}
+			}
+			if runs && !document.Job {
+				return Operation{}, ErrRunsOnlyJob
+			}
+			if runs && document.Is(found.Document) {
+				return startRun(ctx, change, found)
 			}
 			started, err := change.StartOperation(ctx, found.ID, app.Change, &document)
 			if err != nil {
@@ -427,7 +546,10 @@ func (m *Manager) ChangeApp(ctx context.Context, by access.Identity, project, na
 			if refusal != nil {
 				return Operation{}, access.RefusedError{Reason: refusal}
 			}
-			return started, err
+			if err != nil || !runs {
+				return started, err
+			}
+			return change.RunJob(ctx, started)
 		})
 }
 
@@ -497,7 +619,8 @@ type StartedChange struct {
 var errTouched = errors.New("the app has another operation since its machine was asked about it, and nothing changed")
 
 // changeApp starts an operation with an action on an app that exists. The audit log has
-// it under the name audited.
+// it under the name audited. What start returns can also be an operation that ended, or
+// one that its machine began before, and that someone now asked something of.
 func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, start starting) (StartedChange, error) {
 	for range attempts {
 		// Asking takes a while, so it comes before the transaction. Whoever asks for the
@@ -544,21 +667,27 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action ap
 		if err != nil {
 			return StartedChange{}, volumeRefusal(err)
 		}
+		isNew := started.ID != found.LastOperation // otherwise, it runs a job that someone stopped now
 		var drift []app.Drift
-		if seen != nil {
+		if seen != nil && isNew {
 			if !isUntouched(seen.App, found) {
 				return StartedChange{}, errTouched // which undoes the operation, as each error below does
 			}
 			drift = seen.Drift
 		}
-		if !started.EndedAt.IsZero() {
-			return StartedChange{started, drift}, nil
-		}
-		if started.Action.NeedsNoDrift() && len(drift) > 0 {
+		// Nori has nothing to do to stop a job that it does not run, but someone else can
+		// have started the job.
+		didNothing := !started.EndedAt.IsZero()
+		if started.Action.NeedsNoDrift() && len(drift) > 0 && (!didNothing || action == app.Stop) {
 			return StartedChange{}, access.RefusedError{Reason: DriftError{app.DriftError{Drift: drift}, app.FullName(project, name)}}
 		}
-		if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
-			return StartedChange{}, err
+		if didNothing {
+			return StartedChange{started, drift}, nil
+		}
+		if isNew {
+			if started.Awaited, err = awaitedBy(ctx, change, started); err != nil {
+				return StartedChange{}, err
+			}
 		}
 		if !slices.ContainsFunc(machines, func(m access.Machine) bool { return m.Online && m.Fingerprint == found.Machine.Fingerprint }) {
 			return StartedChange{}, access.RefusedError{Reason: ErrMachineOffline}
@@ -568,7 +697,11 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action ap
 	if err != nil {
 		return StartedChange{}, err
 	}
-	if started.EndedAt.IsZero() {
+	switch {
+	case !started.EndedAt.IsZero():
+	case started.Allowed:
+		m.tell(started.Operation)
+	default:
 		m.begin(started.Operation)
 	}
 	return started, nil

@@ -19,6 +19,7 @@ Only an `admin` of the whole installation can relax these two, because an escape
 - An attacker who escapes one app may reach the other apps of the same project.
 - Each project keeps its own copy of the images it uses. Measured at about 300 MB for the Postgres image.
 - The user needs a range of 16,777,216 IDs, enough for 256 projects (ADR 0013), configured while preparing the machine. Changing the range after apps exist breaks them.
+- An app that drops the capabilities that Podman gives, and adds back some of them, has no more than any other. That relaxes nothing, so it needs only what any change of the app needs.
 - An image that uses `sudo` inside the container needs `no-new-privileges` off.
 - Networks need the `isolate` option. Separate Podman networks can still reach each other by IP without it.
 - That option holds only if Podman writes the rules of the firewall with nftables. With iptables, the end of one isolated network opens the others until another one starts (netavark 1). People who also have Docker are told to choose iptables for the whole machine, so every app asks for nftables by itself. An app does not start where nftables does not work.
