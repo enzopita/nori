@@ -324,9 +324,24 @@ func holdsData(t *testing.T, dir string) (release func()) {
 func (c *computer) waitForRecord(id, what string) {
 	c.t.Helper()
 	waitUntil(c.t, "the agent writes "+what, func() bool {
-		content, err := os.ReadFile(filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json"))
+		content, err := os.ReadFile(c.recordFile(id))
 		return err == nil && strings.Contains(string(content), what)
 	})
+}
+
+// recordFile is where the agent of a machine keeps the record of an operation.
+func (c *computer) recordFile(id string) string {
+	return filepath.Join(filepath.Dir(c.agentFile()), "operations", id, "record.json")
+}
+
+// recordOf returns the record of an operation.
+func (c *computer) recordOf(id string) string {
+	c.t.Helper()
+	content, err := os.ReadFile(c.recordFile(id))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return string(content)
 }
 
 // interruption is an operation that stopped between two moments that the server and
