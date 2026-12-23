@@ -425,3 +425,26 @@ func TestImportRepeatedWithSomethingElseIsRefused(t *testing.T) {
 	}
 	checkFailureSays(t, imports(registryPassword), "request-key-reused", "")
 }
+
+func TestAuditLogShowsWhichProtectionsAnImportRelaxes(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("true")
+	start := len(admin.auditLog())
+	r := admin.importsCompose(`
+name: umami
+services:
+  db: {image: postgres:16, cap_add: [NET_ADMIN, SYS_TIME]}
+  web: {image: example/web:1, cap_add: [NET_ADMIN], security_opt: ["no-new-privileges:false"]}
+  cache: {image: redis:8}
+`, nil, "--json")
+	if r.exitCode != 0 {
+		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
+	}
+	id := parseJSON(t, r.stdout)["id"]
+	const relaxed = `{"add_capabilities":["NET_ADMIN","SYS_TIME"],"gain_new_privileges":true}`
+	checkEntries(t, admin.auditLog()[start:], []entry{
+		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: id, Relaxed: relaxed, Result: "accepted"},
+		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: id, Relaxed: relaxed, Result: "succeeded"},
+	})
+}
