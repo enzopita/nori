@@ -20,7 +20,7 @@ const (
 func portsOfPlan(plan importPlan) map[string][]string {
 	ports := map[string][]string{}
 	for i := range plan.Apps {
-		for _, port := range plan.Apps[i].Ports {
+		for _, port := range plan.Apps[i].Document.Ports {
 			ports[plan.Apps[i].Name] = append(ports[plan.Apps[i].Name], fmt.Sprintf("%d:%d", port.Machine, port.Container))
 		}
 	}
@@ -107,7 +107,7 @@ func TestPlanHidesAPortOfTheEnvAlsoWithAChosenOne(t *testing.T) {
 		says string
 	}{
 		"without a choice":  {nil, "      --port site=<machine-port>:<container-port>\n"},
-		"with a choice":     {[]string{"--port", fmt.Sprintf("site=%d:%s", chosen, hidden)}, fmt.Sprintf("127.0.0.1:%d to ${CONSOLE} of the app\n", chosen)},
+		"with a choice":     {[]string{"--port", fmt.Sprintf("site=%d:%s", chosen, hidden)}, fmt.Sprintf("127.0.0.1:%d->${CONSOLE}\n", chosen)},
 		"with a wrong port": {[]string{"--port", fmt.Sprintf("site=%d:54322", chosen)}, "site ports: " + noPortToMatch + "\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -263,7 +263,7 @@ services:
 			if want := "  " + strings.TrimSpace(test.service+" ports") + ": " + test.want + "\n"; !strings.HasPrefix(stops, want) {
 				t.Errorf("import printed:\n%s\nwant it to have %q", r.stdout, want)
 			}
-			if strings.Contains(r.stdout, "127.0.0.1:0 ") {
+			if strings.Contains(r.stdout, "127.0.0.1:0->") {
 				t.Errorf("import printed:\n%s\nwhich has a port that does not exist", r.stdout)
 			}
 		})

@@ -68,7 +68,7 @@ func shownDependencies(dependencies []app.Dependency) string {
 func dependencyList(dependencies []app.Dependency) string {
 	texts := make([]string, len(dependencies))
 	for i, d := range dependencies {
-		texts[i] = fmt.Sprintf("%s (%s)", d.App, d.Until)
+		texts[i] = fmt.Sprintf("%s (%s)", printable(d.App), d.Until)
 	}
 	return strings.Join(texts, ", ")
 }

@@ -404,7 +404,7 @@ func shownOptions(d app.Document) string {
 	var text strings.Builder
 	show := func(option, value string, isSet bool) {
 		if isSet {
-			fmt.Fprintf(&text, "  %s: %s\n", option, value)
+			fmt.Fprintf(&text, "  %s: %s\n", option, printable(value))
 		}
 	}
 	show("entrypoint", shownWords(d.Entrypoint), d.Entrypoint != nil)

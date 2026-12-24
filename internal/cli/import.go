@@ -456,186 +456,54 @@ func showFindings(text *strings.Builder, title string, findings []api.Finding) {
 	}
 }
 
-// showApp writes the options that an app has.
-func showApp(text *strings.Builder, app *api.PlannedApp) {
+// showApp writes an app of a plan as nori app show does.
+func showApp(text *strings.Builder, a *api.PlannedApp) {
 	kind := "App"
-	if app.Job {
+	if a.Document.Job {
 		kind = "Job"
 	}
-	fmt.Fprintf(text, "\n%s %s\n", kind, printable(app.Name))
+	fmt.Fprintf(text, "\n%s %s\n", kind, printable(a.Name))
+	if a.Document.Image != "" { // or the plan says why it has none
+		fmt.Fprintf(text, "Image:    %s\n", printable(a.Document.Image))
+	}
+	list := func(title string, lines []string) {
+		if len(lines) != 0 {
+			fmt.Fprintf(text, "%s:\n  %s\n", title, strings.Join(lines, "\n  "))
+		}
+	}
 	hidden := map[string]string{}
-	for _, option := range app.Hidden {
+	var fromEnv, ports, volumes, files []string
+	for _, option := range a.Hidden {
 		hidden[option.Option] = "${" + strings.Join(option.Variables, "}, ${") + "}"
-	}
-	show := func(name string, values ...string) {
-		for i, value := range values {
-			if i > 0 {
-				name = ""
-			} else {
-				name += ":"
-			}
-			fmt.Fprintf(text, "  %-14s %s\n", name, printable(value))
+		if !strings.HasPrefix(option.Option, "ports.") {
+			fromEnv = append(fromEnv, option.Option+": "+printable(hidden[option.Option]))
 		}
 	}
-	// number is a value that can be hidden, or not be there.
-	number := func(option, value string) string { return cmp.Or(hidden[option], value) }
-	whole := func(value int64) string {
-		if value == 0 {
-			return ""
+	for i, port := range a.Document.Ports {
+		at := fmt.Sprintf("ports.%d.", i)
+		of := func(name string, number int) string { return printable(cmp.Or(hidden[at+name], strconv.Itoa(number))) }
+		line := of("container", port.Container) + " without a port of the machine" // the plan says why
+		if machine := of("machine", port.Machine); machine != "0" {
+			line = "127.0.0.1:" + machine + "->" + of("container", port.Container)
 		}
-		return strconv.FormatInt(value, 10)
+		ports = append(ports, line)
 	}
-	showOne := func(name, value string) {
-		if value != "" {
-			show(name, value)
+	for _, volume := range a.Document.Volumes {
+		volumes = append(volumes, printable(volume.Name+":"+volume.Folder))
+	}
+	for _, file := range a.Files {
+		line := printable(file.Path) + ", from " + printable(cmp.Or(file.From, "the Compose file"))
+		if file.Executable {
+			line += ", executable"
 		}
+		files = append(files, line)
 	}
-
-	showOne("Image", app.Image)
-	if app.Entrypoint != nil {
-		show("Entrypoint", words(*app.Entrypoint))
+	if len(ports) != 0 {
+		fmt.Fprintf(text, "Ports:    %s\n", strings.Join(ports, ", "))
 	}
-	if app.Command != nil {
-		show("Command", words(*app.Command))
-	}
-	var lines []string
-	for _, v := range app.Variables {
-		lines = append(lines, v.Name+"="+v.Value)
-	}
-	show("Variables", lines...)
-	lines = nil
-	for _, m := range app.Volumes {
-		lines = append(lines, m.Volume+" in "+m.Folder)
-	}
-	show("Volumes", lines...)
-	lines = nil
-	for _, f := range app.Files {
-		lines = append(lines, f.Path+", from "+cmp.Or(f.From, "the Compose file"))
-	}
-	show("Files", lines...)
-	lines = nil
-	for _, f := range app.SecretFiles {
-		lines = append(lines, f.Path+", with the secret "+f.Secret)
-	}
-	show("Secret files", lines...)
-	lines = nil
-	for i, p := range app.Ports {
-		at := "ports." + strconv.Itoa(i)
-		ofMachine, ofApp := number(at+".machine", whole(int64(p.Machine))), number(at+".container", strconv.Itoa(p.Container))
-		if ofMachine == "" { // the plan says why
-			lines = append(lines, ofApp+" of the app, without a port of the machine")
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("127.0.0.1:%s to %s of the app", ofMachine, ofApp))
-	}
-	show("Ports", lines...)
-	if h := app.HealthCheck; h != nil {
-		showOne("Health check", healthText(h, hidden))
-	}
-	lines = nil
-	for _, d := range app.Dependencies {
-		lines = append(lines, d.App+", until it is "+strings.ReplaceAll(string(d.Until), "-", " "))
-	}
-	show("Waits for", lines...)
-	showOne("User", app.User)
-	showOne("Folder", app.WorkingDirectory)
-	showOne("Memory", number("memory", bytesText(app.Memory)))
-	if app.CPUs != 0 || hidden["cpus"] != "" {
-		show("CPUs", number("cpus", strconv.FormatFloat(app.CPUs, 'f', -1, 64)))
-	}
-	showOne("Processes", number("processes", whole(app.Processes)))
-	showOne("/dev/shm", number("shm_size", bytesText(app.ShmSize)))
-	lines = nil
-	for i, t := range app.Tmpfs {
-		line := t.Folder
-		if size := number("tmpfs."+strconv.Itoa(i)+".size", bytesText(t.Size)); size != "" {
-			line += ", up to " + size
-		}
-		if t.Mode != "" {
-			line += ", with the mode " + t.Mode
-		}
-		lines = append(lines, line)
-	}
-	show("In memory", lines...)
-	lines = nil
-	for i, u := range app.Ulimits {
-		at := "ulimits." + strconv.Itoa(i)
-		lines = append(lines, fmt.Sprintf("%s %s, up to %s", u.Name, number(at+".soft", strconv.Itoa(u.Soft)), number(at+".hard", strconv.Itoa(u.Hard))))
-	}
-	show("Limits", lines...)
-	lines = nil
-	for _, h := range app.ExtraHosts {
-		lines = append(lines, h.Name+" at "+h.Address)
-	}
-	show("Extra hosts", lines...)
-	showOne("Stop signal", app.StopSignal)
-	showOne("Time to stop", number("stop_timeout", app.StopTimeout))
-	yes := func(option string, value bool, text string) string {
-		if !value {
-			text = ""
-		}
-		return number(option, text)
-	}
-	showOne("Init", yes("init", app.Init, "yes"))
-	showOne("Read-only", yes("read_only", app.ReadOnly, "yes"))
-	showOne("Adds", strings.Join(app.AddCapabilities, ", "))
-	showOne("Drops", strings.Join(app.DropCapabilities, ", "))
-	showOne("Privileges", yes("gain_new_privileges", app.GainNewPrivileges, "a program can gain new ones"))
-}
-
-func healthText(h *api.PlannedHealthCheck, hidden map[string]string) string {
-	if h.Disabled {
-		return "none, not even the one of the image"
-	}
-	var parts []string
-	if len(h.Test) != 0 {
-		parts = append(parts, words(h.Test))
-	}
-	for _, time := range []struct{ option, before, value string }{
-		{"interval", "every ", h.Interval}, {"timeout", "for at most ", h.Timeout}, {"start_period", "after ", h.StartPeriod},
-	} {
-		if value := cmp.Or(hidden["health_check."+time.option], time.value); value != "" {
-			parts = append(parts, time.before+value)
-		}
-	}
-	if retries := hidden["health_check.retries"]; retries != "" {
-		parts = append(parts, retries+" times")
-	} else if h.Retries != 0 {
-		parts = append(parts, amountOf(h.Retries, "time"))
-	}
-	if disabled := hidden["health_check.disabled"]; disabled != "" {
-		parts = append(parts, "disabled: "+disabled)
-	}
-	return strings.Join(parts, ", ")
-}
-
-// words shows a command so that it is clear where each word ends.
-func words(all []string) string {
-	if len(all) == 0 {
-		return "none"
-	}
-	shown := make([]string, 0, len(all))
-	for _, word := range all {
-		if word == "" || strings.ContainsAny(word, " \t\"'") {
-			word = strconv.Quote(word)
-		}
-		shown = append(shown, word)
-	}
-	return strings.Join(shown, " ")
-}
-
-// bytesText is a number of bytes in the largest unit that is exact.
-func bytesText(value int64) string {
-	if value == 0 {
-		return ""
-	}
-	units := []string{"", "KiB", "MiB", "GiB", "TiB"}
-	unit := 0
-	for value%1024 == 0 && unit < len(units)-1 {
-		value, unit = value/1024, unit+1
-	}
-	if unit == 0 {
-		return amountOf(value, "byte")
-	}
-	return fmt.Sprintf("%d %s", value, units[unit])
+	text.WriteString(shownOptions(a.Document) + shownReadiness(a.Document) + shownDependencies(a.Document.Dependencies) +
+		shownVariables(a.Document.Variables) + shownSecretFiles(a.Document.SecretFiles))
+	list("Volumes", volumes)
+	list("Files", files)
+	list("Given by the .env", fromEnv)
 }

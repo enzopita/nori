@@ -87,7 +87,7 @@ func removeSecretFiles(document *app.Document, paths []string) error {
 }
 
 // shownSecretFiles is how a person reads the files with secrets of an app, one in each
-// line. The server checked that their paths are safe to show.
+// line.
 func shownSecretFiles(files []app.SecretFile) string {
 	if len(files) == 0 {
 		return ""
@@ -95,7 +95,7 @@ func shownSecretFiles(files []app.SecretFile) string {
 	var text strings.Builder
 	text.WriteString("Files with secrets:\n")
 	for _, file := range files {
-		fmt.Fprintf(&text, "  %s has %s (user %d, group %d, mode %s)\n", file.Path, file.Secret, file.User, file.Group, file.ModeOrDefault())
+		fmt.Fprintf(&text, "  %s has %s (user %d, group %d, mode %s)\n", printable(file.Path), printable(file.Secret), file.User, file.Group, file.ModeOrDefault())
 	}
 	return text.String()
 }
