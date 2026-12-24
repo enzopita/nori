@@ -30,7 +30,8 @@ type app struct {
 		Files      []secretFile      `json:"secret_files"`
 		Ports      []appPort         `json:"ports"`
 		Health     struct {
-			Test []string `json:"test"`
+			Test     []string `json:"test"`
+			Disabled bool     `json:"disabled"`
 		} `json:"health_check"`
 		Dependencies []dependency `json:"dependencies"`
 	} `json:"document"`
