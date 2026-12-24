@@ -144,18 +144,20 @@ func (i *interruption) leavesAJobThatEnded() appOperation {
 func TestAgentAsksTheServerBeforeItRunsWhatSomeoneChanged(t *testing.T) {
 	t.Parallel()
 	const edited = "its unit was changed"
+	unit, unitAndContainer := []string{"unit-changed"}, []string{"unit-changed", "container-changed"}
 	for name, test := range map[string]struct {
 		leaves  func(i *interruption) (operation string)
-		happens string // one of driftOfApp
+		happens string   // one of driftOfApp
+		drift   []string // once the server lets the operation go on, which starts the app
 	}{
-		"in a restart":                             {(*interruption).leavesAnUnreadyRestart, edited},
-		"in a restart, with systemctl edit":        {(*interruption).leavesAnUnreadyRestart, "someone used systemctl edit"},
-		"in a restart, with systemctl edit --full": {(*interruption).leavesAnUnreadyRestart, "someone used systemctl edit --full"},
-		"in a restart, with a file for Quadlet":    {(*interruption).leavesAnUnreadyRestart, "someone added a file for Quadlet"},
-		"in a change":                              {(*interruption).leavesAnUnreadyChange, edited},
-		"in a change that goes back":               {(*interruption).leavesAChangeThatGoesBack, edited},
-		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, edited},
-		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, edited},
+		"in a restart":                             {(*interruption).leavesAnUnreadyRestart, edited, unitAndContainer},
+		"in a restart, with systemctl edit":        {(*interruption).leavesAnUnreadyRestart, "someone used systemctl edit", unit},
+		"in a restart, with systemctl edit --full": {(*interruption).leavesAnUnreadyRestart, "someone used systemctl edit --full", unit},
+		"in a restart, with a file for Quadlet":    {(*interruption).leavesAnUnreadyRestart, "someone added a file for Quadlet", unit},
+		"in a change":                              {(*interruption).leavesAnUnreadyChange, edited, unit},
+		"in a change that goes back":               {(*interruption).leavesAChangeThatGoesBack, edited, unitAndContainer},
+		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, edited, unit},
+		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, edited, unit},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -181,8 +183,8 @@ func TestAgentAsksTheServerBeforeItRunsWhatSomeoneChanged(t *testing.T) {
 
 			i.admin.startServer("--data", i.data, "--listen", i.server.address)
 			i.web.waitForRecord(operation, `"closed":true`)
-			if got, want := kindsOf(i.admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
-				t.Errorf("once the server was back, the app has the drift %q, want %q", got, want)
+			if got := kindsOf(i.admin.appNow().Drift); !slices.Equal(got, test.drift) {
+				t.Errorf("once the server was back, the app has the drift %q, want %q", got, test.drift)
 			}
 		})
 	}

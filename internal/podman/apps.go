@@ -94,7 +94,7 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	}
 	// What runs after a change that could not go back can be the container of the change.
 	if outcome.Applied || made.Failure == "" || made.Restored {
-		keepContainer(ctx, order.App.ID)
+		keepContainer(ctx, order.App.ID, made.gaveContainer(outcome.Applied))
 	}
 	kept, err := readWritten(order.App.ID)
 	if err != nil {

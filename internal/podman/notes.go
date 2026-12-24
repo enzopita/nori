@@ -113,6 +113,13 @@ type Made struct {
 // on with the image that it has.
 func (m Made) isPrepared() bool { return m.Image != "" }
 
+// gaveContainer reports whether the app got another container from the operation, which
+// ended, either the one that it applied or, going back, another one like the one from before.
+// Otherwise, the one from before can still run, as someone changed it meanwhile.
+func (m Made) gaveContainer(applied bool) bool {
+	return applied && !m.Began.IsZero() || m.Replaced && m.Restored
+}
+
 // withImage returns an outcome that also says what the server records of the image.
 func (m Made) withImage(outcome app.Outcome) app.Outcome {
 	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = m.Image, m.DataFolders, m.ImageHasCheck

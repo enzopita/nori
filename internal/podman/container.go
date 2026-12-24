@@ -120,14 +120,18 @@ func inspectContainers(ctx context.Context, ids []string) (map[string][]option, 
 }
 
 // keepContainer keeps how the container of an app is once an operation ended. An app that
-// does not run then has none, and the one from before counts while its unit is the same.
+// does not run then has none, and the one from before counts while its unit is the same. It
+// also counts if the operation gave the app no other one, or went on after an interruption with
+// one that is not only of the unit that Nori wrote: what is different in the container is then
+// what someone changed.
+//
 // Without it, only a difference in the container goes unnoticed, so a failure is only for
 // the log. Later, someone can have changed the container, so this tries again for a while,
 // unless Podman fails because of something that does not pass by itself.
-func keepContainer(ctx context.Context, appID string) {
+func keepContainer(ctx context.Context, appID string, isNew bool) {
 	err := inCheckLimit(ctx, func(ctx context.Context) error {
 		for {
-			err := tryToKeepContainer(ctx, appID)
+			err := tryToKeepContainer(ctx, appID, isNew)
 			if err == nil || causeIn(err) != UnknownCause || wait(ctx, checkInterval) != nil {
 				return err
 			}
@@ -138,7 +142,11 @@ func keepContainer(ctx context.Context, appID string) {
 	}
 }
 
-func tryToKeepContainer(ctx context.Context, appID string) error {
+func tryToKeepContainer(ctx context.Context, appID string, isNew bool) error {
+	kept, err := readWritten(appID)
+	if err != nil || kept.Container != nil && !isNew {
+		return err
+	}
 	now, err := look(ctx, appID)
 	if err != nil || now.phase != running {
 		return err
@@ -147,16 +155,25 @@ func tryToKeepContainer(ctx context.Context, appID string) error {
 	if err != nil || found[appID] == nil {
 		return err
 	}
-	version, err := Version(ctx)
-	if err != nil {
-		return err
+	if !kept.isUnitOf(appID) || len(now.changes) > 0 {
+		return nil
 	}
-	kept, err := readWritten(appID)
+	version, err := Version(ctx)
 	if err != nil {
 		return err
 	}
 	kept.Container = &madeContainer{version, found[appID]}
 	return keep(appID, kept)
+}
+
+// isUnitOf reports whether an app still has this unit, and no file of Quadlet that adds to it.
+func (w written) isUnitOf(appID string) bool {
+	unit, err := readUnit(appID)
+	if err != nil || unitOf(unit).Digest != w.Unit.Digest {
+		return false
+	}
+	added, err := unitAdditions(appID)
+	return err == nil && len(added) == 0
 }
 
 // compareContainers returns how the container of each app that runs is not as the one that
