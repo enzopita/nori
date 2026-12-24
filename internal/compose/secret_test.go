@@ -131,8 +131,11 @@ func TestTheNameOfASecretFitsInADocument(t *testing.T) {
 	file := "services: {web: {image: x, environment: {" + name + ": one}}, api: {image: x, environment: {" + name + ": two}}}"
 	plan := planOf(t, source(file, nil), compose.Choices{})
 	names := secretsOf(plan)
-	if len(names) != 2 || names[0] == names[1] {
+	if len(names) != 2 {
 		t.Fatalf("the secrets are %q, want two", names)
+	}
+	if names[0] == names[1] {
+		t.Fatalf("both secrets have the name %q, want another one for each", names[0])
 	}
 	for _, secret := range names {
 		if len(secret) > 255 {

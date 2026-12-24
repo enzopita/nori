@@ -59,8 +59,11 @@ func TestVolumeWithALongNameGetsAShorterOne(t *testing.T) {
 	long := strings.Repeat("a", 70)
 	file := fmt.Sprintf("{services: {web: {image: nginx, volumes: ['%[1]sb:/b', '%[1]sc:/c']}}, volumes: {%[1]sb: , %[1]sc: }}", long)
 	names := volumesOf(planOf(t, source(file, nil), compose.Choices{}))
-	if len(names) != 2 || names[0] == names[1] {
+	if len(names) != 2 {
 		t.Fatalf("the volumes are %q, want two", names)
+	}
+	if names[0] == names[1] {
+		t.Fatalf("both volumes have the name %q, want another one for each", names[0])
 	}
 	for _, name := range names {
 		if len(name) > app.VolumeNameMaxLength {

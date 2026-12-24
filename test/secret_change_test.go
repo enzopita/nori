@@ -164,8 +164,10 @@ func TestAgentGivesSecretsToAChangedAppWithoutTheServer(t *testing.T) {
 	// An agent that something kills while it writes the record leaves a part of it, which
 	// has the unit too.
 	record := filepath.Join(filepath.Dir(i.web.agentFile()), "operations", started.ID, "record.json")
-	if content, err := os.ReadFile(record); err != nil || !strings.Contains(string(content), "walrus-8") {
-		t.Fatalf("the record does not have the unit that it needs (%v)", err)
+	if content, err := os.ReadFile(record); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(string(content), "walrus-8") {
+		t.Fatal("the record does not have the unit that it needs")
 	} else if err := os.WriteFile(record+"-1662682173", content, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +194,9 @@ func TestAgentGivesSecretsToAChangedAppWithoutTheServer(t *testing.T) {
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).Result == "succeeded" })
 	waitUntilForgotten(t, filepath.Dir(i.web.agentFile()))
-	if files, err := os.ReadDir(filepath.Dir(record)); err != nil || len(files) != 1 {
-		t.Errorf("the agent keeps the files %v (%v), want only the record", files, err)
+	if files, err := os.ReadDir(filepath.Dir(record)); err != nil {
+		t.Fatal(err)
+	} else if len(files) != 1 {
+		t.Errorf("the agent keeps the files %v, want only the record", files)
 	}
 }

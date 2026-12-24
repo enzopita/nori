@@ -332,8 +332,8 @@ func TestAPIRefusesAnUnclearScope(t *testing.T) {
 			if want := "invalid-request"; refused.Code != want {
 				t.Errorf("the code is %q, want %q", refused.Code, want)
 			}
-			if len(refused.Errors) != 1 || refused.Errors[0].Location != test.location {
-				t.Errorf("the errors are %+v, want one about %s", refused.Errors, test.location)
+			if got, want := locationsOf(refused), []string{test.location}; !slices.Equal(got, want) {
+				t.Errorf("the errors are about %q, want %q", got, want)
 			}
 			if list := admin.in(t).nori("", "token", "list").stdout; strings.Contains(list, "unclear") {
 				t.Errorf("the access token was created:\n%s", list)

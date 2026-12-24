@@ -22,8 +22,11 @@ func TestCommandDoesNotWaitWhenAsked(t *testing.T) {
 		t.Errorf("app create exited with %d: %s", r.exitCode, r.stderr)
 	}
 	said := regexp.MustCompile(`^The operation (\S+) started\. To follow it: nori operation watch (\S+)\n$`).FindStringSubmatch(r.stdout)
-	if len(said) == 0 || said[1] != said[2] {
+	if len(said) == 0 {
 		t.Fatalf("app create printed %q, want it to say how to follow the operation", r.stdout)
+	}
+	if said[1] != said[2] {
+		t.Fatalf("app create started the operation %s, and says how to follow %s", said[1], said[2])
 	}
 	admin.waitForStep(said[1], "downloading")
 	o := admin.operation(said[1])

@@ -639,8 +639,11 @@ func TestStartingAgainLeadsToTheWholeLog(t *testing.T) {
 
 	web.appWrites(created.ID, written{text: "no such file: config.yml", stderr: true})
 	got := parseLogs(t, admin.logsOf("blog/web", "--json").stdout)
-	if len(got.Lines) != 1 || got.Lines[0].Operation != created.Revision.Operation {
-		t.Errorf("the log has %+v, want one line of the operation %s", got.Lines, created.Revision.Operation)
+	if len(got.Lines) != 1 {
+		t.Fatalf("the log has %+v, want one line", got.Lines)
+	}
+	if got, want := got.Lines[0].Operation, created.Revision.Operation; got != want {
+		t.Errorf("the line is of the operation %s, want %s", got, want)
 	}
 }
 

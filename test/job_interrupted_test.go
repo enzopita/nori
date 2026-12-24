@@ -232,11 +232,17 @@ func TestVolumeOfALongJobIsForTheOtherApps(t *testing.T) {
 				t.Errorf("app stop exited with %d: %s", r.exitCode, r.stderr)
 			}
 			volumes := admin.volumes()
-			if len(volumes) != 1 || !slices.Equal(volumes[0].Apps, []string{"migrate", "web"}) {
-				t.Errorf("the server has the volumes %+v, want the one of both apps", volumes)
+			if len(volumes) != 1 {
+				t.Fatalf("the server has the volumes %+v, want one", volumes)
 			}
-			if len(created.Volumes) != 1 || created.Volumes[0].Name != "data" {
-				t.Errorf("the app has the volumes %+v, want data", created.Volumes)
+			if got, want := volumes[0].Apps, []string{"migrate", "web"}; !slices.Equal(got, want) {
+				t.Errorf("the volume is of the apps %q, want %q", got, want)
+			}
+			if len(created.Volumes) != 1 {
+				t.Fatalf("the app has the volumes %+v, want one", created.Volumes)
+			}
+			if got, want := created.Volumes[0].Name, "data"; got != want {
+				t.Errorf("the app has the volume %s, want %s", got, want)
 			}
 		})
 	}

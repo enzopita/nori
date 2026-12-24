@@ -267,8 +267,10 @@ func TestChangeThatFailsBeforeItStopsTheAppLeavesNoVolume(t *testing.T) {
 			if left := admin.volumes(); len(left) != 2 {
 				t.Errorf("the server has the volumes %+v, want only data and pages", left)
 			}
-			if unused := admin.volumeNamed("blog/data"); unused.LastUse == nil || unused.LastUse.App != "db" {
-				t.Errorf("the volume data is %+v, want db as the last app that used it", unused)
+			if unused := admin.volumeNamed("blog/data"); unused.LastUse == nil {
+				t.Fatalf("the volume data is %+v, want the last app that used it", unused)
+			} else if got, want := unused.LastUse.App, "db"; got != want {
+				t.Errorf("the last app that used the volume data is %s, want %s", got, want)
 			}
 			now := admin.appNow()
 			if !slices.Equal(now.Volumes, before.Volumes) {

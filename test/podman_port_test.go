@@ -56,8 +56,10 @@ func TestPodmanPortAnswersOnlyAtTheLoopbackAddress(t *testing.T) {
 	created := admin.createdApp("blog/web", "--image", image, "--port", "8080")
 	address, port := created.Ports[0].Address, strconv.Itoa(created.Ports[0].Machine)
 
-	if got, err := get(t.Context(), address); err != nil || got != "hello" {
-		t.Errorf("%s answers %q (%v), want hello", address, got, err)
+	if got, err := get(t.Context(), address); err != nil {
+		t.Fatalf("%s does not answer: %v", address, err)
+	} else if got != "hello" {
+		t.Errorf("%s answers %q, want hello", address, got)
 	}
 	for _, other := range otherAddresses(t) {
 		if got, err := get(t.Context(), net.JoinHostPort(other, port)); err == nil {
@@ -129,16 +131,20 @@ func TestPodmanPortStaysWithTheAppUntilItIsRemoved(t *testing.T) {
 	}
 	for _, action := range []string{"start", "restart", "apply"} {
 		admin.changed(action, "blog/web")
-		if got, err := get(t.Context(), port.Address); err != nil || got != "hello" {
-			t.Errorf("after app %s, %s answers %q (%v), want hello", action, port.Address, got, err)
+		if got, err := get(t.Context(), port.Address); err != nil {
+			t.Fatalf("after app %s, %s does not answer: %v", action, port.Address, err)
+		} else if got != "hello" {
+			t.Errorf("after app %s, %s answers %q, want hello", action, port.Address, got)
 		}
 	}
 
 	admin.changed("remove", "blog/web")
 	// At once, because Podman has to have closed the port by now.
 	admin.createdApp("blog/next", "--image", registry.push("2", appImage{command: []string{"serve", "next"}}), "--port", fmt.Sprintf("%d:8080", port.Machine))
-	if got, err := get(t.Context(), port.Address); err != nil || got != "next" {
-		t.Errorf("the next app with the port answers %q at %s (%v), want next", got, port.Address, err)
+	if got, err := get(t.Context(), port.Address); err != nil {
+		t.Fatalf("the next app with the port does not answer at %s: %v", port.Address, err)
+	} else if got != "next" {
+		t.Errorf("the next app with the port answers %q at %s, want next", got, port.Address)
 	}
 }
 
@@ -162,8 +168,10 @@ func TestPodmanAppComesBackOnceItsPortIsFree(t *testing.T) {
 	if o := admin.operation(started.ID); o.Result != "succeeded" {
 		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 	}
-	if got, err := get(t.Context(), address); err != nil || got != "hello" {
-		t.Errorf("%s answers %q (%v), want hello", address, got, err)
+	if got, err := get(t.Context(), address); err != nil {
+		t.Fatalf("%s does not answer: %v", address, err)
+	} else if got != "hello" {
+		t.Errorf("%s answers %q, want hello", address, got)
 	}
 }
 
@@ -179,8 +187,10 @@ func TestPodmanPortsChangeWithTheApp(t *testing.T) {
 		if now := admin.appNow().Ports; !slices.Equal(now, []appPort{open}) {
 			t.Errorf("after %s, the app has the ports %+v, want %+v", after, now, open)
 		}
-		if got, err := get(t.Context(), open.Address); err != nil || got != "hello" {
-			t.Errorf("after %s, %s answers %q (%v), want hello", after, open.Address, got, err)
+		if got, err := get(t.Context(), open.Address); err != nil {
+			t.Fatalf("after %s, %s does not answer: %v", after, open.Address, err)
+		} else if got != "hello" {
+			t.Errorf("after %s, %s answers %q, want hello", after, open.Address, got)
 		}
 		for _, port := range closed {
 			if got, err := get(t.Context(), port.Address); err == nil {

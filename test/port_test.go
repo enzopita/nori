@@ -54,8 +54,10 @@ func TestNoriChoosesAPortThatItsDocumentDoesNotHave(t *testing.T) {
 	if want := fmt.Sprintf("127.0.0.1:%d", port.Machine); port.Address != want {
 		t.Errorf("the address is %q, want %q", port.Address, want)
 	}
-	if listed := admin.apps(); len(listed) != 1 || !slices.Equal(listed[0].Ports, created.Ports) {
-		t.Errorf("the list has %+v, want the app with the ports %+v", listed, created.Ports)
+	if listed := admin.apps(); len(listed) != 1 {
+		t.Fatalf("the list has %+v, want one app", listed)
+	} else if !slices.Equal(listed[0].Ports, created.Ports) {
+		t.Errorf("the list has the app with the ports %+v, want %+v", listed[0].Ports, created.Ports)
 	}
 	table := admin.nori("", "app", "list").stdout
 	if want := fmt.Sprintf(" 127.0.0.1:%d->80\n", port.Machine); !strings.Contains(table, want) {

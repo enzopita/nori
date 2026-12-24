@@ -161,8 +161,10 @@ func (p *imported) checkKanbn(t *testing.T) {
 	tables := strings.TrimSpace(p.must(t, "sudo -iu nori podman exec nori-app-"+database.ID+
 		` psql -U kan -d kan_db -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"`))
 	t.Logf("the database of %s has %s tables", p.name, tables)
-	if count, err := strconv.Atoi(tables); err != nil || count == 0 {
-		t.Errorf("the database of %s has %q tables, want the ones that the job creates", p.name, tables)
+	if count, err := strconv.Atoi(tables); err != nil {
+		t.Fatalf("the database of %s has %q tables, want a number: %v", p.name, tables, err)
+	} else if count == 0 {
+		t.Errorf("the database of %s has no tables, want the ones that the job creates", p.name)
 	}
 	if state := p.app(t, "migrate").State; state != "finished" {
 		t.Errorf("the job of %s is %s, want finished", p.name, state)

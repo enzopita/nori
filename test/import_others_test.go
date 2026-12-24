@@ -143,8 +143,10 @@ func TestAppsOfAnImportShareAVolume(t *testing.T) {
 	}
 	o := admin.importNow(parseJSON(t, r.stdout)["id"])
 	for _, name := range []string{"api", "web"} {
-		if volumes := o.part(name).Volumes; len(volumes) != 1 || volumes[0].ID != shared.ID {
-			t.Errorf("the import says that %s has the volumes %+v, want only %s", name, volumes, shared.ID)
+		if volumes := o.part(name).Volumes; len(volumes) != 1 {
+			t.Fatalf("the import says that %s has the volumes %+v, want one", name, volumes)
+		} else if volumes[0].ID != shared.ID {
+			t.Errorf("the import says that %s has the volume %+v, want %s", name, volumes[0], shared.ID)
 		}
 	}
 	if volumes := web.keptVolumes(); len(volumes) != 1 {
@@ -167,8 +169,11 @@ func TestImportIsSeenByWhoeverSeesItsProject(t *testing.T) {
 
 	var seen importOperation
 	r := reader.nori("", "operation", "show", s.id, "--json")
-	if err := json.Unmarshal([]byte(r.stdout), &seen); err != nil || len(seen.Parts) != 5 {
-		t.Errorf("whoever reads the project sees %+v (%v, %s), want the five parts", seen, err, r.stderr)
+	if err := json.Unmarshal([]byte(r.stdout), &seen); err != nil {
+		t.Fatalf("whoever reads the project does not see the import: %v, %s", err, r.stderr)
+	}
+	if len(seen.Parts) != 5 {
+		t.Errorf("whoever reads the project sees %+v, want the five parts", seen)
 	}
 	checkFailureSays(t, stranger.nori("", "operation", "show", s.id, "--json"), "operation-not-found", "")
 }

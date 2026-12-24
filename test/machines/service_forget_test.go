@@ -24,8 +24,10 @@ func (i *interrupted) forgets(t *testing.T, things ...string) {
 			t.Errorf("machine forget printed %q, want it to say %q", forgot, thing)
 		}
 	}
-	if left := i.machines(t); len(left) != 1 || left[0].Name != i.home.system {
-		t.Errorf("the server has the machines %+v, want only %s", left, i.home.system)
+	if left := i.machines(t); len(left) != 1 {
+		t.Fatalf("the server has the machines %+v, want one", left)
+	} else if left[0].Name != i.home.system {
+		t.Errorf("the server has the machine %s, want %s", left[0].Name, i.home.system)
 	}
 }
 

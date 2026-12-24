@@ -84,8 +84,10 @@ func TestGoingBackToAVolumeThatIsGoneIsRefused(t *testing.T) {
 			if *now.Revision != *before.Revision {
 				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
-			if deleted := readJSON[revision](admin, "app", "revision", "show", "blog/web", "1").Volumes; len(deleted) != 1 || !deleted[0].Deleted {
-				t.Errorf("the revision 1 has the volumes %+v, want one that was deleted", deleted)
+			if deleted := readJSON[revision](admin, "app", "revision", "show", "blog/web", "1").Volumes; len(deleted) != 1 {
+				t.Fatalf("the revision 1 has the volumes %+v, want one", deleted)
+			} else if !deleted[0].Deleted {
+				t.Errorf("the revision 1 has the volume %+v, want it to be deleted", deleted[0])
 			}
 		})
 	}

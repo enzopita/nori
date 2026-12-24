@@ -15,8 +15,11 @@ func TestApplyingAgainKeepsTheVolumesOfAnApp(t *testing.T) {
 
 	web.editsUnit(created.ID, ":/files", ":/other")
 	drift := admin.appNow().Drift
-	if len(drift) != 1 || !slices.Equal(drift[0].Options, []string{"Volume"}) {
-		t.Fatalf("the app has the drift %+v, want its volumes in the unit", drift)
+	if len(drift) != 1 {
+		t.Fatalf("the app has the drift %+v, want one difference", drift)
+	}
+	if got, want := drift[0].Options, []string{"Volume"}; !slices.Equal(got, want) {
+		t.Fatalf("the drift names %q, want %q", got, want)
 	}
 	admin.changed("apply", "blog/web")
 	now := admin.appNow()

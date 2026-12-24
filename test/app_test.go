@@ -736,8 +736,10 @@ func TestAppsOfOtherProjectsAreNotSeen(t *testing.T) {
 	client := signedInWith(t, admin.createProjectToken("client", "admin", "shop"), s)
 	start := len(admin.auditLog())
 
-	if apps := client.apps(); len(apps) != 1 || apps[0].ID != covered.ID {
-		t.Errorf("the access token sees the apps %+v, want only shop/web", apps)
+	if apps := client.apps(); len(apps) != 1 {
+		t.Fatalf("the access token sees the apps %+v, want one", apps)
+	} else if apps[0].ID != covered.ID {
+		t.Errorf("the access token sees the app %+v, want shop/web", apps[0])
 	}
 	for _, name := range []string{"blog/web", "nothing/web"} {
 		if got, want := parseFailure(t, client.nori("", "app", "show", name, "--json").stderr).Code, "project-not-found"; got != want {

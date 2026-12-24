@@ -83,8 +83,10 @@ func TestFollowingHasNoTimeLimit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("over %s, the answer ended before %q: %v", protocol, want, err)
 			}
-			if record := parseRecord(t, text); record.Line == nil || record.Line.Text != want {
-				t.Errorf("over %s, the server sent %s, want the line %q", protocol, text, want)
+			if record := parseRecord(t, text); record.Line == nil {
+				t.Fatalf("over %s, the server sent %s, want a line", protocol, text)
+			} else if record.Line.Text != want {
+				t.Errorf("over %s, the server sent the line %q, want %q", protocol, record.Line.Text, want)
 			}
 		}
 	}
@@ -154,8 +156,11 @@ func TestFollowerThatIsTooSlowLearnsWhy(t *testing.T) { //nolint:tparallel // th
 	for protocol, answer := range map[string]io.ReadCloser{"HTTP/1.1": conn, "HTTP/2": http2.Body} { //nolint:paralleltest // the server gives up on them at the same time
 		t.Run("over "+protocol, func(t *testing.T) {
 			last := lastRecord(t, answer)
-			if last.End == nil || last.End.Code != "too-slow" {
-				t.Errorf("the last record is %+v, want the end, because the caller is too slow", last)
+			if last.End == nil {
+				t.Fatalf("the last record is %+v, want the end", last)
+			}
+			if got, want := last.End.Code, "too-slow"; got != want {
+				t.Errorf("the log ended with the code %q, want %q", got, want)
 			}
 		})
 	}

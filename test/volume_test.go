@@ -160,8 +160,10 @@ func TestRemovingAnAppKeepsItsVolumes(t *testing.T) {
 		}
 	}
 	// Another app goes on with the data.
-	if got := admin.createdApp("blog/other", "--volume", "db-data:/data").Volumes; len(got) != 1 || !slices.Contains(kept, volumePrefix+got[0].ID) {
-		t.Errorf("the other app has the volumes %+v, want the one that the first app had in /data", got)
+	if got := admin.createdApp("blog/other", "--volume", "db-data:/data").Volumes; len(got) != 1 {
+		t.Fatalf("the other app has the volumes %+v, want one", got)
+	} else if !slices.Contains(kept, volumePrefix+got[0].ID) {
+		t.Errorf("the other app has the volume %+v, want the one that the first app had in /data", got[0])
 	}
 }
 
@@ -225,8 +227,11 @@ func TestAppHasTheSameVolumeInTwoFolders(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--volume", "data:/a", "--volume", "data:/b")
-	if len(created.Volumes) != 2 || created.Volumes[0].ID != created.Volumes[1].ID {
-		t.Errorf("the app has the volumes %+v, want the same one twice", created.Volumes)
+	if len(created.Volumes) != 2 {
+		t.Fatalf("the app has the volumes %+v, want one for each folder", created.Volumes)
+	}
+	if one, other := created.Volumes[0].ID, created.Volumes[1].ID; one != other {
+		t.Errorf("the app has the volumes %s and %s, want the same one twice", one, other)
 	}
 	if kept := web.keptVolumes(); len(kept) != 1 {
 		t.Errorf("the machine has the volumes %v, want only one", kept)
@@ -273,8 +278,14 @@ func TestVolumesOfTwoProjectsCanHaveTheSameName(t *testing.T) {
 	admin.createProject("shop")
 	blog := admin.createdApp("blog/web", "--volume", "data:/data")
 	shop := admin.createdApp("shop/web", "--volume", "data:/data")
-	if len(blog.Volumes) != 1 || len(shop.Volumes) != 1 || blog.Volumes[0].ID == shop.Volumes[0].ID {
-		t.Errorf("the apps have the volumes %+v and %+v, want two", blog.Volumes, shop.Volumes)
+	if len(blog.Volumes) != 1 {
+		t.Fatalf("the app of blog has the volumes %+v, want one", blog.Volumes)
+	}
+	if len(shop.Volumes) != 1 {
+		t.Fatalf("the app of shop has the volumes %+v, want one", shop.Volumes)
+	}
+	if blog.Volumes[0].ID == shop.Volumes[0].ID {
+		t.Errorf("both apps have the volume %s, want one for each", blog.Volumes[0].ID)
 	}
 	if kept := web.keptVolumes(); len(kept) != 2 {
 		t.Errorf("the machine has the volumes %v, want two", kept)
@@ -288,8 +299,10 @@ func TestVolumesOfOtherProjectsAreNotSeen(t *testing.T) {
 	admin.createdApp("blog/web", "--volume", "hidden:/data")
 	admin.createdApp("shop/web", "--volume", "seen:/data")
 	client := signedInWith(t, admin.createProjectToken("client", "read", "shop"), s)
-	if list := client.volumes(); len(list) != 1 || list[0].Name != "seen" {
-		t.Errorf("the access token sees the volumes %+v, want only shop/seen", list)
+	if list := client.volumes(); len(list) != 1 {
+		t.Fatalf("the access token sees the volumes %+v, want one", list)
+	} else if want := "seen"; list[0].Name != want {
+		t.Errorf("the access token sees the volume %s, want %s", list[0].Name, want)
 	}
 }
 
@@ -395,8 +408,11 @@ func TestVolumeThatAnOperationIsCreatingIsRefused(t *testing.T) {
 	_, admin, web := startServerWithMachine(t)
 	release := web.holdsDownloads()
 	creating := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx", "--volume", "data:/data", "--no-wait")
-	if len(creating.Volumes) != 1 || !creating.Volumes[0].Created {
-		t.Errorf("the operation has the volumes %+v, want the one that it creates", creating.Volumes)
+	if len(creating.Volumes) != 1 {
+		t.Fatalf("the operation has the volumes %+v, want one", creating.Volumes)
+	}
+	if !creating.Volumes[0].Created {
+		t.Errorf("the operation has the volume %+v, want it to be the one that it creates", creating.Volumes[0])
 	}
 
 	r := admin.createApp("blog/db", "--image", "nginx", "--volume", "data:/data", "--json")

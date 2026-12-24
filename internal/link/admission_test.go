@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -130,8 +131,11 @@ func TestLimitToDecideSaysHowLongItIs(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		_, why := opens(t).end()
-		if want := "the server did not accept or refuse the agent within 30s"; why == nil || why.Error() != want {
-			t.Errorf("the connection ended with %v, want %q", why, want)
+		if why == nil {
+			t.Fatal("the connection ended without saying why")
+		}
+		if want := "the server did not accept or refuse the agent within 30s"; why.Error() != want {
+			t.Errorf("the connection ended with %q, want %q", why, want)
 		}
 	})
 }
@@ -184,8 +188,8 @@ func TestAcceptedConnectionOutlivesTheLimitToDecide(t *testing.T) {
 				if _, err := s.server.Describe(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				if len(s.accepted) != 1 || s.accepted[0] != after {
-					t.Errorf("the agent heard after %v that the server accepts it, want once, after %v", s.accepted, after)
+				if want := []time.Duration{after}; !slices.Equal(s.accepted, want) {
+					t.Errorf("the agent heard after %v that the server accepts it, want %v", s.accepted, want)
 				}
 
 				time.Sleep(24 * time.Hour) // without a call

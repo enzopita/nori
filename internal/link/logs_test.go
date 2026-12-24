@@ -45,8 +45,11 @@ func TestAgentHasALimitToBeginToFollowALog(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		agent, began := opensApps(t, silentApps{}), time.Now()
 		_, err := agent.FollowLogs(t.Context(), app.LogSource{App: "abcdefghijkl"}, "")
-		if want := "the agent took too long to begin to follow a log"; err == nil || err.Error() != want {
-			t.Errorf("following the log failed with %v, want %q", err, want)
+		if err == nil {
+			t.Fatal("following the log did not fail")
+		}
+		if want := "the agent took too long to begin to follow a log"; err.Error() != want {
+			t.Errorf("following the log failed with %q, want %q", err, want)
 		}
 		if after := time.Since(began); after != 15*time.Second {
 			t.Errorf("following the log failed after %v, want 15s", after)

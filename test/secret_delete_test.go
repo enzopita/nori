@@ -156,8 +156,10 @@ func TestNewSecretWithTheNameOfADeletedOneIsAnother(t *testing.T) {
 	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; got != want {
 		t.Errorf("deleting the first one has the code %q, want %q", got, want)
 	}
-	if got := admin.secrets("blog"); len(got) != 1 || got[0].ID != second.ID {
-		t.Errorf("the project has %+v, want only %+v", got, second)
+	if got := admin.secrets("blog"); len(got) != 1 {
+		t.Fatalf("the project has the secrets %+v, want one", got)
+	} else if got[0].ID != second.ID {
+		t.Errorf("the project has the secret %+v, want %+v", got[0], second)
 	}
 	created := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
 	if got, want := web.variablesInSecrets(created.ID)["A"], "another "+secretValue; got != want {

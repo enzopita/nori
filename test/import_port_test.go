@@ -78,8 +78,10 @@ func TestPlanStopsOnceAtEachEntryOverUDP(t *testing.T) {
 	if !reflect.DeepEqual(plan.Stops, []importFinding{want, want}) {
 		t.Errorf("the stops are %+v, want %+v two times", plan.Stops, want)
 	}
-	if ports := plan.Apps[0].Ports; len(ports) != 1 || ports[0].Container != 80 {
-		t.Errorf("dns has the ports %+v, want only 80, which is over TCP", ports)
+	if ports := plan.Apps[0].Ports; len(ports) != 1 {
+		t.Fatalf("dns has the ports %+v, want one", ports)
+	} else if ports[0].Container != 80 {
+		t.Errorf("dns has the port %+v, want 80, which is over TCP", ports[0])
 	}
 	r := admin.nori("", "import", path)
 	if r.exitCode != exitFailure {

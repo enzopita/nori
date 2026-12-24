@@ -148,35 +148,38 @@ func TestPodmanAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
 	}
 }
 
-func TestPodmanAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
+func TestPodmanAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	m := newPodmanMachine(t)
 	_, admin, agent := m.joinWithProjects("blog")
 	created := admin.createdApp("blog/web", "--image", m.startRegistry().push("1", appImage{command: []string{"serve", "hello"}}))
-	first := m.container(created)
-	for _, action := range []string{"restart", "start"} {
-		if action == "start" {
-			admin.changed("stop", "blog/web")
-		}
-		started := readJSON[appOperation](admin, "app", action, "blog/web", "--no-wait")
-		admin.waitForStep(started.ID, "checking")
-		before := m.container(created)
-		if before == "" {
-			t.Errorf("app %s has no container", action)
-		}
-		if before == first {
-			t.Errorf("app %s has the container %q, want another one than %q", action, before, first)
-		}
+	for _, action := range []string{"restart", "start"} { //nolint:paralleltest // the cases share an app
+		t.Run(action, func(t *testing.T) {
+			whole := m // whose agent goes on after this case
+			m, admin := m.in(t), admin.in(t)
+			first := m.container(created)
+			if action == "start" {
+				admin.changed("stop", "blog/web")
+			}
+			started := readJSON[appOperation](admin, "app", action, "blog/web", "--no-wait")
+			admin.waitForStep(started.ID, "checking")
+			before := m.container(created)
+			if before == "" {
+				t.Errorf("app %s has no container", action)
+			}
+			if before == first {
+				t.Errorf("app %s has the container %q, want another one than %q", action, before, first)
+			}
 
-		agent = m.restartAgent(agent)
-		waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-		if o := admin.operation(started.ID); o.Result != "succeeded" {
-			t.Errorf("app %s has %s (%s), want succeeded", action, o.Result, o.Reason)
-		}
-		if now := m.container(created); now != before {
-			t.Errorf("app %s went on with the container %q, want the one that it had started, %q", action, now, before)
-		}
-		first = before
+			agent = whole.restartAgent(agent)
+			waitAtMost(t, operationPatience, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			if o := admin.operation(started.ID); o.Result != "succeeded" {
+				t.Errorf("app %s has %s (%s), want succeeded", action, o.Result, o.Reason)
+			}
+			if now := m.container(created); now != before {
+				t.Errorf("app %s went on with the container %q, want the one that it had started, %q", action, now, before)
+			}
+		})
 	}
 }
 

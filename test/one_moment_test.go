@@ -43,8 +43,11 @@ func TestProjectIsNeverSeenWithoutWhatItHad(t *testing.T) {
 					t.Fatalf("the project exists without %s: %s", has, answer)
 				}
 			}
-			if seen[http.StatusOK] == 0 || seen[http.StatusNotFound] == 0 {
-				t.Errorf("the answers had the statuses %v, want some with the project and some without it", seen)
+			if seen[http.StatusOK] == 0 {
+				t.Errorf("the answers had the statuses %v, want some with the project", seen)
+			}
+			if seen[http.StatusNotFound] == 0 {
+				t.Errorf("the answers had the statuses %v, want some without the project", seen)
 			}
 		})
 	}

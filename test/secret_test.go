@@ -127,8 +127,10 @@ func TestSecretWithANameThatIsTakenIsNotStored(t *testing.T) {
 	if got, want := parseFailure(t, second.stderr).Code, "secret-name-taken"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)
 	}
-	if after := admin.secrets("blog"); len(after) != 1 || after[0].ID != before[0].ID {
-		t.Errorf("the project has the secrets %+v, want %+v", after, before)
+	if after := admin.secrets("blog"); len(after) != 1 {
+		t.Fatalf("the project has the secrets %+v, want one", after)
+	} else if after[0].ID != before[0].ID {
+		t.Errorf("the project has the secret %+v, want %+v", after[0], before[0])
 	}
 	created := admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
 	if got := web.variablesInSecrets(created.ID)["A"]; got != secretValue {

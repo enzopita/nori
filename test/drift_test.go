@@ -742,8 +742,10 @@ func TestApplyingAgainGivesTheAppItsValuesAgain(t *testing.T) {
 	if len(now) != 1 {
 		t.Fatalf("Podman has the secrets %v, want one", now)
 	}
-	if got, err := os.ReadFile(now[0]); err != nil || string(got) != value {
-		t.Errorf("the secret has %q (%v), want %q", got, err, value)
+	if got, err := os.ReadFile(now[0]); err != nil {
+		t.Fatal(err)
+	} else if string(got) != value {
+		t.Errorf("the secret has %q, want %q", got, value)
 	}
 	if name := strings.TrimPrefix(filepath.Base(now[0]), "secret-"); !strings.Contains(web.unitOfApp(created.ID), "Secret="+name+",") {
 		t.Errorf("the unit does not use the secret %s:\n%s", name, web.unitOfApp(created.ID))
@@ -841,8 +843,10 @@ func TestAppWithDriftCanBeRemoved(t *testing.T) {
 			if traces := web.traces(); len(traces) != 0 {
 				t.Errorf("the machine still has %v", traces)
 			}
-			if left, err := filepath.Glob(filepath.Join(web.systemd().units(), appPrefix+"*")); err != nil || len(left) != 0 {
-				t.Errorf("systemd still has %v (%v), want nothing of the app", left, err)
+			if left, err := filepath.Glob(filepath.Join(web.systemd().units(), appPrefix+"*")); err != nil {
+				t.Fatal(err)
+			} else if len(left) != 0 {
+				t.Errorf("systemd still has %v, want nothing of the app", left)
 			}
 			if apps := admin.apps(); len(apps) != 0 {
 				t.Errorf("the server still has %+v", apps)

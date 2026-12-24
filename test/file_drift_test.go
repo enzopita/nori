@@ -14,8 +14,11 @@ import (
 func (c *computer) fileOfApp(id string) string {
 	c.t.Helper()
 	found, err := filepath.Glob(filepath.Join(c.home, ".local", "share", "nori-apps", id, "*", "1"))
-	if err != nil || len(found) != 1 {
-		c.t.Fatalf("the machine has the files %q (%v), want one", found, err)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if len(found) != 1 {
+		c.t.Fatalf("the machine has the files %q, want one", found)
 	}
 	if unit := c.unitOfApp(id); !strings.Contains(unit, found[0]) {
 		c.t.Fatalf("the unit does not name %s:\n%s", found[0], unit)

@@ -604,8 +604,8 @@ func TestOperationThatARestoredAgentDoesNotKnowIsAbandoned(t *testing.T) {
 	if refused.Refusal.Reason != "missing-operation" {
 		t.Errorf("the agent was refused because of %s, want missing-operation", refused.Refusal.Reason)
 	}
-	if got := refused.Refusal.Operations; len(got) != 1 || got[0] != started.ID {
-		t.Errorf("the refusal is about the operations %v, want %s", got, started.ID)
+	if got, want := refused.Refusal.Operations, []string{started.ID}; !slices.Equal(got, want) {
+		t.Errorf("the refusal is about the operations %v, want %v", got, want)
 	}
 	if warning := admin.nori("", "machine", "list").stderr; !strings.Contains(warning, started.ID) {
 		t.Errorf("machine list warned %q, want it to name the operation %s", warning, started.ID)
@@ -703,8 +703,11 @@ func (c *computer) changesMade(id, name, value string) {
 		c.t.Fatal(err)
 	}
 	made, ok := record["made"].(map[string]any)
-	if !ok || made[name] == nil {
-		c.t.Fatalf("the operation did not make %s: %v", name, record["made"])
+	if !ok {
+		c.t.Fatalf("the operation made %v, want the parts that it keeps", record["made"])
+	}
+	if made[name] == nil {
+		c.t.Fatalf("the operation did not make %s: %v", name, made)
 	}
 	made[name] = value
 	changed, err := json.Marshal(record)

@@ -120,8 +120,10 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			if got := placed(now.Volumes); !slices.Equal(got, test.want) {
 				t.Errorf("the app has the volumes %q, want %q", got, test.want)
 			}
-			if i := slices.Index(test.want, "/data web-data"); i >= len(now.Volumes) || now.Volumes[i].ID != before.Volumes[0].ID {
-				t.Errorf("the app has %+v, want the volume for /data from before, %+v", now.Volumes, before.Volumes)
+			if i := slices.Index(test.want, "/data web-data"); i >= len(now.Volumes) {
+				t.Fatalf("the app has %+v, want a volume for /data", now.Volumes)
+			} else if got, want := now.Volumes[i], before.Volumes[0]; got.ID != want.ID {
+				t.Errorf("the app has the volume %+v for /data, want the one from before, %+v", got, want)
 			}
 			i.web.checkMounts(now)
 			var known []string

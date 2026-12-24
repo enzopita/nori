@@ -88,8 +88,10 @@ services:
 	if r := admin.operate(append([]string{"import", "--plan", plan.Mark}, chosen...)...); r.exitCode != 0 {
 		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if got, want := readJSON[app](admin, "app", "show", "umami/api").Ports, ofAPI; len(got) != 1 || got[0].Machine != want {
-		t.Errorf("the app has the ports %+v, want %d", got, want)
+	if got, want := readJSON[app](admin, "app", "show", "umami/api").Ports, ofAPI; len(got) != 1 {
+		t.Fatalf("the app has the ports %+v, want one", got)
+	} else if got[0].Machine != want {
+		t.Errorf("the app has the port %d of the machine, want %d", got[0].Machine, want)
 	}
 }
 
