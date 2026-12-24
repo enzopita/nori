@@ -432,6 +432,11 @@ const (
 	canAdministerAll // the whole installation
 )
 
+// permission is the one that a person gives an access token for a level.
+func (l level) permission() string {
+	return map[level]string{canRead: "read", canOperate: "operate", canAdminister: "admin", canAdministerAll: "admin"}[l]
+}
+
 // operationUsers says who can use each operation of the API. A new operation needs
 // a line here, and a new one about a project has {project} in its path. The body is
 // one that the operation takes, if it takes any. After a question mark, it is what the
@@ -548,6 +553,9 @@ func TestEveryOperationAsksForItsPermission(t *testing.T) {
 				}
 				refused = append(refused, token)
 				checkRefused(t, response.StatusCode, answer, http.StatusForbidden, "permission-denied")
+				if want := "needs " + operation.needs.permission() + " permission"; !strings.Contains(answer, want) {
+					t.Errorf("the server refused %s with %s, want it to say %q", token, answer, want)
+				}
 			}
 			log := admin.in(t).auditLog()
 			for _, token := range refused {
@@ -557,6 +565,51 @@ func TestEveryOperationAsksForItsPermission(t *testing.T) {
 					t.Errorf("the audit log does not say that %q was denied to %s", operation.denied, token)
 				}
 			}
+		})
+	}
+}
+
+// The other tests of what an access token can do ask about things that do not exist. Here the
+// same request works in the end, so the ones before were about what is there.
+func TestDeniedRequestChangesNothing(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range changes {
+		operation := operationUsers[name]
+		if operation.needs == 0 {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin, web := startServerWithMachine(t)
+			request := prepare(t, admin, web)
+			almost := map[level]func() string{
+				canOperate:       func() string { return admin.createToken("almost", "read") },
+				canAdminister:    func() string { return admin.createToken("almost", "operate") },
+				canAdministerAll: func() string { return admin.createProjectToken("almost", "admin", "blog") },
+			}[operation.needs]()
+			admin.createProject("internal")
+			another := admin.createProjectToken("of-another-project", "admin", "internal")
+			traces, start := web.traces(), len(admin.auditLog())
+
+			status, answer := newTool(t, s).sendWithKey(request, "Bearer "+almost, "key-1")
+			checkRefused(t, status, answer, http.StatusForbidden, "permission-denied")
+			status, answer = newTool(t, s).sendWithKey(request, "Bearer "+another, "key-1")
+			if operation.who == forProject {
+				checkRefused(t, status, answer, http.StatusNotFound, "project-not-found")
+			} else {
+				checkRefused(t, status, answer, http.StatusForbidden, "permission-denied")
+			}
+			if now := web.traces(); !slices.Equal(now, traces) {
+				t.Errorf("the machine has %v, want what it had: %v", now, traces)
+			}
+			denied := admin.auditLog()[start:]
+
+			admin.waitForEndOf(newTool(t, s).changeWithKey(request, "Bearer "+s.token()))
+			done := admin.auditLog()[start+len(denied)]
+			checkEntries(t, denied, []entry{
+				{User: "admin", AccessTokenName: "almost", Action: done.Action, Target: done.Target, Result: "denied"},
+				{User: "admin", AccessTokenName: "of-another-project", Action: done.Action, Target: done.Target, Result: "denied"},
+			})
 		})
 	}
 }

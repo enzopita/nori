@@ -37,8 +37,8 @@ var changes = map[string]func(t *testing.T, admin, web *computer) change{
 	"post /api/v1/imports": func(_ *testing.T, admin, _ *computer) change {
 		// The mark is of exactly what the command sends.
 		const file = "services: {web: {image: nginx}}"
-		mark := admin.planOf(admin.writeCompose(file, nil)).Mark
-		return change{"POST", "/api/v1/imports", `{"file":"` + file + `","folder":"umami","beside":[{"path":".env","kind":"nothing"}],"plan":"` + mark + `"}`}
+		mark := admin.planOf(admin.writeCompose(file, nil), "--project", "umami").Mark
+		return change{"POST", "/api/v1/imports", `{"file":"` + file + `","folder":"umami","choices":{"project":"umami"},"beside":[{"path":".env","kind":"nothing"}],"plan":"` + mark + `"}`}
 	},
 	"delete /api/v1/projects/{project}": func(_ *testing.T, admin, _ *computer) change {
 		admin.createdApp("blog/web")
