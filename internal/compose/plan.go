@@ -4,8 +4,6 @@
 package compose
 
 import (
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/enzopita/nori/internal/app"
@@ -120,8 +118,8 @@ type Machine struct {
 }
 
 // Plan is what an import would create. An import creates exactly that, so the plan has
-// everything, also what a person cannot see: only Shown of a Text, and what is not in
-// Given of a Number, can go to an answer.
+// everything, also what a person cannot see: only Shown of a Text or of an App can go to an
+// answer.
 type Plan struct {
 	Project     string
 	Apps        []App // each one after the ones that it needs
@@ -193,16 +191,9 @@ type App struct {
 	Name     string
 	Document Document // where each value came from
 	// Shown is the document as the plan shows it, without what the files have.
-	Shown  app.Document
-	Hidden []Hidden // what Shown has as 0 or false, because the .env gives it
+	Shown app.Document
 	// Created is the same as the app is created with, if nothing stops the import.
 	Created Created
-}
-
-// Hidden is an option that is not text, with the variables of the .env that give it.
-type Hidden struct {
-	Option    string // such as memory or ports.0.machine
-	Variables []string
 }
 
 // Created is the document that an app is created with. It has what the plan hides, so it
@@ -226,46 +217,27 @@ type Document struct {
 	Volumes          []Mount
 	Files            []File
 	SecretFiles      []SecretFile
-	Ports            []Port
+	Ports            []app.Port
 	HealthCheck      *HealthCheck
 	Dependencies     []app.Dependency
 	User             Text
 	WorkingDirectory Text
-	Memory           Number[int64]   // bytes, or 0 for no limit
-	CPUs             Number[float64] // or 0 for no limit
-	Processes        Number[int64]   // or 0 for no limit
-	ShmSize          Number[int64]   // bytes, or 0 for the size that Podman gives
+	Memory           int64   // bytes, or 0 for no limit
+	CPUs             float64 // or 0 for no limit
+	Processes        int64   // or 0 for no limit
+	ShmSize          int64   // bytes, or 0 for the size that Podman gives
 	Tmpfs            []Tmpfs
-	Ulimits          []Ulimit
-	Init             Number[bool]
-	ReadOnly         Number[bool]
+	Ulimits          []app.Ulimit
+	Init             bool
+	ReadOnly         bool
 	ExtraHosts       []ExtraHost
 	StopSignal       Text
-	StopTimeout      Number[time.Duration] // or 0 for the one of Podman
+	StopTimeout      time.Duration // or 0 for the one of Podman
 
 	AddCapabilities   []Text
 	DropCapabilities  []Text
-	GainNewPrivileges Number[bool] // turns off no-new-privileges
+	GainNewPrivileges bool // turns off no-new-privileges
 }
-
-// Number is a number of an app, or anything else that is not text, that remembers which
-// variables of the .env gave it. If there is any, the plan does not show it, also when it
-// is 0 or false: a plan without it would say so.
-type Number[T any] struct {
-	Value T
-	Given []string
-}
-
-// String returns what the plan shows, so that no mistake prints the value.
-func (n Number[T]) String() string {
-	if len(n.Given) != 0 {
-		return "${" + strings.Join(n.Given, "}, ${") + "}"
-	}
-	return fmt.Sprint(n.Value)
-}
-
-// GoString returns what String does, for the same reason.
-func (n Number[T]) GoString() string { return n.String() }
 
 // Variable is a variable of an app.
 type Variable struct {
@@ -284,7 +256,7 @@ type File struct {
 	Path       Text
 	Content    string // which the plan never shows
 	From       Text   // path beside the Compose file, or empty if the content is in the Compose file
-	Executable Number[bool]
+	Executable bool
 }
 
 // SecretFile is a whole secret as a file of an app.
@@ -292,36 +264,23 @@ type SecretFile struct {
 	Secret      string
 	Path        Text
 	User, Group Text // IDs, or empty for root
-	Mode        Number[int64]
-}
-
-// Port is a port of an app that opens on 127.0.0.1 of its machine.
-type Port struct {
-	Container Number[int]
-	Machine   Number[int]
+	Mode        int64
 }
 
 // HealthCheck says how to find out whether an app works. A time or a number that is 0
-// is the one that Podman gives. If the .env decides whether it is disabled, the rest is here
-// also if it is.
+// is the one that Podman gives.
 type HealthCheck struct {
-	Disabled                       Number[bool] // also the one that the image has
-	Test                           []Text       // starts with CMD or CMD-SHELL, as in Compose
-	Interval, Timeout, StartPeriod Number[time.Duration]
-	Retries                        Number[uint64]
+	Disabled                       bool   // also the one that the image has
+	Test                           []Text // starts with CMD or CMD-SHELL, as in Compose
+	Interval, Timeout, StartPeriod time.Duration
+	Retries                        uint64
 }
 
 // Tmpfs is a folder of an app in memory.
 type Tmpfs struct {
 	Folder Text
-	Size   Number[int64] // bytes, or 0 for the size that Linux gives
-	Mode   Text          // as chmod takes it, or empty for the one that Podman gives
-}
-
-// Ulimit is a limit of the kernel for the processes of an app.
-type Ulimit struct {
-	Name       string
-	Soft, Hard Number[int]
+	Size   int64 // bytes, or 0 for the size that Linux gives
+	Mode   Text  // as chmod takes it, or empty for the one that Podman gives
 }
 
 // ExtraHost is a name that an app finds at an address.

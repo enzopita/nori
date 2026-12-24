@@ -95,32 +95,23 @@ services:
 	}
 }
 
-// The option that the plan names cannot say a port that the plan hides.
-func TestPlanHidesAPortOfTheEnvAlsoWithAChosenOne(t *testing.T) {
+func TestPlanShowsAPortOfTheEnv(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
-	const hidden = "54321"
 	chosen := freePort(t)
-	path := admin.writeCompose(withPorts(`"22:${CONSOLE}"`), map[string]string{".env": "CONSOLE=" + hidden + "\n"})
+	path := admin.writeCompose(withPorts(`"22:${CONSOLE}"`), map[string]string{".env": "CONSOLE=54321\n"})
 	for name, test := range map[string]struct {
 		args []string
 		says string
 	}{
-		"without a choice":  {nil, "      --port site=<machine-port>:<container-port>\n"},
-		"with a choice":     {[]string{"--port", fmt.Sprintf("site=%d:%s", chosen, hidden)}, fmt.Sprintf("127.0.0.1:%d->${CONSOLE}\n", chosen)},
-		"with a wrong port": {[]string{"--port", fmt.Sprintf("site=%d:54322", chosen)}, "site ports: " + noPortToMatch + "\n"},
+		"in the option that chooses another": {nil, "      --port site=<machine-port>:54321\n"},
+		"with one that a person chose":       {[]string{"--port", fmt.Sprintf("site=%d:54321", chosen)}, fmt.Sprintf("127.0.0.1:%d->54321\n", chosen)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			args := append([]string{"import", path}, test.args...)
-			shown := admin.in(t).nori("", args...).stdout
+			shown := admin.in(t).nori("", append([]string{"import", path}, test.args...)...).stdout
 			if !strings.Contains(shown, test.says) {
 				t.Errorf("import printed:\n%s\nwant it to have %q", shown, test.says)
-			}
-			for _, printed := range []string{shown, admin.in(t).nori("", append(args, "--json")...).stdout} {
-				if strings.Contains(printed, hidden) {
-					t.Errorf("import printed the hidden port:\n%s", printed)
-				}
 			}
 		})
 	}

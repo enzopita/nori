@@ -156,10 +156,9 @@ type PlannedRegistry struct {
 // PlannedApp is an app that a project would have, with only the options that the
 // Compose file gives it.
 type PlannedApp struct {
-	Name     string         `json:"name" doc:"Name of the app"`
-	Document app.Document   `json:"document" doc:"What the app would be. What has ${} in it is the name of a secret or of a variable of the .env. The files are not here"`
-	Files    []PlannedFile  `json:"files,omitempty" doc:"Config files, without what they have"`
-	Hidden   []HiddenOption `json:"hidden,omitempty" doc:"Options that are not in the document because the .env gives them"`
+	Name     string        `json:"name" doc:"Name of the app"`
+	Document app.Document  `json:"document" doc:"What the app would be. What has ${} in it is the name of a secret or of a variable of the .env. The files are not here"`
+	Files    []PlannedFile `json:"files,omitempty" doc:"Config files, without what they have"`
 }
 
 // PlannedFile is a config file of an app.
@@ -167,12 +166,6 @@ type PlannedFile struct {
 	Path       string `json:"path" doc:"Path in the container"`
 	From       string `json:"from,omitempty" doc:"Path beside the Compose file. It is missing if the Compose file has the content"`
 	Executable bool   `json:"executable,omitempty" doc:"Whether a program can run it"`
-}
-
-// HiddenOption is an option that is not text, with a value that the plan does not show.
-type HiddenOption struct {
-	Option    string   `json:"option" doc:"Option of the app, such as memory, init or ports.0.machine"`
-	Variables []string `json:"variables" doc:"Names of the variables that give it"`
 }
 
 // maxImport is how many bytes the request of a plan can have. Text grows inside JSON,
@@ -333,9 +326,6 @@ func plannedAppOf(a *compose.App) PlannedApp {
 	planned.Document.Files = nil
 	for i, file := range a.Shown.Files {
 		planned.Files = append(planned.Files, PlannedFile{Path: file.Path, From: a.Document.Files[i].From.Shown(), Executable: file.Executable})
-	}
-	for _, option := range a.Hidden {
-		planned.Hidden = append(planned.Hidden, HiddenOption(option))
 	}
 	return planned
 }

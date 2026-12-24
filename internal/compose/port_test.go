@@ -21,7 +21,7 @@ func portsOf(t *testing.T, plan compose.Plan, name string) string {
 	t.Helper()
 	var ports []string
 	for _, port := range appOf(t, plan, name).Document.Ports {
-		ports = append(ports, fmt.Sprintf("%d:%d", port.Machine.Value, port.Container.Value))
+		ports = append(ports, fmt.Sprintf("%d:%d", port.Machine, port.Container))
 	}
 	return strings.Join(ports, " ")
 }
@@ -34,24 +34,21 @@ func TestPorts(t *testing.T) {
 		want       string // the port of the machine and of the container of each
 		choice     string
 	}{
-		"a free port stays":              {ports: "'8080:80'", want: "8080:80"},
-		"the ones of the web, if free":   {ports: "'80:80', '443:443'", want: "80:80 443:443"},
-		"with its protocol":              {ports: "'8080:80/tcp'", want: "8080:80"},
-		"a range":                        {ports: "'3000-3001:4000-4001'", want: "3000:4000 3001:4001"},
-		"the long way":                   {ports: "{target: 80, published: '8080', host_ip: 127.0.0.1}", want: "8080:80"},
-		"another one, if it is not free": {ports: "'5432:5432'", taken: []int{5432, 5433}, want: "5434:5432", choice: "it is 5434 and not 5432, because something on the machine has it already"},
-		"one that nori cannot open":      {ports: "'22:22'", want: "8022:22", choice: "it is 8022 and not 22, because the user nori cannot open a port below 80"},
-		"8080, if 80 is not free":        {ports: "'80:80'", taken: []int{80}, want: "8080:80", choice: "it is 8080 and not 80, because something on the machine has it already"},
-		"one that Nori chooses":          {ports: "'80'", want: "8000:80", choice: "the file does not say which port of the machine to use, so it is 8000"},
-		"the same one twice":             {ports: "'8080:80', '8080:81'", want: "8080:80 8081:81", choice: "it is 8081 and not 8080, because web has it already"},
-		"asked for by the next service":  {ports: "'8000:80', '81'", want: "8000:80 8001:81", choice: "it is 8001"},
-		"one of a range":                 {ports: "'3000-3005:80'", taken: []int{3000}, want: "3001:80"},
-		"of the .env, if it is not free": {ports: "'${PORT}:80'", env: "PORT=5432", taken: []int{5432}, want: "8000:80", choice: "it is 8000, because the machine cannot open the port that PORT gives, or something has it already"},
-		"a range without a free port":    {ports: "'3000-3001:80'", taken: []int{3000, 3001}, want: "3002:80", choice: "it is 3002 and not 3000-3001, because something on the machine has it already"},
-		"a port that the .env has taken": {ports: "'${PORT}:80', '5432:81'", env: "PORT=5432", want: "5432:80 5433:81", choice: "it is 5433 and not 5432, because something has it already"},
-		"a port of the machine, beside one of the .env": {
-			ports: "'${PORT}:80', '5432:81'", env: "PORT=6000", taken: []int{5432}, want: "6000:80 5433:81", choice: "it is 5433 and not 5432, because something has it already",
-		},
+		"a free port stays":                {ports: "'8080:80'", want: "8080:80"},
+		"the ones of the web, if free":     {ports: "'80:80', '443:443'", want: "80:80 443:443"},
+		"with its protocol":                {ports: "'8080:80/tcp'", want: "8080:80"},
+		"a range":                          {ports: "'3000-3001:4000-4001'", want: "3000:4000 3001:4001"},
+		"the long way":                     {ports: "{target: 80, published: '8080', host_ip: 127.0.0.1}", want: "8080:80"},
+		"another one, if it is not free":   {ports: "'5432:5432'", taken: []int{5432, 5433}, want: "5434:5432", choice: "it is 5434 and not 5432, because something on the machine has it already"},
+		"one that nori cannot open":        {ports: "'22:22'", want: "8022:22", choice: "it is 8022 and not 22, because the user nori cannot open a port below 80"},
+		"8080, if 80 is not free":          {ports: "'80:80'", taken: []int{80}, want: "8080:80", choice: "it is 8080 and not 80, because something on the machine has it already"},
+		"one that Nori chooses":            {ports: "'80'", want: "8000:80", choice: "the file does not say which port of the machine to use, so it is 8000"},
+		"the same one twice":               {ports: "'8080:80', '8080:81'", want: "8080:80 8081:81", choice: "it is 8081 and not 8080, because web has it already"},
+		"asked for by the next service":    {ports: "'8000:80', '81'", want: "8000:80 8001:81", choice: "it is 8001"},
+		"one of a range":                   {ports: "'3000-3005:80'", taken: []int{3000}, want: "3001:80"},
+		"of the .env, if it is not free":   {ports: "'${PORT}:80'", env: "PORT=5432", taken: []int{5432}, want: "5433:80", choice: "it is 5433 and not 5432, because something on the machine has it already"},
+		"a range without a free port":      {ports: "'3000-3001:80'", taken: []int{3000, 3001}, want: "3002:80", choice: "it is 3002 and not 3000-3001, because something on the machine has it already"},
+		"a port that the .env has taken":   {ports: "'${PORT}:80', '5432:81'", env: "PORT=5432", want: "5432:80 5433:81", choice: "it is 5433 and not 5432, because web has it already"},
 		"what the file wants has priority": {ports: "'80', '8000:81'", want: "8001:80 8000:81", choice: "it is 8001"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -92,31 +89,6 @@ func TestPortBeforeTheOneOfTheFile(t *testing.T) {
 			}
 			if got := portsOf(t, plan, "web"); got != test.want {
 				t.Errorf("the ports are %s, want %s", got, test.want)
-			}
-		})
-	}
-}
-
-func TestAPortOfTheEnvIsHidden(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct{ port, wantApp, wantMachine string }{
-		"of the machine":            {"'${PORT}:80'", "[]", "[PORT]"},
-		"of the app":                {"'80:${PORT}'", "[PORT]", "[]"},
-		"of the app alone":          {"'${PORT}'", "[PORT]", "[]"},
-		"of an address too":         {"'127.0.0.1:${PORT}:${PORT}/tcp'", "[PORT]", "[PORT]"},
-		"of the machine, long way":  {"{target: 80, published: '${PORT}'}", "[]", "[PORT]"},
-		"of the app, in a long way": {"{target: '${PORT}', published: '80'}", "[PORT]", "[]"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			source := compose.Source{File: "services: {web: {image: nginx, ports: [" + test.port + "]}}", Found: env("PORT=5432")}
-			port := appOf(t, planOf(t, source, compose.Choices{}), "web").Document.Ports[0]
-			if got := fmt.Sprint(port.Container.Given); got != test.wantApp {
-				t.Errorf("the port of the app is given by %s, want %s", got, test.wantApp)
-			}
-			// Nori chose the one of the machine if the file does not say it.
-			if got := fmt.Sprint(port.Machine.Given); got != test.wantMachine {
-				t.Errorf("the port of the machine is given by %s, want %s", got, test.wantMachine)
 			}
 		})
 	}

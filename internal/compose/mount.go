@@ -104,18 +104,6 @@ func (s *service) mounts(key said, value any) {
 	}
 }
 
-// hidesReadOnly reports whether the .env says if a mount is only to read, in read_only or
-// in the options at the end of a text such as data:/data:ro.
-func (s *service) hidesReadOnly(key said, mount *mounted) bool {
-	if _, isText := mount.item.(string); !isText {
-		return len(s.givenIn(key, mount.item, "read_only")) != 0
-	}
-	text := mount.loaded.texts[0]
-	value := text.Value()
-	options := strings.LastIndex(value, ":") + 1
-	return !path.IsAbs(value[options:]) && text.slice(options, len(value)).has(givenPart)
-}
-
 func (s *service) mount(key said, loaded option, mount *mounted) {
 	from := loaded.text(mount.Source)
 	if base := path.Base(mount.Source); base == "docker.sock" || base == "podman.sock" {
@@ -143,7 +131,7 @@ func (s *service) mount(key said, loaded option, mount *mounted) {
 		ofFile, _ := mount.item.(map[string]any)
 		options, _ := ofFile["tmpfs"].(map[string]any)
 		if mount.Tmpfs != nil && options["size"] != nil {
-			made.Size = number(loaded, int64(mount.Tmpfs.Size))
+			made.Size = int64(mount.Tmpfs.Size)
 		}
 		if mount.Tmpfs != nil && options["mode"] != nil {
 			mode := ""
@@ -239,7 +227,7 @@ func (s *service) addVolume(key said, source string, wanted Text, loaded option,
 	if !slices.Contains(volume.Apps, s.name) {
 		volume.Apps = append(volume.Apps, s.name)
 	}
-	if mount.ReadOnly || s.hidesReadOnly(key, mount) {
+	if mount.ReadOnly {
 		s.differ(s.name, key, say("the app can also write in the volume %s, because no volume of Nori is only to read", written(volume.Name)))
 	}
 	s.document.Volumes = append(s.document.Volumes, Mount{Volume: volume.Name, Folder: loaded.text(mount.Target)})
@@ -282,10 +270,10 @@ func (s *service) pathMount(key said, loaded option, mount *mounted) {
 	const correctPath said = "correct the path in volumes of the Compose file"
 	switch {
 	case found.Kind == FoundFile:
-		if !mount.ReadOnly || s.hidesReadOnly(key, mount) {
+		if !mount.ReadOnly {
 			s.differ(s.name, key, say("the app can only read %s, a configuration file", from))
 		}
-		s.addFile(key, File{Path: target, Content: found.Content, From: from, Executable: Number[bool]{Value: found.Executable}})
+		s.addFile(key, File{Path: target, Content: found.Content, From: from, Executable: found.Executable})
 	case found.Kind == FoundNothing:
 		asVolume()
 		s.warn(s.name, key, say("%s does not exist, so it becomes a volume, as a folder. If the app needs a file or a folder of yours there, put it at that path, or %s", from, correctPath))
@@ -354,7 +342,7 @@ func (s *service) folderFiles(key said, folder string, from, target Text) {
 			s.stopAt(key, notUsable(file, found.Kind))
 			continue
 		}
-		s.addFile(key, File{Path: joined(target, inside), Content: found.Content, From: file, Executable: Number[bool]{Value: found.Executable}})
+		s.addFile(key, File{Path: joined(target, inside), Content: found.Content, From: file, Executable: found.Executable})
 	}
 	become := say("the %s files of %s become configuration files", amount(len(names)), from)
 	if len(names) == 1 {
@@ -373,7 +361,6 @@ func (s *service) addFile(key said, file File) {
 type shared struct {
 	types.FileReferenceConfig
 	loaded option
-	item   any    // as the service has it
 	text   Text   // its content
 	from   Text   // path beside the Compose file, if any
 	origin Origin // of the content
@@ -405,7 +392,7 @@ func (s *service) sharedFiles(key said, value any) []*shared {
 				continue
 			}
 			if one, ok := s.sharedFile(key, reference.Source); ok {
-				one.FileReferenceConfig, one.loaded, one.item = reference, loaded, item
+				one.FileReferenceConfig, one.loaded = reference, loaded
 				all = append(all, &one)
 			}
 		}
@@ -482,13 +469,12 @@ func (s *service) configs(key said, value any) {
 		if target == "" {
 			target = "/" + one.Source
 		}
-		isGiven := len(s.givenIn(key, one.item, "uid")) != 0 || len(s.givenIn(key, one.item, "gid")) != 0
-		if isGiven || one.UID != "" && one.UID != "0" || one.GID != "" && one.GID != "0" {
+		if one.UID != "" && one.UID != "0" || one.GID != "" && one.GID != "0" {
 			s.differ(s.name, key, say("the file of %s belongs to root, and the app can only read it", written(one.Source)))
 		}
-		isRun := Number[bool]{Value: one.isRun}
+		isRun := one.isRun
 		if one.Mode != nil {
-			isRun = number(one.loaded, *one.Mode&0o111 != 0)
+			isRun = *one.Mode&0o111 != 0
 		}
 		s.addFile(key, File{Path: one.loaded.cleaned(target), Content: one.text.Value(), From: one.from, Executable: isRun})
 	}
@@ -511,10 +497,10 @@ func (s *service) secretFilesOf(key said, value any) {
 			continue
 		}
 		made := SecretFile{
-			Path: one.loaded.text(target), User: one.loaded.text(one.UID), Group: one.loaded.text(one.GID), Mode: Number[int64]{Value: 0o444},
+			Path: one.loaded.text(target), User: one.loaded.text(one.UID), Group: one.loaded.text(one.GID), Mode: 0o444,
 		}
 		if one.Mode != nil {
-			made.Mode = number(one.loaded, int64(*one.Mode))
+			made.Mode = int64(*one.Mode)
 		}
 		use := s.keep(one.Source, one.text.Value(), one.origin, becauseOfFile)
 		use.why = becauseOfFile // also if a variable has it, because no option takes the file away

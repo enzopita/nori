@@ -71,7 +71,7 @@ services:
 	for option, values := range map[string][2]any{
 		"working directory": {document.WorkingDirectory, "/app"},
 		"folder in memory":  {document.Tmpfs[0].Folder, "/run"},
-		"size":              {document.Tmpfs[0].Size.Value, 1 << 30},
+		"size":              {document.Tmpfs[0].Size, 1 << 30},
 		"mode":              {document.Tmpfs[0].Mode, "1777"},
 		"config file":       {document.Files[0].Path, "/etc/a"},
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN SYS_TIME]"},
@@ -83,19 +83,6 @@ services:
 				t.Errorf("it is %s, want %s", got, want)
 			}
 		})
-	}
-}
-
-func TestSizeInMemoryFromTheEnvIsHidden(t *testing.T) {
-	t.Parallel()
-	const file = "services: {web: {image: nginx, tmpfs: '/run:size=${SIZE}'}}"
-	document := appOf(t, planOf(t, compose.Source{File: file, Found: env("SIZE=64m")}, compose.Choices{}), "web").Document
-	size := document.Tmpfs[0].Size
-	if size.Value != 64<<20 {
-		t.Errorf("the size is %d, want 64 MiB", size.Value)
-	}
-	if got := fmt.Sprint(size.Given); got != "[SIZE]" {
-		t.Errorf("the size comes from %s, want [SIZE]", got)
 	}
 }
 

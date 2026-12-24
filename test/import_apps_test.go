@@ -132,33 +132,6 @@ func TestImportCreatesTheProjectOfItsPlan(t *testing.T) {
 	}
 }
 
-// The plan has the test, or it would say what is in the .env. So the project gets all that the
-// plan has.
-func TestImportCreatesTheSecretOfATestThatTheEnvTurnsOff(t *testing.T) {
-	t.Parallel()
-	const file = "services: {web: {image: 'nginx:1.29', healthcheck: {test: 'ping ${PASSWORD:-hunter2hunter2}', disable: '${OFF}'}}}"
-	_, admin, _ := startServerWithMachine(t)
-	beside := map[string]string{".env": "OFF=true\n"}
-	if got, want := admin.planOf(admin.writeCompose(file, beside)).secretNames(), []string{"PASSWORD"}; !slices.Equal(got, want) {
-		t.Errorf("the plan has the secrets %q, want %q", got, want)
-	}
-
-	if r := admin.importsCompose(file, beside); r.exitCode != 0 {
-		t.Fatalf("import exited with %d: %s", r.exitCode, r.stderr)
-	}
-	secrets := admin.secrets("umami")
-	if len(secrets) != 1 || secrets[0].Name != "PASSWORD" {
-		t.Fatalf("the project has the secrets %+v, want only PASSWORD", secrets)
-	}
-	if len(secrets[0].Apps) != 0 {
-		t.Errorf("the secret is of the apps %q, want none", secrets[0].Apps)
-	}
-	check := readJSON[app](admin, "app", "show", "umami/web").Document.Health
-	if !check.Disabled || len(check.Test) != 0 {
-		t.Errorf("the app has the health check %+v, want one that is off", check)
-	}
-}
-
 // The images of databases take the path of a file with the password.
 func TestImportKeepsThePathOfASecretAsText(t *testing.T) {
 	t.Parallel()

@@ -42,14 +42,15 @@ func (c *converter) createDocuments() {
 	}
 	for _, name := range c.names {
 		planned := c.apps[name]
-		plan := view{isPlan: true}
-		for _, option := range c.optionsOf(name, &plan) {
+		for _, option := range c.optionsOf(name, Text.Shown, Text.Shown) {
 			option.to(&planned.Shown)
 		}
-		planned.Hidden = plan.hidden
+		for i := range planned.Shown.Files {
+			planned.Shown.Files[i].Content = ""
+		}
 		whole, areFine := &planned.Created.Document, true
 		whole.Image = anyImage
-		for _, option := range c.optionsOf(name, &view{}) {
+		for _, option := range c.optionsOf(name, Text.Value, Text.Document) {
 			// One at a time, because the document only says what is wrong with the first one.
 			one := app.Document{Image: anyImage}
 			option.to(&one)
@@ -66,173 +67,119 @@ func (c *converter) createDocuments() {
 	}
 }
 
-// warnOfRelaxed says which options of a service take away protections, or can do it if the
-// .env decides. Whoever has the project cannot change its app then.
+// warnOfRelaxed says which options of a service take away protections. Whoever has the
+// project cannot change its app then.
 func (c *converter) warnOfRelaxed(name string) {
 	const relaxes said = "it relaxes a protection that Nori gives to every app, so each change of the app needs admin permission over the whole installation"
-	warn := func(key said, isRelaxed bool, given []string) {
-		switch {
-		case isRelaxed:
-			c.warn(name, key, relaxes)
-		case len(given) != 0:
-			c.warn(name, key, say("depending on the value of %s, %s", listed(given), relaxes))
-		}
-	}
 	d, shown := &c.apps[name].Document, app.Document{}
 	for _, capability := range d.AddCapabilities {
 		if !capability.has(givenPart) {
 			shown.AddCapabilities = append(shown.AddCapabilities, capability.Value())
 		}
 	}
-	warn("cap_add", shown.Relaxed().Any(), joined(d.AddCapabilities...).Hidden())
-	warn("security_opt", d.GainNewPrivileges.Value && len(d.GainNewPrivileges.Given) == 0, d.GainNewPrivileges.Given)
-}
-
-// view is how the values of a service go to a document: all of them, or for the plan only
-// what it can show.
-type view struct {
-	isPlan bool
-	hidden []Hidden
-}
-
-func (v *view) text(text Text) string {
-	if v.isPlan {
-		return text.Shown()
+	if given := joined(d.AddCapabilities...).Hidden(); shown.Relaxed().Any() {
+		c.warn(name, "cap_add", relaxes)
+	} else if len(given) != 0 {
+		c.warn(name, "cap_add", say("depending on the value of %s, %s", listed(given), relaxes))
 	}
-	return text.Value()
+	if d.GainNewPrivileges {
+		c.warn(name, "security_opt", relaxes)
+	}
 }
 
-// words returns texts that can have secrets. No list is not the same as an empty one.
-func (v *view) words(texts []Text) []string {
+// wordsOf returns texts that can have secrets. No list is not the same as an empty one.
+func wordsOf(texts []Text, write func(Text) string) []string {
 	if texts == nil {
 		return nil
 	}
 	all := make([]string, 0, len(texts))
 	for _, text := range texts {
-		all = append(all, text.write(v.isPlan))
+		all = append(all, write(text))
 	}
 	return all
 }
 
-// numberIn returns a number, or 0 if the plan has to hide it. The view then has its option.
-func numberIn[T any](v *view, option string, number Number[T]) T {
-	if !v.isPlan || len(number.Given) == 0 {
-		return number.Value
-	}
-	v.hidden = append(v.hidden, Hidden{option, number.Given})
-	var nothing T
-	return nothing
-}
-
 // optionsOf returns the options of a service, each one for the document of its app. No
-// other function turns a service into what the plan shows and what an import creates.
-func (c *converter) optionsOf(name string, v *view) []documentOption {
+// other function turns a service into what the plan shows and what an import creates. Those
+// write the texts in their own way, and withSecrets the ones that can have secrets.
+func (c *converter) optionsOf(name string, write, withSecrets func(Text) string) []documentOption {
 	d := &c.apps[name].Document
 	var all []documentOption
 	add := func(key said, to func(*app.Document)) { all = append(all, documentOption{key: key, to: to}) }
 
 	add("", func(document *app.Document) { document.Job = d.Job })
 	if d.Image.Value() != "" { // or the plan says already why it has none
-		add("image", func(document *app.Document) { document.Image = v.text(d.Image) })
+		add("image", func(document *app.Document) { document.Image = write(d.Image) })
 	}
 	for _, variable := range d.Variables {
 		add(say("environment.%s", written(variable.Name)), func(document *app.Document) {
 			if document.Variables == nil {
 				document.Variables = map[string]string{}
 			}
-			document.Variables[variable.Name] = variable.Value.write(v.isPlan)
+			document.Variables[variable.Name] = withSecrets(variable.Value)
 		})
 	}
-	add("entrypoint", func(document *app.Document) { document.Entrypoint = v.words(d.Entrypoint) })
-	add("command", func(document *app.Document) { document.Command = v.words(d.Command) })
-	for i, file := range d.SecretFiles {
-		at := fmt.Sprintf("secret_files.%d.", i)
+	add("entrypoint", func(document *app.Document) { document.Entrypoint = wordsOf(d.Entrypoint, withSecrets) })
+	add("command", func(document *app.Document) { document.Command = wordsOf(d.Command, withSecrets) })
+	for _, file := range d.SecretFiles {
 		all = append(all, documentOption{key: "secrets", about: say("%s: ", file.Path), to: func(document *app.Document) {
-			made := app.SecretFile{
-				Secret: file.Secret, Path: v.text(file.Path), User: numberIn(v, at+"user", idOf(file.User)), Group: numberIn(v, at+"group", idOf(file.Group)),
-			}
-			mode := numberIn(v, at+"mode", file.Mode)
-			if !v.isPlan || len(file.Mode.Given) == 0 { // otherwise, the plan hides it
-				made.Mode = fmt.Sprintf("%04o", mode)
-			}
-			document.SecretFiles = append(document.SecretFiles, made)
+			document.SecretFiles = append(document.SecretFiles, app.SecretFile{
+				Secret: file.Secret, Path: write(file.Path), User: idOf(file.User), Group: idOf(file.Group), Mode: fmt.Sprintf("%04o", file.Mode),
+			})
 		}})
 	}
 	add("ports", func(document *app.Document) {
-		for i, port := range d.Ports {
-			at := fmt.Sprintf("ports.%d.", i)
-			document.Ports = append(document.Ports, app.Port{Container: numberIn(v, at+"container", port.Container), Machine: numberIn(v, at+"machine", port.Machine)})
-		}
+		document.Ports = d.Ports
 	})
-	add("user", func(document *app.Document) { document.User = v.text(d.User) })
-	add("working_dir", func(document *app.Document) { document.WorkingDirectory = v.text(d.WorkingDirectory) })
-	add(c.limitKey(name, "mem_limit", "memory"), func(document *app.Document) { document.Memory = numberIn(v, "memory", d.Memory) })
-	add(c.limitKey(name, "cpus", "cpus"), func(document *app.Document) { document.CPUs = numberIn(v, "cpus", d.CPUs) })
-	add(c.limitKey(name, "pids_limit", "pids"), func(document *app.Document) { document.Processes = numberIn(v, "processes", d.Processes) })
-	add("shm_size", func(document *app.Document) { document.ShmSize = numberIn(v, "shm_size", d.ShmSize) })
-	for i, folder := range d.Tmpfs {
+	add("user", func(document *app.Document) { document.User = write(d.User) })
+	add("working_dir", func(document *app.Document) { document.WorkingDirectory = write(d.WorkingDirectory) })
+	add(c.limitKey(name, "mem_limit", "memory"), func(document *app.Document) { document.Memory = d.Memory })
+	add(c.limitKey(name, "cpus", "cpus"), func(document *app.Document) { document.CPUs = d.CPUs })
+	add(c.limitKey(name, "pids_limit", "pids"), func(document *app.Document) { document.Processes = d.Processes })
+	add("shm_size", func(document *app.Document) { document.ShmSize = d.ShmSize })
+	for _, folder := range d.Tmpfs {
 		add("tmpfs", func(document *app.Document) {
-			size := numberIn(v, fmt.Sprintf("tmpfs.%d.size", i), folder.Size)
-			document.Tmpfs = append(document.Tmpfs, app.Tmpfs{Folder: v.text(folder.Folder), Size: size, Mode: v.text(folder.Mode)})
+			document.Tmpfs = append(document.Tmpfs, app.Tmpfs{Folder: write(folder.Folder), Size: folder.Size, Mode: write(folder.Mode)})
 		})
 	}
-	for i, limit := range d.Ulimits {
-		at := fmt.Sprintf("ulimits.%d.", i)
-		add(say("ulimits.%s", written(limit.Name)), func(document *app.Document) {
-			soft, hard := numberIn(v, at+"soft", limit.Soft), numberIn(v, at+"hard", limit.Hard)
-			document.Ulimits = append(document.Ulimits, app.Ulimit{Name: limit.Name, Soft: int64(soft), Hard: int64(hard)})
-		})
+	for _, limit := range d.Ulimits {
+		add(say("ulimits.%s", written(limit.Name)), func(document *app.Document) { document.Ulimits = append(document.Ulimits, limit) })
 	}
-	add("init", func(document *app.Document) { document.Init = numberIn(v, "init", d.Init) })
-	add("read_only", func(document *app.Document) { document.ReadOnly = numberIn(v, "read_only", d.ReadOnly) })
+	add("init", func(document *app.Document) { document.Init = d.Init })
+	add("read_only", func(document *app.Document) { document.ReadOnly = d.ReadOnly })
 	for _, capability := range d.AddCapabilities {
 		add("cap_add", func(document *app.Document) {
-			document.AddCapabilities = append(document.AddCapabilities, v.text(capability))
+			document.AddCapabilities = append(document.AddCapabilities, write(capability))
 		})
 	}
 	for _, capability := range d.DropCapabilities {
 		add("cap_drop", func(document *app.Document) {
-			document.DropCapabilities = append(document.DropCapabilities, v.text(capability))
+			document.DropCapabilities = append(document.DropCapabilities, write(capability))
 		})
 	}
-	add("security_opt", func(document *app.Document) {
-		document.GainNewPrivileges = numberIn(v, "gain_new_privileges", d.GainNewPrivileges)
-	})
+	add("security_opt", func(document *app.Document) { document.GainNewPrivileges = d.GainNewPrivileges })
 	for _, host := range d.ExtraHosts {
 		add("extra_hosts", func(document *app.Document) {
-			document.ExtraHosts = append(document.ExtraHosts, app.ExtraHost{Name: v.text(host.Name), Address: v.text(host.Address)})
+			document.ExtraHosts = append(document.ExtraHosts, app.ExtraHost{Name: write(host.Name), Address: write(host.Address)})
 		})
 	}
-	add("stop_signal", func(document *app.Document) { document.StopSignal = v.text(d.StopSignal) })
-	add("stop_grace_period", func(document *app.Document) {
-		document.StopTimeout = timeText(numberIn(v, "stop_timeout", d.StopTimeout))
-	})
-	for i, file := range d.Files {
+	add("stop_signal", func(document *app.Document) { document.StopSignal = write(d.StopSignal) })
+	add("stop_grace_period", func(document *app.Document) { document.StopTimeout = timeText(d.StopTimeout) })
+	for _, file := range d.Files {
 		all = append(all, documentOption{about: say("%s: ", file.Path), to: func(document *app.Document) {
-			made := app.File{Path: v.text(file.Path), Executable: numberIn(v, fmt.Sprintf("files.%d.executable", i), file.Executable)}
-			if !v.isPlan {
-				made.Content = file.Content
-			}
-			document.Files = append(document.Files, made)
+			document.Files = append(document.Files, app.File{Path: write(file.Path), Content: file.Content, Executable: file.Executable})
 		}})
 	}
 	for _, volume := range d.Volumes {
 		all = append(all, documentOption{key: "volumes", about: say("%s: ", volume.Folder), to: func(document *app.Document) {
-			document.Volumes = append(document.Volumes, app.UsedVolume{Name: volume.Volume, Folder: path.Clean(v.text(volume.Folder))})
+			document.Volumes = append(document.Volumes, app.UsedVolume{Name: volume.Volume, Folder: path.Clean(write(volume.Folder))})
 		}})
 	}
-	check := d.HealthCheck
-	if !v.isPlan {
-		check = check.created()
-	}
-	if check != nil {
+	if check := d.HealthCheck; check != nil {
 		add("", func(document *app.Document) {
-			const at = "health_check."
 			document.HealthCheck = &app.HealthCheck{
-				Disabled: numberIn(v, at+"disabled", check.Disabled), Test: v.words(check.Test),
-				Interval: timeText(numberIn(v, at+"interval", check.Interval)), Timeout: timeText(numberIn(v, at+"timeout", check.Timeout)),
-				StartPeriod: timeText(numberIn(v, at+"start_period", check.StartPeriod)),
-				Retries:     int(min(numberIn(v, at+"retries", check.Retries), math.MaxInt32)),
+				Disabled: check.Disabled, Test: wordsOf(check.Test, withSecrets), Interval: timeText(check.Interval), Timeout: timeText(check.Timeout),
+				StartPeriod: timeText(check.StartPeriod), Retries: int(min(check.Retries, math.MaxInt32)),
 			}
 		})
 	}
@@ -244,12 +191,12 @@ func (c *converter) optionsOf(name string, v *view) []documentOption {
 const invalidID = -1
 
 // idOf returns the number of a user or of a group, or invalidID if the text is none.
-func idOf(text Text) Number[int] {
+func idOf(text Text) int {
 	id, err := strconv.Atoi(cmp.Or(text.Value(), "0"))
 	if err != nil {
-		id = invalidID
+		return invalidID
 	}
-	return Number[int]{id, text.Hidden()}
+	return id
 }
 
 // timeText is a time as a document has it, or empty if the file gives none.

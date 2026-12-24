@@ -3,7 +3,6 @@ package compose_test
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/enzopita/nori/internal/compose"
@@ -50,11 +49,6 @@ func TestAPersonChoosesThePortOfTheMachine(t *testing.T) {
 				want = append(want, fmt.Sprintf("the machine port is %d because --port says so", chosen.Machine))
 			}
 			checkFindings(t, "choices", plan.Choices, "ports", want...)
-			for _, port := range appOf(t, plan, "web").Document.Ports {
-				if len(port.Machine.Given) != 0 {
-					t.Errorf("the plan hides the port %d of the machine, which a person chose or the file has", port.Machine.Value)
-				}
-			}
 		})
 	}
 }
@@ -219,14 +213,8 @@ func TestThePlanNamesTheOptionThatChoosesAPort(t *testing.T) {
 		"one that nori cannot open": {
 			"'22:22'", "", "it is 8022 and not 22, because the user nori cannot open a port below 80", "--port web=<machine-port>:22",
 		},
-		"one of the .env": {
-			"'${PORT}:80'", "PORT=5432", "it is 8000, because the machine cannot open the port that PORT gives, or something has it already", "--port web=<machine-port>:80",
-		},
-		"for a port of the app that the .env gives": {
-			"'22:${PORT}'", "PORT=5432", "it is 8022 and not 22, because the user nori cannot open a port below 80", "--port web=<machine-port>:<container-port>",
-		},
 		"for both of the .env": {
-			"'${PORT}:${PORT}'", "PORT=5432", "it is 8000, because the machine cannot open the port that PORT gives, or something has it already", "--port web=<machine-port>:<container-port>",
+			"'${PORT}:${PORT}'", "PORT=5432", "it is 5433 and not 5432, because something on the machine has it already", "--port web=<machine-port>:5432",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -236,9 +224,6 @@ func TestThePlanNamesTheOptionThatChoosesAPort(t *testing.T) {
 			for _, choice := range aboutKey(plan.Choices, "ports") {
 				if want := []string{test.option}; !slices.Equal(choice.Options, want) {
 					t.Errorf("the plan names %q, want %q", choice.Options, want)
-				}
-				if test.env != "" && strings.Contains(fmt.Sprint(choice), "5432") {
-					t.Errorf("the plan shows the port of the .env: %+v", choice)
 				}
 			}
 		})

@@ -270,14 +270,12 @@ func TestImportShowsTheFoldersInMemory(t *testing.T) {
 services:
   web:
     image: nginx
-    tmpfs: ["/cache:size=64m,mode=0700", "/hidden:size=${SIZE}", /run]
+    tmpfs: ["/cache:size=64m,mode=0700", "/large:size=${SIZE}", /run]
 `, map[string]string{".env": "SIZE=32m\n"})
 
-	r := admin.nori("", "import", path)
-	for _, want := range []string{"  tmpfs: /cache:size=64m,mode=0700\n  tmpfs: /hidden\n  tmpfs: /run\n", "\nGiven by the .env:\n  tmpfs.1.size: ${SIZE}\n"} {
-		if !strings.Contains(r.stdout, want) {
-			t.Errorf("import printed:\n%s\nwant it to have:\n%s", r.stdout, want)
-		}
+	want := "  tmpfs: /cache:size=64m,mode=0700\n  tmpfs: /large:size=32m\n  tmpfs: /run\n"
+	if r := admin.nori("", "import", path); !strings.Contains(r.stdout, want) {
+		t.Errorf("import printed:\n%s\nwant it to have:\n%s", r.stdout, want)
 	}
 }
 
@@ -1259,7 +1257,7 @@ func TestPlanUsesNoVariableOfAnyEnvironment(t *testing.T) {
 	}
 }
 
-func TestNothingShowsAValueOfTheEnv(t *testing.T) { //nolint:tparallel // as below
+func TestNothingShowsATextOfTheEnv(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)
 	// The values reach every kind of option, and some of them stop the import.
@@ -1302,45 +1300,11 @@ services:
 	}
 	shown["the log of the server"] = s.stdout.String() + s.stderr.String()
 	for where, text := range shown { //nolint:paralleltest // the cases above share a server
-		for _, value := range []string{"correct-horse", "quiet-otter", "4242", "77.77.77.77"} {
+		for _, value := range []string{"correct-horse", "quiet-otter", "77.77.77.77"} {
 			if strings.Contains(text, value) {
 				t.Errorf("%s has %q:\n%s", where, value, text)
 			}
 		}
-	}
-}
-
-func TestPlanSaysThatTheEnvDecidesAnOption(t *testing.T) {
-	t.Parallel()
-	const file = `
-services:
-  web:
-    image: nginx
-    init: ${FLAG}
-    read_only: ${FLAG}
-    security_opt: ["no-new-privileges:${PROTECTED}"]
-    healthcheck: {disable: "${FLAG}"}
-  db:
-    image: postgres
-    healthcheck: {test: pg_isready, interval: 5s, retries: 3, disable: "${FLAG}"}
-`
-	for name, env := range map[string]string{
-		"with one value":     "FLAG=true\nPROTECTED=false\n",
-		"with the other one": "FLAG=false\nPROTECTED=true\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			_, admin, _ := startServerWithMachine(t)
-			shown := admin.nori("", "import", admin.writeCompose(file, map[string]string{".env": env})).stdout
-			for _, want := range []string{
-				"  init: ${FLAG}\n", "  read_only: ${FLAG}\n", "  gain_new_privileges: ${PROTECTED}\n", "  health_check.disabled: ${FLAG}\n",
-				"Health check: CMD-SHELL pg_isready, every 5s, unhealthy after 3 failures\n",
-			} {
-				if !strings.Contains(shown, want) {
-					t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
-				}
-			}
-		})
 	}
 }
 
