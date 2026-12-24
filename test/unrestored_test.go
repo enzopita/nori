@@ -2,6 +2,7 @@ package test
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -143,4 +144,83 @@ func (c *computer) keepsUnitsAsTheyAre() (undo func()) {
 	allow(0o500)
 	c.t.Cleanup(func() { allow(0o700) })
 	return func() { allow(0o700) }
+}
+
+// The revision that counts is still the one from before the change, and so is the one that it
+// can go back to. The unit that is there says neither.
+func TestAppThatCannotGoBackKeepsTheImageOfItsPreviousRevision(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		job    []string // what makes the app one
+		breaks func(i *interruption, id string)
+		kept   []string // the images after that
+	}{
+		"after a change": {
+			breaks: func(i *interruption, _ string) {
+				i.admin.cannotGoBack(i.web, "change", "blog/web", "--variable", "A=1")
+			}, kept: []string{version1, version2},
+		},
+		"after an update of its image": {
+			breaks: func(i *interruption, _ string) {
+				i.web.downloadsVersion(version3, runtime.GOARCH)
+				i.admin.cannotGoBack(i.web, "update-image", "blog/web")
+			}, kept: []string{version1, version2, version3},
+		},
+		"after a change of a job": {
+			job: []string{"--job"}, kept: []string{version1, version2},
+			breaks: func(i *interruption, _ string) {
+				reads, reloads := i.web.makesSystemd("reloads-held"), i.web.makesSystemd("reloads-fail")
+				started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--variable", "A=1", "--no-wait")
+				waitUntil(i.t, "the job has another unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+				repair := i.web.keepsUnitsAsTheyAre()
+				reads()
+				i.admin.checkSaysUnrestored(i.admin.ended(started.ID), "blog/web")
+				repair()
+				reloads()
+			},
+		},
+		"after a change that nobody knows how it ended": {
+			breaks: func(i *interruption, id string) { i.abandonsChange("change", id, false) },
+			kept:   []string{version1, version2},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.admin.createdApp("blog/web", test.job...)
+			i.web.updatesTo(i.admin, version2)
+			i.web.waitForImages(version1, version2)
+			test.breaks(i, created.ID)
+
+			i.web.downloadsVersion(version4, runtime.GOARCH)
+			i.admin.createdApp("blog/other")
+			i.admin.changed("remove", "blog/other")
+			i.web.waitForImages(test.kept...) // without the one of the other app, so Nori deleted what nothing needs
+			i.web.pullsWith(noRegistry)
+			i.admin.changed("apply", "blog/web")
+			if now := i.admin.appNow().Image; now != movedImage {
+				t.Errorf("once it is applied again, the app has the image %s, want %s", now, movedImage)
+			}
+			i.web.waitForImages(version1, version2)
+			i.admin.changed("go-back", "blog/web", "1")
+			if now := i.admin.appNow().Image; now != created.Image {
+				t.Errorf("once it went back, the app has the image %s, want %s", now, created.Image)
+			}
+		})
+	}
+}
+
+// cannotGoBack changes an app whose container does not become ready, on a machine that cannot
+// give it its unit from before again. The machine can write units again after that.
+func (c *computer) cannotGoBack(web *computer, action, name string, args ...string) {
+	c.t.Helper()
+	runsAgain := web.makesSystemd("apps-fail")
+	release := web.holdsStarts()
+	started := readJSON[appOperation](c, append([]string{"app", action, name, "--no-wait"}, args...)...)
+	c.waitForStep(started.ID, "starting")
+	repair := web.keepsUnitsAsTheyAre()
+	release()
+	c.checkSaysUnrestored(c.ended(started.ID), name)
+	repair()
+	runsAgain()
 }

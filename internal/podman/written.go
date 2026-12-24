@@ -26,6 +26,10 @@ type written struct {
 	// Images are the ones that the unit names, of the current and of the previous revision.
 	// The app needs them also while someone deleted its unit.
 	Images unitImages `json:"images"`
+	// Accepted are the ones of the revision that the app has for the server, which is another
+	// one while a change goes on, and after one that could not go back. It is nil until the app
+	// has a revision.
+	Accepted *unitImages `json:"accepted,omitempty"`
 	// Container is the one that the app got with the unit, or nil if nobody saw it run.
 	Container *madeContainer `json:"container,omitempty"`
 	// Before is the container that the app had with another unit before this one. If a change
@@ -113,8 +117,9 @@ func writtenAt(path string) (written, error) {
 	return kept, nil
 }
 
-// imagesOfApps returns the images that the machine keeps of the unit of each app. It fails
-// if nobody can read that of an app, which can need an image that nothing else names.
+// imagesOfApps returns the images that the machine keeps of the unit of each app, and of its
+// revision. It fails if nobody can read that of an app, which can need an image that nothing
+// else names.
 func imagesOfApps() ([]unitImages, error) {
 	folder, err := filesOf("")
 	if err != nil {
@@ -137,6 +142,9 @@ func imagesOfApps() ([]unitImages, error) {
 			return nil, err
 		}
 		images = append(images, kept.Images)
+		if kept.Accepted != nil {
+			images = append(images, *kept.Accepted)
+		}
 	}
 	return images, nil
 }
@@ -149,7 +157,10 @@ func keepWritten(appID, content string) error {
 	if err != nil {
 		return err
 	}
-	now := written{Unit: unitOf(content), Lines: linesOf(content), Images: imagesOf(content), Container: kept.Container, Before: kept.Before}
+	now := written{
+		Unit: unitOf(content), Lines: linesOf(content), Images: imagesOf(content), Accepted: kept.Accepted,
+		Container: kept.Container, Before: kept.Before,
+	}
 	if kept.Unit.Digest != now.Unit.Digest {
 		now.Container, now.Before = nil, nil
 		if kept.Before != nil && kept.Before.Unit == now.Unit.Digest {
@@ -160,6 +171,22 @@ func keepWritten(appID, content string) error {
 		}
 	}
 	return keep(appID, now)
+}
+
+// acceptImages keeps that the unit that Nori last gave to an app is the one of its revision,
+// and so are the images that it names.
+func acceptImages(appID string) error {
+	kept, err := readWritten(appID)
+	if err != nil || kept.hasAccepted(kept.Images) {
+		return err
+	}
+	kept.Accepted = &kept.Images
+	return keep(appID, kept)
+}
+
+// hasAccepted reports whether some images are the ones of the revision of the app.
+func (w written) hasAccepted(images unitImages) bool {
+	return w.Accepted != nil && *w.Accepted == images
 }
 
 func keep(appID string, w written) error {

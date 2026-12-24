@@ -96,6 +96,11 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	if outcome.Applied || made.Failure == "" || made.Restored {
 		keepContainer(ctx, order.App.ID, made.gaveContainer(outcome.Applied))
 	}
+	if outcome.Applied {
+		if err := acceptImages(order.App.ID); err != nil {
+			return app.Outcome{}, err
+		}
+	}
 	kept, err := readWritten(order.App.ID)
 	if err != nil {
 		return app.Outcome{}, err
@@ -132,8 +137,11 @@ func (o *operation) checkRecorded(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if kept.Unit != unitOf(unit) {
+	if kept.Unit != unitOf(unit) || !kept.hasAccepted(imagesOf(unit)) {
 		if err := keepWritten(id, unit); err != nil {
+			return err
+		}
+		if err := acceptImages(id); err != nil {
 			return err
 		}
 	}

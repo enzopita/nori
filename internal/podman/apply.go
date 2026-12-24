@@ -89,15 +89,16 @@ func (o *operation) prepareAgain(ctx context.Context) error {
 }
 
 // previousImage returns the ID of the image of the revision from before, so that the app can
-// still go back to it without the registry. What the machine keeps of the unit says it, also
-// if someone removed the unit or changed it. It is empty if nothing says one.
+// still go back to it without the registry. What the machine keeps of the revision says it,
+// also if someone removed the unit or changed it, or if the unit is the one of a change that
+// could not go back. It is empty if nothing says one.
 func previousImage(appID string) (string, error) {
 	kept, err := readWritten(appID)
 	if err != nil {
 		return "", err
 	}
-	if kept.Images.Previous != "" {
-		return kept.Images.Previous, nil
+	if kept.Accepted != nil {
+		return kept.Accepted.Previous, nil
 	}
 	unit, err := readUnit(appID)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
