@@ -182,34 +182,6 @@ func TestDeletingAVolumeNeedsYesOutsideATerminal(t *testing.T) {
 	}
 }
 
-func TestDeletingAVolumeNeedsAdminOverItsProject(t *testing.T) {
-	t.Parallel()
-	s, admin, _, _ := startServerWithUnusedVolume(t)
-	admin.createProject("shop")
-	id := admin.volumeNamed("blog/data").ID
-	for name, test := range map[string]struct{ permission, project, code string }{
-		"and not read":               {"read", "blog", "permission-denied"},
-		"and not operate":            {"operate", "blog", "permission-denied"},
-		"and not admin over another": {"admin", "shop", "project-not-found"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			token := admin.in(t).createProjectToken("client-"+test.permission+test.project, test.permission, test.project)
-			response := newTool(t, s).send(http.MethodDelete, "/api/v1/projects/blog/volumes/data?id="+id, "Bearer "+token, http.NoBody)
-			if got := parseFailure(t, readAll(t, response)).Code; got != test.code {
-				t.Errorf("the code is %q, want %q", got, test.code)
-			}
-			last := admin.in(t).auditLog()
-			denied := func(e entry) bool {
-				return e.AccessTokenName == "client-"+test.permission+test.project && e.Action == "delete-volume" && e.Target == "blog/data" && e.Result == "denied"
-			}
-			if !slices.ContainsFunc(last, denied) {
-				t.Errorf("the audit log does not say that it was denied:\n%+v", last)
-			}
-		})
-	}
-}
-
 func TestVolumeThatTheMachineCannotDeleteStays(t *testing.T) {
 	t.Parallel()
 	_, admin, web, _ := startServerWithUnusedVolume(t)

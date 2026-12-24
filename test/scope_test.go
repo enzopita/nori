@@ -413,77 +413,152 @@ const (
 	forAnyone       = "any access token"
 	forInstallation = "admin over the whole installation"
 	forJoinToken    = "a join token"
-	// forProject is for whoever has an access token that covers the {project} of the
-	// path. The tests of the operation say which permission it needs.
+	// forProject is for whoever has an access token that covers the {project} of the path.
 	forProject = "an access token that covers the project"
 	// forOperation is for whoever has one that covers the project of the operation.
 	forOperation = "an access token that covers the project of the operation"
 	forKeyOwner  = "the access token that used the key"
 )
 
+// level is what an access token can do with what it covers, each one also what the ones
+// before can. The operations that have none do not ask for it, or ask for the one that
+// started an operation, as the tests of canceling say.
+type level int
+
+const (
+	canRead level = iota + 1
+	canOperate
+	canAdminister
+	canAdministerAll // the whole installation
+)
+
 // operationUsers says who can use each operation of the API. A new operation needs
 // a line here, and a new one about a project has {project} in its path. The body is
 // one that the operation takes, if it takes any. After a question mark, it is what the
 // operation takes in the query.
-var operationUsers = map[string]struct{ who, body string }{
-	"get /api/v1/whoami":                                 {forAnyone, ""},
-	"get /api/v1/certificate-authority":                  {forAnyone, ""},
-	"get /api/v1/machines":                               {forAnyone, ""},
-	"get /api/v1/containers":                             {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects":                               {forAnyone, ""}, // only its projects
-	"get /api/v1/projects/{project}":                     {forProject, ""},
-	"get /api/v1/projects/{project}/contents":            {forProject, ""},
-	"delete /api/v1/projects/{project}":                  {forProject, "?seen=" + strings.Repeat("0", 64)},
-	"get /api/v1/apps":                                   {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects/{project}/apps":                {forProject, ""},
-	"post /api/v1/projects/{project}/apps":               {forProject, `{"name":"mine","document":{"image":"nginx"}}`},
-	"get /api/v1/projects/{project}/apps/{app}":          {forProject, ""},
-	"put /api/v1/projects/{project}/apps/{app}":          {forProject, `{"id":"aaaaaaaaaaaa","revision":1,"document":{"image":"nginx"}}`},
-	"post /api/v1/projects/{project}/apps/{app}/start":   {forProject, ""},
-	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, ""},
-	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, ""},
-	"post /api/v1/projects/{project}/apps/{app}/run":     {forProject, ""},
-	"post /api/v1/projects/{project}/apps/{app}/apply":   {forProject, ""},
-	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, "?id=aaaaaaaaaaaa&revision=1"},
-	"post /api/v1/projects/{project}/apps/{app}/go-back": {forProject, `{"id":"aaaaaaaaaaaa","revision":2,"back_to":1}`},
+var operationUsers = map[string]struct {
+	who    string
+	needs  level
+	denied string // the action and the target in the audit log, if it can be refused
+	body   string
+}{
+	"get /api/v1/whoami":                                 {forAnyone, canRead, "", ""},
+	"get /api/v1/certificate-authority":                  {forAnyone, canRead, "", ""},
+	"get /api/v1/machines":                               {forAnyone, canRead, "", ""},
+	"get /api/v1/containers":                             {forAnyone, canRead, "", ""}, // only the ones of its projects
+	"get /api/v1/projects":                               {forAnyone, canRead, "", ""}, // only its projects
+	"get /api/v1/projects/{project}":                     {forProject, canRead, "", ""},
+	"get /api/v1/projects/{project}/contents":            {forProject, canAdministerAll, "remove-project blog", ""},
+	"delete /api/v1/projects/{project}":                  {forProject, canAdministerAll, "remove-project blog", "?seen=" + strings.Repeat("0", 64)},
+	"get /api/v1/apps":                                   {forAnyone, canRead, "", ""}, // only the ones of its projects
+	"get /api/v1/projects/{project}/apps":                {forProject, canRead, "", ""},
+	"post /api/v1/projects/{project}/apps":               {forProject, canAdminister, "create-app blog/mine", `{"name":"mine","document":{"image":"nginx"}}`},
+	"get /api/v1/projects/{project}/apps/{app}":          {forProject, canRead, "", ""},
+	"put /api/v1/projects/{project}/apps/{app}":          {forProject, canAdminister, "change-app blog/nothing", `{"id":"aaaaaaaaaaaa","revision":1,"document":{"image":"nginx"}}`},
+	"post /api/v1/projects/{project}/apps/{app}/start":   {forProject, canOperate, "start-app blog/nothing", ""},
+	"post /api/v1/projects/{project}/apps/{app}/stop":    {forProject, canOperate, "stop-app blog/nothing", ""},
+	"post /api/v1/projects/{project}/apps/{app}/restart": {forProject, canOperate, "restart-app blog/nothing", ""},
+	"post /api/v1/projects/{project}/apps/{app}/run":     {forProject, canOperate, "run-app blog/nothing", ""},
+	"post /api/v1/projects/{project}/apps/{app}/apply":   {forProject, canOperate, "apply-app blog/nothing", ""},
+	"delete /api/v1/projects/{project}/apps/{app}":       {forProject, canAdminister, "remove-app blog/nothing", "?id=aaaaaaaaaaaa&revision=1"},
+	"post /api/v1/projects/{project}/apps/{app}/go-back": {forProject, canAdminister, "go-back-app blog/nothing", `{"id":"aaaaaaaaaaaa","revision":2,"back_to":1}`},
 
-	"post /api/v1/projects/{project}/apps/{app}/update-image": {forProject, `{"id":"aaaaaaaaaaaa","revision":1}`},
+	"post /api/v1/projects/{project}/apps/{app}/update-image": {forProject, canAdminister, "update-image-app blog/nothing", `{"id":"aaaaaaaaaaaa","revision":1}`},
 
-	"get /api/v1/projects/{project}/apps/{app}/revisions":                        {forProject, ""},
-	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}":             {forProject, ""},
-	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}/differences": {forProject, "?from=1"},
+	"get /api/v1/projects/{project}/apps/{app}/revisions":                        {forProject, canRead, "", ""},
+	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}":             {forProject, canRead, "", ""},
+	"get /api/v1/projects/{project}/apps/{app}/revisions/{revision}/differences": {forProject, canRead, "", "?from=1"},
 
-	"get /api/v1/projects/{project}/apps/{app}/logs":                    {forProject, ""},
-	"get /api/v1/projects/{project}/apps/{app}/logs/follow":             {forProject, ""},
-	"get /api/v1/operations/{operation}":                                {forOperation, ""},
-	"get /api/v1/projects/{project}/registry-credentials":               {forProject, ""},
-	"post /api/v1/projects/{project}/registry-credentials":              {forProject, `{"registry":"ghcr.io","user":"octocat","password":"x"}`},
-	"put /api/v1/projects/{project}/registry-credentials/{registry}":    {forProject, `{"password":"x"}`},
-	"delete /api/v1/projects/{project}/registry-credentials/{registry}": {forProject, ""},
-	"get /api/v1/projects/{project}/secrets":                            {forProject, ""},
-	"post /api/v1/projects/{project}/secrets":                           {forProject, `{"name":"PASSWORD","value":"x"}`},
-	"get /api/v1/projects/{project}/secrets/{secret}":                   {forProject, ""},
-	"get /api/v1/projects/{project}/secrets/{secret}/uses":              {forProject, ""},
-	"post /api/v1/projects/{project}/secrets/{secret}/replace":          {forProject, `{"seen":"` + strings.Repeat("0", 64) + `","value":"x"}`},
-	"delete /api/v1/projects/{project}/secrets/{secret}":                {forProject, "?id=aaaaaaaaaaaa"},
-	"get /api/v1/volumes":                                               {forAnyone, ""}, // only the ones of its projects
-	"get /api/v1/projects/{project}/volumes/{volume}":                   {forProject, ""},
-	"delete /api/v1/projects/{project}/volumes/{volume}":                {forProject, "?id=aaaaaaaaaaaa"},
-	"post /api/v1/projects":                                             {forInstallation, `{"name":"mine"}`},
-	"post /api/v1/imports":                                              {forInstallation, `{"file":"x","plan":"0"}`},
-	"post /api/v1/import-plans":                                         {forInstallation, `{"file":"x"}`},
-	"post /api/v1/machines/{name}/accept":                               {forInstallation, `{"refusal":"x"}`},
-	"delete /api/v1/machines/{name}":                                    {forInstallation, ""},
-	"get /api/v1/machines/{name}/contents":                              {forInstallation, ""},
-	"post /api/v1/machines/{name}/forget":                               {forInstallation, `{"seen":"` + strings.Repeat("0", 64) + `"}`},
-	"post /api/v1/join-tokens":                                          {forInstallation, ""},
-	"post /api/v1/join":                                                 {forJoinToken, `{}`},
-	"get /api/v1/access-tokens":                                         {forInstallation, ""},
-	"post /api/v1/access-tokens":                                        {forInstallation, `{"name":"mine","permission":"admin","scope":{"kind":"installation"}}`},
-	"delete /api/v1/access-tokens/{name}":                               {forInstallation, ""},
-	"get /api/v1/audit-log":                                             {forInstallation, ""},
-	"post /api/v1/operations/{operation}/cancel":                        {forOperation, ""},
-	"get /api/v1/request-keys/{key}":                                    {forKeyOwner, ""},
+	"get /api/v1/projects/{project}/apps/{app}/logs":                    {forProject, canRead, "", ""},
+	"get /api/v1/projects/{project}/apps/{app}/logs/follow":             {forProject, canRead, "", ""},
+	"get /api/v1/operations/{operation}":                                {forOperation, 0, "", ""},
+	"get /api/v1/projects/{project}/registry-credentials":               {forProject, canAdminister, "list-registry-credentials blog", ""},
+	"post /api/v1/projects/{project}/registry-credentials":              {forProject, canAdminister, "add-registry-credential blog/ghcr.io", `{"registry":"ghcr.io","user":"octocat","password":"x"}`},
+	"put /api/v1/projects/{project}/registry-credentials/{registry}":    {forProject, canAdminister, "replace-registry-credential blog/ghcr.io", `{"password":"x"}`},
+	"delete /api/v1/projects/{project}/registry-credentials/{registry}": {forProject, canAdminister, "remove-registry-credential blog/ghcr.io", ""},
+	"get /api/v1/projects/{project}/secrets":                            {forProject, canRead, "", ""},
+	"post /api/v1/projects/{project}/secrets":                           {forProject, canAdminister, "create-secret blog/PASSWORD", `{"name":"PASSWORD","value":"x"}`},
+	"get /api/v1/projects/{project}/secrets/{secret}":                   {forProject, canRead, "", ""},
+	"get /api/v1/projects/{project}/secrets/{secret}/uses":              {forProject, canAdminister, "replace-secret blog/nothing", ""},
+	"post /api/v1/projects/{project}/secrets/{secret}/replace":          {forProject, canAdminister, "replace-secret blog/nothing", `{"seen":"` + strings.Repeat("0", 64) + `","value":"x"}`},
+	"delete /api/v1/projects/{project}/secrets/{secret}":                {forProject, canAdminister, "delete-secret blog/nothing", "?id=aaaaaaaaaaaa"},
+	"get /api/v1/volumes":                                               {forAnyone, canRead, "", ""}, // only the ones of its projects
+	"get /api/v1/projects/{project}/volumes/{volume}":                   {forProject, canRead, "", ""},
+	"delete /api/v1/projects/{project}/volumes/{volume}":                {forProject, canAdminister, "delete-volume blog/nothing", "?id=aaaaaaaaaaaa"},
+	"post /api/v1/projects":                                             {forInstallation, canAdministerAll, "create-project mine", `{"name":"mine"}`},
+	"post /api/v1/imports":                                              {forInstallation, canAdministerAll, "import-project mine", `{"file":"x","choices":{"project":"mine"},"plan":"0"}`},
+	"post /api/v1/import-plans":                                         {forInstallation, canAdministerAll, "plan-import mine", `{"file":"x","choices":{"project":"mine"}}`},
+	"post /api/v1/machines/{name}/accept":                               {forInstallation, canAdministerAll, "accept-machine nothing", `{"refusal":"x"}`},
+	"delete /api/v1/machines/{name}":                                    {forInstallation, canAdministerAll, "remove-machine nothing", ""},
+	"get /api/v1/machines/{name}/contents":                              {forInstallation, canAdministerAll, "forget-machine nothing", ""},
+	"post /api/v1/machines/{name}/forget":                               {forInstallation, canAdministerAll, "forget-machine nothing", `{"seen":"` + strings.Repeat("0", 64) + `"}`},
+	"post /api/v1/join-tokens":                                          {forInstallation, canAdministerAll, "add-machine", ""},
+	"post /api/v1/join":                                                 {forJoinToken, 0, "", `{}`},
+	"get /api/v1/access-tokens":                                         {forInstallation, canAdministerAll, "list-access-tokens", ""},
+	"post /api/v1/access-tokens":                                        {forInstallation, canAdministerAll, "create-access-token mine", `{"name":"mine","permission":"admin","scope":{"kind":"installation"}}`},
+	"delete /api/v1/access-tokens/{name}":                               {forInstallation, canAdministerAll, "revoke-access-token nothing", ""},
+	"get /api/v1/audit-log":                                             {forInstallation, canAdministerAll, "list-audit-log", ""},
+	"post /api/v1/operations/{operation}/cancel":                        {forOperation, 0, "", ""},
+	"get /api/v1/request-keys/{key}":                                    {forKeyOwner, 0, "", ""},
+}
+
+// asks makes the request of an operation in operationUsers, about a project and about
+// other things that do not exist.
+func (tool *tool) asks(name, project, authorization string) *http.Response {
+	tool.t.Helper()
+	method, path, _ := strings.Cut(name, " ")
+	url := strings.NewReplacer("{project}", project, "{registry}", "ghcr.io", "{revision}", "1").Replace(path)
+	url = regexp.MustCompile(`{\w+}`).ReplaceAllString(url, "nothing")
+	body := operationUsers[name].body
+	if strings.HasPrefix(body, "?") {
+		url, body = url+body, ""
+	}
+	return tool.send(strings.ToUpper(method), url, authorization, strings.NewReader(body))
+}
+
+func TestEveryOperationAsksForItsPermission(t *testing.T) {
+	t.Parallel()
+	s, admin := startServerAndSignIn(t)
+	admin.createProject("blog")
+	tokens := map[string]struct {
+		can   level
+		value string
+	}{
+		"reader":          {canRead, admin.createProjectToken("reader", "read", "blog")},
+		"operator":        {canOperate, admin.createProjectToken("operator", "operate", "blog")},
+		"operator-of-all": {canOperate, admin.createToken("operator-of-all", "operate")},
+		"owner":           {canAdminister, admin.createProjectToken("owner", "admin", "blog")},
+		"admin-of-all":    {canAdministerAll, admin.createToken("admin-of-all", "admin")},
+	}
+	for name, operation := range operationUsers {
+		if operation.needs == 0 {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var refused []string
+			for token, holder := range tokens {
+				response := newTool(t, s).asks(name, "blog", "Bearer "+holder.value)
+				answer := readAll(t, response)
+				if holder.can >= operation.needs {
+					if response.StatusCode == http.StatusForbidden {
+						t.Errorf("the server refused %s: %s", token, answer)
+					}
+					continue
+				}
+				refused = append(refused, token)
+				checkRefused(t, response.StatusCode, answer, http.StatusForbidden, "permission-denied")
+			}
+			log := admin.in(t).auditLog()
+			for _, token := range refused {
+				if !slices.ContainsFunc(log, func(e entry) bool {
+					return e.AccessTokenName == token && strings.TrimSpace(e.Action+" "+e.Target) == operation.denied && e.Result == "denied"
+				}) {
+					t.Errorf("the audit log does not say that %q was denied to %s", operation.denied, token)
+				}
+			}
+		})
+	}
 }
 
 func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
@@ -518,13 +593,7 @@ func TestEveryOperationAsksWhatTheAccessTokenCovers(t *testing.T) {
 					forOperation:    {404, "operation-not-found"},
 					forKeyOwner:     {404, "request-key-not-found"},
 				}[operation.who]
-				url := strings.NewReplacer("{project}", "shop", "{registry}", "ghcr.io", "{revision}", "1").Replace(path)
-				url = regexp.MustCompile(`{\w+}`).ReplaceAllString(url, "nothing")
-				body := operation.body
-				if strings.HasPrefix(body, "?") {
-					url, body = url+body, ""
-				}
-				response := newTool(t, s).send(strings.ToUpper(method), url, client, strings.NewReader(body))
+				response := newTool(t, s).asks(name, "shop", client)
 				if response.StatusCode != want.status {
 					t.Errorf("the server answered %s, want %d", response.Status, want.status)
 				}
