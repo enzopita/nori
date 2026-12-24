@@ -1311,7 +1311,6 @@ services:
 
 func TestPlanSaysThatTheEnvDecidesAnOption(t *testing.T) {
 	t.Parallel()
-	_, admin, _ := startServerWithMachine(t)
 	const file = `
 services:
   web:
@@ -1320,14 +1319,27 @@ services:
     read_only: ${FLAG}
     security_opt: ["no-new-privileges:${PROTECTED}"]
     healthcheck: {disable: "${FLAG}"}
+  db:
+    image: postgres
+    healthcheck: {test: pg_isready, interval: 5s, retries: 3, disable: "${FLAG}"}
 `
-	shown := admin.nori("", "import", admin.writeCompose(file, map[string]string{".env": "FLAG=true\nPROTECTED=false\n"})).stdout
-	for _, want := range []string{
-		"  Init:          ${FLAG}\n", "  Read-only:     ${FLAG}\n", "  Privileges:    ${PROTECTED}\n", "  Health check:  disabled: ${FLAG}\n",
+	for name, env := range map[string]string{
+		"with one value":     "FLAG=true\nPROTECTED=false\n",
+		"with the other one": "FLAG=false\nPROTECTED=true\n",
 	} {
-		if !strings.Contains(shown, want) {
-			t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, _ := startServerWithMachine(t)
+			shown := admin.nori("", "import", admin.writeCompose(file, map[string]string{".env": env})).stdout
+			for _, want := range []string{
+				"  Init:          ${FLAG}\n", "  Read-only:     ${FLAG}\n", "  Privileges:    ${PROTECTED}\n", "  Health check:  disabled: ${FLAG}\n",
+				"  Health check:  CMD-SHELL pg_isready, every 5s, 3 times, disabled: ${FLAG}\n",
+			} {
+				if !strings.Contains(shown, want) {
+					t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
+				}
+			}
+		})
 	}
 }
 

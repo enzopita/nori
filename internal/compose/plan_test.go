@@ -631,6 +631,24 @@ func TestProtectionsThatAFileRelaxesAreWarnings(t *testing.T) {
 	}
 }
 
+func TestProtectionsThatTheEnvCanRelaxAreWarnings(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ key, service, value string }{
+		"a capability of every app": {"cap_add", "cap_add: ['${V}']", "CHOWN"},
+		"a capability of no app":    {"cap_add", "cap_add: ['${V}']", "NET_ADMIN"},
+		"no new privileges":         {"security_opt", "security_opt: ['no-new-privileges:${V}']", "true"},
+		"new privileges":            {"security_opt", "security_opt: ['no-new-privileges:${V}']", "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, compose.Source{File: "services: {web: {image: nginx, " + test.service + "}}", Found: env("V=" + test.value)}, compose.Choices{})
+			if want := (finding{"web", test.key, "depending on the value of V, it relaxes a protection", ""}); !want.isIn(plan.Warnings) {
+				t.Errorf("the warnings are %+v, want %+v", plan.Warnings, want)
+			}
+		})
+	}
+}
+
 func TestCapabilitiesOfEveryAppRelaxNoProtection(t *testing.T) {
 	t.Parallel()
 	plan := planOf(t, source("services: {web: {image: nginx, cap_drop: [ALL], cap_add: [chown, SETUID]}}", nil), compose.Choices{})

@@ -543,7 +543,7 @@ func (c *converter) checkArguments() {
 						secrets = append(secrets, secret)
 					}
 				}
-				if !text.isWritable() {
+				if isOff := place.key == "healthcheck.test" && document.HealthCheck.Disabled.Value; !isOff && !text.isWritable() {
 					c.stop(name, place.key, "it has a $ right before a secret, which an app of Nori cannot have. Put the text in a variable of the service")
 				}
 			}
@@ -566,7 +566,7 @@ func (c *converter) checkPrograms(service string, document *Document) {
 	if len(words) != 0 {
 		c.refuseSecretIn(service, key, "in the name of the program", words[0])
 	}
-	test := document.HealthCheck.test()
+	test := document.HealthCheck.created().test()
 	for i := range test {
 		if app.IsLogged(test[0].Value(), i) {
 			c.refuseSecretIn(service, "healthcheck.test", "in the name of the program that checks the app", test[i])

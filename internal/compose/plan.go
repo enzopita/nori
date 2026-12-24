@@ -293,7 +293,8 @@ type Port struct {
 }
 
 // HealthCheck says how to find out whether an app works. A time or a number that is 0
-// is the one that Podman gives.
+// is the one that Podman gives. If the .env decides whether it is disabled, the rest is here
+// also if it is.
 type HealthCheck struct {
 	Disabled                       Number[bool] // also the one that the image has
 	Test                           []Text       // starts with CMD or CMD-SHELL, as in Compose

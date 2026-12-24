@@ -591,13 +591,13 @@ func showApp(text *strings.Builder, app *api.PlannedApp) {
 }
 
 func healthText(h *api.PlannedHealthCheck, hidden map[string]string) string {
-	if disabled := hidden["health_check.disabled"]; disabled != "" {
-		return "disabled: " + disabled
-	}
 	if h.Disabled {
 		return "none, not even the one of the image"
 	}
-	parts := []string{words(h.Test)}
+	var parts []string
+	if len(h.Test) != 0 {
+		parts = append(parts, words(h.Test))
+	}
 	for _, time := range []struct{ option, before, value string }{
 		{"interval", "every ", h.Interval}, {"timeout", "for at most ", h.Timeout}, {"start_period", "after ", h.StartPeriod},
 	} {
@@ -609,6 +609,9 @@ func healthText(h *api.PlannedHealthCheck, hidden map[string]string) string {
 		parts = append(parts, retries+" times")
 	} else if h.Retries != 0 {
 		parts = append(parts, amountOf(h.Retries, "time"))
+	}
+	if disabled := hidden["health_check.disabled"]; disabled != "" {
+		parts = append(parts, "disabled: "+disabled)
 	}
 	return strings.Join(parts, ", ")
 }

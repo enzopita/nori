@@ -306,6 +306,15 @@ func (s *service) canShow(key said, given []string) bool {
 	return false
 }
 
+// givenIn returns the names of the variables of the .env that give one key of an item, which
+// load took already.
+func (s *service) givenIn(key said, item any, name string) []string {
+	configuration, _ := item.(map[string]any)
+	text, _ := configuration[name].(string)
+	found, _ := s.expandPlain(key, text)
+	return found.Hidden()
+}
+
 // given returns the names of the variables of the .env that an option has.
 func (o option) given() []string {
 	var names []string
@@ -445,7 +454,7 @@ func (s *service) options(key said, value any) {
 		s.deploy(loaded, value)
 	case "restart":
 		if !s.restartsAsInDeploy() {
-			s.restart(key, loaded.Restart)
+			s.restart(key, loaded.Restart, loaded.given())
 		}
 	case "network_mode":
 		s.networkMode(key, loaded.NetworkMode)
@@ -498,15 +507,17 @@ func (s *service) protections(key said, loaded option) {
 			s.stopAt(key, "no app of Nori has control of the machine")
 		}
 	case "security_opt":
+		gains := false
 		for _, setting := range loaded.SecurityOpt {
 			switch strings.Replace(setting, "=", ":", 1) {
 			case "no-new-privileges", "no-new-privileges:true": // as every app of Nori
 			case "no-new-privileges:false":
-				s.document.GainNewPrivileges = number(loaded, true)
+				gains = true
 			default:
 				s.stopAt(key, "Nori only knows no-new-privileges here")
 			}
 		}
+		s.document.GainNewPrivileges = number(loaded, gains)
 	}
 }
 
@@ -531,7 +542,8 @@ func (s *service) deploy(loaded option, value any) {
 		if condition == "none" {
 			condition = restartNo
 		}
-		s.restart("deploy.restart_policy", condition)
+		ofFile, _ := value.(map[string]any)
+		s.restart("deploy.restart_policy", condition, s.givenIn("deploy", ofFile["restart_policy"], "condition"))
 	}
 	limits, inFile := deploy.Resources.Limits, limitsOfDeploy(value)
 	if limits == nil {
@@ -593,12 +605,15 @@ func (s *service) restartsAsInDeploy() bool {
 // restartNo is the restart of a service that Docker never starts again.
 const restartNo = "no"
 
-func (s *service) restart(key said, restart string) {
+// restart says when Docker starts the service again, and which variables of the .env give it.
+func (s *service) restart(key said, restart string, given []string) {
 	if restart == restartNo {
 		s.runsOnce[s.name] = key
 		return
 	}
-	if !strings.HasPrefix(restart, "on-failure") { // which says nothing about one that ends well
+	// With on-failure, nothing says what happens after the service ends well. What the .env
+	// gives counts as that too, or the plan would tell which one it is.
+	if len(given) == 0 && !strings.HasPrefix(restart, "on-failure") {
 		s.runsAlways[s.name] = true
 	}
 	s.differ(s.name, key, whenItRuns)

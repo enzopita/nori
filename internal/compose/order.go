@@ -111,7 +111,7 @@ func (c *converter) fitJobs() {
 		document := &c.apps[name].Document
 		if check := document.HealthCheck; document.Job && check != nil {
 			document.HealthCheck = nil
-			if !check.Disabled.Value {
+			if len(check.Test) != 0 {
 				c.differ(name, "healthcheck", "it is left out, because a job runs until it ends, and nothing checks it before that")
 			}
 		}
@@ -132,12 +132,13 @@ func (c *converter) checkDependencies() []string {
 	for _, name := range c.names {
 		for _, dependency := range c.apps[name].Document.Dependencies {
 			other, needed := c.apps[dependency.App].Document, written(dependency.App)
+			check := other.HealthCheck.created()
 			switch {
 			case dependency.Until == app.UntilEndedWell && !other.Job:
 				c.stop(name, key, say("it waits for %s to end well, and only a job ends", needed), say("--job %s", needed))
 			case dependency.Until == app.UntilHealthy && other.Job:
 				c.stop(name, key, say("it waits for %s to be healthy, and %s becomes a job, which never is", needed, needed), c.notJob(dependency.App)...)
-			case dependency.Until == app.UntilHealthy && (other.HealthCheck == nil || other.HealthCheck.Disabled.Value) && !c.hasUnreadCheck(dependency.App):
+			case dependency.Until == app.UntilHealthy && (check == nil || check.Disabled.Value) && !c.hasUnreadCheck(dependency.App):
 				c.stop(name, key, say("it waits for %s to be healthy, and that service has no healthcheck", needed))
 			}
 		}
