@@ -35,6 +35,7 @@ func TestOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			release := test.hold(web)
 			started := admin.startsApp()
 			admin.waitForStep(started.ID, test.step)
+			web.waitForDownloads(1)
 
 			kill(agent.cmd)
 			<-agent.exited
@@ -259,8 +260,8 @@ func (i *interruption) startsPrivate(step string, release func(), args ...string
 	before := i.web.downloads()
 	i.operation = readJSON[appOperation](i.admin, append(append([]string{"app"}, args...), "--no-wait")...).ID
 	i.admin.waitForStep(i.operation, step)
-	if step == "downloading" { // which the agent writes down right before it asks Podman
-		waitUntil(i.t, "Podman downloads the image", func() bool { return i.web.downloads() > before })
+	if step == "downloading" {
+		i.web.waitForDownloads(before + 1)
 	}
 	kill(i.agent.cmd)
 	<-i.agent.exited
@@ -848,6 +849,7 @@ func TestAgentRestoredFromBeforeItsPermissionIsRefused(t *testing.T) {
 	backup := i.web.backUpAgent() // has the order, and not that it can begin
 	i.releaseData()
 	i.admin.waitForStep(i.operation, "downloading")
+	i.web.waitForDownloads(1)
 	original := i.web.backUpAgent()
 	kill(i.agent.cmd)
 	<-i.agent.exited
@@ -921,6 +923,7 @@ func TestAgentWaitsForTheServerBeforeItGoesOn(t *testing.T) {
 	release := i.web.holdsDownloads()
 	started := i.admin.startsApp()
 	i.admin.waitForStep(started.ID, "downloading")
+	i.web.waitForDownloads(1)
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	i.server.stop()

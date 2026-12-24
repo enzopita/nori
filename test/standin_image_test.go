@@ -312,6 +312,13 @@ func (c *computer) downloads() int {
 	return len(c.downloaded())
 }
 
+// waitForDownloads waits until nori asked Podman n times in all to download an image. The
+// agent writes the step of a download down right before it asks.
+func (c *computer) waitForDownloads(n int) {
+	c.t.Helper()
+	waitUntil(c.t, "nori asks Podman to download an image", func() bool { return c.downloads() >= n })
+}
+
 // hasImageOf reports whether Podman finds the image that a unit names. It would ask the
 // registry for one that it does not find, and no registry answers it in these tests.
 func (s systemd) hasImageOf(unit string) bool {

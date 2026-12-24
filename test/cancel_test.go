@@ -178,6 +178,7 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	release := web.holdsDownloads()
 	started := admin.startsApp()
 	admin.waitForStep(started.ID, "downloading")
+	web.waitForDownloads(1)
 	kill(agent.cmd)
 	<-agent.exited
 	admin.waitForMachine("web", false)
