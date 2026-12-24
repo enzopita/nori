@@ -32,7 +32,7 @@ cd "$(dirname "$0")" || exit
 case "$*" in
 "test -list "*" ./...") cat listed; exit "$(cat code)" ;;
 "test -list "*" ./test") grep '^TestPodman' listed; exit "$(cat code)" ;;
-"test -count=1 -timeout 20m -run "*" ./...") echo "$6" >ran ;;
+"test -count=1 -timeout 20m -run "*" -parallel 8 ./...") echo "$6" >ran ;;
 "test -count=1 -timeout 20m -run "*" -v -parallel 8 -skip TestPodmanAlone ./test") echo "$6" >ran ;;
 *) echo "the stand-in for go does not know: $*" >&2; exit 64 ;;
 esac
