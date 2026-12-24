@@ -139,21 +139,9 @@ const (
 		LEFT JOIN revisions AS older ON older.app_id = operations.app_id AND older.number = operations.back_to`
 )
 
-// operations returns the ones of a condition, the oldest first, with whole documents. Each
-// one has its parts, whose documents are in outline, because an import can have many large ones.
-func operations(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
-	found, err := operationsInOutline(ctx, db, condition, args...)
-	if err != nil {
-		return nil, err
-	}
-	if err := readWhole(ctx, db, found); err != nil {
-		return nil, err
-	}
-	return found, nil
-}
-
-// operationsInOutline reads the operations and their parts at one moment, because an operation
-// ends together with its last part. The whole documents can come later: they never change.
+// operationsInOutline returns the ones of a condition, the oldest first, with their parts. It
+// reads both at one moment, because an operation ends together with its last part. The whole
+// documents can come later: they never change.
 func operationsInOutline(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
 	return atOneMoment(ctx, db, func(db querier) ([]Operation, error) {
 		found, err := operationsWithoutParts(ctx, db, condition, args...)
@@ -202,7 +190,19 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 }
 
 func findOperation(ctx context.Context, db querier, condition string, args ...any) (Operation, error) {
-	return first(operations(ctx, db, condition, args...))
+	found, err := findOperationInOutline(ctx, db, condition, args...)
+	if err != nil {
+		return Operation{}, err
+	}
+	documents, err := wholeDocuments(ctx, db, found.document, found.App.document)
+	if err != nil {
+		return Operation{}, err
+	}
+	if whole, has := documents[found.document]; has {
+		found.Document = &whole
+	}
+	found.App.Document = documents[found.App.document]
+	return found, nil
 }
 
 func findOperationInOutline(ctx context.Context, db querier, condition string, args ...any) (Operation, error) {
@@ -217,7 +217,7 @@ func (v View) Operation(ctx context.Context, id string) (Operation, error) {
 
 // UnfinishedOperations returns every operation that did not end, the oldest first.
 func (s *Store) UnfinishedOperations(ctx context.Context) ([]Operation, error) {
-	return operations(ctx, s.db, `operations.ended_at IS NULL`)
+	return operationsInOutline(ctx, s.db, `operations.ended_at IS NULL`)
 }
 
 // UnfinishedOperation returns the operation with an ID, or ErrNotFound if there is none or
@@ -229,7 +229,7 @@ func (s *Store) UnfinishedOperation(ctx context.Context, id string) (Operation, 
 // UnfinishedOperationsOf returns every operation that did not end on the machine whose
 // certificate has a fingerprint, the oldest first.
 func (s *Store) UnfinishedOperationsOf(ctx context.Context, fingerprint [sha256.Size]byte) ([]Operation, error) {
-	return operations(ctx, s.db, unfinishedOfMachine, fingerprint[:])
+	return operationsInOutline(ctx, s.db, unfinishedOfMachine, fingerprint[:])
 }
 
 // unfinishedOfMachine is the condition for the operations that did not end on the machine
