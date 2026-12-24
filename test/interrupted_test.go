@@ -1027,7 +1027,7 @@ func TestSecondAgentInTheSameFolderDoesNotRepeatAnOperation(t *testing.T) {
 	i := startsInterruption(t)
 	release := i.web.holdsDownloads()
 	started := i.admin.startsApp()
-	i.admin.waitForStep(started.ID, "downloading")
+	i.web.waitForDownloads(1)
 
 	i.agent.signal(syscall.SIGSTOP) // the server uses the second one, because this one does not answer
 	i.web.startAgent("agent")
