@@ -23,7 +23,8 @@ Each rule says what to do, then why. A review cites a rule by its number. `mise 
 
 6. **Define the JSON format of the API only in the `api` package: tags such as `json`, `doc` and `enum` go on its types. The format of what only a command prints, or of a file, goes in the package that writes it. The document of an app goes in the `app` package.**
    A wire format in the domain forces twin structs, and conversions between them that do nothing.
-   The document is the exception because it has one format everywhere: the API takes it, the server keeps it and the agent receives it. A second struct for it could only differ by mistake.
+   The document is an exception because it has one format everywhere: the API takes it, the server keeps it and the agent receives it. A second struct for it could only differ by mistake.
+   `podman.Made`, how far an operation got on its machine, is the other one: the `agent` package writes it to a file, but only `podman` knows what each field means, and it cannot import `agent`.
 
 7. **Give every sentinel value a name, such as `nobody`.**
    A bare `Identity{}` does not say whether it means the server or someone unknown.
