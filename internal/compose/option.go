@@ -151,7 +151,8 @@ func (c *converter) optionsOf(name string, v *view) []documentOption {
 			made := app.SecretFile{
 				Secret: file.Secret, Path: v.text(file.Path), User: numberIn(v, at+"user", idOf(file.User)), Group: numberIn(v, at+"group", idOf(file.Group)),
 			}
-			if mode := numberIn(v, at+"mode", file.Mode); mode != 0 || !v.isPlan {
+			mode := numberIn(v, at+"mode", file.Mode)
+			if !v.isPlan || len(file.Mode.Given) == 0 { // otherwise, the plan hides it
 				made.Mode = fmt.Sprintf("%04o", mode)
 			}
 			document.SecretFiles = append(document.SecretFiles, made)
