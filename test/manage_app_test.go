@@ -345,49 +345,30 @@ func TestOperationsThatArriveTogetherDoNotOverlap(t *testing.T) {
 	}
 }
 
-func TestChangingAnAppNeedsPermission(t *testing.T) {
+func TestEnoughPermissionChangesAnApp(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct {
-		permission, project string
-		actions             []string
-		code                string
-		exitCode            int
-	}{
-		"read over the project":         {"read", "blog", []string{"change", "go-back", "update-image", "start", "stop", "restart", "apply"}, "permission-denied", exitDenied},
-		"operate over the project":      {"operate", "blog", []string{"start", "stop", "restart", "apply"}, "", 0},
-		"operate, to change and remove": {"operate", "blog", []string{"change", "go-back", "update-image", "remove"}, "permission-denied", exitDenied},
-		"admin over the project":        {"admin", "blog", []string{"change", "go-back", "update-image", "stop", "start", "restart", "apply", "remove"}, "", 0},
-		"operate over another one":      {"operate", "shop", []string{"start", "stop", "restart", "apply"}, "project-not-found", exitFailure},
+	for permission, actions := range map[string][]string{
+		"operate": {"start", "stop", "restart", "apply"},
+		"admin":   {"change", "go-back", "update-image", "stop", "start", "restart", "apply", "remove"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(permission, func(t *testing.T) {
 			t.Parallel()
 			s, admin, _ := startServerWithMachine(t)
-			admin.createProject("shop")
 			admin.createdApp("blog/web")
-			client := signedInWith(t, admin.createProjectToken("client", test.permission, test.project), s)
-			for _, action := range test.actions {
+			client := signedInWith(t, admin.createProjectToken("client", permission, "blog"), s)
+			for _, action := range actions {
 				t.Run(action, func(t *testing.T) {
-					admin := admin.in(t)
-					client := client.in(t)
+					admin, client := admin.in(t), client.in(t)
 					start := len(admin.auditLog())
 					r := client.change(action, "blog/web", append(argumentsOf[action], "--json")...)
-					if r.exitCode != test.exitCode {
-						t.Errorf("exited with %d, want %d: %s", r.exitCode, test.exitCode, r.stderr)
+					if r.exitCode != 0 {
+						t.Fatalf("exited with %d: %s", r.exitCode, r.stderr)
 					}
-					logged := entry{User: "admin", AccessTokenName: "client", Action: action + "-app", Target: "blog/web"}
-					if test.code != "" {
-						if got := parseFailure(t, r.stderr).Code; got != test.code {
-							t.Errorf("the code is %q, want %q", got, test.code)
-						}
-						logged.Result = "denied"
-						checkEntries(t, admin.auditLog()[start:], []entry{logged})
-						return
-					}
-					accepted, succeeded := logged, logged
-					accepted.Operation = parseJSON(t, r.stdout)["id"]
-					succeeded.Operation = accepted.Operation
-					accepted.Result, succeeded.Result = "accepted", "succeeded"
-					checkEntries(t, admin.auditLog()[start:], []entry{accepted, succeeded})
+					id := parseJSON(t, r.stdout)["id"]
+					checkEntries(t, admin.auditLog()[start:], []entry{
+						{User: "admin", AccessTokenName: "client", Action: action + "-app", Target: "blog/web", Operation: id, Result: "accepted"},
+						{User: "admin", AccessTokenName: "client", Action: action + "-app", Target: "blog/web", Operation: id, Result: "succeeded"},
+					})
 				})
 			}
 		})

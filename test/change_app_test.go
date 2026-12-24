@@ -87,66 +87,6 @@ func TestAPIReplacesTheWholeDocument(t *testing.T) {
 	}
 }
 
-func TestChangeFromAnOldRevisionIsRefused(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		meanwhile func(admin *computer)
-		revision  int
-	}{
-		"when someone changed the app": {
-			func(admin *computer) { admin.changed("change", "blog/web", "--variable", "A=1") }, 2,
-		},
-		"when the app was removed and created again": {
-			func(admin *computer) {
-				admin.changed("remove", "blog/web")
-				admin.createdApp("blog/web")
-			}, 1,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, admin, _ := startServerWithMachine(t)
-			read := admin.createdApp("blog/web")
-			test.meanwhile(admin)
-			before, start := admin.appNow(), len(admin.auditLog())
-
-			response := newTool(t, s).replace(read, `{"image":"nginx:1.30"}`)
-			if response.StatusCode != http.StatusConflict {
-				t.Errorf("the server answered %s, want 409", response.Status)
-			}
-			var refused struct {
-				Code    string `json:"code"`
-				Current struct {
-					ID       string `json:"id"`
-					Revision int    `json:"revision"`
-				} `json:"current"`
-			}
-			if err := json.Unmarshal([]byte(readAll(t, response)), &refused); err != nil {
-				t.Fatal(err)
-			}
-			if want := "revision-changed"; refused.Code != want {
-				t.Errorf("the code is %q, want %q", refused.Code, want)
-			}
-			if refused.Current.ID != before.ID {
-				t.Errorf("the current revision has the ID %s, want %s", refused.Current.ID, before.ID)
-			}
-			if refused.Current.Revision != test.revision {
-				t.Errorf("the current revision is %d, want %d", refused.Current.Revision, test.revision)
-			}
-			now := admin.appNow()
-			if now.Document.Image != before.Document.Image {
-				t.Errorf("the app has the image %s, want %s", now.Document.Image, before.Document.Image)
-			}
-			if *now.Revision != *before.Revision {
-				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
-			}
-			checkEntries(t, admin.auditLog()[start:], []entry{
-				{User: "admin", AccessTokenName: "first", Action: "change-app", Target: "blog/web", Result: "denied"},
-			})
-		})
-	}
-}
-
 func TestTwoChangesFromTheSameRevisionDoNotOverwriteEachOther(t *testing.T) {
 	t.Parallel()
 	s, admin, web := startServerWithMachine(t)

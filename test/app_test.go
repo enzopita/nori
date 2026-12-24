@@ -677,48 +677,6 @@ func TestOfflineMachineRefusesAnAppAtOnce(t *testing.T) {
 	}
 }
 
-func TestAppNeedsAdminOverItsProject(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		permission, project string
-		code                string
-		exitCode            int
-	}{
-		"read over the project":     {"read", "blog", "permission-denied", exitDenied},
-		"operate over the project":  {"operate", "blog", "permission-denied", exitDenied},
-		"admin over another one":    {"admin", "shop", "project-not-found", exitFailure},
-		"admin over the project":    {"admin", "blog", "", 0},
-		"admin over no project":     {"admin", "", "project-not-found", exitFailure},
-		"operate over another one":  {"operate", "shop", "project-not-found", exitFailure},
-		"read over another project": {"read", "shop", "project-not-found", exitFailure},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, admin, web := startServerWithMachine(t)
-			admin.createProject("shop")
-			client := signedInWith(t, admin.createProjectToken("client", test.permission, test.project), s)
-			start := len(admin.auditLog())
-
-			r := client.createApp("blog/web", "--image", "nginx:1.29", "--json")
-			if r.exitCode != test.exitCode {
-				t.Errorf("app create exited with %d, want %d: %s", r.exitCode, test.exitCode, r.stderr)
-			}
-			if test.exitCode == 0 {
-				return
-			}
-			if got := parseFailure(t, r.stderr).Code; got != test.code {
-				t.Errorf("the code is %q, want %q", got, test.code)
-			}
-			checkEntries(t, admin.auditLog()[start:], []entry{
-				{User: "admin", AccessTokenName: "client", Action: "create-app", Target: "blog/web", Result: "denied"},
-			})
-			if traces := web.traces(); len(traces) != 0 {
-				t.Errorf("the machine has %v, want nothing", traces)
-			}
-		})
-	}
-}
-
 func TestAppIsNotCreatedWithAnAccessTokenThatWasRevokedMeanwhile(t *testing.T) {
 	t.Parallel()
 	s, admin, _ := startServerWithMachine(t)

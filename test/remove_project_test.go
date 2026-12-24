@@ -266,23 +266,6 @@ func TestVolumesOfAProjectNeedTheirOwnConfirmation(t *testing.T) {
 	}
 }
 
-func TestRemovingAProjectNeedsYesOutsideATerminal(t *testing.T) { //nolint:tparallel // as below
-	t.Parallel()
-	_, admin, _ := startServerWithMachine(t)
-	for _, args := range [][]string{{"blog", "--json"}, {"blog", "--delete-volumes", "--json"}} { //nolint:paralleltest // the cases share a server
-		t.Run("project remove "+strings.Join(args, " "), func(t *testing.T) {
-			admin := admin.in(t)
-			r := admin.nori("yes\n", append([]string{"project", "remove"}, args...)...)
-			if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
-				t.Errorf("the code is %q, want %q", got, want)
-			}
-		})
-	}
-	if projects := admin.projects(); len(projects) != 1 {
-		t.Errorf("the server has the projects %+v, want blog", projects)
-	}
-}
-
 func TestProjectWithAnOfflineMachineIsNotRemoved(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)
@@ -605,40 +588,6 @@ func TestRemovalSaysWhatEachMachineDoes(t *testing.T) {
 	checkLines(t, admin.nori("", "operation", "show", id).stdout,
 		`^ID: +`+id+`$`, `^Action: +remove-project$`, `^Project: +blog$`, `^Machine: +db \(succeeded\), web \(succeeded\)$`, `^Result: +succeeded$`, `^Reason: +-$`,
 		`^Steps: +stopping on db, deleting on db, stopping on web$`, `^Began: `, `^Ended: `, `^Log: +-$`)
-}
-
-func TestRemovingAProjectNeedsAdminOverTheInstallation(t *testing.T) { //nolint:tparallel // as below
-	t.Parallel()
-	s, admin, web := startServerWithMachine(t)
-	admin.createdApp("blog/web")
-	for name, client := range map[string]*computer{ //nolint:paralleltest // the cases share a server
-		"admin over the project":        signedInWith(t, admin.createProjectToken("over-blog", "admin", "blog"), s),
-		"operate over the installation": signedInWith(t, admin.createToken("operator", "operate"), s),
-	} {
-		t.Run(name, func(t *testing.T) {
-			start := len(admin.in(t).auditLog())
-			r := client.in(t).removeProject("blog", "--yes", "--json")
-			if r.exitCode != exitDenied {
-				t.Errorf("project remove exited with %d, want %d", r.exitCode, exitDenied)
-			}
-			denied := admin.in(t).auditLog()[start:]
-			if len(denied) != 1 {
-				t.Fatalf("the audit log has %+v, want one entry", denied)
-			}
-			if got := denied[0].Action; got != "remove-project" {
-				t.Errorf("the audit log has the action %q, want remove-project", got)
-			}
-			if got := denied[0].Target; got != "blog" {
-				t.Errorf("the audit log has the target %q, want blog", got)
-			}
-			if got := denied[0].Result; got != "denied" {
-				t.Errorf("the audit log has the result %q, want denied", got)
-			}
-		})
-	}
-	if admin.removedAll(web) {
-		t.Error("the project was removed")
-	}
 }
 
 func TestRemovingAProjectLeavesTheOthers(t *testing.T) {

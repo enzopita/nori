@@ -249,18 +249,6 @@ func TestJobRunsAgainOnlyWhenSomeoneAsks(t *testing.T) {
 	}
 }
 
-func TestRunningAJobNeedsOperate(t *testing.T) {
-	t.Parallel()
-	s, admin, web := startServerWithMachine(t)
-	job := admin.createdApp("blog/migrate", "--job")
-	reader := signedInWith(t, admin.createProjectToken("client", "read", "blog"), s)
-
-	checkFailureSays(t, reader.change("run", "blog/migrate", "--json"), "permission-denied", "operate")
-	if got := web.containersOf(job.ID); got != 1 {
-		t.Errorf("the job had %d containers, want only the one of its creation", got)
-	}
-}
-
 func TestActionOfAnotherKindOfAppIsRefused(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

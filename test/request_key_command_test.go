@@ -2,6 +2,7 @@ package test
 
 import (
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
@@ -171,6 +172,43 @@ func TestCommandRepeatedWithItsKeyAnswersTheSameAndChangesNothing(t *testing.T) 
 			if want := "nothing changes now"; !strings.Contains(again.stderr, want) {
 				t.Errorf("the second time, it printed %q, want it to say %q", again.stderr, want)
 			}
+		})
+	}
+}
+
+// Whatever comes in stdin is no answer to a question that nobody saw.
+func TestCommandThatAsksNeedsYesOutsideATerminal(t *testing.T) {
+	t.Parallel()
+	commands := maps.Clone(changingCommands)
+	withVolumes := commands["project remove"]
+	withVolumes.args = append(slices.Clone(withVolumes.args), "--delete-volumes") // which confirms nothing
+	commands["project remove --delete-volumes"] = withVolumes
+	for name, test := range commands {
+		if !slices.Contains(test.args, "--yes") || name == "import" { // which then only shows its plan
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			args := append(slices.Clone(test.args), "--json")
+			args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--yes" })
+			if test.prepare != nil {
+				args = append(args, test.prepare(t, admin, web)...)
+			}
+			start := len(admin.auditLog())
+
+			r := admin.nori("yes\n", args...)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			refused := parseFailure(t, r.stderr)
+			if want := "confirmation-needed"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if want := "--yes"; !strings.Contains(refused.Error, want) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, want)
+			}
+			checkEntries(t, admin.auditLog()[start:], nil)
 		})
 	}
 }

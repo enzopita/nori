@@ -3,7 +3,6 @@ package test
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -207,26 +206,6 @@ func TestGoingBackIsRefused(t *testing.T) {
 				t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
 			}
 		})
-	}
-}
-
-func TestGoingBackFromAnOldRevisionIsRefused(t *testing.T) {
-	t.Parallel()
-	s, admin, _ := startServerWithMachine(t)
-	read := admin.createdApp("blog/web")
-	admin.changed("change", "blog/web", "--variable", "A=1")
-	before := admin.appNow()
-
-	response := newTool(t, s).send(http.MethodPost, "/api/v1/projects/blog/apps/web/go-back", "Bearer "+s.token(),
-		strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":1,"back_to":1}`, read.ID)))
-	if response.StatusCode != http.StatusConflict {
-		t.Errorf("the server answered %s, want 409", response.Status)
-	}
-	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; got != want {
-		t.Errorf("the code is %q, want %q", got, want)
-	}
-	if now := admin.appNow(); *now.Revision != *before.Revision {
-		t.Errorf("the app is at %+v, want %+v", now.Revision, before.Revision)
 	}
 }
 

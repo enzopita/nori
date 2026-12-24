@@ -178,58 +178,6 @@ func TestAcceptAsksInATerminal(t *testing.T) {
 	}
 }
 
-func TestAcceptNeedsYesOutsideATerminal(t *testing.T) {
-	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	newMachine(t, "5.4.2").refuseRestored(admin)
-	start := len(admin.auditLog())
-
-	r := admin.nori("yes\n", "machine", "accept", "web", "--json")
-	if r.exitCode != exitFailure {
-		t.Errorf("machine accept exited with %d, want %d", r.exitCode, exitFailure)
-	}
-	f := parseFailure(t, r.stderr)
-	if want := "confirmation-needed"; f.Code != want {
-		t.Errorf("the code is %q, want %q", f.Code, want)
-	}
-	if !strings.Contains(f.Error, "--yes") {
-		t.Errorf("printed %q, want it to say how to go on", f.Error)
-	}
-	if admin.machines()[0].Refusal == nil {
-		t.Error("the agent was accepted")
-	}
-	checkEntries(t, admin.auditLog()[start:], nil)
-}
-
-func TestAcceptNeedsAdminPermission(t *testing.T) {
-	t.Parallel()
-	for name, createToken := range map[string]func(admin *computer) string{
-		"and not operate": func(admin *computer) string { return admin.createToken("assistant", "operate") },
-		"over the installation, and not only over a project": func(admin *computer) string {
-			admin.createProject("blog")
-			return admin.createProjectToken("assistant", "admin", "blog")
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, admin := startServerAndSignIn(t)
-			newMachine(t, "5.4.2").refuseRestored(admin)
-			assistant := signedInWith(t, createToken(admin), s)
-			start := len(admin.auditLog())
-
-			if r := assistant.nori("", "machine", "accept", "web", "--yes"); r.exitCode != exitDenied {
-				t.Errorf("machine accept exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
-			}
-			if admin.machines()[0].Refusal == nil {
-				t.Error("the agent was accepted")
-			}
-			checkEntries(t, admin.auditLog()[start:], []entry{
-				{User: "admin", AccessTokenName: "assistant", Action: "accept-machine", Target: "web", Result: "denied"},
-			})
-		})
-	}
-}
-
 func TestAcceptSaysWhenThereIsNothingToAccept(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)

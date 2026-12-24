@@ -157,29 +157,6 @@ func TestRemovingAsksInATerminal(t *testing.T) {
 	}
 }
 
-func TestRemovingNeedsYesOutsideATerminal(t *testing.T) {
-	t.Parallel()
-	_, admin, _ := startServerWithMachine(t)
-	admin.createdApp("blog/web")
-	start := len(admin.auditLog())
-
-	r := admin.nori("yes\n", "app", "remove", "blog/web", "--json")
-	if r.exitCode != exitFailure {
-		t.Errorf("app remove exited with %d, want %d", r.exitCode, exitFailure)
-	}
-	refused := parseFailure(t, r.stderr)
-	if want := "confirmation-needed"; refused.Code != want {
-		t.Errorf("the code is %q, want %q", refused.Code, want)
-	}
-	if !strings.Contains(refused.Error, "--yes") {
-		t.Errorf("printed %q, want it to say how to go on", refused.Error)
-	}
-	if state := admin.appNow().State; state != "running" {
-		t.Errorf("the app is %s, want running", state)
-	}
-	checkEntries(t, admin.auditLog()[start:], nil)
-}
-
 func TestRemovingAsksAgainWhenTheNameIsOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)

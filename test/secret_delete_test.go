@@ -65,21 +65,6 @@ func TestDeletingASecretAsksInATerminal(t *testing.T) { //nolint:tparallel // as
 	}
 }
 
-func TestDeletingASecretNeedsYesOutsideATerminal(t *testing.T) {
-	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	admin.createProject("blog")
-	admin.createSecret("blog/PASSWORD", secretValue)
-
-	r := admin.nori("y\n", "secret", "delete", "blog/PASSWORD", "--json")
-	if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
-		t.Errorf("the code is %q, want %q", got, want)
-	}
-	if got, want := admin.secretNames("blog"), []string{"PASSWORD"}; !slices.Equal(got, want) {
-		t.Errorf("the project has the secrets %q, want %q", got, want)
-	}
-}
-
 func TestSecretInUseIsNotDeleted(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

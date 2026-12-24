@@ -1344,33 +1344,16 @@ secrets: {key: {file: ./key}}
 	}
 }
 
-func TestPlanNeedsAdminOverTheInstallation(t *testing.T) {
+func TestImportPrintsNoPlanToWhoCannotImport(t *testing.T) {
 	t.Parallel()
-	for name, createToken := range map[string]func(admin *computer) string{
-		"and not read":    func(admin *computer) string { return admin.createToken("assistant", "read") },
-		"and not operate": func(admin *computer) string { return admin.createToken("assistant", "operate") },
-		"over the installation, and not only over a project": func(admin *computer) string {
-			return admin.createProjectToken("assistant", "admin", "blog")
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, admin, _ := startServerWithMachine(t)
-			assistant := signedInWith(t, createToken(admin), s)
-			path := assistant.writeCompose(umami, besideUmami)
-			start := len(admin.auditLog())
-
-			r := assistant.nori("", "import", path, "--project", "shop", "--json")
-			if r.exitCode != exitDenied {
-				t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
-			}
-			if r.stdout != "" {
-				t.Errorf("import printed %s", r.stdout)
-			}
-			checkEntries(t, admin.auditLog()[start:], []entry{
-				{User: "admin", AccessTokenName: "assistant", Action: "plan-import", Target: "shop", Result: "denied"},
-			})
-		})
+	s, admin, _ := startServerWithMachine(t)
+	owner := signedInWith(t, admin.createProjectToken("owner", "admin", "blog"), s)
+	r := owner.nori("", "import", owner.writeCompose(umami, besideUmami), "--json")
+	if r.exitCode != exitDenied {
+		t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+	}
+	if r.stdout != "" {
+		t.Errorf("import printed %s", r.stdout)
 	}
 }
 

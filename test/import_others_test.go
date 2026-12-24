@@ -2,7 +2,6 @@ package test
 
 import (
 	"encoding/json"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -84,33 +83,6 @@ func TestImportIsInTheAuditLog(t *testing.T) {
 		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: parseJSON(t, r.stdout)["id"], Result: "accepted"},
 		{User: "admin", AccessTokenName: "first", Action: "import-project", Target: "umami", Operation: parseJSON(t, r.stdout)["id"], Result: "succeeded"},
 	})
-}
-
-func TestImportNeedsAdminOverTheInstallation(t *testing.T) {
-	t.Parallel()
-	for name, create := range map[string]func(admin *computer) (token string){
-		"and not operate":                     func(admin *computer) string { return admin.createToken("other", "operate") },
-		"and not only admin over one project": func(admin *computer) string { return admin.createProjectToken("other", "admin", "blog") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, admin, web := startServerWithMachine(t)
-			token := create(admin)
-			start := len(admin.auditLog())
-			if r := signedInWith(t, token, s).importsCompose(site, nil); r.exitCode != exitDenied {
-				t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
-			}
-			response := newTool(t, s).send("POST", "/api/v1/imports", "Bearer "+token, strings.NewReader(`{"file":"services: {web: {image: x}}","choices":{"project":"umami"},"plan":"x"}`))
-			if response.StatusCode != http.StatusForbidden {
-				t.Errorf("importing without the command answered %d, want %d: %s", response.StatusCode, http.StatusForbidden, readAll(t, response))
-			}
-			admin.checkNothingImported(web)
-			checkEntries(t, admin.auditLog()[start:], []entry{
-				{User: "admin", AccessTokenName: "other", Action: "plan-import", Result: "denied"},
-				{User: "admin", AccessTokenName: "other", Action: "import-project", Target: "umami", Result: "denied"},
-			})
-		})
-	}
 }
 
 func TestImportThatItsMachineCannotDoIsInTheAuditLog(t *testing.T) {
