@@ -234,6 +234,30 @@ func TestAgentAsksTheServerBeforeItRunsAChangedConfigFile(t *testing.T) {
 	}
 }
 
+// The app was applied while it was stopped, and someone made it run since. To repair that, the
+// agent needs an order that still counts.
+func TestAgentAsksTheServerBeforeItStopsAnApp(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.admin.createSecret("blog/PASSWORD", secretValue)
+	created := i.admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+	i.admin.changed("stop", "blog/web")
+	i.web.keepsFile("ls-secret-held", "")
+	operation := readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+	i.killsAgentWaitingFor("ls-secret")
+	i.server.stop()
+	i.web.writesUnit(created.ID, i.web.unitOfApp(created.ID)+"\n[Install]\nWantedBy=default.target\n")
+	i.web.asksSystemd("start", created.ID)
+
+	i.checkWaitsForServer(i.web.startAgentOffline(), operation)
+	if state := i.web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
+		t.Errorf("without the server, the app is %+v, want it to run", state)
+	}
+	if !i.web.startsWithMachine(created.ID) {
+		t.Error("without the server, the app does not start with the machine anymore")
+	}
+}
+
 // editsFileOfApp changes the config files of an app that have a text, as a person would.
 func (c *computer) editsFileOfApp(id, from, to string) {
 	c.t.Helper()

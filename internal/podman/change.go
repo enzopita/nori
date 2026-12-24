@@ -259,6 +259,9 @@ func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	if order.Run != 0 { // each time that a job runs has its own mark in the unit
 		return isOfOperation(unit, order.Operation), nil
 	}
+	if order.Stopped {
+		return false, nil
+	}
 	if !isUnitLeftBy(order, made, unit) || !strings.HasSuffix(unit, installSection) {
 		return false, nil
 	}
