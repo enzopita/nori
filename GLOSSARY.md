@@ -77,7 +77,7 @@ A value that belongs to a **Project** and that its **Apps** use by name, such as
 _Avoid_: Environment variable, credential
 
 **Outdated**:
-The state of an **App** whose next start uses an older value of a **Secret** than its **Project** has, because the new one did not reach it. Applying the **App** again gives it the new value. It is not **Drift**, because the **App** is as Nori recorded it.
+The state of an **App** of which Nori did not confirm that it has the current value of a **Secret** of its **Project**, since someone replaced that. Applying the **App** again gives it that value. It is not **Drift**, which an **App** can have besides it.
 _Avoid_: Stale, out of sync
 
 **Registry Credential**:

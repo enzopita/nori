@@ -470,12 +470,12 @@ The apps that run get a new container with the new value, each one after the [ot
 | `updated` | runs with the new value |
 | `prepared` | is stopped or a job, and gets the new value once it starts or runs |
 | `not-ready` | has the new value, and did not become ready with it. Its machine goes on starting it |
-| `outdated` | has the value from before, or was [changed by hand meanwhile](#an-app-that-is-not-as-nori-recorded-it) |
+| `outdated` | is not confirmed to have the new value. It has the one from before, or nobody knows, for example because someone [changed it by hand](#an-app-that-is-not-as-nori-recorded-it) |
 | `unknown` | nobody knows which value it has, because its machine did not say how it ended |
 
 If an app did not become ready or did not receive the value, the command exits with 7. **Nothing is undone**, because the old password may not work anymore: the secret keeps the new value.
 
-An outdated app goes on as it is, also after a restart. `nori app list`, `nori app show` and `nori secret list` say which ones are outdated. To give an app the new value, [apply it again](#an-app-that-is-not-as-nori-recorded-it):
+Nori leaves an outdated app as it is, also when the machine starts again. `nori app list`, `nori app show` and `nori secret list` say which ones are outdated. To give an app the new value, [apply it again](#an-app-that-is-not-as-nori-recorded-it):
 
 ```sh
 nori app apply blog/web

@@ -122,7 +122,7 @@ func (r *replacement) checkReceives(t *testing.T, on *machine, value string) {
 func (r *replacement) checkRepairs(t *testing.T) {
 	t.Helper()
 	name := "blog/" + r.on.system + "-web"
-	if shown, want := r.home.must(t, "nori app show "+name), "Outdated: this app has the value from before of PASSWORD"; !strings.Contains(shown, want) {
+	if shown, want := r.home.must(t, "nori app show "+name), "Outdated: Nori did not confirm that this app has the current value of PASSWORD"; !strings.Contains(shown, want) {
 		t.Errorf("app show printed:\n%s\nwant it to say %q", shown, want)
 	}
 	t.Log(r.home.must(t, "nori app apply "+name))
@@ -143,7 +143,7 @@ func (r *replacement) checkIsNotChanged(t *testing.T) {
 		if refused.exitCode != conflict {
 			t.Errorf("app %s exited with %d, want %d: %s", change, refused.exitCode, conflict, refused.stderr)
 		}
-		if want := "still has an older secret value"; !strings.Contains(refused.stderr, want) {
+		if want := "Nori did not confirm that the app"; !strings.Contains(refused.stderr, want) {
 			t.Errorf("app %s printed %q, want it to say %q", change, refused.stderr, want)
 		}
 	}

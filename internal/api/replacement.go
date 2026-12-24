@@ -111,10 +111,10 @@ type ReplacedApp struct {
 	App     AppName      `json:"app" doc:"Name of the app"`
 	AppID   AppID        `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine MachineName  `json:"machine" doc:"Name of the machine of the app"`
-	Result  SecretResult `json:"result" doc:"With replacing, the machine did not end its part. With updated, the app runs with the new value. With not-ready, it has the new value, and did not become ready with it. With prepared, it gets the new value the next time that it starts. With outdated, it has the value from before, until someone applies it again, unless it is unrestored. With unknown, nobody knows which value it has"`
+	Result  SecretResult `json:"result" doc:"With replacing, the machine did not end its part. With updated, the app runs with the new value. With not-ready, it has the new value, and did not become ready with it. With prepared, it gets the new value the next time that it starts. With outdated, Nori did not confirm that it has the new value, and applying it again gives it that one: until then, it has the value from before, unless it is unrestored. With unknown, nobody knows which value it has"`
 	Reason  string       `json:"reason,omitempty" doc:"Why the app does not run with the new value, for a person"`
 	// Unrestored is only with SecretOutdated.
-	Unrestored bool `json:"unrestored,omitempty" doc:"Whether nobody knows which value an outdated app has, or whether it still runs, because Nori left it as someone changed it on its machine meanwhile. Applying the app again gives it the new value"`
+	Unrestored bool `json:"unrestored,omitempty" doc:"Whether nobody knows which value an outdated app has, or whether it still runs, because its machine failed after it began to give it the new one, or because someone changed it there. Applying the app again gives it the new value"`
 	Gone       bool `json:"gone,omitempty" doc:"Whether the app does not exist anymore. It is only where the operation can say the same"`
 }
 

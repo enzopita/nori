@@ -6,8 +6,13 @@ import (
 	"testing"
 )
 
-// saysOutdated is why Nori does not change blog/web while it has an older value of a secret.
-const saysOutdated = "the app blog/web still has an older secret value. " +
+// showsOutdated is what nori app show says of an app that may not have the value of now of
+// PASSWORD.
+const showsOutdated = "Outdated: Nori did not confirm that this app has the current value of PASSWORD"
+
+// saysOutdated is why Nori does not change blog/web while it may not have the value of now of
+// a secret.
+const saysOutdated = "Nori did not confirm that the app blog/web has the current values of its secrets. " +
 	"Check that the services it uses accept the current values, then run nori app apply blog/web before changing it"
 
 // outdates replaces PASSWORD while the machine is offline. So its apps have the value from

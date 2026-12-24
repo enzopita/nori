@@ -40,9 +40,9 @@ var (
 	ErrRevisionChanged = errors.New("the app has another revision now, and nothing changed")
 	// ErrDrift means that an app is not as Nori recorded it. A DriftError says how.
 	ErrDrift = app.ErrDrift
-	// ErrAppOutdated means that Nori does not change an app that should run while it has an
-	// older value of a secret. An AppOutdatedError says which app it is.
-	ErrAppOutdated = errors.New("the app still has an older secret value")
+	// ErrAppOutdated means that Nori does not change an app that should run while it may not
+	// have the current value of a secret. An AppOutdatedError says which app it is.
+	ErrAppOutdated = errors.New("the app may not have the current values of its secrets")
 	// ErrMachineOffline means that nothing can be done on a machine for now, and that
 	// nothing was.
 	ErrMachineOffline = errors.New("the machine is offline, and nothing changed")
@@ -86,7 +86,7 @@ func (e DriftError) Error() string {
 type AppOutdatedError struct{ App string }
 
 func (e AppOutdatedError) Error() string {
-	return fmt.Sprintf("the app %s still has an older secret value. "+
+	return fmt.Sprintf("Nori did not confirm that the app %s has the current values of its secrets. "+
 		"Check that the services it uses accept the current values, then run nori app apply %[1]s before changing it", e.App)
 }
 
@@ -748,7 +748,7 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action ap
 		if !isOnline(machines, found.Machine.Fingerprint) {
 			return StartedChange{}, access.RefusedError{Reason: ErrMachineOffline}
 		}
-		// A change that does not work gives the app its unit from before again, with the older
+		// A change that does not work gives the app its unit from before again, with an older
 		// value, which someone may have replaced because it leaked. A stopped app does not start
 		// with that value, and a job never goes back.
 		if action.Changes() && !found.Document.Job && found.ShouldRun && len(found.Outdated) > 0 {

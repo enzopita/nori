@@ -322,8 +322,9 @@ const (
 	SecretNotReady SecretResult = "not-ready"
 	// SecretPrepared means that the app gets the new value the next time that it starts.
 	SecretPrepared SecretResult = "prepared"
-	// SecretOutdated means that the app has the value from before until it is applied again,
-	// or, if it is Unrestored, that nobody knows which value it has until then.
+	// SecretOutdated means that Nori did not confirm that the app has the new value, which it
+	// gets once it is applied again. Until then, it has the one from before, or, if it is
+	// Unrestored, nobody knows which one.
 	SecretOutdated SecretResult = "outdated"
 	// SecretUnknown means that nobody knows which value the app has.
 	SecretUnknown SecretResult = "unknown"

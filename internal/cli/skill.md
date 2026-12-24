@@ -104,7 +104,7 @@ The value from before is gone for good, every running app that uses the secret g
   nori secret replace blog/SESSION_KEY --generate --yes --json
   ```
 
-The `apps` of the operation say what happened to each one. An app that is `outdated` runs with the value from before, and `nori app apply blog/web` gives it the new one. If it is also `unrestored`, someone changed it on its machine meanwhile: nobody knows which value it has, and it can be stopped. Applying it again loses that change, so ask the person first.
+The `apps` of the operation say what happened to each one. If one is `outdated`, Nori did not confirm that it has the new value, and `nori app apply blog/web` gives it that one. If it is also `unrestored`, nobody knows which value it has, and it can be stopped: its machine failed in the middle, or someone changed the app there, as the `reason` says. Applying it again loses such a change, so ask the person first.
 
 ## Import a Compose file
 
@@ -150,7 +150,7 @@ Ask in the same way before `nori secret delete`, `nori registry remove`, `nori t
 | `revision-changed` | 8 | Someone else changed it, and you changed nothing. Read it again, and decide with the person. |
 | `operation-running` | 8 | Something else is being done to it. Follow the `operation` of the error, and then look again. |
 | `drift` | 8 | The app is not as Nori recorded it. Show the person the `drift` of `nori app show blog/web --json`. `nori app apply blog/web` repairs it and loses what was changed by hand, so they decide. |
-| `app-outdated` | 8 | The app has an older secret value. Show the person the `outdated` names from `nori app show blog/web --json`. Ask before applying the current values. |
+| `app-outdated` | 8 | Nori did not confirm that the app has the current values of its secrets. Show the person the `outdated` names from `nori app show blog/web --json`. Ask before applying the current values. |
 | `plan-changed` | 8 | What the import would create is not the same anymore, and nothing was created. Ask for a new plan, and show it to the person. |
 | `in-use` | 8 | The error names what uses it. Read that, and tell the person. |
 | `machine-offline` | 9 | Nothing changed, and nothing happens later. Tell the person, and try again once `nori machine list --json` shows the machine online. |

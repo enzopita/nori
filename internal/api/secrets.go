@@ -36,7 +36,7 @@ type Secret struct {
 	Name      SecretName  `json:"name" doc:"Name of the secret, which no other secret of the project has"`
 	ChangedAt time.Time   `json:"changed_at" doc:"When the secret got the value that it has"`
 	Apps      []AppName   `json:"apps" doc:"Names of the apps that use the secret, in their current revision or in an operation that did not end"`
-	Outdated  []AppName   `json:"outdated,omitempty" doc:"Names of the apps that have the value from before, because they did not get the new one when someone replaced the secret. It is missing if there is none"`
+	Outdated  []AppName   `json:"outdated,omitempty" doc:"Names of the apps of which Nori did not confirm that they have the value of now, since someone replaced the secret. It is missing if there is none"`
 }
 
 // CheckUnused returns why the API would refuse to delete the secret, if apps use it. A

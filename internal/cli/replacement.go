@@ -29,8 +29,8 @@ This does not change the password inside a database, or in any other service tha
 checks it. The apps cannot connect until both have the same one.
 
 If an app does not become ready with the new value, nothing is undone, and the
-command exits with 7. It says what happened to each app. One that is outdated has the
-value from before, until nori app apply gives it the new one.
+command exits with 7. It says what happened to each app. If one is outdated, Nori did
+not confirm that it has the new value. To give it that one, run nori app apply.
 
 All the machines of the apps have to be online. With --skip-offline, the apps of the
 others stay outdated.`,
@@ -225,13 +225,14 @@ func partName(part api.OperationPart) string {
 	return fmt.Sprintf("%s on %s", part.App, part.Machine)
 }
 
-// shownOutdated says of which secrets an app has an older value, and what a person can do.
+// shownOutdated says of which secrets an app may not have the value of now, and what a person
+// can do.
 // It is empty if there is none.
 func shownOutdated(secrets []api.SecretName, name string) string {
 	if len(secrets) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Outdated: this app has the value from before of %s\n  To give it the one of now: nori app apply %s\n",
+	return fmt.Sprintf("Outdated: Nori did not confirm that this app has the current value of %s\n  To give it that one: nori app apply %s\n",
 		shownList(each(secrets, func(s api.SecretName) string { return string(s) })), name)
 }
 

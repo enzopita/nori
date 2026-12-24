@@ -18,12 +18,12 @@ const (
 		WHERE used.secret_id = secrets.id AND holding.app_id = apps.id AND (holding.ended_at IS NULL OR holding.id = revisions.operation_id))`
 	// replacer is the ID of the operation that is replacing the secret of the row, or empty.
 	replacer = `coalesce((SELECT id FROM operations WHERE secret_id = secrets.id AND ended_at IS NULL), '')`
-	// outdatedNames is a list in JSON of the names of the secrets of which the app of the
-	// row has an older value.
+	// outdatedNames is a list in JSON of the names of the secrets of which the last value that
+	// the app of the row surely got is an older one.
 	outdatedNames = `(SELECT json_group_array(secrets.name ORDER BY secrets.name) FROM app_secrets JOIN secrets ON secrets.id = app_secrets.secret_id
 		WHERE app_secrets.app_id = apps.id AND app_secrets.version < secrets.version)`
-	// outdatedApps is a list in JSON of the names of the apps that have an older value of the
-	// secret of the row.
+	// outdatedApps is a list in JSON of the names of the apps of which the last value of the
+	// secret of the row that they surely got is an older one.
 	outdatedApps = `(SELECT json_group_array(apps.name ORDER BY apps.name) FROM app_secrets JOIN apps ON apps.id = app_secrets.app_id
 		WHERE app_secrets.secret_id = secrets.id AND app_secrets.version < secrets.version AND apps.removed_at IS NULL)`
 )
@@ -78,7 +78,7 @@ type Receivers struct {
 	// Running are the jobs that run with the value that they received, and get the new one
 	// the next time that they run.
 	Running []App
-	// Outdated are the ones that keep the value from before until someone applies them again.
+	// Outdated are the ones that get nothing until someone applies them again.
 	Outdated []App
 }
 

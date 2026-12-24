@@ -91,8 +91,8 @@ func (r *interruptedReplacement) checkReserved(apps ...string) {
 // gives it the new one.
 func (r *interruptedReplacement) checkOutdated() {
 	r.t.Helper()
-	if want := "Outdated: this app has the value from before of PASSWORD"; !strings.Contains(r.admin.nori("", "app", "show", "blog/api").stdout, want) {
-		r.t.Errorf("app show does not say %q", want)
+	if !strings.Contains(r.admin.nori("", "app", "show", "blog/api").stdout, showsOutdated) {
+		r.t.Errorf("app show does not say %q", showsOutdated)
 	}
 	r.admin.changed("apply", "blog/api")
 	if got := r.db.variablesInSecrets(r.api.ID)["A"]; got != newSecretValue {

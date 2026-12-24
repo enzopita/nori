@@ -36,7 +36,7 @@ type App struct {
 	Changing app.Action
 	// Removing says that a machine began to remove the whole project, or is about to.
 	Removing bool
-	// Outdated are the names of the secrets of which the app has an older value, until it is
+	// Outdated are the names of the secrets of which the app may have an older value, until it is
 	// applied again. It is empty while an operation gives the app the value that they have.
 	Outdated []string
 	// LastRun is the last time that the job ran, or may be running, or nil if there is

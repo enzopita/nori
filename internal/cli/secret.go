@@ -195,7 +195,7 @@ func (r changeRun) deleteSecret(project string, name api.SecretName, yes bool) e
 	}
 }
 
-// usersOf names the apps that use a secret, and says which ones have the value from before.
+// usersOf names the apps that use a secret, and says which ones may not have the value of now.
 func usersOf(secret api.Secret) string {
 	names := make([]string, 0, len(secret.Apps))
 	for _, name := range secret.Apps {

@@ -321,6 +321,9 @@ func TestFailedReplacementNamesTheValueOnlyIfItIsSure(t *testing.T) {
 				t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
 			}
 			i.admin.checkWatchSays(whole.ID, test.says)
+			if shown := i.admin.nori("", "app", "show", "blog/web").stdout; !strings.Contains(shown, showsOutdated) {
+				t.Errorf("app show prints:\n%s\nwant it to say %q", shown, showsOutdated)
+			}
 
 			i.admin.changed("apply", "blog/web")
 			i.checkOutdated("blog/web")

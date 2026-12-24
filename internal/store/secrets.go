@@ -18,7 +18,7 @@ type Secret struct {
 	// Apps are the names of the apps that use it: in their current revision, or in an
 	// operation that did not end.
 	Apps []string
-	// Outdated are the names of the ones that have an older value.
+	// Outdated are the names of the ones that may not have the current value.
 	Outdated []string
 	Version  int64 // of the value, which is higher each time that someone replaces it
 	// Replacer is the ID of the operation that is replacing the value, or empty.
