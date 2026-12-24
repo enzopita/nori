@@ -5,28 +5,45 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
+// unfinishedName matches the name that a file of Nori has until its content is whole.
+var unfinishedName = regexp.MustCompile("-[0-9]+$")
+
 // filesOfApps returns the content of each config file that the computer has for its
-// apps.
+// apps. While an agent writes a file there or removes one, it waits and looks at all of them
+// again. One that stays unfinished, because something killed the agent, fails the test.
 func (c *computer) filesOfApps() []string {
 	c.t.Helper()
 	var contents []string
 	folder := filepath.Join(c.home, ".local", "share", "nori-apps")
-	err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Name() == "written.json" || entry.Name() == "last-operation.json" { // which are not of a person
+	waitUntil(c.t, "every file of the apps in "+folder+" is whole", func() bool {
+		contents = nil
+		unfinished := false
+		err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+			if path == folder && errors.Is(err, fs.ErrNotExist) {
+				return nil // the computer never had an app
+			}
+			if err != nil || entry.IsDir() || entry.Name() == "written.json" || entry.Name() == "last-operation.json" { // which are not of a person
+				return err
+			}
+			if unfinishedName.MatchString(entry.Name()) {
+				unfinished = true
+				return fs.SkipAll
+			}
+			content, err := os.ReadFile(path)
+			contents = append(contents, string(content))
 			return err
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			c.t.Fatal(err)
 		}
-		content, err := os.ReadFile(path)
-		contents = append(contents, string(content))
-		return err
+		return err == nil && !unfinished
 	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		c.t.Fatal(err)
-	}
 	slices.Sort(contents)
 	return contents
 }
