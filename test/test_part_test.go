@@ -33,9 +33,10 @@ case "$*" in
 "test -list "*" ./...") cat listed; exit "$(cat code)" ;;
 "test -list ^TestPodman ./test") grep '^TestPodman' listed; exit "$(cat code)" ;;
 "test -list "*" ./test") cat listed; exit "$(cat code)" ;;
-"test -race -count=1 ./internal/...") echo once >>others ;;
+"list ./...") printf 'nori/%s\n' cmd/nori internal/app test test/machines/addresses ;;
+"test -race "*) echo "$*" >>others ;;
 "test -count=1 -timeout 20m -run "*" -parallel 8 ./...") echo "$6" >ran ;;
-"test -count=1 -timeout 20m -run "*" ./test") echo "$6" >ran ;;
+"test -count=1 -timeout 20m -run "*" -skip TestAlone ./test") echo "$6" >ran ;;
 "test -count=1 -timeout 20m -run "*" -v -parallel 8 -skip TestPodmanAlone ./test") echo "$6" >ran ;;
 *) echo "the stand-in for go does not know: $*" >&2; exit 64 ;;
 esac
@@ -138,7 +139,7 @@ func TestPartsLookForDataRacesInEveryPackage(t *testing.T) {
 	names := []string{"TestApp", "TestAppStops", "TestStops"}
 	g := newGoWithTests(t, names...)
 	g.env = []string{"NORI_TEST_RACE=1"}
-	parts := g.partsWith(names)
+	parts := g.partsWith(names, "-skip", "TestAlone")
 	for _, name := range names {
 		if parts[name] != 1 {
 			t.Errorf("%s is in %d parts, want 1", name, parts[name])
@@ -148,8 +149,8 @@ func TestPartsLookForDataRacesInEveryPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no part has the other packages: %v", err)
 	}
-	if got := strings.Count(string(others), "once"); got != 1 {
-		t.Errorf("%d parts have the other packages, want 1", got)
+	if want := "test -race -count=1 -skip TestAlone nori/cmd/nori nori/internal/app nori/test/machines/addresses\n"; string(others) != want {
+		t.Errorf("for the other packages, the parts ran go with\n%swant\n%s", others, want)
 	}
 }
 

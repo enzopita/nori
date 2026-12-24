@@ -33,7 +33,10 @@ elif [ -n "${NORI_TEST_RACE:-}" ]; then
   # The tests in ./test build a nori that finds data races. The others are in the program
   # that they test, and take a minute together.
   packages=./test
-  [ "$part" != 1 ] || go test -race -count=1 ./internal/...
+  if [ "$part" = 1 ]; then
+    others=$(go list ./... | grep -v '/test$')
+    go test -race -count=1 "$@" $others
+  fi
 fi
 
 listed=$(go test -list "$names" "$packages") || fail "go cannot list the tests: $listed"

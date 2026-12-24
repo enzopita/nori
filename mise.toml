@@ -35,7 +35,7 @@ run = "scripts/test-part.sh"
 description = "Run the tests on a nori that stops at a data race. Needs a C compiler"
 env = { NORI_TEST_RACE = "1" }
 run = [
-  "go test -race -count=1 ./internal/...",
+  "go test -race -count=1 $(go list ./... | grep -v '/test$')",
   "go test -count=1 -timeout 30m ./test", # it takes more than the default of 10 minutes on the machines of GitHub
 ]
 
