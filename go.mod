@@ -6,7 +6,7 @@ require (
 	github.com/compose-spec/compose-go/v2 v2.18.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/distribution/reference v0.6.0
-	github.com/mattn/go-shellwords v1.0.12
+	github.com/mattn/go-shellwords v1.0.17
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/sirupsen/logrus v1.10.1
 	github.com/spf13/cobra v1.10.2
