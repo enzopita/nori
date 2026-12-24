@@ -511,8 +511,26 @@ func (s systemd) showApps(properties []string, units ...string) error {
 			shown = append(shown, text)
 		}
 	}
+	if len(units) > 1 {
+		if err := s.holdLook(); err != nil {
+			return err
+		}
+	}
 	fmt.Print(strings.Join(shown, "\n"))
 	return nil
+}
+
+// holdLook makes whoever looks at the apps first after holdsNextLook wait to see what
+// systemd found. The ones who look later do not wait.
+func (s systemd) holdLook() error {
+	err := os.Rename(s.state("next-look-held"), s.state("look-held"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.waitWhile("look-held")
 }
 
 func (s systemd) propertiesOf(unit string, state appState, properties []string) (string, error) {
@@ -646,6 +664,20 @@ func (c *computer) holdsAnswers() (release func()) {
 func (c *computer) holdsChecks() (release func()) {
 	c.t.Helper()
 	return c.makesSystemd("checks-held")
+}
+
+// holdsNextLook makes the machine answer late the next time that the server asks how its apps
+// are: with how they were then, once the test calls release. The server does not wait for more
+// than 5 seconds.
+func (c *computer) holdsNextLook() (release func()) {
+	c.t.Helper()
+	c.makesSystemd("next-look-held")
+	return func() {
+		c.t.Helper()
+		if err := os.Remove(c.systemd().state("look-held")); err != nil {
+			c.t.Fatal(err)
+		}
+	}
 }
 
 // runsAppsAgain undoes failsToRunApps, for the next time that an app starts.
