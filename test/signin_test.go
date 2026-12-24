@@ -39,24 +39,29 @@ func TestFirstStartPrintsAnAccessTokenOnce(t *testing.T) {
 }
 
 // modes returns the mode of everything in a directory, and of the directory
-// itself, by path.
+// itself, by path. If a program that runs gives a file another name meanwhile, it looks
+// at all of them again, because it can have passed that name already.
 func modes(t *testing.T, dir string) map[string]fs.FileMode {
 	t.Helper()
-	found := map[string]fs.FileMode{}
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	var found map[string]fs.FileMode
+	waitUntil(t, "no file of "+dir+" goes away while the test looks at the modes", func() bool {
+		found = map[string]fs.FileMode{}
+		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			found[path] = info.Mode()
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		found[path] = info.Mode()
-		return nil
+		return err == nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	return found
 }
 
