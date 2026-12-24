@@ -30,15 +30,21 @@ func Examine(ctx context.Context) (Examination, error) {
 	if m.user.Uid == "0" {
 		return Examination{}, errRoot
 	}
+	lingering := m.checkLingering()
+	controllers, limits := m.controllers()
+	noSession := lingering != nil || limits != nil
+	if limits == nil {
+		limits = m.checkResourceLimits(controllers)
+	}
 	problems := []api.Problem{} // a tool expects a list, although it is empty
 	for _, problem := range []*api.Problem{
 		m.checkClock(ctx), // first, because a wrong one makes installing Podman fail
-		m.checkPodman(ctx),
+		m.checkPodman(ctx, noSession),
 		m.checkSystemd(ctx),
 		m.checkUserIDs(),
 		m.checkFirstPort(),
-		m.checkLingering(),
-		m.checkResourceLimits(),
+		lingering,
+		limits,
 		m.checkJournal(ctx),
 	} {
 		if problem != nil {
