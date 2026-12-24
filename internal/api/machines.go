@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -38,7 +38,7 @@ type MachineDescription struct {
 // Check returns why the API would refuse the description, if it would.
 func (d MachineDescription) Check() error {
 	if d.Architecture != "amd64" && d.Architecture != "arm64" {
-		return fmt.Errorf("%q is not an architecture that Nori runs on", d.Architecture)
+		return errors.New("what the machine says is not an architecture that Nori runs on")
 	}
 	return podmanVersionRule.check(string(d.PodmanVersion))
 }
@@ -49,10 +49,50 @@ type Machine struct {
 	Online   bool        `json:"online" doc:"Whether the agent of the machine is connected to the server"`
 	LastSeen time.Time   `json:"last_seen" doc:"When the server last heard from the machine"`
 	MachineDescription
+	Refusal *Refusal `json:"refusal,omitempty" doc:"Present if the server refused the agent of the machine and accepted none since, so the machine is offline"`
+}
+
+// Refusal says why the server refused the agent of a machine. The agent goes on
+// trying, and can be accepted.
+type Refusal struct {
+	ID     string        `json:"id" doc:"Identifies the agent and the reason, to accept that agent"`
+	Reason RefusalReason `json:"reason" doc:"With old-number, the agent does not have the number that the server gave on the last connection of the machine. With missing-operation, it has no record, or an old one, of an operation that the server let it begin. Either way, it is a copy, or the machine or the server was restored from a backup, or the connection failed at the wrong moment"`
+	// Operations is empty for most agents with an old number.
+	Operations []string `json:"operations" doc:"IDs of the operations that the server let the machine begin, and of which the agent has no record, or an old one. Accepting the agent ends them as abandoned"`
+}
+
+// RefusalReason is why the server refused an agent.
+type RefusalReason string
+
+// The reasons.
+const (
+	ReasonOldNumber        RefusalReason = access.ReasonOldNumber
+	ReasonMissingOperation RefusalReason = access.ReasonMissingOperation
+)
+
+// Schema lists the reasons.
+func (RefusalReason) Schema(huma.Registry) *huma.Schema {
+	return enumOf(ReasonOldNumber, ReasonMissingOperation)
+}
+
+// Acceptance is what a caller says to accept an agent that the server refused.
+type Acceptance struct {
+	Refusal string `json:"refusal" maxLength:"64" doc:"ID of the refusal of the machine, as the list of machines has it. If the agent or the reason changed since, nothing is accepted"`
+}
+
+// AcceptedAgent is an agent that the server refused, and that can connect now.
+type AcceptedAgent struct {
+	Machine MachineName   `json:"machine" doc:"Name of the machine"`
+	Reason  RefusalReason `json:"reason" doc:"Why the server had refused the agent"`
 }
 
 func machineOf(machine access.Machine) Machine {
+	var refusal *Refusal
+	if machine.Refusal != nil {
+		refusal = &Refusal{ID: machine.Refusal.ID, Reason: RefusalReason(machine.Refusal.Reason), Operations: machine.Refusal.Without}
+	}
 	return Machine{
+		Refusal:       refusal,
 		Name:          MachineName(machine.Name),
 		Online:        machine.Online,
 		LastSeen:      machine.LastSeen,
@@ -67,9 +107,9 @@ type Machines struct {
 }
 
 // CreatedJoinToken is a new join token, along with what a machine needs to use
-// it.
+// it. A request that repeats the one that created it does not get the token.
 type CreatedJoinToken struct {
-	Secret    string    `json:"join_token" doc:"The join token itself. The server does not keep it, so it cannot be shown again"`
+	Secret    string    `json:"join_token,omitempty" doc:"The join token itself. The server does not keep it, so only the first answer to a request has it. If it was lost, create another. The lost one expires by itself"`
 	ExpiresAt time.Time `json:"expires_at" doc:"When the join token stops working, unless a machine uses it before"`
 	ListensOn string    `json:"listens_on" doc:"Address that the server listens on, which other machines may know by another name"`
 }
@@ -93,44 +133,53 @@ func (r routes) registerMachines() {
 		Method:      http.MethodGet,
 		Path:        MachinesPath,
 		Summary:     "List the machines",
-	}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
+	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
 		machines, err := r.control.Machines(ctx)
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &listResponse{Body: Machines{Machines: each(machines, machineOf)}}, nil
 	})
 
-	register(r.api, huma.Operation{
+	registerChangeWithoutAnswer(r, huma.Operation{
 		OperationID: "remove-machine",
 		Method:      http.MethodDelete,
 		Path:        MachinesPath + "/{name}",
-		Summary:     "Remove a machine, whose agent is disconnected and cannot connect again",
-		Errors:      []int{http.StatusForbidden, http.StatusNotFound},
-	}, func(ctx context.Context, request *struct {
+		Summary:     "Remove a machine that no project uses, whose agent is disconnected and cannot connect again",
+	}, []failure{permissionDenied, machineNotFound, machineInUse}, func(ctx context.Context, by access.Identity, request *struct {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
-	) (*struct{}, error) {
-		if err := r.control.RemoveMachine(ctx, identityFrom(ctx), string(request.Name)); err != nil {
-			return nil, apiError(err)
-		}
-		return nil, nil //nolint:nilnil // Huma answers that there is no content
+	) error {
+		return r.projects.RemoveMachine(ctx, by, string(request.Name))
 	})
 
-	type createResponse struct{ Body CreatedJoinToken }
-	register(r.api, huma.Operation{
+	accepted := func(agent access.AcceptedAgent) AcceptedAgent {
+		return AcceptedAgent{Machine: MachineName(agent.Machine), Reason: RefusalReason(agent.Reason)}
+	}
+	registerChange(r, huma.Operation{
+		OperationID: "accept-machine",
+		Method:      http.MethodPost,
+		Path:        MachinesPath + "/{name}/accept",
+		Summary:     "Accept the agent of a machine that the server refused, which then connects by itself",
+	}, []failure{permissionDenied, machineNotFound, refusalChanged}, accepted, func(ctx context.Context, by access.Identity, request *struct {
+		Name MachineName `path:"name" doc:"Name of the machine"`
+		Body Acceptance
+	},
+	) (access.AcceptedAgent, error) {
+		return r.projects.AcceptMachine(ctx, by, string(request.Name), request.Body.Refusal)
+	})
+
+	created := func(token access.NewJoinToken) CreatedJoinToken {
+		return CreatedJoinToken{Secret: token.Secret, ExpiresAt: token.ExpiresAt, ListensOn: r.listensOn}
+	}
+	registerChange(r, huma.Operation{
 		OperationID:   "create-join-token",
 		Method:        http.MethodPost,
 		Path:          JoinTokensPath,
 		Summary:       "Create a join token, with which one machine can join",
 		DefaultStatus: http.StatusCreated,
-		Errors:        []int{http.StatusForbidden},
-	}, func(ctx context.Context, _ *struct{}) (*createResponse, error) {
-		token, expiresAt, err := r.control.CreateJoinToken(ctx, identityFrom(ctx))
-		if err != nil {
-			return nil, apiError(err)
-		}
-		return &createResponse{Body: CreatedJoinToken{Secret: token, ExpiresAt: expiresAt, ListensOn: r.listensOn}}, nil
+	}, []failure{permissionDenied}, created, func(ctx context.Context, by access.Identity, _ *struct{}) (access.NewJoinToken, error) {
+		return r.control.CreateJoinToken(ctx, by)
 	})
 
 	type joinResponse struct{ Body JoinedMachine }
@@ -141,17 +190,19 @@ func (r routes) registerMachines() {
 		Summary:       "Join a machine, with a join token instead of an access token",
 		DefaultStatus: http.StatusCreated,
 		Security:      []map[string][]string{{"joinToken": {}}},
-		Errors:        []int{http.StatusConflict},
 		Middlewares:   huma.Middlewares{r.recordUnclearJoin},
-	}, func(ctx context.Context, request *struct{ Body JoiningMachine }) (*joinResponse, error) {
+	}, []failure{machineNameTaken}, func(ctx context.Context, request *struct{ Body JoiningMachine }) (*joinResponse, error) {
 		machine := access.Machine{
 			Name:          string(request.Body.Name),
 			Architecture:  request.Body.Architecture,
 			PodmanVersion: string(request.Body.PodmanVersion),
 		}
 		certificate, err := r.control.Join(ctx, joiningFrom(ctx), machine, request.Body.CertificateRequest)
+		if errors.Is(err, access.ErrNotCertificateRequest) {
+			return nil, InvalidField("body.certificate_request", err)
+		}
 		if err != nil {
-			return nil, apiError(err)
+			return nil, err
 		}
 		return &joinResponse{Body: JoinedMachine{Certificate: certificate}}, nil
 	})

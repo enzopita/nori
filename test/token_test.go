@@ -67,6 +67,7 @@ func TestPermissionThatIsNotEnoughIsRefused(t *testing.T) {
 			{"token", "revoke", "first"},
 			{"audit", "list"},
 			{"machine", "add"},
+			{"project", "create", "blog"},
 		} {
 			t.Run(permission+" "+strings.Join(args, " "), func(t *testing.T) {
 				t.Parallel()
@@ -93,10 +94,10 @@ func TestAccessTokensAreListedByName(t *testing.T) {
 
 	r := admin.nori("", "token", "list")
 	want := "" +
-		"NAME           ID  USER   PERMISSION\n" +
-		"assistant      3   admin  read\n" +
-		"deploy-script  2   admin  operate\n" +
-		"first          1   admin  admin\n"
+		"NAME           ID  USER   PERMISSION  COVERS\n" +
+		"assistant      3   admin  read        the whole installation\n" +
+		"deploy-script  2   admin  operate     the whole installation\n" +
+		"first          1   admin  admin       the whole installation\n"
 	if r.stdout != want {
 		t.Errorf("token list printed:\n%s\nwant:\n%s%s", r.stdout, want, r.stderr)
 	}
@@ -129,7 +130,7 @@ func TestTokenCreateAnswersInJSON(t *testing.T) {
 
 	created := parseJSON(t, admin.nori("", "token", "create", "laptop", "--permission", "operate", "--json").stdout)
 	want := map[string]string{
-		"id": strconv.Itoa(admin.accessTokenID("laptop")), "name": "laptop", "user": "admin", "permission": "operate",
+		"id": strconv.Itoa(admin.accessTokenID("laptop")), "name": "laptop", "user": "admin", "permission": "operate", "scope": "map[kind:installation]",
 		"access_token": created["access_token"],
 	}
 	if !maps.Equal(created, want) {
@@ -229,7 +230,7 @@ func TestRequestThatWaitsWhileItsAccessTokenIsRevokedIsRefused(t *testing.T) {
 	leaked := admin.createToken("leaked", "admin")
 	start := len(admin.auditLog())
 
-	got := newTool(t, s).postWhile("/api/v1/access-tokens", "Bearer "+leaked, `{"name":"another","permission":"admin"}`, func() {
+	got := newTool(t, s).postWhile("/api/v1/access-tokens", "Bearer "+leaked, `{"name":"another","permission":"admin","scope":{"kind":"installation"}}`, func() {
 		if r := admin.nori("", "token", "revoke", "leaked"); r.exitCode != 0 {
 			t.Fatalf("token revoke exited with %d: %s", r.exitCode, r.stderr)
 		}
@@ -383,6 +384,7 @@ func TestCommandThatOnlyGroupsOthersListsThem(t *testing.T) {
 		"token":   {"create", "list", "revoke"},
 		"audit":   {"list"},
 		"machine": {"add", "list"},
+		"project": {"create", "list"},
 	} {
 		t.Run(group, func(t *testing.T) {
 			t.Parallel()

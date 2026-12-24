@@ -16,6 +16,10 @@ Go code and its tests follow `CODING_STANDARDS.md`; read it before writing or re
 
 Validate every change to behavior between machines (joining, the connection between server and agent, removal, services) on two virtual machines before its pull request is ready, and put the output in its evidence. The tests are not enough: they run everything on one kernel. See `docs/agents/virtual-machines.md`.
 
+## Apps
+
+Everything that creates or changes an app has a test with the real Podman and systemd, which CI runs on every push. See `docs/agents/real-podman.md`.
+
 ## Agent skills
 
 ### Issue tracker

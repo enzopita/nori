@@ -3,7 +3,10 @@ package store
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +23,10 @@ const (
 
 // sealer encrypts the secrets in the database with a key kept in a separate
 // file, so that a leaked copy of the database does not reveal them (ADR 0006).
-type sealer struct{ aead cipher.AEAD }
+type sealer struct {
+	aead   cipher.AEAD
+	digest []byte // key for digests
+}
 
 func openSealer(dir, database string) (sealer, error) {
 	key, err := openKey(filepath.Join(dir, keyName), database)
@@ -35,7 +41,11 @@ func openSealer(dir, database string) (sealer, error) {
 	if err != nil {
 		return sealer{}, err
 	}
-	return sealer{aead}, nil
+	digest, err := hkdf.Key(sha256.New, key, nil, "digests", sha256.Size)
+	if err != nil {
+		return sealer{}, err
+	}
+	return sealer{aead, digest}, nil
 }
 
 // openKey returns the key in the file at path, creating it for a database that
@@ -66,7 +76,7 @@ func openKey(path, database string) ([]byte, error) {
 }
 
 func damagedKeyError(path string, key []byte) error {
-	return fmt.Errorf("%s is damaged: it has %d bytes instead of %d", path, len(key), keySize)
+	return fmt.Errorf("%s is damaged: its size is %d instead of %d bytes", path, len(key), keySize)
 }
 
 // createKey returns a new key, which it writes in the file at path, or the one
@@ -117,10 +127,25 @@ func (s sealer) seal(label string, secret []byte) []byte {
 	return s.aead.Seal(nil, nil, secret, []byte(label)) //nolint:gosec // G407: this AEAD creates its own nonce
 }
 
+// ErrUnreadable means that the key of the server does not open a secret, because one of
+// the two is damaged, or of another server.
+var ErrUnreadable = errors.New(keyName + " does not belong to this data")
+
 func (s sealer) open(label string, sealed []byte) ([]byte, error) {
 	secret, err := s.aead.Open(nil, nil, sealed, []byte(label))
 	if err != nil {
-		return nil, fmt.Errorf("decrypt the %s: %s does not belong to this data", label, keyName)
+		return nil, fmt.Errorf("decrypt the %s: %w", label, ErrUnreadable)
 	}
 	return secret, nil
+}
+
+// plainSize returns the size of what has a size once it is sealed.
+func (s sealer) plainSize(sealed int) int { return sealed - s.aead.Overhead() }
+
+// digestOf returns what tells whether two texts are the same. Without the key, it
+// does not let anyone find out a text by trying the likely ones.
+func (s sealer) digestOf(text []byte) []byte {
+	mac := hmac.New(sha256.New, s.digest)
+	mac.Write(text)
+	return mac.Sum(nil)
 }

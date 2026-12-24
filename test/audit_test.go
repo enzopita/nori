@@ -21,8 +21,18 @@ type entry struct {
 	AccessTokenID   int       `json:"access_token_id"`
 	Action          string    `json:"action"`
 	Target          string    `json:"target"`
+	Operation       string    `json:"operation"`
+	Relaxed         writtenAs `json:"relaxed"`
 	Result          string    `json:"result"`
 	Repeats         int       `json:"repeats"`
+}
+
+// writtenAs is a value of an answer, as its JSON has it.
+type writtenAs string
+
+func (w *writtenAs) UnmarshalJSON(value []byte) error {
+	*w = writtenAs(value)
+	return nil
 }
 
 // auditLog returns the audit log as the person signed in on the computer sees
@@ -94,10 +104,10 @@ func TestAuditListPrintsOneEntryPerLine(t *testing.T) {
 	r := admin.nori("", "audit", "list")
 	lines := strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n")
 	want := []string{
-		`^TIME +USER +ACCESS TOKEN +TOKEN ID +ACTION +TARGET +RESULT$`,
-		`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +- +create-access-token +first +success$`,
-		`^\S+ +admin +first +1 +create-access-token +assistant +success$`,
-		`^\S+ +admin +first +1 +revoke-access-token +assistant +success$`,
+		`^TIME +USER +ACCESS TOKEN +TOKEN ID +COVERS +ACTION +TARGET +RESULT$`,
+		`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ +- +- +- +- +create-access-token +first \(covers the whole installation\) +success$`,
+		`^\S+ +admin +first +1 +the whole installation +create-access-token +assistant \(covers the whole installation\) +success$`,
+		`^\S+ +admin +first +1 +the whole installation +revoke-access-token +assistant +success$`,
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("audit list printed %d lines, want %d:\n%s%s", len(lines), len(want), r.stdout, r.stderr)
@@ -184,7 +194,7 @@ func TestStrangersDoNotFillTheAuditLog(t *testing.T) {
 	counted.Repeats = attempts - 1
 	checkEntries(t, admin.auditLog()[start:], []entry{first, counted})
 
-	last := regexp.MustCompile(`\n\S+ +- +- +- +authenticate +- +denied 2999 more times within an hour\n$`)
+	last := regexp.MustCompile(`\n\S+ +- +- +- +- +authenticate +- +denied 2999 more times within an hour\n$`)
 	if r := admin.nori("", "audit", "list"); !last.MatchString(r.stdout) {
 		t.Errorf("audit list printed\n%s\nwant it to end with %s", r.stdout, last)
 	}
@@ -250,8 +260,8 @@ func startServerWithEntries(t *testing.T, entries int) *computer {
 	admin.signIn(s)
 	s.stop()
 	changeData(t, data, `WITH RECURSIVE numbers (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
-		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, action, target, result, repeats)
-			SELECT unixepoch(), '', '', 0, 'authenticate', n, 'denied', 0 FROM numbers`, entries)
+		INSERT INTO audit_log (time, user_name, access_token_name, access_token_id, access_token_scope, action, target, granted_scope, operation_id, result, repeats)
+			SELECT unixepoch(), '', '', 0, '', 'authenticate', n, '', '', 'denied', 0 FROM numbers`, entries)
 	admin.startServer("--data", data, "--listen", s.address)
 	return admin
 }
@@ -262,9 +272,9 @@ func checkNumbered(t *testing.T, entries []entry, first, last int) {
 	if want := last - first + 1; len(entries) != want {
 		t.Fatalf("got %d entries, want %d", len(entries), want)
 	}
-	for i, e := range entries {
-		if want := strconv.Itoa(first + i); e.Target != want {
-			t.Fatalf("entry %d is %s, want %s", i, e.Target, want)
+	for i := range entries {
+		if want := strconv.Itoa(first + i); entries[i].Target != want {
+			t.Fatalf("entry %d is %s, want %s", i, entries[i].Target, want)
 		}
 	}
 }

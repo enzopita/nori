@@ -10,6 +10,7 @@ import (
 
 	"github.com/enzopita/nori/internal/agent"
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/service"
 )
 
@@ -57,6 +58,15 @@ func agentDataWarning(machine agent.Machine) string {
 	return exposedWarning("the data of the agent", machine.Exposed)
 }
 
+// refusedWarning is empty unless the server does not accept the agent for now. The
+// service goes on trying.
+func refusedWarning(machine agent.Machine) string {
+	if machine.Refused == nil {
+		return ""
+	}
+	return machine.Refused.Error()
+}
+
 var agentService = service.Service{
 	Name:        "nori-agent",
 	Description: "Nori agent",
@@ -95,9 +105,9 @@ add prints. After that, nori agent install needs no flags.`,
 			if err != nil {
 				return err
 			}
-			exposed := agentDataWarning(machine)
-			warn(command, exposed, lingering)
-			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: joinWarnings(exposed, lingering)},
+			exposed, refused := agentDataWarning(machine), refusedWarning(machine)
+			warn(command, exposed, lingering, refused)
+			return answer(command, joinedMachine{Name: machine.Name, Server: machine.Server, Warning: joinWarnings(exposed, lingering, refused)},
 				fmt.Sprintf("The machine %s joined the server at %s\n%s", machine.Name, machine.Server, runsAsService("agent", agentService)))
 		}),
 	}
@@ -126,15 +136,19 @@ func (f *agentFlags) config(command *cobra.Command) (agent.Config, error) {
 	}
 	if !command.Flags().Changed("join-token") {
 		if command.Flags().Changed("name") {
-			return agent.Config{}, errors.New("--name is only for a machine that joins, with --join-token")
+			return agent.Config{}, usageError{errors.New("--name is only for a machine that joins, with --join-token")}
 		}
 		return agent.Config{Data: f.data}, nil
+	}
+	server := withPort(f.join.Server)
+	if err := client.CheckAddress(server); err != nil {
+		return agent.Config{}, usageError{fmt.Errorf("--server: %w", err)}
 	}
 	name, err := machineName(f.join.Name)
 	if err != nil {
 		return agent.Config{}, err
 	}
-	return agent.Config{Data: f.data, Join: &agent.Join{Server: withPort(f.join.Server), Token: f.join.Token, Name: name}}, nil
+	return agent.Config{Data: f.data, Join: &agent.Join{Server: server, Token: f.join.Token, Name: name}}, nil
 }
 
 // machineName returns the name that a person chose, or the one of the host.
@@ -147,7 +161,7 @@ func machineName(chosen string) (string, error) {
 		err = api.MachineName(host).Check()
 	}
 	if err != nil {
-		return "", fmt.Errorf("choose a name for the machine with --name: %w", err)
+		return "", usageError{fmt.Errorf("choose a name for the machine with --name: the one of the host does not work: %w", err)}
 	}
 	return host, nil
 }

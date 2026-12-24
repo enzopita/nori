@@ -30,11 +30,13 @@ jobs:
         # Everything but documents is code. What a branch passed with is not checked
         # again in dev, nor when only documents change. Code that failed never
         # matches, and if the comparison itself fails, everything runs.
-        # Take brand out of the list once a build uses it.
+        # Take brand out of the list once a build uses it. A document that is not in the
+        # list is code: the program has it, as what nori skill prints, or a test reads it,
+        # as the guide.
         run: |
           code=true
           for passed in $(gh run list --workflow ci.yml --status success --limit 50 --json headSha --jq '.[].headSha'); do
-            if files=$(git diff --name-only --no-renames "$passed" HEAD -- . ':!*.md' ':!docs' ':!brand' ':!LICENSE') && [ -z "$files" ]; then
+            if files=$(git diff --name-only --no-renames "$passed" HEAD -- . ':(exclude,glob)*.md' ':!docs/adr' ':!docs/agents' ':!brand' ':!LICENSE') && [ -z "$files" ]; then
               echo "The code is the same as in $passed, which passed"
               code=false
               break
@@ -51,27 +53,36 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - run: mise run lint
 
+  # Each part has other tests, and all of them together have every test.
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false # so that every test that fails is known at once
+      matrix:
+        part: [1, 2] # add 3 for a third part
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Let the tests create networks without root
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: mise run test
+      - run: mise run test:part ${{ matrix.part }} ${{ strategy.job-total }}
 
   race:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Let the tests create networks without root
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: mise run test:race
+      - run: mise run test:race:part ${{ matrix.part }} ${{ strategy.job-total }}
 
   memory:
     needs: changes
@@ -85,6 +96,35 @@ jobs:
           mise run test:memory
           grep '^| server ' "$GITHUB_STEP_SUMMARY" # fails if the check did not measure
           grep '^| agent ' "$GITHUB_STEP_SUMMARY"
+
+  # Everything that creates or changes an app is tested here, also in parts.
+  podman:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: ubuntu-26.04 # a system that Nori supports, with the Podman that comes with it
+    env:
+      # The tests that call needNamespaces. They are in no part, and one that is
+      # missing here fails in its part.
+      NEEDS_NAMESPACES: ^TestPodmanDoctorFindsAJournalThatTheUserCannotRead$
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - name: Let the user of the tests run Nori
+        run: |
+          sudo usermod --add-subuids 1000000-17777215 --add-subgids 1000000-17777215 "$USER"
+          podman system migrate
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+      - name: Test Nori on Ubuntu as it comes
+        run: mise run test:podman:part ${{ matrix.part }} ${{ strategy.job-total }} -skip "$NEEDS_NAMESPACES"
+      - name: Test what Ubuntu lets no user prepare
+        if: matrix.part == 1 # once is enough
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          mise run test:podman -run "$NEEDS_NAMESPACES"
 
   build:
     needs: changes
@@ -114,7 +154,7 @@ jobs:
   # a merge. GitHub takes a skipped check for one that passed, so this one runs
   # even when the others fail or are canceled.
   ci:
-    needs: [changes, lint, test, race, memory, build]
+    needs: [changes, lint, test, race, memory, podman, build]
     if: always()
     runs-on: ubuntu-latest
     steps:

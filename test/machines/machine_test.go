@@ -1,17 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,13 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
-
-// patience is for what a machine with one processor takes its time to do, such
-// as installing packages or starting again.
-const patience = 3 * time.Minute
 
 // machines are the ones of this run, one of each system. The tests share them,
 // and find them as the test before left them.
@@ -62,7 +52,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	for i, system := range slices.Sorted(maps.Keys(images)) {
-		m := &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1)}
+		m := &machine{system: system, name: machineName(id, system), private: privateAddress(id, i+1), files: os.Getenv(directoryVariable)}
 		machines = append(machines, m)
 		if system == "debian" || system == "ubuntu" {
 			pair = append(pair, m)
@@ -125,14 +115,6 @@ func step(t *testing.T, name string, do func(*testing.T, *machine)) {
 	}
 }
 
-// machine is a virtual machine that this run created.
-type machine struct {
-	system     string // a key of images
-	name       string // what Multipass calls it
-	private    string // its address in the private network, which never changes
-	connection *ssh.Client
-}
-
 // prepareToTest connects to the machine, and copies there what the tests use.
 func (m *machine) prepareToTest() error {
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
@@ -140,23 +122,61 @@ func (m *machine) prepareToTest() error {
 	if err := m.connect(ctx); err != nil {
 		return err
 	}
+	if err := m.surviveKernelPanics(ctx); err != nil {
+		return err
+	}
 	for source, command := range map[string]string{
-		filepath.Join(os.Getenv(directoryVariable), noriFile): "cat >nori && " + installNori,
-		"../../scripts/prepare-machine.sh":                    "cat >prepare-machine.sh",
+		filepath.Join(m.files, noriFile):   "cat >nori && " + installNori,
+		"../../scripts/prepare-machine.sh": "cat >prepare-machine.sh",
 	} {
-		content, err := os.ReadFile(source)
-		if err != nil {
+		if err := m.copyFile(ctx, source, command); err != nil {
 			return err
 		}
-		r, err := m.execute(ctx, command, bytes.NewReader(content), nil)
-		if err != nil {
-			return fmt.Errorf("cannot copy %s: %w", source, err)
-		}
-		if r.exitCode != 0 {
-			return fmt.Errorf("cannot copy %s: %s exited with %d: %s", source, command, r.exitCode, r.stderr)
-		}
+	}
+	if err := m.useMirror(ctx); err != nil {
+		return err
 	}
 	return m.joinPrivateNetwork(ctx)
+}
+
+// useMirror makes Podman look for the images of Docker Hub in a public copy of it
+// first. Docker Hub allows an address 100 downloads per hour, for all the runs of
+// this computer together, and TestAppsComeBack alone makes 21.
+func (m *machine) useMirror(ctx context.Context) error {
+	const directory = "/etc/containers/registries.conf.d"
+	r, err := m.execute(ctx, "sudo mkdir -p "+directory+" && sudo tee "+directory+"/99-mirror.conf >/dev/null", strings.NewReader(`[[registry]]
+location = "docker.io"
+[[registry.mirror]]
+location = "mirror.gcr.io"
+`), nil)
+	if err != nil {
+		return fmt.Errorf("cannot use a mirror of Docker Hub: %w", err)
+	}
+	if r.exitCode != 0 {
+		return fmt.Errorf("cannot use a mirror of Docker Hub: exited with %d: %s", r.exitCode, r.stderr)
+	}
+	return nil
+}
+
+// surviveKernelPanics makes the machine start again when its kernel panics, which
+// Linux does not do by itself. In Multipass for Windows, the kernel of Ubuntu
+// 26.04 (7.0.0-48) panics in about 1 of 100 starts, less than a second after it
+// begins and before it has a network. Multipass does not notice: it goes on
+// saying that the machine runs, without an address. The first start of a machine
+// comes before this, so createMachine deals with that one.
+func (m *machine) surviveKernelPanics(ctx context.Context) error {
+	if m.system != "ubuntu" {
+		return nil
+	}
+	r, err := m.execute(ctx, "sudo tee /etc/default/grub.d/99-panic.cfg >/dev/null && sudo update-grub",
+		strings.NewReader(`GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=1"`+"\n"), nil)
+	if err != nil {
+		return fmt.Errorf("cannot change how the kernel starts: %w", err)
+	}
+	if r.exitCode != 0 {
+		return fmt.Errorf("cannot change how the kernel starts: exited with %d: %s", r.exitCode, r.stderr)
+	}
+	return nil
 }
 
 // joinPrivateNetwork gives the machine its address in the private network, now
@@ -186,96 +206,6 @@ WantedBy=multi-user.target
 		return fmt.Errorf("cannot join the private network: exited with %d: %s", r.exitCode, r.stderr)
 	}
 	return nil
-}
-
-// connect waits until the machine lets this run sign in. Its address can change
-// each time it starts.
-func (m *machine) connect(ctx context.Context) error {
-	key, err := os.ReadFile(filepath.Join(os.Getenv(directoryVariable), keyFile))
-	if err != nil {
-		return err
-	}
-	signer, err := ssh.ParsePrivateKey(key)
-	if err != nil {
-		return err
-	}
-	config := &ssh.ClientConfig{
-		User: "ubuntu", // Multipass gives this user to every system
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		// The machine is new, on a network inside this computer, and gets no secret.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
-	}
-	for {
-		address, err := m.address(ctx)
-		if err == nil {
-			m.connection, err = ssh.Dial("tcp", net.JoinHostPort(address, "22"), config)
-		}
-		if err == nil {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("cannot sign in: %w", err)
-		case <-time.After(time.Second):
-		}
-	}
-}
-
-// address returns the address that the other machines reach this one at.
-func (m *machine) address(ctx context.Context) (string, error) {
-	output, err := exec.CommandContext(ctx, "multipass", "info", "--format", "json", m.name).Output()
-	if err != nil {
-		return "", fmt.Errorf("multipass info: %w", err)
-	}
-	var answer struct {
-		Info map[string]struct {
-			IPv4 []string `json:"ipv4"`
-		} `json:"info"`
-	}
-	if err := json.Unmarshal(output, &answer); err != nil {
-		return "", fmt.Errorf("multipass info: %w", err)
-	}
-	addresses := answer.Info[m.name].IPv4
-	if len(addresses) == 0 {
-		return "", errors.New("it has no address yet")
-	}
-	return addresses[0], nil // the ones of container networks follow
-}
-
-type result struct {
-	stdout, stderr string
-	exitCode       int
-}
-
-// execute runs a command to its end, as a user who can use sudo. With a
-// terminal, it types the answer there instead.
-func (m *machine) execute(ctx context.Context, command string, stdin, terminal io.Reader) (result, error) {
-	session, err := m.connection.NewSession()
-	if err != nil {
-		return result{}, err
-	}
-	defer session.Close()
-	var stdout, stderr bytes.Buffer
-	session.Stdin, session.Stdout, session.Stderr = stdin, &stdout, &stderr
-	if terminal != nil {
-		session.Stdin = terminal
-		if err := session.RequestPty("xterm", 40, 200, nil); err != nil {
-			return result{}, err
-		}
-	}
-	defer context.AfterFunc(ctx, func() { session.Close() })()
-
-	err = session.Run(command)
-	var exit *ssh.ExitError
-	if err != nil && !errors.As(err, &exit) || ctx.Err() != nil {
-		return result{}, fmt.Errorf("%s: %w\n%s%s", command, errors.Join(err, ctx.Err()), stdout.String(), stderr.String())
-	}
-	r := result{stdout: stdout.String(), stderr: stderr.String()}
-	if exit != nil {
-		r.exitCode = exit.ExitStatus()
-	}
-	return r, nil
 }
 
 // run runs a shell command as a user who can use sudo.
@@ -325,11 +255,82 @@ func (m *machine) prepare(t *testing.T) result {
 // restart starts the machine again, and waits until it lets this run sign in.
 func (m *machine) restart(t *testing.T) {
 	t.Helper()
+	m.restartWith(t, "sudo systemctl reboot")
+}
+
+// losePower starts the machine again as after a loss of power: nothing stops, and
+// what is not on the disk yet is lost. Take it for a test about what is on the disk,
+// such as an image that was just downloaded. A test in which Podman changes
+// containers when the power goes needs losePowerExceptOnFedora.
+func (m *machine) losePower(t *testing.T) {
+	t.Helper()
+	m.restartWith(t, "echo b | sudo tee /proc/sysrq-trigger")
+}
+
+// losePowerExceptOnFedora is losePower for a test that needs Podman afterwards, and
+// in which commands of Podman write when the power goes. Fedora only restarts.
+//
+// After a loss of power, the btrfs of Fedora can bring back a journal that SQLite had
+// deleted, and SQLite then writes the old pages of it over the newer database. That
+// can damage the database of Podman, which fails at everything from then on, so the
+// test would fail now and then for a reason that is not Nori. It happened with Linux
+// 7.2.11 and 7.3.10, to plain SQLite as well, and never on the ext4 of Debian and
+// Ubuntu.
+func (m *machine) losePowerExceptOnFedora(t *testing.T) {
+	t.Helper()
+	if m.system != "fedora" {
+		m.losePower(t)
+		return
+	}
+	t.Log("fedora restarts instead of losing power")
+	m.restart(t)
+}
+
+// turnOff cuts the power of the machine until turnOn, or until the test ends.
+func (m *machine) turnOff(t *testing.T) {
+	t.Helper()
+	// Without a name, Multipass would stop the machine of a person.
+	if output, err := multipass(t.Context(), "stop", "--force", m.name).CombinedOutput(); err != nil {
+		t.Fatalf("cannot turn off %s: %v\n%s", m.name, err, output)
+	}
+	m.connection.Close()
+	m.isOff = true
+	t.Cleanup(func() {
+		if !m.isOff {
+			return
+		}
+		if err := m.start(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func (m *machine) turnOn(t *testing.T) {
+	t.Helper()
+	if err := m.start(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// start turns the machine on, and waits until it lets this run sign in. It works while a
+// test cleans up as well, when its context has ended.
+func (m *machine) start() error {
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	if output, err := multipass(ctx, "start", m.name).CombinedOutput(); err != nil {
+		return fmt.Errorf("cannot turn on %s: %w\n%s", m.name, err, output)
+	}
+	m.isOff = false
+	return m.connect(ctx)
+}
+
+func (m *machine) restartWith(t *testing.T, command string) {
+	t.Helper()
 	const boot = "cat /proc/sys/kernel/random/boot_id"
 	before := m.must(t, boot)
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
-	m.execute(ctx, "sudo systemctl reboot", nil, nil) //nolint:errcheck // the machine can end the connection before it answers
+	m.execute(ctx, command, nil, nil) //nolint:errcheck // the machine can end the connection before it answers
 	for {
 		m.connection.Close()
 		if err := m.connect(ctx); err != nil {

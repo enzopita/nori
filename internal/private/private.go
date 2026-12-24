@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -67,20 +68,43 @@ type File struct {
 // Create prepares a file, and its directory if there is none. The file that was
 // there stays as it was until Replace.
 func Create(path string) (*File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := makeDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	// A temporary file is readable only by its owner, and renaming it never
 	// leaves half a file behind, once its content is on the disk.
-	temporary, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-")
+	temporary, err := os.CreateTemp(filepath.Dir(path), temporaryPrefix(path))
 	if err != nil {
 		return nil, err
 	}
 	return &File{path: path, temporary: temporary}, nil
 }
 
+// makeDirectory creates a directory, and the ones on the way to it, unless it is
+// there. Once it returns, not even a loss of power removes it.
+func makeDirectory(path string) error {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return nil
+	}
+	parent := filepath.Dir(path)
+	if parent != path {
+		if err := makeDirectory(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return syncDirectory(parent)
+}
+
+// Chmod changes the permissions of the file, for a file that others use in a way that
+// does not go through its directory.
+func (f *File) Chmod(mode os.FileMode) error { return f.temporary.Chmod(mode) }
+
 // Replace writes the content, and replaces the file that was there as a whole.
-// If it fails, that file stays as it was.
+// Once it returns, not even a loss of power brings that file back. If it fails,
+// the file is either the one that was there or the new one.
 func (f *File) Replace(content []byte) error {
 	_, err := f.temporary.Write(content)
 	if err := errors.Join(err, f.temporary.Sync(), f.temporary.Close()); err != nil {
@@ -89,7 +113,55 @@ func (f *File) Replace(content []byte) error {
 	if err := os.Rename(f.temporary.Name(), f.path); err != nil {
 		return errors.Join(err, os.Remove(f.temporary.Name()))
 	}
-	return nil
+	return syncDirectory(filepath.Dir(f.path))
+}
+
+// Remove removes a file, if it is there. Once it returns, not even a loss of power
+// brings the file back.
+func Remove(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(path))
+}
+
+// RemoveUnfinished removes what a program left that was killed between Create and
+// Replace for a path. Nobody can be replacing the file meanwhile.
+func RemoveUnfinished(path string) error {
+	files, err := os.ReadDir(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), temporaryPrefix(path)) {
+			err = errors.Join(err, Remove(filepath.Join(filepath.Dir(path), file.Name())))
+		}
+	}
+	return err
+}
+
+// temporaryPrefix is how the name begins that a file has until it is in its place.
+func temporaryPrefix(path string) string { return filepath.Base(path) + "-" }
+
+// syncDirectory puts on the disk which files a directory has. A folder of Windows
+// in WSL cannot do that, and keeps what it can.
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	err = directory.Sync()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		err = nil
+	}
+	return errors.Join(err, directory.Close())
 }
 
 // Discard leaves the file that was there as it was.

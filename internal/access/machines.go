@@ -32,11 +32,10 @@ var (
 type Agents interface {
 	// LastSeen returns when each machine that is connected was last seen.
 	LastSeen() map[trust.Fingerprint]time.Time
-	// Disconnect ends every connection of a machine that was removed.
-	Disconnect(machine trust.Fingerprint)
 }
 
-// Machines describes every machine, for anyone with an access token.
+// Machines describes every machine, for anyone with an access token. A machine
+// belongs to no project, so an access token for some projects sees all of them.
 func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 	// The store has when a machine was last seen before its agent leaves the
 	// connected ones. Asking the store last never shows an older time for a machine
@@ -58,26 +57,10 @@ func (c *Control) Machines(ctx context.Context) ([]Machine, error) {
 	return machines, nil
 }
 
-// RemoveMachine removes a machine, which loses its access at once: every agent
-// with its certificate is disconnected, and cannot connect again. It returns
-// ErrUnauthenticated, and records the attempt in the audit log, if the access
-// token that asks has the permission, and was revoked since it was
-// authenticated.
-func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string) error {
-	if err := c.requireAdmin(ctx, by, actionRemoveMachine, name); err != nil {
-		return err
-	}
-	fingerprint, err := c.store.RemoveMachine(ctx, by.accessTokenID, name, by.entry(actionRemoveMachine, name, resultSuccess))
-	switch {
-	case errors.Is(err, store.ErrRevoked):
-		return c.deny(ctx, by, actionRemoveMachine, name, ErrUnauthenticated)
-	case errors.Is(err, store.ErrNotFound):
-		return ErrMachineNotFound
-	case err != nil:
-		return err
-	}
-	c.agents.Disconnect(fingerprint)
-	return nil
+// NewJoinToken is a new join token, with its only copy.
+type NewJoinToken struct {
+	Secret    string // the join token itself
+	ExpiresAt time.Time
 }
 
 // CreateJoinToken creates a join token, with which one machine can join until it
@@ -85,19 +68,20 @@ func (c *Control) RemoveMachine(ctx context.Context, by Identity, name string) e
 // copy. It returns ErrUnauthenticated, and records the attempt in the audit
 // log, if the access token that asks has the permission, and was revoked since
 // it was authenticated.
-func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (joinToken string, expiresAt time.Time, err error) {
-	if err := c.requireAdmin(ctx, by, actionAddMachine, ""); err != nil {
-		return "", time.Time{}, err
+func (c *Control) CreateJoinToken(ctx context.Context, by Identity) (NewJoinToken, error) {
+	joinToken := trust.NewCredential(c.authority.Fingerprint())
+	created, err := c.ChangeInstallation(ctx, by, actionAddMachine, "", func(change *store.InstallationChange) (NewJoinToken, error) {
+		expiresAt := time.Now().Add(joinTokenLifetime).UTC().Truncate(time.Second)
+		if err := change.CreateJoinToken(ctx, hash(joinToken), expiresAt); err != nil {
+			return NewJoinToken{}, err
+		}
+		return NewJoinToken{ExpiresAt: expiresAt}, nil
+	})
+	if err != nil {
+		return NewJoinToken{}, err
 	}
-	joinToken = trust.NewCredential(c.authority.Fingerprint())
-	expiresAt = time.Now().Add(joinTokenLifetime).UTC().Truncate(time.Second)
-	switch err := c.store.CreateJoinToken(ctx, by.accessTokenID, hash(joinToken), expiresAt, by.entry(actionAddMachine, "", resultSuccess)); {
-	case errors.Is(err, store.ErrRevoked):
-		return "", time.Time{}, c.deny(ctx, by, actionAddMachine, "", ErrUnauthenticated)
-	case err != nil:
-		return "", time.Time{}, err
-	}
-	return joinToken, expiresAt, nil
+	created.Secret = joinToken
+	return created, nil
 }
 
 // Joining is a machine that has shown a join token that it can use.
@@ -119,7 +103,12 @@ func (c *Control) AuthenticateJoinToken(ctx context.Context, joinToken string) (
 	case err != nil:
 		return Joining{}, err
 	}
-	joining.by = Identity{User: found.User, AccessTokenName: found.AccessTokenName, accessTokenID: found.AccessTokenID}
+	joining.by = Identity{
+		User:            found.User,
+		Scope:           Scope{Installation: true}, // creating a join token needs it
+		AccessTokenName: found.AccessTokenName,
+		accessTokenID:   found.AccessTokenID,
+	}
 	if !found.Usable {
 		return Joining{}, c.refuse(ctx, joining.by, actionJoinMachine)
 	}
@@ -152,7 +141,7 @@ func (c *Control) Join(ctx context.Context, joining Joining, machine Machine, ce
 // RefuseJoin records in the audit log that a machine was refused because it did
 // not say clearly what it is. What it said is not safe to record.
 func (c *Control) RefuseJoin(ctx context.Context, joining Joining) error {
-	return c.recordDenied(ctx, joining.by, actionJoinMachine, "")
+	return c.store.AddAuditEntry(context.WithoutCancel(ctx), joining.by.entry(actionJoinMachine, "", resultDenied))
 }
 
 // AuthenticateMachine returns the name of the machine that has the certificate
@@ -166,7 +155,7 @@ func (c *Control) AuthenticateMachine(ctx context.Context, fingerprint trust.Fin
 	case err != nil:
 		return "", err
 	case machine.Removed:
-		refused := refusal{nobody.entry(actionConnectMachine, machine.Name, resultDenied), fingerprint}
+		refused := refusal{entry: nobody.entry(actionConnectMachine, machine.Name, resultDenied), machine: fingerprint}
 		if err := c.refusals.record(ctx, refused); err != nil {
 			return "", err
 		}

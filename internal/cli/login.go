@@ -22,7 +22,7 @@ standard input. The address is a host name or an IP address, with an optional po
 		RunE: func(command *cobra.Command, args []string) error {
 			address := withPort(args[0])
 			if err := client.CheckAddress(address); err != nil {
-				return err
+				return usageError{err}
 			}
 			token, err := readToken(command)
 			if err != nil {
@@ -46,8 +46,8 @@ standard input. The address is a host name or an IP address, with an optional po
 				Address string `json:"address"`
 				api.Identity
 				Warning string `json:"warning,omitempty"`
-			}{address, identity, warning}, fmt.Sprintf("Signed in to %s as %s, with %s permission.\n",
-				address, identity.User, identity.Permission))
+			}{address, identity, warning}, fmt.Sprintf("Signed in to %s as %s, with %s permission over %s.\n",
+				address, identity.User, identity.Permission, scopeText(identity.Scope)))
 		},
 	}
 }

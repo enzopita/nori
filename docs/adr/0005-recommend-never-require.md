@@ -1,6 +1,6 @@
 # Recommend the safe path, never require it
 
-Nori guides people to the setup with the smallest attack surface, but does not refuse other setups. The safe choice is always the default, each topic in the documentation has one recommended path, and choosing something less safe takes an explicit action that is recorded in the audit log. `nori doctor` checks a machine and prints the exact command that fixes each problem, because Nori itself cannot use root.
+Nori guides people to the setup with the smallest attack surface, but does not refuse other setups. The safe choice is always the default, each topic in the documentation has one recommended path, and choosing something less safe takes an explicit action that is recorded in the audit log. When a problem has a safe command that fixes it, `nori doctor` prints that command. Otherwise it gives the next safe step and directs you to the guide.
 
 A private network between machines, such as Tailscale or WireGuard, is the main example. It is the recommended way to reach the server, but it is not a requirement, and Nori neither bundles nor manages it.
 

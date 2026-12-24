@@ -4,6 +4,7 @@ package test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +36,15 @@ var (
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == systemctlName {
 		os.Exit(standInForSystemctl(os.Args[1:]))
+	}
+	if filepath.Base(os.Args[0]) == journalctlName {
+		os.Exit(standInForJournalctl(os.Args[1:]))
+	}
+	if filepath.Base(os.Args[0]) == systemdCatName {
+		os.Exit(standInForSystemdCat())
+	}
+	if filepath.Base(os.Args[0]) == appProgram {
+		os.Exit(runAsApp(os.Args[1:]))
 	}
 	os.Exit(run(m))
 }
@@ -59,6 +70,12 @@ func run(m *testing.M) int {
 	} else if err := buildNori(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if usesPodman() {
+		if err := checkPodman(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 	}
 
 	code := m.Run()
@@ -89,8 +106,10 @@ func createStandIns(dir string) (string, error) {
 	if err := os.Mkdir(standIns, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.Symlink(self, filepath.Join(standIns, systemctlName)); err != nil {
-		return "", err
+	for _, name := range []string{systemctlName, journalctlName, systemdCatName} {
+		if err := os.Symlink(self, filepath.Join(standIns, name)); err != nil {
+			return "", err
+		}
 	}
 	return standIns, nil
 }
@@ -99,9 +118,37 @@ func createStandIns(dir string) (string, error) {
 // made for this computer, which is the one that is released.
 func testsRelease() bool { return os.Getenv("NORI_TEST_RELEASE") != "" }
 
+// shortTimes are how long the nori that the tests build waits for an app or for the server.
+// The released one, which the tests with the real Podman drive, waits as the guide says.
+var shortTimes = map[string]string{
+	"podman.readyTime":    "200ms", // instead of 10 seconds
+	"podman.readyLimit":   "3s",    // instead of 2 minutes
+	"podman.stableTime":   "2s",    // instead of 10 minutes
+	"podman.checkLimit":   "4s",    // instead of 10 seconds
+	"podman.startLimit":   startLimit.String(),
+	"podman.stuckLimit":   stuckLimit.String(),
+	"link.admissionLimit": admissionLimit.String(),
+}
+
+// startLimit is how long the first start of an app can take, instead of 15 minutes. It is
+// more than any other test holds a start for.
+const startLimit = 10 * time.Second
+
+// stuckLimit is how long an operation tries again that cannot go on, instead of 15 minutes. It
+// tries every 5 seconds, so it ends after 10.
+const stuckLimit = 8 * time.Second
+
+// admissionLimit is how long the server has to accept or refuse an agent, instead of 30
+// seconds. It can need 5 to find out that another agent of the machine does not answer.
+const admissionLimit = 10 * time.Second
+
 // buildNori builds the binary that the tests drive otherwise.
 func buildNori() error {
-	flags, cgo := []string{"build"}, "CGO_ENABLED=0"
+	var shorter strings.Builder
+	for name, value := range shortTimes {
+		fmt.Fprintf(&shorter, " -X github.com/enzopita/nori/internal/%s=%s", name, value)
+	}
+	flags, cgo := []string{"build", "-ldflags", shorter.String()}, "CGO_ENABLED=0"
 	if os.Getenv("NORI_TEST_RACE") != "" {
 		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
 	}
@@ -118,15 +165,61 @@ type computer struct {
 	t       *testing.T
 	home    string
 	path    string   // where it finds programs
+	binary  string   // the nori that it runs, or empty for the one of the tests
 	network *network // the one that it is in, or nil for the one of the tests
+	server  *server  // the one that its person signed in to last, or nil
 	openSSL string   // file with the settings of OpenSSL, or empty for the ones of the tests
+	real    bool     // whether it is the one that runs the tests, as it is
 }
 
 func newComputer(t *testing.T) *computer {
 	t.Helper()
 	c := &computer{t: t, home: t.TempDir(), path: standIns + ":" + os.Getenv("PATH")}
+	t.Cleanup(func() { checkNoSecretIn(t, c.home) }) // after everything on it stopped
+	t.Cleanup(c.stopPrograms)
 	t.Cleanup(c.stopServices)
 	return c
+}
+
+// stopPrograms ends what nori leaves running on the computer when a test kills it, such as
+// a stand-in for Podman in the middle of a download. It would write in the home of the
+// computer while the test removes it.
+func (c *computer) stopPrograms() {
+	c.t.Helper()
+	for end := time.Now().Add(patience); ; time.Sleep(time.Millisecond) {
+		left := c.programs()
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			c.t.Errorf("the programs %v of the computer did not end", left)
+			return
+		}
+		for _, id := range left {
+			syscall.Kill(id, syscall.SIGKILL) //nolint:errcheck // it fails only when the program has ended
+		}
+	}
+}
+
+// programs returns the IDs of the processes whose home is the one of the computer.
+func (c *computer) programs() []int {
+	c.t.Helper()
+	processes, err := os.ReadDir("/proc")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var found []int
+	for _, process := range processes {
+		id, err := strconv.Atoi(process.Name())
+		if err != nil {
+			continue // it is not a process
+		}
+		environment, err := os.ReadFile("/proc/" + process.Name() + "/environ")
+		if err == nil && bytes.Contains(environment, []byte("HOME="+c.home+"\x00")) { // the other ones ended, or are of someone else
+			found = append(found, id)
+		}
+	}
+	return found
 }
 
 // in is the same computer, for a subtest to use, so that a failure stops the
@@ -138,15 +231,30 @@ func (c *computer) in(t *testing.T) *computer {
 	return &other
 }
 
+// bootName is the file of a computer with the ID that Linux gave to its last start, if
+// that was after the computer that runs the tests started.
+const bootName = "boot-id"
+
 func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
-	command := append([]string{noriBinary}, args...)
+	command := append([]string{cmp.Or(c.binary, noriBinary)}, args...)
 	if c.network != nil {
 		// Only root can enter the network, and nori does not run as root.
 		command = c.network.inside(append(asOrdinaryUser(), command...)...)
 	}
+	boot := filepath.Join(c.home, bootName)
+	if _, err := os.Stat(boot); err == nil {
+		command = append([]string{
+			"unshare", "--user", "--map-current-user", "--keep-caps", "--mount", "sh", "-ec",
+			`mount --bind "$1" /proc/sys/kernel/random/boot_id; shift; exec "$@"`, "sh", boot,
+		}, command...)
+	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	// GORACE is for a nori built to detect data races: it reports them there.
-	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path, "GORACE=log_path=" + raceReports}
+	cmd.Env = []string{"HOME=" + c.home, "PATH=" + c.path}
+	if c.real {
+		cmd.Env = os.Environ()
+	}
+	// This is for a nori built to detect data races: it reports them there.
+	cmd.Env = append(cmd.Env, "GORACE=log_path="+raceReports)
 	return cmd
 }
 
@@ -158,12 +266,21 @@ type result struct {
 // nori runs a command to its end, with stdin as its input.
 func (c *computer) nori(stdin string, args ...string) result {
 	c.t.Helper()
-	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
+	return c.noriWithin(patience, stdin, args...)
+}
+
+// noriWithin is nori for a command that can take as long as the limit.
+func (c *computer) noriWithin(limit time.Duration, stdin string, args ...string) result {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), limit)
 	defer cancel()
 
+	searchForNewSecret(c.t, stdin, args)
 	cmd := c.command(ctx, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	return runToEnd(ctx, c.t, cmd)
+	r := runToEnd(ctx, c.t, cmd)
+	checkPrinted(c.t, args, r)
+	return r
 }
 
 // runToEnd runs a command that was created with ctx, and fails the test if it
@@ -239,7 +356,14 @@ func start(t *testing.T, cmd *exec.Cmd) *process {
 		defer close(p.exited)
 		cmd.Wait() //nolint:errcheck // how the process ended is for stop to check
 	}()
-	t.Cleanup(func() { kill(cmd); <-p.exited })
+	t.Cleanup(func() {
+		kill(cmd)
+		<-p.exited
+		checkNoSecret(t, "what "+cmd.String()+" printed", []byte(p.stdout.String()), []byte(p.stderr.String()))
+		if data, given := dataOf(cmd.Args); given {
+			checkNoSecretIn(t, data)
+		}
+	})
 	return p
 }
 
@@ -290,6 +414,7 @@ func (c *computer) signIn(s *server) {
 func (c *computer) signInWith(token string, s *server) {
 	c.t.Helper()
 	c.signInAt(s.address, token)
+	c.server = s
 }
 
 // signInAt signs in to the server at an address, which can be another than the
@@ -326,6 +451,16 @@ func (p *process) exitCode() int {
 		p.t.Fatal("nori did not end")
 	}
 	return p.cmd.ProcessState.ExitCode()
+}
+
+// ended reports whether the process ended.
+func (p *process) ended() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 // waitUntil waits for a condition that a command can observe.

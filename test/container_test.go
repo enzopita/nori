@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/enzopita/nori/test/hostile"
 )
 
 // podmanContainer is what Podman says of a container.
@@ -57,6 +59,33 @@ func (c *computer) podmanAnswersWith(script string) {
 	}
 }
 
+// breaksPodmanFor makes the stand-in for Podman run a script instead of the commands that
+// match these patterns of sh, until the test calls undo.
+func (c *computer) breaksPodmanFor(commands, script string) (undo func()) {
+	c.t.Helper()
+	c.keepsFile("podman.sh", "case \"$*\" in\n"+commands+")\n"+script+"\n;;\nesac\n")
+	return func() {
+		c.t.Helper()
+		if err := os.Remove(filepath.Join(c.home, "podman.sh")); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+}
+
+// damagesPodman damages the database of Podman while its containers run, as a loss of
+// power can: Podman cannot read the containers, and still lists everything else.
+func (c *computer) damagesPodman() (undo func()) {
+	c.t.Helper()
+	return c.breaksPodmanFor(`ps\ *|info\ *|container\ inspect\ *|network\ rm\ *|rm\ --force\ *|healthcheck\ run\ *`, failsWith(saysDamaged, 125))
+}
+
+// breaksPodman makes every command of Podman fail with a line of error, but the one that
+// says its version. That is how a damaged one is too, once the machine started again.
+func (c *computer) breaksPodman(said string) {
+	c.t.Helper()
+	c.breaksPodmanFor("--version) ;;\n*", failsWith(said, 125))
+}
+
 // askedOfPodman returns the arguments of each command that the stand-in for
 // Podman received.
 func (c *computer) askedOfPodman() []string {
@@ -68,6 +97,19 @@ func (c *computer) askedOfPodman() []string {
 	return strings.Split(strings.TrimSuffix(string(asked), "\n"), "\n")
 }
 
+// forgetsAsked makes askedOfPodman begin again.
+func (c *computer) forgetsAsked() {
+	c.t.Helper()
+	c.keepsFile("asked-of-podman", "")
+}
+
+// listings returns the commands that the stand-in for Podman received and that list
+// containers.
+func (c *computer) listings() []string {
+	c.t.Helper()
+	return slices.DeleteFunc(c.askedOfPodman(), func(asked string) bool { return !strings.HasPrefix(asked, "ps ") })
+}
+
 // container is what "nori container list" says about one container.
 type container struct {
 	Machine   string `json:"machine"`
@@ -76,6 +118,9 @@ type container struct {
 	State     string `json:"state"`
 	CreatedAt string `json:"created_at"`
 	Kind      string `json:"kind"`
+	Project   string `json:"project"`
+	App       string `json:"app"`
+	AppID     string `json:"app_id"`
 }
 
 // containerList is what "nori container list" answers to a tool.
@@ -128,18 +173,18 @@ func TestContainerListReadsWhatEachPodmanAnswers(t *testing.T) {
 	)
 	for version, want := range map[string][]container{
 		"5.4.2": {
-			{"web", "db", alpine, "exited", "2026-12-22T00:34:08Z", "unmanaged"},
-			{"web", "e2fca5031295-infra", "localhost/podman-pause:5.4.2-1766335321", "running", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "from-directory", "", "running", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "never-started", digest, "created", "2026-12-22T00:34:08Z", "unmanaged"},
-			{"web", "web", alpine, "running", "2026-12-22T00:34:08Z", "unmanaged"},
+			{Machine: "web", Name: "db", Image: alpine, State: "exited", CreatedAt: "2026-12-22T00:34:08Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "e2fca5031295-infra", Image: "localhost/podman-pause:5.4.2-1766335321", State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "from-directory", Image: "", State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "never-started", Image: digest, State: "created", CreatedAt: "2026-12-22T00:34:08Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "web", Image: alpine, State: "running", CreatedAt: "2026-12-22T00:34:08Z", Kind: "unmanaged"},
 		},
 		"5.7.0": {
-			{"web", "c2edc847eded-infra", "", "running", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "db", alpine, "exited", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "from-directory", "", "running", "2026-12-22T00:34:10Z", "unmanaged"},
-			{"web", "never-started", digest, "created", "2026-12-22T00:34:09Z", "unmanaged"},
-			{"web", "web", alpine, "running", "2026-12-22T00:34:09Z", "unmanaged"},
+			{Machine: "web", Name: "c2edc847eded-infra", Image: "", State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "db", Image: alpine, State: "exited", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "from-directory", Image: "", State: "running", CreatedAt: "2026-12-22T00:34:10Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "never-started", Image: digest, State: "created", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
+			{Machine: "web", Name: "web", Image: alpine, State: "running", CreatedAt: "2026-12-22T00:34:09Z", Kind: "unmanaged"},
 		},
 	} {
 		t.Run(version, func(t *testing.T) {
@@ -345,16 +390,22 @@ func TestMachineThatAnswersAgainIsListed(t *testing.T) {
 }
 
 // Someone can run the agent by hand on a machine where it runs already.
-func TestSecondAgentThatStopsLeavesTheFirstOne(t *testing.T) {
+func TestSecondAgentLeavesTheFirstOne(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
 	web := newMachine(t, "5.4.2")
 	web.hasContainers(podmanContainer{"site", "nginx", "running", 0})
 	web.join(admin, "web")
-	web.startAgent("agent").stop()
+	second := web.startAgentOffline()
+	second.waitForMessage(saysAnotherIsConnected)
 
-	// The server may notice a moment later that the second one stopped.
-	waitUntil(t, "the first agent answers", func() bool { return len(admin.containers().Containers) == 1 })
+	if got := len(admin.containers().Containers); got != 1 {
+		t.Errorf("container list has %d containers while the second one runs, want 1", got)
+	}
+	second.stop()
+	if got := len(admin.containers().Containers); got != 1 {
+		t.Errorf("container list has %d containers after the second one stopped, want 1", got)
+	}
 }
 
 func TestAgentStopsAPodmanThatHangs(t *testing.T) {
@@ -362,8 +413,8 @@ func TestAgentStopsAPodmanThatHangs(t *testing.T) {
 	_, admin := startServerAndSignIn(t)
 	web := newMachine(t, "5.4.2")
 	stopped := filepath.Join(web.home, "stopped")
-	web.podmanAnswersWith("trap 'touch " + stopped + "; exit' TERM; while :; do sleep 0.1; done")
 	web.join(admin, "web")
+	web.podmanAnswersWith("trap 'touch " + stopped + "; exit' TERM; while :; do sleep 0.1; done")
 
 	admin.containers()
 	waitUntil(t, "the agent stops its Podman", func() bool {
@@ -389,21 +440,59 @@ func TestContainerListShowsALongName(t *testing.T) {
 	}
 }
 
-// Someone else may control a machine, and choose what it answers.
-func TestContainerListCannotTakeControlOfTheTerminal(t *testing.T) {
+// Podman limits neither the name of a container nor the path of an archive that it was
+// created from, and Nori does not choose what other people create.
+func TestStrangeContainerHidesNoOther(t *testing.T) {
 	t.Parallel()
 	const clearScreen = "\x1b[2J"
-	for name, unclear := range map[string]podmanContainer{
-		"with a name":   {clearScreen, "nginx", "running", 0},
-		"with an image": {"site", clearScreen, "running", 0},
-		"with a state":  {"site", "nginx", clearScreen, 0},
+	long := strings.Repeat("n", 2000)
+	cut := strings.Repeat("n", 999) + "…"
+	for name, test := range map[string]struct {
+		strange             podmanContainer
+		wantName, wantImage string
+	}{
+		"with a long name":                       {podmanContainer{long, "nginx", "running", 0}, cut, "nginx"},
+		"with a name that is not one":            {podmanContainer{clearScreen, "nginx", "running", 0}, "\ufffd[2J", "nginx"},
+		"with a long image":                      {podmanContainer{"other", long, "running", 0}, "other", cut},
+		"with an image from a path with a space": {podmanContainer{"other", "docker-archive:/srv/my images/ação.tar", "running", 0}, "other", "docker-archive:/srv/my images/ação.tar"},
+		"with an image that is not one":          {podmanContainer{"other", clearScreen, "running", 0}, "other", "\ufffd[2J"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin := startServerAndSignIn(t)
 			web := newMachine(t, "5.4.2")
-			web.hasContainers(unclear)
+			web.hasContainers(test.strange, podmanContainer{"site", "nginx", "running", 0})
 			web.join(admin, "web")
+
+			found := map[string]string{}
+			for _, c := range admin.containers().Containers {
+				found[c.Name] = c.Image
+			}
+			if want := map[string]string{test.wantName: test.wantImage, "site": "nginx"}; !maps.Equal(found, want) {
+				t.Errorf("container list has %q, want %q", found, want)
+			}
+			if r := admin.nori("", "container", "list"); strings.Contains(r.stdout, "\x1b") {
+				t.Errorf("container list shows a control character:\n%q", r.stdout)
+			}
+		})
+	}
+}
+
+// Someone else may control a machine, and choose what it answers.
+func TestContainerListCannotTakeControlOfTheTerminal(t *testing.T) {
+	t.Parallel()
+	const site = `{"name":"site","image":"nginx","state":"running","created_at":"2026-01-01T00:00:00Z"}`
+	for name, hidden := range map[string]string{
+		"with a name":   strings.Replace(site, "site", `\u001b[2J`, 1),
+		"with an image": strings.Replace(site, "nginx", `\u001b[2J`, 1),
+		"with a state":  strings.Replace(site, "running", `\u001b[2J`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			admin.joinHostileMachine(s, "web", map[string]string{
+				hostile.Description: hostile.HonestMachine, hostile.Containers: "[" + hidden + "]",
+			})
 
 			r := admin.nori("", "container", "list")
 			if strings.Contains(r.stdout, "\x1b") {
@@ -467,8 +556,10 @@ func TestAgentAsksPodmanOnlyToRead(t *testing.T) {
 	web.join(admin, "web")
 	admin.containers()
 
-	want := []string{"--version", "ps --all --format json"}
-	if got := slices.Compact(web.askedOfPodman()); !slices.Equal(got, want) { // it asks for the version more than once
+	want := []string{"--version", "info --format {{.Store.VolumePath}}", "ps --all --format json", "volume ls --format json"}
+	asked := web.askedOfPodman() // each one more than once
+	slices.Sort(asked)
+	if got := slices.Compact(asked); !slices.Equal(got, want) {
 		t.Errorf("the agent asked Podman for %q, want %q", got, want)
 	}
 }

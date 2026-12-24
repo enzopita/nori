@@ -39,24 +39,29 @@ func TestFirstStartPrintsAnAccessTokenOnce(t *testing.T) {
 }
 
 // modes returns the mode of everything in a directory, and of the directory
-// itself, by path.
+// itself, by path. If a program that runs gives a file another name meanwhile, it looks
+// at all of them again, because it can have passed that name already.
 func modes(t *testing.T, dir string) map[string]fs.FileMode {
 	t.Helper()
-	found := map[string]fs.FileMode{}
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	var found map[string]fs.FileMode
+	waitUntil(t, "no file of "+dir+" goes away while the test looks at the modes", func() bool {
+		found = map[string]fs.FileMode{}
+		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			found[path] = info.Mode()
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		found[path] = info.Mode()
-		return nil
+		return err == nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	return found
 }
 
@@ -96,7 +101,7 @@ func TestSignInFromAnotherComputer(t *testing.T) {
 	if r.exitCode != 0 {
 		t.Errorf("whoami exited with %d: %s", r.exitCode, r.stderr)
 	}
-	if want := "User:       admin\nPermission: admin\n"; r.stdout != want {
+	if want := "User:       admin\nPermission: admin\nCovers:     the whole installation\n"; r.stdout != want {
 		t.Errorf("whoami printed %q, want %q", r.stdout, want)
 	}
 }
@@ -120,6 +125,10 @@ const (
 	exitUnauthenticated = 3 // the access token, or the join token, is missing or refused
 	exitUntrusted       = 4 // the server is not the expected one
 	exitDenied          = 5 // the permission is not enough
+	exitNotDone         = 7 // the change did not work
+	exitConflict        = 8 // something else has it, has to end first, or has to be seen first
+	exitOffline         = 9 // the machine is offline, and nothing changed
+	exitNotKnown        = 10
 )
 
 func TestLoginRefusesAnotherServer(t *testing.T) {

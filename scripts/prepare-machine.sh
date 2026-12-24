@@ -14,7 +14,9 @@ needed_ids=16777216 # enough for 256 projects
 first_port=80
 port_setting=/etc/sysctl.d/90-nori.conf
 delegate_setting=/etc/systemd/system/user@.service.d/90-nori.conf
+journal_setting=/etc/systemd/journald.conf.d/90-nori.conf
 needed_podman=5.4
+needed_systemd=254
 
 stop() {
   echo "Nothing was changed: $1" >&2
@@ -46,6 +48,8 @@ To prepare it yourself, create a user for Nori, run nori doctor as that user, an
     ;;
 esac
 [ -d /run/systemd/system ] || stop 'Nori needs systemd, and it does not run on this system'
+systemd=$(systemctl --version | awk 'NR == 1 { print $2 }') # such as 257, or 258~rc1
+[ "${systemd%%[!0-9]*}" -ge "$needed_systemd" ] || stop "this system has systemd $systemd, and Nori needs $needed_systemd or later, which a newer release of the system has"
 
 [ "$(id -u)" = 0 ] || stop 'preparing a machine needs root. Run: sudo sh prepare-machine.sh'
 
@@ -64,6 +68,17 @@ is_too_old() { # whether this version of Podman is, if there is one
 user_exists() { getent passwd "$user" >/dev/null; }
 as_user() { runuser --login "$user" --command "$1"; }
 clock_says() { timedatectl show --property="$1" --value; }
+# Whether each user can read their own lines in the journal, which is only so if it
+# is on the disk, with a file for each one.
+users_read_journal() {
+  settings=$(systemd-analyze cat-config systemd/journald.conf) || return 1
+  case $(printf '%s\n' "$settings" | sed -n 's/^SplitMode=//p' | tail -n 1) in '' | uid) ;; *) return 1 ;; esac
+  case $(printf '%s\n' "$settings" | sed -n 's/^Storage=//p' | tail -n 1) in
+    persistent) ;;
+    '' | auto) [ -d /var/log/journal ] ;;
+    *) return 1 ;;
+  esac
+}
 
 # With a wrong clock, the system refuses the packages as not valid yet. A network
 # can block the servers that tell the time, so this gives up, and only once.
@@ -162,7 +177,7 @@ missing_packages=
 for package in $packages; do
   is_installed "$package" || missing_packages="$missing_packages $package"
 done
-update_podman=no install_clock=no add_user=no set_clock=no add_uids=no add_gids=no open_ports=no linger=no delegate=no start=no start_bus=no plan=
+update_podman=no install_clock=no add_user=no set_clock=no add_uids=no add_gids=no open_ports=no linger=no delegate=no start=no start_bus=no keep_journal=no plan=
 
 change() { plan="$plan  - $1
 "; }
@@ -233,6 +248,10 @@ elif [ "$add_user" = no ] && [ ! -e "$runtime/bus" ]; then
   start_bus=yes
   change "Start the message bus of $user, which Podman needs to limit what apps use"
 fi
+users_read_journal || {
+  keep_journal=yes
+  change "Keep the journal of the system on the disk, where $user can read the logs of its apps, in $journal_setting"
+}
 
 if [ -z "$plan" ]; then
   echo 'This machine is already prepared. Nothing was changed.'
@@ -342,6 +361,12 @@ if [ "$linger" = yes ] || [ "$start" = yes ]; then
 fi
 if [ "$start_bus" = yes ]; then
   as_user "export XDG_RUNTIME_DIR=$runtime && systemctl --user daemon-reload && systemctl --user start dbus.socket"
+fi
+if [ "$keep_journal" = yes ]; then
+  mkdir -p "$(dirname "$journal_setting")"
+  printf '[Journal]\nStorage=persistent\nSplitMode=uid\n' >"$journal_setting"
+  systemctl restart systemd-journald
+  journalctl --flush
 fi
 wait_for_clock
 

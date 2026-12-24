@@ -2,9 +2,9 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,13 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/spf13/cobra"
 
-	"github.com/enzopita/nori/internal/agent"
-	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/private"
-	"github.com/enzopita/nori/internal/trust"
 )
 
 // Exit codes, so that a tool can tell failures apart without reading messages.
@@ -30,25 +29,11 @@ const (
 	exitUntrusted       = 4
 	exitDenied          = 5
 	exitNotReady        = 6
+	exitNotDone         = 7
+	exitConflict        = 8
+	exitOffline         = 9
+	exitNotKnown        = 10
 )
-
-func exitCode(err error) int {
-	switch {
-	case errors.Is(err, errNotSignedIn), errors.Is(err, errNoToken), errors.Is(err, errTokenInJournal),
-		errors.Is(err, trust.ErrNotCredential), errors.Is(err, client.ErrTokenRefused),
-		errors.Is(err, client.ErrJoinTokenRefused), errors.Is(err, agent.ErrNotJoined),
-		errors.Is(err, agent.ErrRefused):
-		return exitUnauthenticated
-	case errors.Is(err, trust.ErrUntrustedServer):
-		return exitUntrusted
-	case errors.Is(err, client.ErrDenied):
-		return exitDenied
-	case errors.Is(err, errNotReady):
-		return exitNotReady
-	default:
-		return exitFailure
-	}
-}
 
 // Run executes one command and returns its exit code.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -63,14 +48,20 @@ Exit codes:
   3  the access token, the join token or the machine was refused, or is missing
   4  the server is not the one that created the token
   5  the permission of the access token is not enough
-  6  nori doctor found that this machine is not ready`,
+  6  nori doctor found that this machine is not ready
+  7  the change did not work, was canceled, or nobody will know its result
+  8  it changed meanwhile, or something is in the way: look at it again before you decide
+  9  the machine is offline, and nothing changed
+ 10  the result is not known yet: find it out before you repeat the command
+
+With --json, an error has a code that tells more.`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
 	root.PersistentFlags().Bool("json", false, "answer in JSON")
 	//nolint:contextcheck // Cobra gives each command its context when it runs
 	root.AddCommand(newServerCommand(), newLoginCommand(), newWhoAmICommand(), newAuthorityCommand(), newTokenCommand(), newAuditCommand(),
-		newMachineCommand(), newContainerCommand(), newAgentCommand(), newDoctorCommand())
+		newMachineCommand(), newProjectCommand(), newAppCommand(), newVolumeCommand(), newImportCommand(), newRegistryCommand(), newSecretCommand(), newOperationCommand(), newContainerCommand(), newAgentCommand(), newDoctorCommand(), newSkillCommand())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)
@@ -82,6 +73,16 @@ Exit codes:
 		readFlags = false
 		return err
 	})
+	// Whatever fails before the command starts is a mistake in how it was called.
+	started := false
+	root.PersistentPreRunE = func(command *cobra.Command, _ []string) error {
+		// Cobra would check these after this.
+		if err := cmp.Or(command.ValidateRequiredFlags(), command.ValidateFlagGroups()); err != nil {
+			return err
+		}
+		started = true
+		return nil
+	}
 
 	// A command that only groups others shows its help and succeeds, but a tool
 	// that asked for JSON cannot read the help. Cobra itself shows the help of
@@ -97,18 +98,22 @@ Exit codes:
 	})
 
 	command, err := root.ExecuteContextC(ctx)
+	if err != nil && !started {
+		err = usageError{withoutValue(err)}
+	}
 	if err == nil {
 		err = groupErr
 	}
 	if err == nil {
 		return exitOK
 	}
+	shown := show(err)
 	if asksForJSON(command, readFlags, args) {
-		_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()}) //nolint:errcheck // nothing else can take the error
+		_ = writeJSON(stderr, shown) //nolint:errcheck // nothing else can take the error
 	} else {
-		fmt.Fprintln(stderr, "Error:", err) //nolint:errcheck // nothing else can take the error
+		fmt.Fprintln(stderr, "Error:", shown.Text) //nolint:errcheck // nothing else can take the error
 	}
-	return exitCode(err)
+	return exitCode(shown.Code)
 }
 
 // asksForJSON reports whether the arguments ask for JSON. The command that
@@ -159,16 +164,37 @@ func groupError(group *cobra.Command) error {
 			commands = append(commands, command.CommandPath())
 		}
 	}
-	return fmt.Errorf("%s only groups other commands. Use one of these: %s", group.CommandPath(), strings.Join(commands, ", "))
+	return usageError{fmt.Errorf("%s only groups other commands. Use one of these: %s", group.CommandPath(), strings.Join(commands, ", "))}
 }
 
 // answer prints the result of a command: value for a tool that asked for JSON,
 // or text for a person.
 func answer(command *cobra.Command, value any, text string) error {
 	if answersInJSON(command) {
-		return json.NewEncoder(command.OutOrStdout()).Encode(value)
+		return writeJSON(command.OutOrStdout(), value)
 	}
 	_, err := fmt.Fprint(command.OutOrStdout(), text)
+	return err
+}
+
+// writeJSON prints a value in JSON, in which nothing controls a terminal or hides
+// what it says. The package json leaves as they are some characters that can.
+func writeJSON(w io.Writer, value any) error {
+	content, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var text strings.Builder
+	for _, r := range string(content) { // what is not printable is always inside a text
+		if unicode.IsPrint(r) {
+			text.WriteRune(r)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&text, `\u%04x`, unit)
+		}
+	}
+	_, err = fmt.Fprintln(w, text.String())
 	return err
 }
 
@@ -237,6 +263,14 @@ func newGroupCommand(use, short string, commands ...*cobra.Command) *cobra.Comma
 	}
 	group.AddCommand(commands...)
 	return group
+}
+
+// amountOf says how many there are of something, as in 1 byte or 2 bytes.
+func amountOf[N int | int64 | uint64](n N, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
 }
 
 // table aligns rows in columns, for a person to read.

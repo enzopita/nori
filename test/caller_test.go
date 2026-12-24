@@ -116,6 +116,9 @@ func TestServerGivesUpOnARequestThatStopsHalfwayInHTTP2(t *testing.T) {
 	if response.StatusCode != http.StatusRequestTimeout {
 		t.Errorf("the server answered %s", response.Status)
 	}
+	if got, want := parseFailure(t, readAll(t, response)).Code, "request-timeout"; got != want {
+		t.Errorf("the code is %q, want %q", got, want)
+	}
 }
 
 // deafConn is a connection where no new Read returns once it is deaf, until the
@@ -200,7 +203,7 @@ func TestServerWaitsForASlowRequestUntilTheLimit(t *testing.T) {
 	t.Parallel()
 	s := newComputer(t).startServer()
 
-	got := newTool(t, s).postWhile("/api/v1/access-tokens", "Bearer "+s.token(), `{"name":"slow","permission":"read"}`, func() {
+	got := newTool(t, s).postWhile("/api/v1/access-tokens", "Bearer "+s.token(), `{"name":"slow","permission":"read","scope":{"kind":"installation"}}`, func() {
 		// Nothing shows that the server still waits. This only gives it the time to
 		// give up too early.
 		time.Sleep(requestLimit * 7 / 10)

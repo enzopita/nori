@@ -1,5 +1,6 @@
-// Package doctor checks whether a machine is ready to run Nori. It never
-// changes anything.
+// Package doctor checks whether a machine is ready to run Nori. It asks Podman for the
+// containers, for which Podman may initialize its storage on first use, and writes a line
+// in the journal, to check that it can read it back.
 package doctor
 
 import (
@@ -29,14 +30,22 @@ func Examine(ctx context.Context) (Examination, error) {
 	if m.user.Uid == "0" {
 		return Examination{}, errRoot
 	}
+	lingering := m.checkLingering()
+	controllers, limits := m.controllers()
+	noSession := lingering != nil || limits != nil
+	if limits == nil {
+		limits = m.checkResourceLimits(controllers)
+	}
 	problems := []api.Problem{} // a tool expects a list, although it is empty
 	for _, problem := range []*api.Problem{
 		m.checkClock(ctx), // first, because a wrong one makes installing Podman fail
-		m.checkPodman(ctx),
+		m.checkPodman(ctx, noSession),
+		m.checkSystemd(ctx),
 		m.checkUserIDs(),
 		m.checkFirstPort(),
-		m.checkLingering(),
-		m.checkResourceLimits(),
+		lingering,
+		limits,
+		m.checkJournal(ctx),
 	} {
 		if problem != nil {
 			problems = append(problems, *problem)

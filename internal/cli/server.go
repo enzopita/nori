@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,13 +118,27 @@ func completeServerConfig(config *server.Config) error {
 	// An empty address would mean every address of the computer, which a script
 	// could ask for by accident with an unset variable.
 	if config.Listen == "" {
-		return errors.New("--listen needs an address, such as " + defaultListen)
+		return usageError{errors.New("--listen needs an address, such as " + defaultListen)}
+	}
+	if !canListenOn(config.Listen) {
+		return usageError{errors.New("--listen needs an IP address or a host name, and a port, such as " + defaultListen)}
 	}
 	var err error
 	if config.Hosts, err = separateHosts(config.Hosts); err != nil {
 		return err
 	}
 	return completeData(&config.Data, "nori")
+}
+
+// canListenOn reports whether a text is an address with a port. Without a host, it
+// means every address of the computer.
+func canListenOn(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	_, notIP := netip.ParseAddr(host)
+	return host == "" || notIP == nil || client.IsHost(host)
 }
 
 // separateHosts returns every host in the values of --host, which can each have
@@ -135,7 +151,7 @@ func separateHosts(values []string) ([]string, error) {
 	hosts := strings.Split(joined, ",")
 	for i, host := range hosts {
 		if !client.IsHost(host) {
-			return nil, fmt.Errorf("--host needs a host name or an IP address, without a port, and %q is neither", host)
+			return nil, usageError{errors.New("--host needs host names or IP addresses, without a port")}
 		}
 		// A certificate has the name without the dot that can end it.
 		hosts[i] = strings.TrimSuffix(host, ".")

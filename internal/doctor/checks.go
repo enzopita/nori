@@ -12,8 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/enzopita/nori/internal/agent"
 	"github.com/enzopita/nori/internal/api"
+	"github.com/enzopita/nori/internal/podman"
+	"github.com/enzopita/nori/internal/systemd"
 )
 
 // The oldest Podman that Nori works with.
@@ -22,12 +23,22 @@ const (
 	podmanMinor = 4
 )
 
-func (m machine) checkPodman(ctx context.Context) *api.Problem {
+// checkPodman looks at whether Podman works. noSession is whether another check found that the
+// user has no session, or only while logged in. Without one, systemd removes the folder where
+// Podman keeps what runs. That Podman then cannot list the containers, for a reason that Nori
+// does not know, is a consequence, and what to do about it would lead the person the wrong way.
+func (m machine) checkPodman(ctx context.Context, noSession bool) *api.Problem {
 	problem := problemOf("podman")
 	install := m.system.installPodman
-	version, err := agent.PodmanVersion(ctx)
+	version, err := podman.Version(ctx)
 	if errors.Is(err, exec.ErrNotFound) {
 		return problem("Podman, which runs the containers, is not installed", install)
+	}
+	if failed, ok := errors.AsType[podman.VersionError](err); ok {
+		if failed.Cause == podman.UnknownCause {
+			return problem("Podman is installed, but podman --version fails", install)
+		}
+		return m.unlisted(failed.Cause) // installing it again does not change its files
 	}
 	if err != nil {
 		return problem(err.Error(), install)
@@ -46,7 +57,62 @@ func (m machine) checkPodman(ctx context.Context) *api.Problem {
 			return problem(fmt.Sprintf("Podman cannot give containers IDs of their own without %s, which is not installed", helper), install)
 		}
 	}
-	return nil
+	err = podman.CheckListing(ctx)
+	if err == nil {
+		return nil
+	}
+	cause := podman.UnknownCause
+	if failed, ok := errors.AsType[podman.ListingError](err); ok {
+		cause = failed.Cause
+	}
+	if noSession && cause == podman.UnknownCause {
+		return nil
+	}
+	return m.unlisted(cause)
+}
+
+// unlisted describes why Podman cannot list the containers, without a word of Podman.
+func (m machine) unlisted(cause podman.ListingCause) *api.Problem {
+	problem := problemOf("podman")
+	list := "Run podman ps --all --quiet as " + m.user.Username
+	switch cause {
+	case podman.Damaged:
+		return problem("Podman reports that its database is damaged (database disk image is malformed).",
+			"Do not move db.sql or recreate volumes. See “If Podman reports database damage” in the Nori guide before restarting apps.")
+	case podman.Denied:
+		return problem("Podman cannot access its files (permission denied).",
+			list+" to find the denied path. Check its permissions before changing anything.")
+	case podman.Misconfigured:
+		return problem("Podman cannot read its configuration.",
+			list+" and correct the configuration it names. Then run nori doctor again.")
+	case podman.TimedOut:
+		return problem("Podman did not list containers within 10 seconds.",
+			"Check storage and system load on this machine. "+list+", then run nori doctor again.")
+	default:
+		return problem("Podman could not list containers.",
+			list+" to see the error. Fix the reported problem, then run nori doctor again.")
+	}
+}
+
+// oldestSystemd is the first one that waits longer each time that an app fails.
+const oldestSystemd = 254
+
+func (m machine) checkSystemd(ctx context.Context) *api.Problem {
+	problem := problemOf("systemd")
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	version, err := systemd.Version(ctx)
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return problem("systemd, which runs the apps, is not installed", m.system.updateSystemd)
+	case err != nil:
+		return problem(err.Error(), m.system.updateSystemd)
+	case version < oldestSystemd:
+		return problem(fmt.Sprintf("systemd %d is too old: Nori needs %d or later, to start an app that fails again less and less often. "+
+			"If updating it does not bring one, this system needs a newer release", version, oldestSystemd), m.system.updateSystemd)
+	default:
+		return nil
+	}
 }
 
 // The gateway needs the ports 80 and 443.
@@ -80,17 +146,25 @@ func (m machine) checkLingering() *api.Problem {
 	return nil
 }
 
-// checkResourceLimits looks at what the systemd of the user received from the
-// one of the machine, and at how Podman asks it for limits.
-func (m machine) checkResourceLimits() *api.Problem {
-	problem := problemOf("resource-limits")
-	service := fmt.Sprintf("user@%s.service", m.user.Uid)
-	content, err := os.ReadFile(fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%s.slice/%s/cgroup.controllers", m.user.Uid, service))
+// controllers returns what the systemd of the user received from the one of the machine to
+// limit apps with, or the problem that it does not run.
+func (m machine) controllers() ([]string, *api.Problem) {
+	content, err := os.ReadFile(fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%s.slice/%s/cgroup.controllers", m.user.Uid, m.userService()))
 	if err != nil {
-		return problem(fmt.Sprintf("systemd is not running for %s, so nothing can limit what an app uses", m.user.Username),
-			"sudo systemctl start "+service)
+		return nil, problemOf("resource-limits")(
+			fmt.Sprintf("systemd is not running for %s, so nothing can limit what an app uses", m.user.Username),
+			"sudo systemctl start "+m.userService())
 	}
-	available := strings.Fields(string(content))
+	return strings.Fields(string(content)), nil
+}
+
+// userService is the service of the machine that runs the systemd of the user.
+func (m machine) userService() string { return fmt.Sprintf("user@%s.service", m.user.Uid) }
+
+// checkResourceLimits looks at whether the systemd of the user has the controllers that
+// apps need, and at how Podman asks it for limits.
+func (m machine) checkResourceLimits(available []string) *api.Problem {
+	problem := problemOf("resource-limits")
 	var missing []string
 	for _, controller := range []string{"cpu", "memory", "pids"} {
 		if !slices.Contains(available, controller) {
@@ -105,7 +179,7 @@ func (m machine) checkResourceLimits() *api.Problem {
 			"and restarts the services of %[1]s, which stops its containers", m.user.Username, strings.Join(missing, ", ")),
 			fmt.Sprintf(`sudo mkdir -p %s && printf '[Service]\nDelegate=cpu memory pids\n' | sudo tee %[1]s/90-nori.conf`+
 				" && sudo systemctl daemon-reload && sudo -iu %s podman system migrate && sudo systemctl restart %s",
-				settings, m.user.Username, service))
+				settings, m.user.Username, m.userService()))
 	}
 	runtime := "/run/user/" + m.user.Uid
 	if _, err := os.Stat(runtime + "/bus"); err != nil {

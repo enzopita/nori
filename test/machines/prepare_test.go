@@ -303,9 +303,17 @@ const delegateSettings = "/etc/systemd/system/user@.service.d"
 const limitOnlyProcesses = "sudo mkdir -p " + delegateSettings + " && sudo rm -f " + delegateSettings + "/* && " +
 	`printf '[Service]\nDelegate=\nDelegate=pids\n' | sudo tee ` + delegateSettings + "/00-less.conf && sudo systemctl daemon-reload"
 
+// journalSettings says what the system does with its journal.
+const journalSettings = "/etc/systemd/journald.conf.d"
+
+// keepJournalInMemory leaves the journal where only administrators can read it.
+const keepJournalInMemory = "sudo mkdir -p " + journalSettings + " && sudo rm -f " + journalSettings + "/90-nori.conf && " +
+	`printf '[Journal]\nStorage=volatile\n' | sudo tee ` + journalSettings + "/00-memory.conf && sudo systemctl restart systemd-journald"
+
 func TestTheFixesAndTheScriptRepairAMachine(t *testing.T) {
 	onEach(t, func(t *testing.T, m *machine) {
 		m.prepare(t)
+		m.must(t, "sudo -iu nori podman rmi --all --force") // the script gives no new IDs to who has images
 		for _, test := range []struct{ name, spoil, check string }{
 			{"the clock is wrong", "sudo timedatectl set-ntp false && sudo date --set '1 hour ago'", "clock"},
 			{"Podman is not installed", removePodman[m.system], "podman"},
@@ -320,6 +328,7 @@ func TestTheFixesAndTheScriptRepairAMachine(t *testing.T) {
 				"Podman cannot ask for limits", asNori + "systemctl --user stop dbus.socket" +
 					" && sudo rm -f /run/user/$(id -u nori)/bus", "resource-limits",
 			},
+			{"the journal is only in memory", keepJournalInMemory, "journal"},
 		} {
 			for by, repair := range map[string]func(*testing.T, []problem){
 				"the fixes of nori doctor": func(t *testing.T, problems []problem) {
@@ -347,6 +356,7 @@ func TestTheFixesAndTheScriptRepairAMachine(t *testing.T) {
 			}
 		}
 		m.must(t, "sudo rm -r "+delegateSettings+" && sudo systemctl daemon-reload")
+		m.must(t, "sudo rm -r "+journalSettings+" && sudo systemctl restart systemd-journald")
 	})
 }
 

@@ -1,6 +1,7 @@
 package test
 
 import (
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -13,12 +14,18 @@ import (
 // gives these answers to what the server asks, by path.
 func (c *computer) joinHostileMachine(s *server, name string, answers map[string]string) {
 	c.t.Helper()
-	certificate := c.joinByHand(s, name)
+	c.t.Cleanup(connectHostile(c.t, s, &hostile.Machine{Certificate: c.joinByHand(s, name), Answers: answers}))
+}
+
+// connectHostile connects a machine that someone else controls, until the caller
+// calls stop.
+func connectHostile(t *testing.T, s *server, m *hostile.Machine) (stop func()) {
+	t.Helper()
 	conn, err := net.Dial("tcp", s.address)
 	if err != nil {
-		c.t.Fatal(err)
+		t.Fatal(err)
 	}
-	c.t.Cleanup(hostile.Connect(conn, certificate, answers))
+	return m.Connect(conn)
 }
 
 func TestHostileMachineDoesNotHideTheContainersOfOthers(t *testing.T) {
@@ -34,8 +41,8 @@ func TestHostileMachineDoesNotHideTheContainersOfOthers(t *testing.T) {
 			web.hasContainers(podmanContainer{"site", "nginx", "running", 2 * time.Hour})
 			web.join(admin, "web")
 			admin.joinHostileMachine(s, "db", map[string]string{
-				hostile.Machine:    hostile.HonestMachine,
-				hostile.Containers: `[{"name":"site","image":"nginx","state":"running","created_at":"` + createdAt + `"}]`,
+				hostile.Description: hostile.HonestMachine,
+				hostile.Containers:  `[{"name":"site","image":"nginx","state":"running","created_at":"` + createdAt + `"}]`,
 			})
 			admin.waitForMachine("db", true)
 
@@ -60,7 +67,7 @@ func TestHostileMachineDoesNotFillTheLog(t *testing.T) {
 			hostile.HonestMachine, strings.Replace(container, "site", long, 1), "cannot be the name of a container",
 		},
 		"with the time of a container": {
-			hostile.HonestMachine, strings.Replace(container, "2026-01-01T00:00:00Z", long, 1), "parsing time",
+			hostile.HonestMachine, strings.Replace(container, "2026-01-01T00:00:00Z", long, 1), "cannot read",
 		},
 		"with its architecture": {
 			strings.Replace(hostile.HonestMachine, "amd64", long, 1), container, "is not an architecture",
@@ -69,7 +76,7 @@ func TestHostileMachineDoesNotFillTheLog(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, admin := startServerAndSignIn(t)
-			admin.joinHostileMachine(s, "db", map[string]string{hostile.Machine: test.description, hostile.Containers: test.containers})
+			admin.joinHostileMachine(s, "db", map[string]string{hostile.Description: test.description, hostile.Containers: test.containers})
 			waitUntil(t, "the log says why the machine was refused", func() bool {
 				admin.containers()
 				return strings.Contains(s.stderr.String(), test.reason)
@@ -80,5 +87,46 @@ func TestHostileMachineDoesNotFillTheLog(t *testing.T) {
 				t.Errorf("a line of the log has %d characters, and starts with %s", len(line), line[:200])
 			}
 		})
+	}
+}
+
+func TestLogDoesNotRepeatWhatAMachineSaysWrongly(t *testing.T) {
+	t.Parallel()
+	const said = "48151623420815162342" // too large for a number of Go
+	for name, machine := range map[string]hostile.Machine{
+		"instead of a time": {Answers: map[string]string{
+			hostile.Description: hostile.HonestMachine,
+			hostile.Containers:  `[{"name":"site","image":"nginx","state":"running","created_at":"` + said + `"}]`,
+		}},
+		"instead of the number of its last connection": {LastConnection: `{"number":` + said + `}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, admin := startServerAndSignIn(t)
+			machine.Certificate = admin.joinByHand(s, "db")
+			t.Cleanup(connectHostile(t, s, &machine))
+			waitUntil(t, "the log has an error", func() bool {
+				admin.containers()
+				return strings.Contains(s.stderr.String(), "ERROR")
+			})
+
+			if log := s.stderr.String(); strings.Contains(log, said) {
+				t.Errorf("the log repeats what the machine said:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestLogOfTheServerDoesNotRepeatAWrongLineOfAnApp(t *testing.T) {
+	t.Parallel()
+	const said = "correct horse battery"
+	s, admin := machineThatWritesLog(t, func(server io.Writer) {
+		io.WriteString(server, `{"at":"`+said+`"}`+"\n") //nolint:errcheck // the test finds that it is missing
+	})
+
+	admin.followsLogs("--lines", "0")
+	waitUntil(t, "the log has an error", func() bool { return strings.Contains(s.stderr.String(), "ERROR") })
+	if log := s.stderr.String(); strings.Contains(log, said) {
+		t.Errorf("the log repeats what the machine said:\n%s", log)
 	}
 }

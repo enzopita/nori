@@ -40,12 +40,17 @@ func (c *computer) installPodman(version string) {
 		c.t.Fatal(err)
 	}
 	script := `#!/bin/sh
+` + imageFunctions + `
 echo "$*" >>"$HOME/asked-of-podman"
+[ ! -e "$HOME/podman.sh" ] || . "$HOME/podman.sh"
 case "$*" in
 --version) echo "podman version ` + version + `" ;;
+"ps --all --quiet") ;;
 "ps --all --format json")
 	[ -e "$HOME/containers.sh" ] && . "$HOME/containers.sh"
 	cat "$HOME/containers.json" 2>/dev/null || echo "[]" ;;
+` + podmanForImages + `
+` + podmanForApps + `
 *) echo "Error: the stand-in for podman does not know: $*" >&2; exit 125 ;;
 esac
 `
@@ -122,6 +127,14 @@ type machine struct {
 	LastSeen      time.Time `json:"last_seen"`
 	Architecture  string    `json:"architecture"`
 	PodmanVersion string    `json:"podman_version"`
+	Refusal       *refusal  `json:"refusal"`
+}
+
+// refusal is what the list says of an agent that the server refused.
+type refusal struct {
+	ID         string   `json:"id"`
+	Reason     string   `json:"reason"`
+	Operations []string `json:"operations"`
 }
 
 func (c *computer) machines() []machine {
@@ -482,6 +495,7 @@ func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
 		"because it cannot keep its key":   {args: []string{"--data", "/proc/nori"}, message: "/proc/nori"},
 		"because it has no Podman":         {change: func(m *computer) { m.path = m.home }, message: "cannot run Podman"},
 		"because its Podman is not Podman": {change: func(m *computer) { m.installPodman("latest") }, message: "version of Podman"},
+		"because its Podman lists nothing": {change: func(m *computer) { m.podmanAnswersWith("echo broken >&2; exit 125") }, message: "what the machine already has"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -499,6 +513,7 @@ func TestMachineThatFailsToJoinKeepsTheJoinToken(t *testing.T) {
 			}
 
 			m.installPodman("5.4.2")
+			m.podmanAnswersWith("")
 			m.startAgent(append(command, "--name", strings.ReplaceAll(name, " ", "-"))...)
 		})
 	}
@@ -741,7 +756,7 @@ func TestSecondAgentDoesNotUndoWhatTheFirstOneJoined(t *testing.T) {
 	slow := *m
 	slow.path = filepath.Join(m.home, "slow") + ":" + os.Getenv("PATH")
 	asked, answer := filepath.Join(m.home, "asked"), filepath.Join(m.home, "answer")
-	script := fmt.Sprintf("#!/bin/sh\ntouch %s\nuntil [ -e %s ]; do sleep 0.01; done\necho podman version 5.4.2\n", asked, answer)
+	script := fmt.Sprintf("#!/bin/sh\ntouch %s\nuntil [ -e %s ]; do sleep 0.01; done\nexec %s \"$@\"\n", asked, answer, filepath.Join(m.home, "bin", "podman"))
 	if err := os.Mkdir(filepath.Join(m.home, "slow"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -873,8 +888,9 @@ func TestServerRefusesAnAgentThatItDoesNotKnow(t *testing.T) {
 }
 
 // connectAsAgent connects to a server as an agent with this certificate does, or
-// as one without any if it is empty. It returns once the server hangs up.
-func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) {
+// as one without any if it is empty. It returns once the server calls the agent or hangs up,
+// and whether it called.
+func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) (called bool) {
 	t.Helper()
 	conn, err := tls.Dial("tcp", s.address, &tls.Config{
 		InsecureSkipVerify: true, NextProtos: []string{"nori-agent"},
@@ -886,9 +902,8 @@ func connectAsAgent(t *testing.T, s *server, certificate tls.Certificate) {
 	}
 	defer conn.Close()
 	// The server refuses a certificate after the handshake of its client.
-	if _, err := conn.Read(make([]byte, 1)); err == nil {
-		t.Error("the server called an agent that it cannot identify")
-	}
+	_, err = conn.Read(make([]byte, 1))
+	return err == nil
 }
 
 func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
@@ -907,7 +922,9 @@ func TestAnAgentNeedsACertificateOfTheServer(t *testing.T) {
 			ofMachine := admin.joinByHand(s, "web")
 			start := len(admin.auditLog())
 
-			connectAsAgent(t, s, certificate(ofMachine))
+			if connectAsAgent(t, s, certificate(ofMachine)) {
+				t.Error("the server called an agent that it cannot identify")
+			}
 			waitUntil(t, "the audit log has the attempt", func() bool { return len(admin.auditLog()) > start })
 			checkEntries(t, admin.auditLog()[start:], []entry{{Action: "connect-machine", Result: "denied"}})
 		})

@@ -100,6 +100,34 @@ func TestCommandsFailInJSON(t *testing.T) {
 	}
 }
 
+func TestCommandWithoutAnOptionThatItNeedsIsInvalid(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		args   []string
+		option string // the one that is missing
+	}{
+		"an app without its image":              {[]string{"app", "create", "blog/web"}, "image"},
+		"a registry credential without a user":  {[]string{"registry", "add", "blog", "ghcr.io"}, "user"},
+		"an agent with a server and no token":   {[]string{"agent", "--server", "192.0.2.1"}, "join-token"},
+		"a service of an agent without a token": {[]string{"agent", "install", "--server", "192.0.2.1"}, "join-token"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newComputer(t).nori("", append(test.args, "--json")...)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			refused := parseFailure(t, r.stderr)
+			if want := "invalid-command"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if !strings.Contains(refused.Error, test.option) {
+				t.Errorf("printed %q, want it to name %q", refused.Error, test.option)
+			}
+		})
+	}
+}
+
 func TestCommandThatOnlyGroupsOthersNamesThemInJSON(t *testing.T) {
 	t.Parallel()
 	ofToken := []string{"nori token create", "nori token list", "nori token revoke"}
@@ -202,7 +230,7 @@ func TestLoginAnswersInJSON(t *testing.T) {
 	s := c.startServer()
 
 	r := c.nori(s.token(), "login", s.address, "--json")
-	want := map[string]string{"address": s.address, "user": "admin", "permission": "admin"}
+	want := map[string]string{"address": s.address, "user": "admin", "permission": "admin", "scope": "map[kind:installation]"}
 	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
 		t.Errorf("login answered %v, want %v", got, want)
 	}
@@ -213,7 +241,7 @@ func TestWhoAmIAnswersInJSON(t *testing.T) {
 	_, admin := startServerAndSignIn(t)
 
 	r := admin.nori("", "whoami", "--json")
-	want := map[string]string{"user": "admin", "permission": "admin"}
+	want := map[string]string{"user": "admin", "permission": "admin", "scope": "map[kind:installation]"}
 	if got := parseJSON(t, r.stdout); !maps.Equal(got, want) {
 		t.Errorf("whoami answered %v, want %v", got, want)
 	}
@@ -253,10 +281,17 @@ func (tool *tool) call(method, path, authorization string) *http.Response {
 
 func (tool *tool) send(method, path, authorization string, body io.Reader) *http.Response {
 	tool.t.Helper()
+	return tool.sendWith(http.Header{}, method, path, authorization, body)
+}
+
+// sendWith makes a request with these headers too.
+func (tool *tool) sendWith(headers http.Header, method, path, authorization string, body io.Reader) *http.Response {
+	tool.t.Helper()
 	request, err := http.NewRequestWithContext(tool.t.Context(), method, "https://"+tool.server.address+path, body)
 	if err != nil {
 		tool.t.Fatal(err)
 	}
+	maps.Copy(request.Header, headers)
 	request.Header.Set("Authorization", authorization)
 	response, err := tool.http.Do(request)
 	if err != nil {
@@ -313,16 +348,33 @@ func (tool *tool) postWhile(path, authorization, body string, meanwhile func()) 
 
 // openAPIDocument is what the server says about its API.
 type openAPIDocument struct {
-	OpenAPI string                          `json:"openapi"`
-	Paths   map[string]map[string]operation `json:"paths"` // by path and by method
+	OpenAPI    string                          `json:"openapi"`
+	Paths      map[string]map[string]operation `json:"paths"` // by path and by method
+	Components struct {
+		Schemas map[string]schema `json:"schemas"`
+	} `json:"components"`
 }
 
 // operation is what an OpenAPI document says about one method of a path.
 type operation struct {
-	Responses map[string]any `json:"responses"` // by status
+	Responses  map[string]*described `json:"responses"` // by status
+	Parameters []parameter           `json:"parameters"`
 }
 
-func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
+// described is what an OpenAPI document says about an answer.
+type described struct {
+	Content map[string]struct {
+		Schema schema `json:"schema"`
+	} `json:"content"` // by its type
+}
+
+// parameter is what a request has besides its body.
+type parameter struct {
+	In   string `json:"in"`
+	Name string `json:"name"`
+}
+
+func (tool *tool) openAPIDocument(authorization string) *openAPIDocument {
 	tool.t.Helper()
 	response := tool.call(http.MethodGet, "/api/openapi.json", authorization)
 	if response.StatusCode != http.StatusOK {
@@ -332,7 +384,7 @@ func (tool *tool) openAPIDocument(authorization string) openAPIDocument {
 	if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
 		tool.t.Fatal(err)
 	}
-	return document
+	return &document
 }
 
 func TestServerPublishesItsOpenAPIDocumentToSignedInTools(t *testing.T) {

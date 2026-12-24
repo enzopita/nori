@@ -3,18 +3,17 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/enzopita/nori/internal/private"
+	"github.com/enzopita/nori/internal/systemd"
 )
 
 // Service is a nori command that systemd starts with the machine, and starts
@@ -40,7 +39,7 @@ func (s Service) Install(ctx context.Context, arguments []string, prepare func()
 	}
 	running := state != stateInactive && state != stateFailed
 	if running {
-		if _, err := systemctl(ctx, "stop", s.Name); err != nil {
+		if _, err := systemd.Control(ctx, "stop", s.Name); err != nil {
 			return err
 		}
 	}
@@ -48,7 +47,7 @@ func (s Service) Install(ctx context.Context, arguments []string, prepare func()
 	unstoppable := context.WithoutCancel(ctx)
 	if err := prepare(); err != nil {
 		if running {
-			_, startErr := systemctl(unstoppable, "start", s.Name)
+			_, startErr := systemd.Control(unstoppable, "start", s.Name)
 			return errors.Join(err, startErr)
 		}
 		return err
@@ -56,10 +55,10 @@ func (s Service) Install(ctx context.Context, arguments []string, prepare func()
 	if err := s.write(append([]string{program}, arguments...)); err != nil {
 		return err
 	}
-	if _, err := systemctl(unstoppable, "daemon-reload"); err != nil {
+	if _, err := systemd.Control(unstoppable, "daemon-reload"); err != nil {
 		return err
 	}
-	if _, err := systemctl(unstoppable, "enable", "--now", s.Name); err != nil {
+	if _, err := systemd.Control(unstoppable, "enable", "--now", s.Name); err != nil {
 		return fmt.Errorf("%w\nIts log can say why: %s", err, s.LogCommand())
 	}
 	return nil
@@ -74,7 +73,7 @@ const (
 // state asks systemd whether the service runs. The answer is stateInactive if
 // systemd does not know the service.
 func (s Service) state(ctx context.Context) (string, error) {
-	state, err := systemctl(ctx, "show", "--property=ActiveState", "--value", s.Name)
+	state, err := systemd.Control(ctx, "show", "--property=ActiveState", "--value", s.Name)
 	if err != nil {
 		return "", fmt.Errorf("%w\nTo find what is missing on this machine: nori doctor", err)
 	}
@@ -96,17 +95,17 @@ func (s Service) Uninstall(ctx context.Context) error {
 	}
 	if state == stateFailed {
 		// Otherwise, systemd keeps listing it.
-		if _, err := systemctl(ctx, "reset-failed", s.Name); err != nil {
+		if _, err := systemd.Control(ctx, "reset-failed", s.Name); err != nil {
 			return err
 		}
 	}
-	if _, err := systemctl(ctx, "disable", "--now", s.Name); err != nil {
+	if _, err := systemd.Control(ctx, "disable", "--now", s.Name); err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	_, err = systemctl(ctx, "daemon-reload")
+	_, err = systemd.Control(ctx, "daemon-reload")
 	return err
 }
 
@@ -163,7 +162,8 @@ func (s Service) write(command []string) error {
 		started = "notify"
 	}
 	// The network that the service needs can appear long after the machine
-	// started, so systemd never stops trying.
+	// started, so systemd never stops trying. It tells only nori to stop, and not the
+	// commands that nori runs: one that ended by itself would look like a failure.
 	unit := fmt.Sprintf(`# Written by nori, which replaces it. Add changes of your own with:
 # systemctl --user edit %s
 
@@ -177,6 +177,7 @@ Type=%s
 Restart=always
 RestartSec=2
 RestartPreventExitStatus=%d
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
@@ -217,22 +218,4 @@ func unquote(line string) ([]string, error) {
 		return nil, errors.New("it is empty")
 	}
 	return command, nil
-}
-
-// systemctl asks something of the systemd of the current user, and returns what
-// it answers.
-func systemctl(ctx context.Context, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...) //nolint:gosec // G204: only this package chooses the arguments
-	if os.Getenv("XDG_RUNTIME_DIR") == "" {
-		// sudo does not say where the systemd of the user listens.
-		command.Env = append(os.Environ(), fmt.Sprintf("XDG_RUNTIME_DIR=/run/user/%d", os.Getuid()))
-	}
-	output, err := command.Output()
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		return "", fmt.Errorf("systemctl --user %s: %s", strings.Join(args, " "), bytes.TrimSpace(exit.Stderr))
-	}
-	if err != nil {
-		return "", fmt.Errorf("services need systemd: %w", err)
-	}
-	return strings.TrimSpace(string(output)), nil
 }

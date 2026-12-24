@@ -3,6 +3,8 @@ package test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +20,12 @@ type system struct {
 	files     map[string]string // content by path
 	firstPort string            // the first port that does not need root
 	programs  map[string]string // what each one prints
+	podman    map[string]string // what Podman does instead, by its arguments, as a script of sh
+	inMemory  bool              // whether its journal is only in memory, where nori cannot read it
 }
+
+// listing is how nori doctor asks Podman whether it can list the containers.
+const listing = "ps --all --quiet"
 
 const controllers = "/sys/fs/cgroup/user.slice/user-" + ordinaryUser + ".slice/user@" + ordinaryUser + ".service/cgroup.controllers"
 
@@ -37,10 +44,12 @@ func readySystem() system {
 		firstPort: "80",
 		programs: map[string]string{
 			"podman":      "podman version 5.4.0",
+			"systemctl":   "systemd 254 (254.26-1)\n+PAM +AUDIT -SELINUX",
 			"newuidmap":   "",
 			"newgidmap":   "",
 			"timedatectl": "CanNTP=yes\nNTP=yes\nNTPSynchronized=yes",
 		},
+		podman: map[string]string{listing: ""}, // it has no container
 	}
 }
 
@@ -67,8 +76,23 @@ func (c *computer) noriOn(s system, args ...string) result {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		c.t.Fatal(err)
 	}
+	for _, name := range []string{journalctlName, systemdCatName} {
+		if err := os.Symlink(filepath.Join(standIns, name), filepath.Join(bin, name)); err != nil && !errors.Is(err, fs.ErrExist) {
+			c.t.Fatal(err)
+		}
+	}
+	if s.inMemory {
+		c.write(c.systemd().journalLost(), "", 0o600)
+	}
 	for name, output := range s.programs {
-		c.write(filepath.Join(bin, name), "#!/bin/sh\nprintf '%s\\n' '"+output+"'\n", 0o700)
+		script := "#!/bin/sh\n"
+		if name == "podman" {
+			script += "printf '%s\\n' \"$*\" >>'" + filepath.Join(c.home, "asked-of-podman") + "'\n"
+			for args, does := range s.podman {
+				script += "if [ \"$*\" = '" + args + "' ]; then\n:\n" + does + "\nexit\nfi\n"
+			}
+		}
+		c.write(filepath.Join(bin, name), script+"printf '%s\\n' '"+output+"'\n", 0o700)
 	}
 
 	ctx, cancel := context.WithTimeout(c.t.Context(), patience)
@@ -142,10 +166,14 @@ func TestDoctorListsProblemsInTheOrderToSolveThem(t *testing.T) {
 	delete(s.programs, "podman")
 	s.programs["timedatectl"] = "CanNTP=yes\nNTP=no\nNTPSynchronized=no" // installing Podman needs a clock that is right
 	s.firstPort = "1024"
+	s.inMemory = true
 	r := newComputer(t).doctor(s)
 
 	rest := r.stdout
-	for _, fix := range []string{"sudo timedatectl set-ntp true\n", "sudo apt-get update && ", "sudo mkdir -p /etc/sysctl.d && "} {
+	for _, fix := range []string{
+		"sudo timedatectl set-ntp true\n", "sudo apt-get update && ", "sudo mkdir -p /etc/sysctl.d && ",
+		"sudo mkdir -p /etc/systemd/journald.conf.d && ",
+	} {
 		_, after, found := strings.Cut(rest, "\n  "+fix)
 		if !found {
 			t.Fatalf("want %q after the problems to solve before it:\n%s", fix, r.stdout)
@@ -193,12 +221,12 @@ func TestDoctorCountsEveryRangeOfTheUser(t *testing.T) {
 func TestDoctorGivesTheCommandsOfTheSystem(t *testing.T) {
 	t.Parallel()
 	const (
-		debianPodman = "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session"
-		debianClock  = "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd"
+		debianPodman = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes podman uidmap passt dbus-user-session"
+		debianClock  = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd-timesyncd"
 		fedoraPodman = "sudo dnf install --assumeyes podman shadow-utils passt"
 		fedoraClock  = "sudo dnf install --assumeyes chrony && sudo systemctl enable --now chronyd"
-		susePodman   = "sudo zypper --non-interactive install podman shadow passt"
-		suseClock    = "sudo zypper --non-interactive install chrony && sudo systemctl enable --now chronyd"
+		susePodman   = "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install podman shadow passt"
+		suseClock    = "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install chrony && sudo systemctl enable --now chronyd"
 		archPodman   = "sudo pacman -Syu --needed podman shadow passt"
 		archClock    = "sudo systemctl enable --now systemd-timesyncd"
 		otherPodman  = "Install Podman 5.4 or later, newuidmap, newgidmap and passt with the package manager of this system"
@@ -260,6 +288,32 @@ func TestDoctorSaysHowToGetANewerPodman(t *testing.T) {
 	}
 }
 
+func TestDoctorSaysHowToGetANewerSystemd(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ release, fix string }{
+		"on Fedora":     {"ID=fedora\n", "sudo dnf upgrade --assumeyes systemd"},
+		"on openSUSE":   {"ID=opensuse-leap\nID_LIKE=suse\n", "sudo ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install systemd"},
+		"on Arch Linux": {"ID=arch\n", "sudo pacman -Syu --needed systemd"},
+		"on a system that Nori does not know": {
+			"ID=nixos\n", "Update systemd to 254 or later with the package manager of this system",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			s.files["/etc/os-release"] = test.release
+			s.programs["systemctl"] = "systemd 253 (253.17)"
+			problems := parseProblems(t, newComputer(t).doctor(s, "--json").stdout)
+			if len(problems) != 1 {
+				t.Fatalf("found %d problems, want 1: %+v", len(problems), problems)
+			}
+			if problems[0].Fix != test.fix {
+				t.Errorf("the fix is %q, want %q", problems[0].Fix, test.fix)
+			}
+		})
+	}
+}
+
 func TestDoctorStartsTheMessageBusThatOtherSystemsAlreadyHave(t *testing.T) {
 	t.Parallel()
 	s := readySystem()
@@ -279,7 +333,7 @@ func TestDoctorStartsTheMessageBusThatOtherSystemsAlreadyHave(t *testing.T) {
 func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 	t.Parallel()
 	const (
-		installPodman = "sudo apt-get update && sudo apt-get install --yes podman uidmap passt dbus-user-session"
+		installPodman = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes podman uidmap passt dbus-user-session"
 		migrate       = " && sudo -iu nori podman system migrate"
 	)
 	for name, test := range map[string]struct {
@@ -301,6 +355,22 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 			change: func(s *system) { delete(s.programs, "newuidmap") },
 			check:  "podman", reason: "newuidmap", fix: installPodman,
 		},
+		"systemd is too old": { // with a Podman that Nori works with, as in AlmaLinux 9
+			change: func(s *system) { s.programs["systemctl"] = "systemd 252 (252-55.el9)\n+PAM +AUDIT +SELINUX" },
+			check:  "systemd",
+			reason: "systemd 252 is too old: Nori needs 254 or later, to start an app that fails again less and less often. " +
+				"If updating it does not bring one, this system needs a newer release",
+			fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd",
+		},
+		"systemd is not installed": {
+			change: func(s *system) { delete(s.programs, "systemctl") },
+			check:  "systemd", reason: "systemd, which runs the apps, is not installed",
+			fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd",
+		},
+		"systemd does not say its version": {
+			change: func(s *system) { s.programs["systemctl"] = "something else" },
+			check:  "systemd", reason: "is not a version", fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd",
+		},
 		"the user has the range of IDs that systems give by default": {
 			change: func(s *system) {
 				s.files["/etc/subuid"] = "ubuntu:100000:65536\nnori:165536:65536\n"
@@ -308,6 +378,11 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 			},
 			check: "user-ids", reason: "nori has 65536 user IDs and 65536 group IDs, and Nori needs 16777216 of each",
 			fix: "sudo usermod --add-subuids 231072-17008287 --add-subgids 231072-17008287 nori" + migrate,
+		},
+		"the user has a range of only one ID": {
+			change: func(s *system) { s.files["/etc/subuid"], s.files["/etc/subgid"] = "nori:100000:1\n", "nori:100000:1\n" },
+			check:  "user-ids", reason: "nori has 1 user ID and 1 group ID, and Nori needs",
+			fix: "sudo usermod --add-subuids 100001-16877216 --add-subgids 100001-16877216 nori" + migrate,
 		},
 		"the user has no range of IDs": {
 			change: func(s *system) { s.files["/etc/subuid"], s.files["/etc/subgid"] = "", "" },
@@ -357,13 +432,13 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		"Podman cannot ask systemd for limits": {
 			change: func(s *system) { delete(s.files, "/run/user/4242/bus") },
 			check:  "resource-limits", reason: "ignores",
-			fix: "sudo apt-get install --yes dbus-user-session" +
+			fix: "sudo apt-get --option DPkg::Lock::Timeout=300 install --yes dbus-user-session" +
 				" && sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user daemon-reload" +
 				" && sudo -u nori XDG_RUNTIME_DIR=/run/user/4242 systemctl --user start dbus.socket",
 		},
 		"no program keeps the clock right": {
 			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=no\nNTP=no\nNTPSynchronized=no" },
-			check:  "clock", reason: "no program", fix: "sudo apt-get update && sudo apt-get install --yes systemd-timesyncd",
+			check:  "clock", reason: "no program", fix: "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes systemd-timesyncd",
 		},
 		"nothing sets the clock": {
 			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=yes\nNTP=no\nNTPSynchronized=no" },
@@ -372,6 +447,13 @@ func TestDoctorExplainsWhatIsMissingAndHowToFixIt(t *testing.T) {
 		"the clock is not right yet": {
 			change: func(s *system) { s.programs["timedatectl"] = "CanNTP=yes\nNTP=yes\nNTPSynchronized=no" },
 			check:  "clock", reason: "UDP port 123", fix: "sudo timedatectl set-ntp false && sudo timedatectl set-ntp true",
+		},
+		"the journal is only in memory": {
+			change: func(s *system) { s.inMemory = true },
+			check:  "journal", reason: "nori cannot read what it writes in the journal, so nobody could read the logs of the apps",
+			fix: "sudo mkdir -p /etc/systemd/journald.conf.d" +
+				` && printf '[Journal]\nStorage=persistent\nSplitMode=uid\n' | sudo tee /etc/systemd/journald.conf.d/90-nori.conf` +
+				" && sudo systemctl restart systemd-journald && sudo journalctl --flush",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

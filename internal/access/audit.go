@@ -16,12 +16,50 @@ const (
 	actionAddMachine     = "add-machine"
 	actionJoinMachine    = "join-machine"
 	actionConnectMachine = "connect-machine"
-	actionRemoveMachine  = "remove-machine"
+	actionAcceptMachine  = "accept-machine"
+
+	// These are for the module that decides about projects and what they have.
+	ActionRemoveMachine   = "remove-machine"
+	ActionForgetMachine   = "forget-machine"
+	ActionCreateProject   = "create-project"
+	ActionReadProject     = "read-project"
+	ActionRemoveProject   = "remove-project"
+	ActionCreateApp       = "create-app"
+	ActionReadApp         = "read-app"
+	ActionChangeApp       = "change-app"
+	ActionGoBack          = "go-back-app"
+	ActionUpdateImage     = "update-image-app"
+	ActionStartApp        = "start-app"
+	ActionStopApp         = "stop-app"
+	ActionRestartApp      = "restart-app"
+	ActionRunApp          = "run-app"
+	ActionApplyApp        = "apply-app"
+	ActionRemoveApp       = "remove-app"
+	ActionReadLogs        = "read-logs"
+	ActionReadOperation   = "read-operation"
+	ActionCancelOperation = "cancel-operation"
+	ActionReadVolume      = "read-volume"
+	ActionDeleteVolume    = "delete-volume"
+	ActionPlanImport      = "plan-import"
+	ActionImportProject   = "import-project"
+
+	ActionAddRegistryCredential     = "add-registry-credential" //nolint:gosec // G101: an action, not a credential
+	ActionListRegistryCredentials   = "list-registry-credentials"
+	ActionReplaceRegistryCredential = "replace-registry-credential"
+	ActionRemoveRegistryCredential  = "remove-registry-credential"
+
+	ActionCreateSecret  = "create-secret"
+	ActionListSecrets   = "list-secrets"
+	ActionReadSecret    = "read-secret"
+	ActionReplaceSecret = "replace-secret"
+	ActionDeleteSecret  = "delete-secret"
 
 	actionListenOnPublicAddress = "listen-on-public-address"
 )
 
-// Results of an action, as the audit log names them.
+// Results of an action, as the audit log names them. An action that starts an
+// operation has two other entries, which the store adds: one that says that it was
+// accepted, and one with the result of the operation.
 const (
 	resultSuccess = "success"
 	resultDenied  = "denied"

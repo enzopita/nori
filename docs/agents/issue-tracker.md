@@ -24,6 +24,7 @@ The user-owned GitHub Project **"Nori"** tracks planning. `gh project` needs the
 
 - **Spec**: one parent issue labelled `spec`, on top of its triage label. Its tickets are sub-issues, so the parent's sub-issue progress is the spec's progress.
 - **Roadmap**: one repo milestone per phase. Create with `gh api repos/enzopita/nori/milestones -f title="..." -f description="..."`; assign with `gh issue edit <n> --milestone "..."`. Give a ticket the same milestone as its spec.
+- **Roadmap for readers**: the sections "Roadmap" of `README.md` and "Roteiro" of `README.pt-BR.md` have the features of each phase. The pull request that finishes a feature ticks its box in both files, if a test proves the feature. When a milestone changes, change both sections with it.
 - **Sprint**: the Project's `Sprint` iteration field, one week starting Monday. Set only when the user commits the ticket to a sprint. Specs don't get a sprint; their tickets do.
 - **Priority**: `P0` (blocks the current phase), `P1` (needed for the phase), `P2` (can slip).
 - **Status**: `Backlog` (not startable yet), `Ready` (fully specified, no open blockers), `In progress` (claimed), `In review` (PR open), `Done` (issue closed).

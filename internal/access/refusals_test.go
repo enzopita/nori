@@ -62,8 +62,9 @@ func (c control) entries(t *testing.T) []access.AuditEntry {
 func (c control) denied(t *testing.T) int {
 	t.Helper()
 	count := 0
-	for _, entry := range c.entries(t) {
-		if entry.Result == "denied" {
+	entries := c.entries(t)
+	for i := range entries {
+		if entries[i].Result == "denied" {
 			count++
 		}
 	}
@@ -96,8 +97,9 @@ func (c control) checkRepeats(t *testing.T, when string, want ...int64) {
 	t.Helper()
 	synctest.Wait()
 	var got []int64
-	for _, entry := range c.entries(t) {
-		got = append(got, entry.Repeats)
+	entries := c.entries(t)
+	for i := range entries {
+		got = append(got, entries[i].Repeats)
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("%s, the audit log has refusals that repeated %v times, want %v", when, got, want)
@@ -280,11 +282,11 @@ func TestEntriesAboutAMachineThatJoinsHaveTheIDOfTheAccessToken(t *testing.T) {
 func (c control) joinAndRemove(t *testing.T, name string) trust.Fingerprint {
 	t.Helper()
 	admin := c.first
-	joinToken, _, err := c.CreateJoinToken(t.Context(), admin)
+	created, err := c.CreateJoinToken(t.Context(), admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	joining, err := c.AuthenticateJoinToken(t.Context(), joinToken)
+	joining, err := c.AuthenticateJoinToken(t.Context(), created.Secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,10 +298,13 @@ func (c control) joinAndRemove(t *testing.T, name string) trust.Fingerprint {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.RemoveMachine(t.Context(), admin, name); err != nil {
+	fingerprint := sha256.Sum256(certificate)
+	if _, err := c.ChangeInstallation(t.Context(), admin, access.ActionRemoveMachine, name, func(change *store.InstallationChange) (access.Nothing, error) {
+		return access.Nothing{}, change.RemoveMachine(t.Context(), fingerprint)
+	}); err != nil {
 		t.Fatal(err)
 	}
-	return sha256.Sum256(certificate)
+	return fingerprint
 }
 
 // leak returns an access token that was revoked, and a join token that it
@@ -307,28 +312,28 @@ func (c control) joinAndRemove(t *testing.T, name string) trust.Fingerprint {
 func (c control) leak(t *testing.T) (revoked, joinToken string) {
 	t.Helper()
 	admin := c.first
-	_, revoked, err := c.CreateToken(t.Context(), admin, "leaked", access.PermissionAdmin)
+	created, err := c.CreateToken(t.Context(), admin, "leaked", access.Grant{Permission: access.PermissionAdmin, Installation: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaked, err := c.Authenticate(t.Context(), revoked)
+	leaked, err := c.Authenticate(t.Context(), created.Secret)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if joinToken, _, err = c.CreateJoinToken(t.Context(), leaked); err != nil {
+	createdToJoin, err := c.CreateJoinToken(t.Context(), leaked)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := c.RevokeToken(t.Context(), admin, "leaked"); err != nil {
 		t.Fatal(err)
 	}
-	return revoked, joinToken
+	return created.Secret, createdToJoin.Secret
 }
 
 // noAgents is a server that no agent is connected to.
 type noAgents struct{}
 
 func (noAgents) LastSeen() map[trust.Fingerprint]time.Time { return nil }
-func (noAgents) Disconnect(trust.Fingerprint)              {}
 
 func TestDeniedPermissionLeavesOneEntryPerAttempt(t *testing.T) {
 	t.Parallel()

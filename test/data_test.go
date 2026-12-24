@@ -16,10 +16,11 @@ import (
 	_ "modernc.org/sqlite" // to prepare data that only another version of Nori would write
 )
 
-// changeData runs a statement on the data of a server that is not running.
+// changeData runs a statement on the data of a server. If the server runs, it can be
+// recording something, so the statement waits for that.
 func changeData(t *testing.T, dir, statement string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nori.db"))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nori.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +28,20 @@ func changeData(t *testing.T, dir, statement string, args ...any) {
 	if _, err := db.ExecContext(t.Context(), statement, args...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// countInData returns what a query counts in the data of a server.
+func countInData(t *testing.T, dir, query string) (count int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nori.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRowContext(t.Context(), query).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }
 
 func TestServerRefusesDataWithoutItsKey(t *testing.T) {
@@ -175,7 +190,7 @@ func TestServerRefusesDataOfAVersionItDoesNotKnow(t *testing.T) {
 		message string
 	}{
 		"newer":          {1000, "newer version of Nori"},
-		"older":          {6, "older version of Nori"},
+		"older":          {10, "older version of Nori"},
 		"that cannot be": {-1, "is damaged"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -201,7 +216,7 @@ func TestServerChangesNothingInTheDataOfAnOlderVersion(t *testing.T) {
 	c := newComputer(t)
 	data := t.TempDir()
 	c.startServer("--data", data).stop()
-	changeData(t, data, "PRAGMA user_version = 6")
+	changeData(t, data, "PRAGMA user_version = 10")
 	before := readFiles(t, data)
 
 	c.nori("", "server", "--listen", "127.0.0.1:0", "--data", data)

@@ -1,5 +1,8 @@
 version: "2"
 
+run:
+  allow-serial-runners: true # another checkout can be running the linter: wait for it
+
 linters:
   default: standard
   enable:
@@ -94,6 +97,7 @@ linters:
         - shadow # err := inside an if is how Go checks errors
     misspell:
       locale: US
+      ignore-rules: [cancelled] # how the API spells the result of an operation
     nolintlint:
       require-explanation: true
       require-specific: true
@@ -119,10 +123,10 @@ linters:
       # The tests on virtual machines take turns, because they share the machines.
       - path: ^test/machines/
         linters: [paralleltest, tparallel]
-      # A function given to onEach or step is the test itself, and not a helper.
+      # A function given to onEach, step or stepOnEach is the test itself, and not a helper.
       - path: ^test/machines/
         linters: [thelper]
-        source: (onEach|step)\(t, .*func
+        source: (?i)(onEach|step)\(t, .*func
 
 # Show every issue: the defaults hide some of them.
 issues:
