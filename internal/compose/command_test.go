@@ -76,6 +76,30 @@ func TestCommandsWithVariables(t *testing.T) {
 	}
 }
 
+// The space before a quote ends a word, and is not the one with which the value of a variable
+// between the quotes begins.
+func TestCommandWithACopyOfASecretThatBeginsWithASpace(t *testing.T) {
+	t.Parallel()
+	const file = `services:
+  web:
+    image: x
+    environment:
+      PASSWORD: ' sample-value'
+    command: 'echo "${GREETING}"'
+`
+	plan := planOf(t, compose.Source{File: file, Found: env("GREETING=' sample-value'")}, compose.Choices{})
+	var document []string
+	for _, word := range appOf(t, plan, "web").Document.Command {
+		document = append(document, word.Document())
+	}
+	if got, want := fmt.Sprintf("%q", document), `["echo" "${PASSWORD}"]`; got != want {
+		t.Errorf("the document has the command %s, want %s", got, want)
+	}
+	if want := (finding{"web", "command", "PASSWORD", ""}); !want.isIn(plan.Warnings) {
+		t.Errorf("the warnings are %+v, want %+v", plan.Warnings, want)
+	}
+}
+
 func TestASecretThatDockerWouldSplitIsADifference(t *testing.T) {
 	t.Parallel()
 	plan := planOf(t, compose.Source{File: "services: {web: {image: x, command: 'run ${PASSWORD}'}}", Found: env("PASSWORD=a b")}, compose.Choices{})
