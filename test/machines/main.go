@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -162,9 +163,29 @@ func createKey(path string) (string, error) {
 }
 
 // buildNori builds nori for the machines, which have the architecture of this
-// computer.
+// computer, as it is released.
 func buildNori(ctx context.Context, path string) error {
-	return build(ctx, "linux", "build", "-trimpath", "-o", path, "github.com/enzopita/nori/cmd/nori")
+	flags, err := releasedLinkerFlags()
+	if err != nil {
+		return err
+	}
+	return build(ctx, "linux", "build", "-trimpath", "-ldflags", flags, "-o", path, "github.com/enzopita/nori/cmd/nori")
+}
+
+// releasedLinkerFlags returns what the task of mise.toml that builds the released nori for
+// this architecture gives to the linker. The task itself always writes to the same file, which
+// two runs at the same time would share.
+func releasedLinkerFlags() (string, error) {
+	tasks, err := os.ReadFile("mise.toml")
+	if err != nil {
+		return "", err
+	}
+	released := regexp.MustCompile(`go build -trimpath -ldflags[ =]"?([^"\n]+?)"? -o dist/nori-linux-` + runtime.GOARCH + ` `)
+	found := released.FindSubmatch(tasks)
+	if found == nil {
+		return "", fmt.Errorf("mise.toml has no task that builds nori for %s with flags for the linker", runtime.GOARCH)
+	}
+	return string(found[1]), nil
 }
 
 // build runs a command of Go that builds a program for a system.
