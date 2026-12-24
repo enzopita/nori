@@ -267,6 +267,7 @@ printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/co
 		m.checkApps(t, *apps[m])
 		m.checkOrder(t, *apps[m])
 	})
+	home.waitForServer(t)
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
 	}

@@ -238,6 +238,7 @@ func stepOnEach(t *testing.T, name string, do func(*testing.T, *machine)) {
 func (i *installation) restarted(t *testing.T, name string, restart func(*machine, *testing.T)) {
 	t.Helper()
 	stepOnEach(t, name, func(t *testing.T, m *machine) { restart(m, t) })
+	i.home.waitForServer(t)
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
 	}
@@ -307,7 +308,7 @@ func TestInterruptedImportRunsItsJobOnce(t *testing.T) {
 		m.must(t, "sudo kill -KILL "+m.property(t, "nori-agent", "MainPID"))
 	})
 	i.home.must(t, "sudo kill -KILL "+i.home.property(t, "nori-server", "MainPID"))
-	waitUntil(t, "the server answers", func() bool { return i.home.run(t, "nori whoami").exitCode == 0 })
+	i.home.waitForServer(t)
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
 	}

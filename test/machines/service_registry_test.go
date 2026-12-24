@@ -200,6 +200,7 @@ func TestPrivateImagesLeaveNoCredentialOnTheMachines(t *testing.T) {
 		})
 		m.checkKeepsNothing(t, registry.password)
 	})
+	home.waitForServer(t)
 	for _, m := range machines {
 		i.waitForMachine(t, m, true)
 		if state := m.app(t, "site").State; state != "running" {
@@ -241,7 +242,7 @@ func TestDownloadWaitsForItsCredentialThroughAnyFailure(t *testing.T) {
 				t.Fatal(r.stderr)
 			}
 			home.must(t, userSystemctl+"start nori-server")
-			waitUntil(t, "the server answers", func() bool { return home.run(t, "nori whoami").exitCode == 0 })
+			home.waitForServer(t)
 			i.waitForMachine(t, on, true)
 
 			started := answerOf[listedOperation](t, home, "app apply blog/"+on.system+"-web --no-wait")

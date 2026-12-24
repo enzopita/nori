@@ -185,7 +185,7 @@ func (i *interrupted) serverFails() failure {
 		},
 		end: func(t *testing.T) {
 			t.Helper()
-			waitUntil(t, "the server answers", func() bool { return i.home.run(t, "nori whoami").exitCode == 0 })
+			i.home.waitForServer(t)
 		},
 		hidden: true,
 	}

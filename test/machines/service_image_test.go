@@ -59,11 +59,6 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 				return steps[len(steps)-1].Step
 			}
 		}
-		waitForServer := func(t *testing.T) {
-			t.Helper()
-			waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
-			i.waitForMachine(t, m, true)
-		}
 		const password = " -e POSTGRES_PASSWORD=x"
 
 		t.Run("right after Podman downloaded it", func(t *testing.T) {
@@ -79,7 +74,8 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 			m.checkImage(t, largeImage)
 
 			m.must(t, userSystemctl+"enable --now nori-agent")
-			waitForServer(t)
+			m.waitForServer(t)
+			i.waitForMachine(t, m, true)
 			i.wantEnd(t, waits, "failed")
 			if reason := i.operation(t, waits.ID).Reason; !strings.Contains(reason, m.system+"-endless") {
 				t.Errorf("the operation failed because %s, and not because the job was interrupted", reason)
@@ -99,7 +95,8 @@ func TestImageIsWholeAfterALossOfPower(t *testing.T) {
 				t.Fatalf("the operation is %s, want downloading", now)
 			}
 			m.losePower(t)
-			waitForServer(t)
+			m.waitForServer(t)
+			i.waitForMachine(t, m, true)
 			i.wantEnd(t, halfway, "succeeded")
 			m.checkImage(t, otherLargeImage)
 		})

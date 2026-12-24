@@ -228,7 +228,7 @@ func TestDamagedDatabaseOfPodman(t *testing.T) {
 	stepOnEach(t, "the machine starts again", func(t *testing.T, m *machine) { m.restart(t) }) // the one of the server too
 	stepOnEach(t, "after the machine started again", func(t *testing.T, m *machine) {
 		m.settle(t) // nori doctor also says that the clock is not right yet
-		waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
+		m.waitForServer(t)
 		i.waitForMachine(t, m, true)
 		waitUntil(t, "systemd tries again to start an app", func() bool { return m.shown(t, "db").State == "restarting" })
 		i.checkDamaged(t, m)

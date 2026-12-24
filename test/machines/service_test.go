@@ -172,6 +172,13 @@ func (i *installation) refusal(t *testing.T, m *machine) string {
 	return ""
 }
 
+// waitForServer waits until the server answers the person at the machine. After its
+// machine started again, or after something killed it, it does not listen at once.
+func (m *machine) waitForServer(t *testing.T) {
+	t.Helper()
+	waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
+}
+
 func (i *installation) waitForMachine(t *testing.T, m *machine, online bool) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the list says that %s has online: %v", m.system, online), func() bool {
@@ -593,11 +600,9 @@ func TestMachinesComeBack(t *testing.T) {
 	t.Run("after both restart, with nobody logged in", func(t *testing.T) {
 		step(t, "restart", func(t *testing.T, m *machine) { m.restart(t) })
 		began := time.Now()
+		home.waitForServer(t)
 		for _, m := range pair {
-			// The server can take a moment to start.
-			waitUntil(t, m.system+" is online", func() bool {
-				return home.run(t, "nori machine list").exitCode == 0 && i.isListed(t, m, true)
-			})
+			i.waitForMachine(t, m, true)
 		}
 		t.Logf("online %v after both let someone sign in", time.Since(began).Round(time.Second))
 		for _, m := range pair {
@@ -696,7 +701,7 @@ func TestServerIsInstalledAfterAFirstStartThatWasCutShort(t *testing.T) {
 		m.must(t, "sudo -iu nori mkdir -p -m 700 "+serverData+" && printf short | sudo -iu nori tee "+serverData+"/nori.key")
 		install(t, m, m)
 		m.must(t, userSystemctl+"restart nori-server")
-		waitUntil(t, "the server answers after it starts again", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
+		m.waitForServer(t)
 	})
 }
 
@@ -722,7 +727,7 @@ func TestInstalledServerWarnsWhenOthersCanReadItsKey(t *testing.T) {
 		restart := func(t *testing.T) string {
 			t.Helper()
 			m.must(t, userSystemctl+"restart nori-server")
-			waitUntil(t, "the server answers", func() bool { return m.run(t, "nori whoami").exitCode == 0 })
+			m.waitForServer(t)
 			return m.must(t, "sudo journalctl --output cat --no-pager _SYSTEMD_INVOCATION_ID="+m.property(t, "nori-server", "InvocationID"))
 		}
 		for _, owner := range []struct{ name, runs, fix string }{

@@ -139,10 +139,7 @@ func TestJobsStayAsTheyWereAfterARestart(t *testing.T) {
 		{"loss of power", (*machine).losePowerExceptOnFedora, func(m *machine) string { return "nori app run blog/" + m.system + "-running" }},
 	} {
 		stepOnEach(t, "run before a "+by.name, func(t *testing.T, m *machine) { jobs[m].runs(t, m, by.command(m)) })
-		stepOnEach(t, by.name, func(t *testing.T, m *machine) { by.restart(m, t) })
-		for _, m := range machines {
-			i.waitForMachine(t, m, true)
-		}
+		i.restarted(t, by.name, by.restart)
 		stepOnEach(t, "after the "+by.name, func(t *testing.T, m *machine) { jobs[m].check(t, m) })
 	}
 }

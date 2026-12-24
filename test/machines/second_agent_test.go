@@ -154,7 +154,7 @@ func TestServerTalksToOneAgentOfAMachine(t *testing.T) {
 			i.waitForMachine(t, other, true)
 			home.must(t, userSystemctl+"restart nori-agent") // an agent that lost its server many times waits longer
 			home.must(t, userSystemctl+"restart nori-server; "+moment+userSystemctl+"kill --signal KILL nori-server")
-			waitUntil(t, "the server answers", func() bool { return home.run(t, "nori whoami").exitCode == 0 })
+			home.waitForServer(t)
 			for _, m := range pair {
 				i.waitForMachine(t, m, true)
 			}
