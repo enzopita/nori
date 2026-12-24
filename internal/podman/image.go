@@ -64,10 +64,11 @@ func (o *operation) downloadAll(ctx context.Context) (app.Outcome, error) {
 		exact[name] = got.exact
 		ids = append(ids, got.id)
 	}
-	// Podman downloads also with a damaged database, and then creates none of the apps. If it does
-	// not answer, that says nothing, and the images are there.
-	if err := CheckListing(ctx); causeIn(err) == Damaged {
-		return o.outcomeOf(ctx, false, err)
+	// Podman downloads also if it cannot list the containers, such as with a damaged database, and
+	// then creates none of the apps. If it only does not answer in time, that says nothing, and the
+	// images are there.
+	if failed, isUnlisted := errors.AsType[ListingError](CheckListing(ctx)); isUnlisted && failed.Cause != TimedOut {
+		return o.outcomeOf(ctx, false, failed)
 	}
 	if err := o.apps.images.hold(o.order.Import, ids); err != nil {
 		return o.outcomeOf(ctx, false, err)

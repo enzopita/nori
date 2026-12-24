@@ -14,6 +14,9 @@ func TestImportThatPodmanCannotDoCreatesNothing(t *testing.T) {
 		"while other apps run":           {func(web *computer) { web.damagesPodman() }, endsDamaged},
 		"once the machine started again": {func(web *computer) { web.breaksPodman(saysDamagedLater) }, endsDamaged},
 		"because a file is not readable": {func(web *computer) { web.breaksPodman(saysDenied) }, endsUnlisted},
+		"although it downloads": {
+			func(web *computer) { web.breaksPodmanFor(`ps\ *`, failsWith(saysDenied, 125)) }, endsUnlisted,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -32,6 +35,22 @@ func TestImportThatPodmanCannotDoCreatesNothing(t *testing.T) {
 			s.admin.checkNothingImported(s.web)
 		})
 	}
+}
+
+// The images are there, and Podman was only busy when Nori asked whether it can go on.
+func TestImportGoesOnIfPodmanDoesNotAnswerAfterTheDownloads(t *testing.T) {
+	t.Parallel()
+	s := preparesSite(t)
+	release := s.web.holdsDownloads()
+	s.starts()
+	s.waitForStep("", "downloading")
+	s.web.breaksPodmanFor(`ps\ --all\ --quiet`, hangs)
+	release()
+	s.waitForStep("migrate", "running")
+	s.web.endsJob(s.app("migrate").ID, 0)
+
+	o := s.admin.endedImport(s.id)
+	s.checkResults(o, "succeeded", map[string]string{"": "succeeded", "db": "succeeded", "migrate": "succeeded", "web": "succeeded", "cache": "succeeded"})
 }
 
 // The machine creates no app of which Podman cannot say whether something else has its
