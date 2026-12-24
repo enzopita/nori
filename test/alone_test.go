@@ -260,6 +260,39 @@ func (c *computer) editsFileOfApp(id, from, to string) {
 	}
 }
 
+// Someone changed the unit and told systemd, and then put the unit back and did not. systemd
+// still has the change, and nothing on the disk says so.
+func TestAgentAloneStartsTheUnitOnTheDisk(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.web.checksAppsWith("")
+	created := i.admin.createdApp("blog/web", "--health-cmd", "true", "--ready-timeout", "1m", "-e", "LEVEL=info")
+	unit := i.web.unitOfApp(created.ID)
+	i.web.checksAppsWith("exit 1")
+	operation := i.leavesAnUnreadyRestart()
+	i.stopsBothSides()
+	i.web.asksSystemd("stop", created.ID)
+	i.web.editsUnit(created.ID, "LEVEL=info", "LEVEL=debug")
+	i.web.writes(i.web.unitPath(created.ID), unit)
+	i.web.checksAppsWith("")
+
+	i.web.startAgentOffline()
+	i.checkEndsAlone(operation, created, "succeeded")
+	if got := i.web.unitInContainer(created.ID); got != unit {
+		t.Errorf("systemd started\n%s\nwant what the disk has:\n%s", got, unit)
+	}
+}
+
+// unitInContainer returns the service from which systemd started the container that an app has.
+func (c *computer) unitInContainer(id string) string {
+	c.t.Helper()
+	content, err := os.ReadFile(filepath.Join(c.home, "unit-in-container-"+appPrefix+id))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return string(content)
+}
+
 // The app stopped, and what replaced it is not ready yet.
 
 func (i *interruption) leavesAnUnreadyRestart() string {

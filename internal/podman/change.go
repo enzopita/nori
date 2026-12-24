@@ -249,6 +249,7 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 // ReachOf says: the container can still run, and someone can have changed the app since. So
 // the app has to be as the operation left it, without what someone added to its unit, with
 // the config files that Nori wrote, and, unless it is a job, one that someone wants to run.
+// systemd reads the units again before that, because it starts what it read last.
 func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	unit, err := readUnit(order.App.ID)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -268,6 +269,9 @@ func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 		needed += made.Unit
 	}
 	if changed, err := compareFiles(order.App.ID, needed); err != nil || len(changed) > 0 {
+		return false, err
+	}
+	if _, err := systemd.Control(ctx, "daemon-reload"); err != nil {
 		return false, err
 	}
 	now, err := look(ctx, order.App.ID)
