@@ -2,6 +2,7 @@ package test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -25,17 +26,22 @@ func TestProjectIsNeverSeenWithoutWhatItHad(t *testing.T) {
 		SELECT 'abcdefgh2345', projects.id, machines.id, 'api', TRUE FROM projects, machines WHERE projects.name = 'blog'`)
 	changeData(t, data, `INSERT INTO volumes (id, project_id, machine_id, name)
 		SELECT 'bcdefgh23456', project_id, machine_id, 'files' FROM apps`)
+	changeData(t, data, `INSERT INTO operations (id, app_id, action, steps, result, reason, created_at)
+		SELECT 'cdefgh234567', id, 'create', '[]', 'running', '', 1 FROM apps`)
+	changeData(t, data, `INSERT INTO operation_secrets (operation_id, secret_id, version)
+		SELECT operations.id, secrets.id, secrets.version FROM operations, secrets`)
 	removeAndBringBack(t, data)
 
 	for path, has := range map[string]string{
-		"apps":                 `"name":"api"`,
-		"secrets":              `"name":"PASSWORD"`,
-		"registry-credentials": `"registry":"ghcr.io"`,
-		"contents":             `"PASSWORD"`,
-		"apps/api":             `"name":"api"`,
-		"apps/api/revisions":   `"revisions"`,
-		"secrets/PASSWORD":     `"name":"PASSWORD"`,
-		"volumes/files":        `"name":"files"`,
+		"apps":                  `"name":"api"`,
+		"secrets":               `"name":"PASSWORD"`,
+		"registry-credentials":  `"registry":"ghcr.io"`,
+		"contents":              `"PASSWORD"`,
+		"apps/api":              `"name":"api"`,
+		"apps/api/revisions":    `"revisions"`,
+		"secrets/PASSWORD":      `"name":"PASSWORD"`,
+		"secrets/PASSWORD/uses": `"name":"api"`,
+		"volumes/files":         `"name":"files"`,
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
@@ -59,6 +65,52 @@ func TestProjectIsNeverSeenWithoutWhatItHad(t *testing.T) {
 				t.Errorf("the answers had the statuses %v, want some without the project", seen)
 			}
 		})
+	}
+}
+
+// A secret disappears together with the app that uses it when their project is removed. So
+// the operation that replaced it says that both are gone, or that none is.
+func TestOperationSaysWhatIsGoneAsItWasAtOneMoment(t *testing.T) {
+	t.Parallel()
+	admin, web, data := newComputer(t), newMachine(t, "5.4.2"), t.TempDir()
+	s := admin.startServer("--data", data)
+	admin.signIn(s)
+	web.join(admin, "web")
+	admin.createProject("blog")
+	admin.createSecret("blog/PASSWORD", secretValue)
+	admin.createdApp("blog/api", "-e", "PASSWORD="+asSecret("PASSWORD"))
+	if r := admin.replaceSecret("PASSWORD", newSecretValue); r.exitCode != 0 {
+		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
+	}
+	replacement := admin.lastReplacement()
+	removeAndBringBack(t, data)
+
+	tool, token := newTool(t, s), "Bearer "+s.token()
+	seen := map[bool]int{} // how many answers said that the secret is gone, and how many did not
+	for range 300 {
+		var operation struct {
+			Gone bool `json:"gone"`
+			Apps []struct {
+				Gone bool `json:"gone"`
+			} `json:"apps"`
+		}
+		answer := readAll(t, tool.call(http.MethodGet, "/api/v1/operations/"+replacement, token))
+		if err := json.Unmarshal([]byte(answer), &operation); err != nil {
+			t.Fatal(err)
+		}
+		if len(operation.Apps) != 1 {
+			t.Fatalf("the operation has %d apps, want the only one that uses the secret: %s", len(operation.Apps), answer)
+		}
+		if operation.Gone != operation.Apps[0].Gone {
+			t.Fatalf("the secret is gone: %t, and the app that uses it is gone: %t", operation.Gone, operation.Apps[0].Gone)
+		}
+		seen[operation.Gone]++
+	}
+	if seen[true] == 0 {
+		t.Error("no answer said that the secret is gone")
+	}
+	if seen[false] == 0 {
+		t.Error("every answer said that the secret is gone")
 	}
 }
 
