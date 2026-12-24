@@ -4,8 +4,10 @@
 #   scripts/test-part.sh 1 4
 #
 # With NORI_TEST_PODMAN, it runs one part of the tests that use the real Podman and
-# systemd. What comes after the two numbers goes to go test, such as -skip and a
-# pattern, which leaves those tests out of every part.
+# systemd. With NORI_TEST_RACE, it looks for data races: the parts share the tests that
+# drive nori, and the first one also runs the tests of the other packages. What comes
+# after the two numbers goes to go test, such as -skip and a pattern, which leaves those
+# tests out of every part.
 #
 # It asks go which tests there are, so each one is in exactly one part, and a new one
 # needs no change here.
@@ -27,6 +29,11 @@ names='^(Test|Fuzz|Example)' packages=./...
 if [ -n "${NORI_TEST_PODMAN:-}" ]; then
   names='^TestPodman' packages=./test
   set -- -v "$@"
+elif [ -n "${NORI_TEST_RACE:-}" ]; then
+  # The tests in ./test build a nori that finds data races. The others are in the program
+  # that they test, and take a minute together.
+  packages=./test
+  [ "$part" != 1 ] || go test -race -count=1 ./internal/...
 fi
 
 listed=$(go test -list "$names" "$packages") || fail "go cannot list the tests: $listed"
