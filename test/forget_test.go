@@ -201,23 +201,6 @@ func TestForgettingAMachineAsksInATerminal(t *testing.T) {
 	}
 }
 
-func TestForgettingAMachineNeedsYesOutsideATerminal(t *testing.T) {
-	t.Parallel()
-	_, admin, _ := startServerWithMachine(t)
-	start := len(admin.auditLog())
-	r := admin.nori("yes\n", "machine", "forget", "web", "--json")
-	if r.exitCode != exitFailure {
-		t.Errorf("machine forget exited with %d, want %d: %s", r.exitCode, exitFailure, r.stderr)
-	}
-	if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
-		t.Errorf("machine forget has the code %q, want %q", got, want)
-	}
-	if len(admin.machines()) != 1 {
-		t.Error("the machine was forgotten")
-	}
-	checkEntries(t, admin.auditLog()[start:], nil)
-}
-
 func TestForgettingAMachineAsksAgainWhenItGotSomething(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {

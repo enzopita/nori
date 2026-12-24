@@ -178,29 +178,6 @@ func TestAcceptAsksInATerminal(t *testing.T) {
 	}
 }
 
-func TestAcceptNeedsYesOutsideATerminal(t *testing.T) {
-	t.Parallel()
-	_, admin := startServerAndSignIn(t)
-	newMachine(t, "5.4.2").refuseRestored(admin)
-	start := len(admin.auditLog())
-
-	r := admin.nori("yes\n", "machine", "accept", "web", "--json")
-	if r.exitCode != exitFailure {
-		t.Errorf("machine accept exited with %d, want %d", r.exitCode, exitFailure)
-	}
-	f := parseFailure(t, r.stderr)
-	if want := "confirmation-needed"; f.Code != want {
-		t.Errorf("the code is %q, want %q", f.Code, want)
-	}
-	if !strings.Contains(f.Error, "--yes") {
-		t.Errorf("printed %q, want it to say how to go on", f.Error)
-	}
-	if admin.machines()[0].Refusal == nil {
-		t.Error("the agent was accepted")
-	}
-	checkEntries(t, admin.auditLog()[start:], nil)
-}
-
 func TestAcceptSaysWhenThereIsNothingToAccept(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)

@@ -167,21 +167,6 @@ func TestDeletingAVolumeAsksInATerminal(t *testing.T) {
 	}
 }
 
-func TestDeletingAVolumeNeedsYesOutsideATerminal(t *testing.T) {
-	t.Parallel()
-	_, admin, _, _ := startServerWithUnusedVolume(t)
-	r := admin.nori("yes\n", "volume", "delete", "blog/data", "--json")
-	if r.exitCode != exitFailure {
-		t.Errorf("volume delete exited with %d, want %d", r.exitCode, exitFailure)
-	}
-	if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
-		t.Errorf("the code is %q, want %q", got, want)
-	}
-	if left := admin.volumeNamed("blog/data"); left.ID == "" {
-		t.Error("the server does not have the volume anymore")
-	}
-}
-
 func TestVolumeThatTheMachineCannotDeleteStays(t *testing.T) {
 	t.Parallel()
 	_, admin, web, _ := startServerWithUnusedVolume(t)

@@ -266,23 +266,6 @@ func TestVolumesOfAProjectNeedTheirOwnConfirmation(t *testing.T) {
 	}
 }
 
-func TestRemovingAProjectNeedsYesOutsideATerminal(t *testing.T) { //nolint:tparallel // as below
-	t.Parallel()
-	_, admin, _ := startServerWithMachine(t)
-	for _, args := range [][]string{{"blog", "--json"}, {"blog", "--delete-volumes", "--json"}} { //nolint:paralleltest // the cases share a server
-		t.Run("project remove "+strings.Join(args, " "), func(t *testing.T) {
-			admin := admin.in(t)
-			r := admin.nori("yes\n", append([]string{"project", "remove"}, args...)...)
-			if got, want := parseFailure(t, r.stderr).Code, "confirmation-needed"; got != want {
-				t.Errorf("the code is %q, want %q", got, want)
-			}
-		})
-	}
-	if projects := admin.projects(); len(projects) != 1 {
-		t.Errorf("the server has the projects %+v, want blog", projects)
-	}
-}
-
 func TestProjectWithAnOfflineMachineIsNotRemoved(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

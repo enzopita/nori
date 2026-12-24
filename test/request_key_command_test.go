@@ -175,6 +175,39 @@ func TestCommandRepeatedWithItsKeyAnswersTheSameAndChangesNothing(t *testing.T) 
 	}
 }
 
+// Whatever comes in stdin is no answer to a question that nobody saw.
+func TestCommandThatAsksNeedsYesOutsideATerminal(t *testing.T) {
+	t.Parallel()
+	for name, test := range changingCommands {
+		if !slices.Contains(test.args, "--yes") || name == "import" { // which then only shows its plan
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			args := append(slices.Clone(test.args), "--json")
+			args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--yes" })
+			if test.prepare != nil {
+				args = append(args, test.prepare(t, admin, web)...)
+			}
+			start := len(admin.auditLog())
+
+			r := admin.nori("yes\n", args...)
+			if r.exitCode != exitFailure {
+				t.Errorf("exited with %d, want %d", r.exitCode, exitFailure)
+			}
+			refused := parseFailure(t, r.stderr)
+			if want := "confirmation-needed"; refused.Code != want {
+				t.Errorf("the code is %q, want %q", refused.Code, want)
+			}
+			if want := "--yes"; !strings.Contains(refused.Error, want) {
+				t.Errorf("printed %q, want it to say %q", refused.Error, want)
+			}
+			checkEntries(t, admin.auditLog()[start:], nil)
+		})
+	}
+}
+
 // checkTokenLost checks what a command says when it created a token that nobody has.
 func checkTokenLost(t *testing.T, r result) {
 	t.Helper()
