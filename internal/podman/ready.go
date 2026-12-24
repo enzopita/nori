@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 // the waits between them. It counts since the end of the first attempt to start the
 // container, which has startLimit of its own. An empty timeout is the one of an app whose
 // document has none.
+//
+// If Podman could not check the app when the limit came, that is no answerError.
 func (o *operation) waitUntilReady(ctx context.Context, timeout string, since time.Time) error {
 	appID := o.order.App.ID
 	ready, err := time.ParseDuration(readyTime)
@@ -60,7 +63,7 @@ func (o *operation) waitUntilReady(ctx context.Context, timeout string, since ti
 		}
 		left := time.Until(check.deadline)
 		if left <= 0 {
-			return answerError{check.whyNotReady(now.failures, exitCode)}
+			return check.whyNotReady(now.failures, exitCode)
 		}
 		if err := wait(ctx, min(left, next)); err != nil {
 			return err
@@ -82,7 +85,7 @@ type appCheck struct {
 	timeout         string // from begun to deadline, for a person
 	begun, deadline time.Time
 	isKnown, exists bool
-	err             error // why it is not known whether there is one
+	err             error // why it is not known whether there is one, or how it ended the last time
 	next            time.Time
 }
 
@@ -116,7 +119,7 @@ func (c *appCheck) find(ctx context.Context) {
 		c.err = fmt.Errorf("cannot read whether the container has a health check: %w", err)
 		return
 	}
-	c.isKnown, c.exists = true, found[0].Config.Healthcheck.exists()
+	c.isKnown, c.exists, c.err = true, found[0].Config.Healthcheck.exists(), nil
 }
 
 // until returns until when Podman can take to answer, which is until the app has to be ready.
@@ -131,10 +134,10 @@ func (c *appCheck) until(isFirst bool) time.Time {
 
 // isDamaged reports whether nobody knows if the app has a health check because the database
 // of Podman is damaged.
-func (c *appCheck) isDamaged() bool { return !c.isKnown && causeIn(c.err) == Damaged }
+func (c *appCheck) isDamaged() bool { return causeIn(c.err) == Damaged }
 
-// whyUnknown returns why nobody knows whether the app has a health check. What Podman said is
-// only for the log.
+// whyUnknown returns why nobody knows whether the app is ready. What Podman said is only for
+// the log.
 func (c *appCheck) whyUnknown() error {
 	slog.Error("could not check the container of an app", "app", c.app, "error", c.err)
 	return uncheckedContainerError{c.err}
@@ -153,33 +156,41 @@ func (h *healthcheck) exists() bool { return h != nil && len(h.Test) > 0 && h.Te
 // What the check prints counts as a log of the app, and can have its secrets. So nothing
 // that Podman says of it goes anywhere.
 func (c *appCheck) passes(ctx context.Context) bool {
-	if time.Now().Before(c.next) {
+	now, until := time.Now(), c.until(c.next.IsZero())
+	if now.Before(c.next) || !now.Before(until) { // so the one from before is the last one
 		return false
 	}
-	ctx, cancel := context.WithDeadline(ctx, c.until(c.next.IsZero())) // the check can take longer than that
+	limited, cancel := context.WithDeadline(ctx, until) // the check can take longer than that
 	defer cancel()
-	err := act(ctx, nil, "healthcheck", "run", containerName(c.app))
-	c.next = time.Now().Add(max(checkInterval, time.Since(c.begun)/5))
+	err := act(limited, nil, "healthcheck", "run", containerName(c.app))
+	c.next, c.err = time.Now().Add(max(checkInterval, time.Since(c.begun)/5)), nil
+	tookTheRest := limited.Err() != nil && now.Before(c.deadline)
+	if err != nil && !tookTheRest && !isOfCheck(err) {
+		c.err = errors.New("cannot run its health check")
+	}
 	return err == nil
+}
+
+// isOfCheck reports whether podman healthcheck run failed because the check ran and did not
+// pass. Podman ends with 1 then. It ends with 125 if it could not run the check, and also if
+// the check took longer than it may, which only what it says tells.
+func isOfCheck(err error) bool {
+	exit, ended := errors.AsType[*exec.ExitError](err)
+	return ended && exit.ExitCode() == 1 || strings.Contains(saidIn(err), "healthcheck command exceeded timeout")
 }
 
 // whyNotReady says why the app did not become ready in time. It ended by itself some
 // times, the last one with an exit code, or never.
 func (c *appCheck) whyNotReady(failures int, exitCode string) error {
-	if c.isDamaged() {
+	// An app that ends by itself is not ready, also if Podman had no container to check then.
+	if c.isDamaged() || c.err != nil && failures == 0 {
 		return c.whyUnknown()
 	}
-	var reason strings.Builder
-	switch {
-	case c.exists:
-		fmt.Fprintf(&reason, "its health check did not pass within %s.", c.timeout)
-	case c.isKnown || c.err == nil || failures > 0: // its container was only gone between two attempts
-		fmt.Fprintf(&reason, "it did not run for %s in a row within %s.", readyTime, c.timeout)
-	default:
-		return c.whyUnknown()
+	reason := fmt.Sprintf("it did not run for %s in a row within %s.", readyTime, c.timeout)
+	if c.exists {
+		reason = fmt.Sprintf("its health check did not pass within %s.", c.timeout)
 	}
-	reason.WriteString(endedByItself(failures, exitCode))
-	return fmt.Errorf("%s %s", reason.String(), whereToLook(c.app))
+	return answerError{fmt.Errorf("%s%s %s", reason, endedByItself(failures, exitCode), whereToLook(c.app))}
 }
 
 // endedByItself says how often an app ended by itself, and the exit code of the last time. It

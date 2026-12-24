@@ -334,6 +334,91 @@ func TestOperationThatWentOnHasItsTimeAgain(t *testing.T) {
 	}
 }
 
+// createsWhileAway creates the app blog/web, which gets ready while its agent is away. The time
+// that it had for that is then over.
+func (i *interruption) createsWhileAway() (operation string) {
+	i.t.Helper()
+	i.web.checksAppsWith("exit 1")
+	operation = i.admin.startsApp("--health-cmd", "true").ID
+	i.web.waitForRecord(operation, `"tried"`)
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.web.checksAppsWith("")
+	time.Sleep(3 * time.Second)
+	return operation
+}
+
+// The app runs, and a creation that ended would stop it.
+func TestInterruptedCreationGoesOnOncePodmanCanCheckTheApp(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ commands, script string }{
+		"it does not describe the container":   {`container\ inspect\ *`, failsWith(saysOther, 125)},
+		"it does not run the health check":     {`healthcheck\ run\ *`, failsWith(saysOther, 125)},
+		"it does not answer to a health check": {`healthcheck\ run\ *`, hangs},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			operation := i.createsWhileAway()
+			repair := i.web.breaksPodmanFor(test.commands, test.script)
+
+			i.web.startAgent("agent")
+			i.admin.waitForReason(operation, endsUncompared)
+			repair()
+			if o := i.admin.ended(operation); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if now := i.admin.appNow(); now.State != "healthy" {
+				t.Errorf("the app is %s, want healthy", now.State)
+			}
+		})
+	}
+}
+
+func TestInterruptedCreationEndsIfTheHealthCheckRanAndFailed(t *testing.T) {
+	t.Parallel()
+	for name, script := range map[string]string{
+		"at once":                      "echo unhealthy\nexit 1",
+		"because it took all its time": failsWith("Error: healthcheck command exceeded timeout of 30s", 125),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			operation := i.createsWhileAway()
+			i.web.breaksPodmanFor(`healthcheck\ run\ *`, script)
+
+			i.web.startAgent("agent")
+			i.web.waitForRecord(operation, `"closed":true`)
+			o := i.admin.operation(operation)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s, want failed", o.Result)
+			}
+			if want := "its health check did not pass within 3s"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
+			}
+		})
+	}
+}
+
+// The time of the app runs out while systemd does not say how it is, when the next check is due.
+func TestCreationEndsWithWhatItsLastHealthCheckFound(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	web.checksAppsWith("exit 1")
+	operation := admin.startsApp("--health-cmd", "true").ID
+	waitUntil(t, "Podman runs the health check", func() bool {
+		return slices.ContainsFunc(web.askedOfPodman(), func(command string) bool { return strings.HasPrefix(command, "healthcheck run ") })
+	})
+	release := web.makesSystemd("checks-held")
+	waitUntil(t, "Nori asks how the app is", func() bool { return web.systemd().makesWait("checks-held") })
+	time.Sleep(3 * time.Second)
+	release()
+
+	if o, want := admin.ended(operation), "its health check did not pass within 3s"; !strings.Contains(o.Reason, want) {
+		t.Errorf("the operation has %s (%s), want it to say %q", o.Result, o.Reason, want)
+	}
+}
+
 // Nothing interrupts the operation, and the machine fails right after systemd stopped the app.
 func TestOperationThatStoppedTheAppStartsItOnceTheMachineAnswers(t *testing.T) {
 	t.Parallel()
