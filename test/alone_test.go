@@ -138,3 +138,90 @@ func (i *interruption) leavesAJobThatEnded() appOperation {
 	i.web.startsAgain(started.AppID)
 	return started
 }
+
+// Someone stopped the app and changed how it runs while neither side did anything. The app
+// would run what nobody asked Nori for.
+func TestAgentAsksTheServerBeforeItRunsWhatSomeoneChanged(t *testing.T) {
+	t.Parallel()
+	const edited = "its unit was changed"
+	for name, test := range map[string]struct {
+		leaves  func(i *interruption) (operation string)
+		happens string // one of driftOfApp
+	}{
+		"in a restart":                             {(*interruption).leavesAnUnreadyRestart, edited},
+		"in a restart, with systemctl edit":        {(*interruption).leavesAnUnreadyRestart, "someone used systemctl edit"},
+		"in a restart, with systemctl edit --full": {(*interruption).leavesAnUnreadyRestart, "someone used systemctl edit --full"},
+		"in a restart, with a file for Quadlet":    {(*interruption).leavesAnUnreadyRestart, "someone added a file for Quadlet"},
+		"in a change":                              {(*interruption).leavesAnUnreadyChange, edited},
+		"in a change that goes back":               {(*interruption).leavesAChangeThatGoesBack, edited},
+		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, edited},
+		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, edited},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("")
+			i.admin.createSecret("blog/PASSWORD", secretValue)
+			created := i.admin.createdApp("blog/web", "--health-cmd", "true", "--ready-timeout", "1m", "-e", "LEVEL=info", "-e", "A="+asSecret("PASSWORD"))
+			i.web.checksAppsWith("exit 1")
+			operation := test.leaves(i)
+			i.stopsBothSides()
+			i.web.asksSystemd("stop", created.ID)
+			driftOfApp[test.happens](i.web, created.ID)
+			i.web.checksAppsWith("")
+			containers := i.web.containersOf(created.ID)
+
+			i.checkWaitsForServer(i.web.startAgentOffline(), operation)
+			if got := i.web.containersOf(created.ID); got != containers {
+				t.Errorf("without the server, the app had %d containers, want still %d", got, containers)
+			}
+			if state := i.web.systemd().appState(appPrefix + created.ID); state != stoppedApp {
+				t.Errorf("without the server, the app is %+v, want it stopped", state)
+			}
+
+			i.admin.startServer("--data", i.data, "--listen", i.server.address)
+			i.web.waitForRecord(operation, `"closed":true`)
+			if got, want := kindsOf(i.admin.appNow().Drift), []string{"unit-changed"}; !slices.Equal(got, want) {
+				t.Errorf("once the server was back, the app has the drift %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The app stopped, and what replaced it is not ready yet.
+
+func (i *interruption) leavesAnUnreadyRestart() string {
+	i.t.Helper()
+	return i.leavesUnready("restart")
+}
+
+func (i *interruption) leavesAnUnreadyChange() string {
+	i.t.Helper()
+	return i.leavesUnready("change", "--variable", "B=1")
+}
+
+func (i *interruption) leavesAnUnreadyApply() string {
+	i.t.Helper()
+	return i.leavesUnready("apply")
+}
+
+func (i *interruption) leavesUnready(action string, args ...string) string {
+	i.t.Helper()
+	started := readJSON[appOperation](i.admin, append([]string{"app", action, "blog/web", "--no-wait"}, args...)...)
+	i.admin.waitForStep(started.ID, "checking")
+	return started.ID
+}
+
+func (i *interruption) leavesAnUnreadyReplacement() string {
+	i.t.Helper()
+	started := i.admin.startsReplacement()
+	i.admin.waitForPartOf(started.ID, "web", "checking")
+	return started.partOf("web")
+}
+
+func (i *interruption) leavesAChangeThatGoesBack() string {
+	i.t.Helper()
+	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--ready-timeout", "", "--variable", "B=1", "--no-wait")
+	i.web.waitForRecord(started.ID, `"tried_again"`)
+	return started.ID
+}

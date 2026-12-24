@@ -423,9 +423,9 @@ func checkDependencies(order app.Order) error {
 // began, because the machine forgets how the job ended when it starts again. They have all
 // that they need on the machine.
 //
-// The others wait for Allow. So does one that is not the last one of its app, or that did
-// more than its record says, as the machine shows: the agent can be from a backup, and the
-// server can have ended the operation long ago.
+// The others wait for Allow. So does one whose app someone changed since, and one that is not
+// the last one of its app, or that did more than its record says, as the machine shows: the
+// agent can be from a backup, and the server can have ended the operation long ago.
 func (o *operations) resume(ctx context.Context) {
 	records, err := o.all()
 	if err != nil {
