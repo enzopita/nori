@@ -27,18 +27,15 @@ type layer struct {
 const looseImage = "localhost/nori-interrupted-download:latest"
 
 // deleteLooseLayers deletes the layers that no image has, as a download leaves them that
-// did not end. No other download may run meanwhile, and nothing else uses the folder.
+// did not end, from the storage of storagePath. No other download may run meanwhile, and
+// nothing else uses the folder.
 //
 // Podman has no command that does only this. "podman system check --repair" also deletes
 // the damaged images of everyone, and in Podman 5 it can delete the layer of a container
 // that someone creates meanwhile. But to delete an image is to delete its layers, except
 // the ones that something else has. So Podman gets an image that has just the loose layers:
 // it copies none of them, because it has them all, and then deletes them with the image.
-func deleteLooseLayers(ctx context.Context, folder string) error {
-	storage, err := storagePath(ctx)
-	if err != nil {
-		return err
-	}
+func deleteLooseLayers(ctx context.Context, storage, folder string) error {
 	last := ""
 	for {
 		loose, err := looseLayers(storage)

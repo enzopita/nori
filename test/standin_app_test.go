@@ -58,7 +58,6 @@ const podmanForApps = `"volume ls --format json")
 	cat "$HOME/info.json" 2>/dev/null || echo '{"host":{"cgroupManager":"systemd","cgroupControllers":["cpu","memory","pids"]}}' ;;
 "info --format {{.Store.VolumePath}}") echo "$HOME/volumes" ;;
 "info --format {{.Store.GraphRoot}}/{{.Store.GraphDriverName}}")
-	[ -e "$HOME/flush.sh" ] && . "$HOME/flush.sh"
 	echo "$HOME/overlay" ;;
 "network ls --format json")
 	list=$(cat "$HOME"/network-* 2>/dev/null | paste -sd, -)

@@ -64,6 +64,11 @@ func (o *operation) downloadAll(ctx context.Context) (app.Outcome, error) {
 		exact[name] = got.exact
 		ids = append(ids, got.id)
 	}
+	// Podman downloads also with a damaged database, and then creates none of the apps. If it does
+	// not answer, that says nothing, and the images are there.
+	if err := CheckListing(ctx); causeIn(err) == Damaged {
+		return outcomeOf(ctx, false, err)
+	}
 	if err := o.apps.images.hold(o.order.Import, ids); err != nil {
 		return outcomeOf(ctx, false, err)
 	}
@@ -104,7 +109,7 @@ func (a *Apps) getImage(ctx context.Context, from source) (image, error) {
 		if err != nil {
 			return image{}, err
 		}
-		if err := a.downloads.begin(from.image, before); err != nil {
+		if err := a.downloads.begin(ctx, from.image, before); err != nil {
 			return image{}, err
 		}
 		got, err := a.pullAndName(ctx, from, before)

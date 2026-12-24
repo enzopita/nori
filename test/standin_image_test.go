@@ -86,6 +86,7 @@ const podmanForImages = `"` + askToDownload + `--quiet --authfile "*)
 	[ -e "$HOME/after-pull.sh" ] && . "$HOME/after-pull.sh"
 	echo "$id" ;;
 "image inspect "*)
+	[ -e "$HOME/downloaded.sh" ] && . "$HOME/downloaded.sh"
 	waitForDownloads
 	id=$3 digest=
 	case "$3" in

@@ -44,9 +44,13 @@ func (a *Apps) deleteInterrupted(ctx context.Context) error {
 	if err != nil || len(left.Names) == 0 { // another operation did it meanwhile
 		return err
 	}
+	storage, err := a.downloads.storedIn(ctx)
+	if err != nil {
+		return err
+	}
 	damaged, err := a.deleteNewImages(ctx, left)
 	if err == nil {
-		err = deleteLooseLayers(ctx, filepath.Join(filepath.Dir(a.downloads.path), "loose-layers"))
+		err = deleteLooseLayers(ctx, storage, filepath.Join(filepath.Dir(a.downloads.path), "loose-layers"))
 	}
 	if err != nil {
 		return fmt.Errorf("the machine started again while Podman downloaded images, and Nori cannot delete what that left, which can be damaged: %w. "+

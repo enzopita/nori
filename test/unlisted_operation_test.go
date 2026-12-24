@@ -82,20 +82,27 @@ func TestOperationEndsBeforeItStopsTheAppIfPodmanDoesNotAnswer(t *testing.T) {
 		unanswered string // the commands of Podman
 		action     string
 		reason     string
+		restarts   bool // whether the agent does, because it asks this only once
 	}{
-		"which containers there are":     {`ps\ --all\ --format\ json`, "change", endsUnlisted},
-		"nor which secrets are left":     {`ps\ --all\ --format\ json|secret\ ls\ *`, "change", endsUnlisted + " " + endsUnclean},
-		"which networks there are":       {`network\ ls\ *`, "apply", endsUnanswered},
-		"which volumes there are":        {`volume\ ls\ *`, "apply", endsUnanswered},
-		"in which folder it has volumes": {`info\ --format\ \{\{.Store.VolumePath\}\}`, "apply", "cannot find out where Podman keeps the volumes: " + endsUnanswered},
-		"what it can limit":              {`info\ --format\ json`, "change", "cannot find out which limits the machine can apply: " + endsUnanswered},
-		"in which folder it has images":  {`info\ --format\ \{\{.Store.GraphRoot\}\}*`, "change", "cannot write the images of Podman to the disk: " + endsUnanswered},
+		"which containers there are":     {`ps\ --all\ --format\ json`, "change", endsUnlisted, false},
+		"nor which secrets are left":     {`ps\ --all\ --format\ json|secret\ ls\ *`, "change", endsUnlisted + " " + endsUnclean, false},
+		"which networks there are":       {`network\ ls\ *`, "apply", endsUnanswered, false},
+		"which volumes there are":        {`volume\ ls\ *`, "apply", endsUnanswered, false},
+		"in which folder it has volumes": {`info\ --format\ \{\{.Store.VolumePath\}\}`, "apply", "cannot find out where Podman keeps the volumes: " + endsUnanswered, false},
+		"what it can limit":              {`info\ --format\ json`, "change", "cannot find out which limits the machine can apply: " + endsUnanswered, false},
+		"in which folder it has images":  {`info\ --format\ \{\{.Store.GraphRoot\}\}*`, "change", "cannot find out where Podman keeps its images: " + endsUnanswered, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, admin, web := startServerWithMachine(t)
+			i := startsInterruption(t)
+			admin, web := i.admin, i.web
 			created := admin.createdApp("blog/web", "--volume", "data:/data", "--cpus", "1")
 			unit := web.unitOfApp(created.ID)
+			if test.restarts {
+				kill(i.agent.cmd)
+				<-i.agent.exited
+				web.startAgent("agent")
+			}
 			repair := web.breaksPodmanFor(test.unanswered, hangs)
 
 			refused := checkFailure(t, admin.change(test.action, "blog/web", append([]string{"--json"}, argumentsOf[test.action]...)...), "failed")
@@ -115,6 +122,20 @@ func TestOperationEndsBeforeItStopsTheAppIfPodmanDoesNotAnswer(t *testing.T) {
 			repair()
 			admin.changed(test.action, "blog/web", argumentsOf[test.action]...)
 		})
+	}
+}
+
+// Between a download that worked and its end, Podman could be busy, and all of the download
+// would be for nothing.
+func TestAgentAsksOnlyOnceWherePodmanKeepsItsImages(t *testing.T) {
+	t.Parallel()
+	_, admin, web := startServerWithMachine(t)
+	admin.createdApp("blog/web")
+	web.breaksPodmanFor(`info\ --format\ \{\{.Store.GraphRoot\}\}*`, hangs)
+
+	admin.changed("change", "blog/web", "--image", "nginx:1.30")
+	if got := web.downloads(); got != 2 {
+		t.Errorf("the machine downloaded %d images, want one for each revision", got)
 	}
 }
 

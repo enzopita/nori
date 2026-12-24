@@ -29,6 +29,10 @@ type downloads struct {
 	changing sync.Mutex
 	// running is how many downloads there are now.
 	running int
+	// storage is what storagePath returned, or empty until Podman answered once. asking is held
+	// while it is read or found out.
+	storage string
+	asking  sync.Mutex
 }
 
 // unfinished is what the file says.
@@ -77,7 +81,13 @@ func (d *downloads) change(how func(now *unfinished)) error {
 
 // begin writes down that the download of an image begins, on a machine that has the images
 // of a list. Each begin that works needs an end.
-func (d *downloads) begin(name string, listed map[string]listedImage) error {
+//
+// It finds out where Podman keeps the images, so that no answer of Podman can be missing once
+// the download worked.
+func (d *downloads) begin(ctx context.Context, name string, listed map[string]listedImage) error {
+	if _, err := d.storedIn(ctx); err != nil {
+		return err
+	}
 	boot, err := bootID()
 	if err != nil {
 		return err
@@ -118,7 +128,7 @@ func (d *downloads) end(ctx context.Context, id string) error {
 }
 
 func (d *downloads) flushed(ctx context.Context, id string) error {
-	flushErr := flush(ctx)
+	flushErr := d.flush(ctx)
 	d.changing.Lock()
 	defer d.changing.Unlock()
 	d.running--
@@ -171,8 +181,8 @@ func (d *downloads) isDamaged(id string) (bool, error) {
 
 // flush returns once all that Podman wrote until now is on the disk, however long the disk
 // takes.
-func flush(ctx context.Context) error {
-	storage, err := storagePath(ctx)
+func (d *downloads) flush(ctx context.Context) error {
+	storage, err := d.storedIn(ctx)
 	if err != nil {
 		return err
 	}
@@ -181,6 +191,21 @@ func flush(ctx context.Context) error {
 		return err
 	}
 	return errors.Join(unix.Syncfs(int(folder.Fd())), folder.Close())
+}
+
+// storedIn returns what storagePath does, and asks Podman only until it answered once.
+func (d *downloads) storedIn(ctx context.Context) (string, error) {
+	d.asking.Lock()
+	defer d.asking.Unlock()
+	if d.storage != "" {
+		return d.storage, nil
+	}
+	storage, err := storagePath(ctx)
+	if err != nil {
+		return "", fmt.Errorf("cannot find out where Podman keeps its images: %w", err)
+	}
+	d.storage = storage
+	return storage, nil
 }
 
 // storagePath returns how the names of the folders begin in which Podman keeps its images,
