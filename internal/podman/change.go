@@ -209,7 +209,22 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 	if o.order.Stopped {
 		return nil
 	}
-	since, err := o.startOnce(ctx, func(m *Made) *time.Time { return &m.TriedAgain })
+	if err := o.findFirstAttempt(ctx, givenBack); err != nil {
+		return err
+	}
+	boot, err := bootID()
+	if err != nil {
+		return err
+	}
+	err = o.notes.Keep(func(m *Made) {
+		if m.BeganAgain.IsZero() {
+			m.BeganAgain, m.BootAgain = time.Now(), boot
+		}
+	})
+	if err != nil {
+		return err
+	}
+	since, err := o.startOnce(ctx, givenBack)
 	if err != nil {
 		return err
 	}
@@ -231,8 +246,9 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 // operation wrote down that it began to stop the app, or to run the job.
 //
 // What it wrote down is not enough, also if it is the last one that changed the app, as
-// ReachOf says: the container can still run. So the unit of the app has to be the last one
-// that the operation wrote and, unless it is a job, one that someone wants to run.
+// ReachOf says: the container can still run, and someone can have changed the app since. So
+// the app has to be as the operation left it, without what someone added to its unit, and,
+// unless it is a job, one that someone wants to run.
 func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	unit, err := readUnit(order.App.ID)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -244,27 +260,34 @@ func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	if order.Run != 0 { // each time that a job runs has its own mark in the unit
 		return isOfOperation(unit, order.Operation), nil
 	}
-	wrote := order.Action == app.Restart || // which writes none
-		isOfOperation(unit, order.Operation) ||
-		order.Action.AlwaysGivesAgain() && unit == string(startingWithMachine(made.Next)) || // which says the operation of the revision
-		made.Failure != "" && unit == string(startingWithMachine(made.Unit))
-	if !wrote || !strings.HasSuffix(unit, installSection) {
+	if !isUnitLeftBy(order, made, unit) || !strings.HasSuffix(unit, installSection) {
 		return false, nil
-	}
-	if made.Replaced {
-		return true, nil
 	}
 	now, err := look(ctx, order.App.ID)
 	if err != nil {
 		return false, err
 	}
-	if now.phase == ended || now.phase == waiting {
+	added, err := unitAdditions(order.App.ID)
+	if err != nil || len(added) > 0 || len(now.changes) > 0 {
+		return false, err
+	}
+	if made.Replaced || now.phase == ended || now.phase == waiting {
 		return true, nil
 	}
 	if order.Action == app.Restart {
 		return false, nil
 	}
 	return restartedWithUnit(ctx, order.App.ID)
+}
+
+// isUnitLeftBy reports whether an operation left its app with exactly this unit. The mark of
+// the operation in it does not say that: it stays if someone changes the rest.
+func isUnitLeftBy(order app.Order, made Made, unit string) bool {
+	if order.Action == app.Restart { // which writes none
+		return order.Recorded != nil && unitOf(unit).Digest == order.Recorded.Digest
+	}
+	return !made.Restored && unit == string(startingWithMachine(made.Next)) ||
+		made.Failure != "" && unit == string(startingWithMachine(made.Unit))
 }
 
 // restartedWithUnit reports whether the machine started again since the unit of an app was

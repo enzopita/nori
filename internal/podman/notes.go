@@ -69,6 +69,9 @@ type Made struct {
 	// operation changed anything. From then on, it goes on without another check, and without
 	// waiting for other apps.
 	CanStart bool `json:"can_start,omitempty"`
+	// Installed says that systemd read the unit with which the operation gives an app its
+	// revision again. The operation stops the container from before only after that.
+	Installed bool `json:"installed,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Stays says that the app keeps what the operation gave it: it became ready with that, or
@@ -83,15 +86,18 @@ type Made struct {
 	Restored bool `json:"restored,omitempty"`
 	// Began is right before the operation asked systemd to start the container for the first
 	// time, and Boot is the ID that Linux gave to that start of the machine. Nothing starts a
-	// job again from then on.
-	Began time.Time `json:"began,omitzero"`
-	Boot  string    `json:"boot,omitempty"`
+	// job again from then on. BeganAgain and BootAgain are the same for the container that a
+	// change goes back to.
+	Began      time.Time `json:"began,omitzero"`
+	Boot       string    `json:"boot,omitempty"`
+	BeganAgain time.Time `json:"began_again,omitzero"`
+	BootAgain  string    `json:"boot_again,omitempty"`
 	// Tried is when the first attempt to start the container of an app that is not a job
 	// ended, or when Nori did not wait for that any longer. TriedAgain is the same for the one
 	// that a change goes back to. From then on, systemd starts it again if it ends. The time
 	// that the app has to become ready counts from there, however often the operation is
-	// interrupted. If an interruption leaves nobody who knows when the attempt ended, Tried is
-	// when it began.
+	// interrupted. If an interruption leaves nobody who knows when the attempt ended, each one
+	// is when it began.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
 	// Ended says that the job ended, whether well or not, and Stopped that this was
@@ -106,6 +112,13 @@ type Made struct {
 // isPrepared reports whether all that the container needs is ready, so that the operation goes
 // on with the image that it has.
 func (m Made) isPrepared() bool { return m.Image != "" }
+
+// gaveContainer reports whether the app got another container from the operation, which
+// ended, either the one that it applied or, going back, another one like the one from before.
+// Otherwise, the one from before can still run, as someone changed it meanwhile.
+func (m Made) gaveContainer(applied bool) bool {
+	return applied && !m.Began.IsZero() || m.Replaced && m.Restored
+}
 
 // withImage returns an outcome that also says what the server records of the image.
 func (m Made) withImage(outcome app.Outcome) app.Outcome {

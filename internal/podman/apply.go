@@ -89,15 +89,16 @@ func (o *operation) prepareAgain(ctx context.Context) error {
 }
 
 // previousImage returns the ID of the image of the revision from before, so that the app can
-// still go back to it without the registry. What the machine keeps of the unit says it, also
-// if someone removed the unit or changed it. It is empty if nothing says one.
+// still go back to it without the registry. What the machine keeps of the revision says it,
+// also if someone removed the unit or changed it, or if the unit is the one of a change that
+// could not go back. It is empty if nothing says one.
 func previousImage(appID string) (string, error) {
 	kept, err := readWritten(appID)
 	if err != nil {
 		return "", err
 	}
-	if kept.Images.Previous != "" {
-		return kept.Images.Previous, nil
+	if kept.Accepted != nil {
+		return kept.Accepted.Previous, nil
 	}
 	unit, err := readUnit(appID)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -113,13 +114,18 @@ func clearAgain(ctx context.Context, order app.Order) error {
 }
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has. Once
-// systemd stopped the app, nothing that Podman cannot do keeps it from starting again.
+// systemd stopped the app, nothing that Podman cannot do keeps it from starting again, also
+// if an interruption came before the operation wrote that down.
 func (o *operation) replaceAll(ctx context.Context, made Made) error {
 	content := []byte(made.Next)
 	if !o.order.Stopped {
 		content = startingWithMachine(made.Next)
 	}
-	if err := o.replaceUnit(ctx, content); err != nil {
+	if made.Installed { // before an interruption, so the app can be stopped already
+		if err := refuseFoundContainerOfOthers(ctx, o.order.App.ID); err != nil {
+			return err
+		}
+	} else if err := o.replaceUnit(ctx, content); err != nil {
 		return err
 	}
 	if err := stopUnit(ctx, o.order.App.ID); err != nil {
@@ -149,5 +155,8 @@ func (o *operation) replaceUnit(ctx context.Context, content []byte) error {
 	if err := dropAdditions(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	return writeUnit(ctx, o.order.App.ID, content)
+	if err := writeUnit(ctx, o.order.App.ID, content); err != nil {
+		return err
+	}
+	return o.notes.Keep(func(m *Made) { m.Installed = true })
 }

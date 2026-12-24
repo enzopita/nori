@@ -347,6 +347,118 @@ func TestAppStartsAgainIfPodmanFailsOnceItIsStopped(t *testing.T) {
 	}
 }
 
+// The agent is killed while systemd stops the app, so it never writes down that the app
+// stopped. Once it is back, Podman cannot list the containers until the app starts.
+func TestAppStartsAgainIfPodmanFailsAfterAnInterruption(t *testing.T) {
+	t.Parallel()
+	does := func(args ...string) func(i *interruption) string {
+		return func(i *interruption) string {
+			return readJSON[appOperation](i.admin, append([]string{"app"}, append(args, "--no-wait")...)...).ID
+		}
+	}
+	for name, test := range map[string]struct {
+		starts func(i *interruption) (operation string)
+		value  string // of the secret, which the app then has
+		waits  bool   // whether the agent waits for the server
+	}{
+		"while a secret is replaced": {
+			func(i *interruption) string { return i.admin.startsReplacement().partOf("web") }, newSecretValue, false,
+		},
+		"while it is applied again":  {does("apply", "blog/web"), secretValue, false},
+		"while it is only restarted": {does("restart", "blog/web"), secretValue, false},
+		"while it is changed":        {does("change", "blog/web", "--variable", "B=1"), secretValue, false},
+		"while it gets its next attempt at once": {func(i *interruption) string {
+			i.web.endsApp(i.admin.appNow().ID, 1)
+			return does("start", "blog/web")(i)
+		}, secretValue, true},
+	} {
+		for server, isAway := range map[string]bool{"with the server": false, "without the server": true} {
+			if isAway && test.waits {
+				continue
+			}
+			t.Run(name+", "+server, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				i.admin.createSecret("blog/PASSWORD", secretValue)
+				created := i.admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+				release := i.web.makesSystemd("stops-held")
+				operation := test.starts(i)
+				waitUntil(t, "systemd stops the app", func() bool { return i.web.systemd().makesWait("stops-held") })
+				kill(i.agent.cmd)
+				<-i.agent.exited
+				if isAway {
+					i.server.stop()
+				}
+				release()
+				waitUntil(t, "the app stops", func() bool { return i.web.systemd().appState(appPrefix+created.ID) == stoppedApp })
+				i.web.breaksPodmanFor(`ps\ *`, onceStopped(created.ID, failsWith("Error: database is locked", 125)))
+
+				i.web.startAgentOffline()
+				i.web.waitForRecord(operation, `"outcome"`)
+				if state := i.web.systemd().appState(appPrefix + created.ID); state.Active != "active" {
+					t.Errorf("the app is %+v, want it to run", state)
+				}
+				if isAway {
+					i.admin.startServer("--data", i.data, "--listen", i.server.address)
+				}
+				i.web.waitForRecord(operation, `"closed":true`)
+				if o := i.admin.operation(operation); o.Result != "succeeded" {
+					t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+				}
+				if got := i.web.containersOf(created.ID); got != 2 {
+					t.Errorf("the app had %d containers, want the one from before and one more", got)
+				}
+				if got := i.web.variablesInSecrets(created.ID)["A"]; got != test.value {
+					t.Errorf("the app receives %q, want %q", got, test.value)
+				}
+				if drift := i.admin.appNow().Drift; len(drift) != 0 {
+					t.Errorf("the app has the drift %+v, want none", drift)
+				}
+			})
+		}
+	}
+}
+
+// Someone gave a container the name of the one of the app while the app was stopped and the
+// agent was away. To start the app would remove that container.
+func TestInterruptedReplacementLeavesAContainerOfSomeoneElse(t *testing.T) {
+	t.Parallel()
+	for name, starts := range map[string]func(i *interruption) (operation string){
+		"of the value of a secret": func(i *interruption) string { return i.admin.startsReplacement().partOf("web") },
+		"by the same revision": func(i *interruption) string {
+			return readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.createSecret("blog/PASSWORD", secretValue)
+			created := i.admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+			release := i.web.makesSystemd("stops-held")
+			operation := starts(i)
+			waitUntil(t, "systemd stops the app", func() bool { return i.web.systemd().makesWait("stops-held") })
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			waitUntil(t, "the app stops", func() bool { return i.web.systemd().appState(appPrefix+created.ID) == stoppedApp })
+			i.web.podmanLists([]byte(`[{"Names":["` + appPrefix + created.ID + `"],"Image":"nginx","State":"running","Labels":null}]`))
+
+			i.web.startAgent("agent")
+			i.web.waitForRecord(operation, `"closed":true`)
+			o := i.admin.operation(operation)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s, want failed", o.Result)
+			}
+			if want := "the machine has the container " + appPrefix + created.ID + ", which Nori did not create"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
+			}
+			if got := i.web.containersOf(created.ID); got != 1 {
+				t.Errorf("the app had %d containers, want only the one from before", got)
+			}
+		})
+	}
+}
+
 func TestChangeThatPodmanCannotDoIsCleanedUp(t *testing.T) {
 	t.Parallel()
 	_, admin, web := startServerWithMachine(t)

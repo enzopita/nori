@@ -183,7 +183,9 @@ func (a *Apps) pullAndName(ctx context.Context, from source, before map[string]l
 //
 // An image for several architectures has an index, and a manifest for each of them. An app keeps
 // the digest of the index, which is the one that its tag has, if it is sure that the registry has
-// it: it came with this download, or with an earlier one that brought the same manifest.
+// it: it came with this download, or with an earlier one that brought the same manifest. Two
+// indexes can have the same manifest, and Podman does not say which one came. So once the image
+// has another digest that can be of an index, the app keeps the manifest, which came for sure.
 func (a *Apps) exactName(ctx context.Context, id, tagged string, had listedImage) (string, error) {
 	now, err := inspect(ctx, tagged)
 	if err != nil {
@@ -196,22 +198,39 @@ func (a *Apps) exactName(ctx context.Context, id, tagged string, had listedImage
 	if now.ID != id { // the tag moved, and another download took it
 		return "", unsettledError{tagged, manifest, source{image: tagged}.registry()}
 	}
-	repository, _, _ := strings.Cut(manifest, "@")
-	came := slices.DeleteFunc(now.RepoDigests, func(name string) bool {
-		of, digest, _ := strings.Cut(name, "@")
-		return of != repository || name == manifest || had.mayHaveDigest(digest)
-	})
-	if len(came) == 1 { // with more of them, they are of two downloads
-		return came[0], a.images.addIndex(id, manifest, came[0])
-	}
-	index, err := a.images.indexOf(id, manifest)
+	indexes, err := a.images.addIndex(id, manifest, "")
 	if err != nil {
 		return "", err
 	}
-	if slices.Contains(had.Names, index) {
+	repository, _, _ := strings.Cut(manifest, "@")
+	possible := slices.DeleteFunc(now.RepoDigests, func(name string) bool {
+		of, _, _ := strings.Cut(name, "@")
+		return of != repository || isManifest(indexes, name)
+	})
+	if len(possible) != 1 {
+		return manifest, nil
+	}
+	index := possible[0]
+	if _, digest, _ := strings.Cut(index, "@"); !had.mayHaveDigest(digest) {
+		_, err := a.images.addIndex(id, manifest, index)
+		return index, err
+	}
+	if indexes[manifest] == index && slices.Contains(had.Names, index) {
 		return index, nil
 	}
 	return manifest, nil
+}
+
+// isManifest reports whether the digest in an exact name is of a manifest that came with a tag,
+// from any registry, as downloaded.Indexes says.
+func isManifest(indexes map[string]string, name string) bool {
+	_, digest, _ := strings.Cut(name, "@")
+	for manifest := range indexes {
+		if strings.HasSuffix(manifest, "@"+digest) {
+			return true
+		}
+	}
+	return false
 }
 
 // unsettledError means that a registry does not have the digest that Podman says of an image
