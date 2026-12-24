@@ -262,10 +262,7 @@ func TestInterruptedOperationEndsIfTheMachineNeverAnswers(t *testing.T) {
 
 			i.web.startAgent("agent")
 			i.admin.waitForReason(operation, "the container does not start")
-			o := i.admin.ended(whole)
-			if o.Result != "failed" {
-				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-			}
+			o := i.admin.checkEnds(whole, "failed")
 			if want := "the container does not start"; !strings.Contains(o.Reason, want) {
 				t.Errorf("the reason is %q, want the last one, %q", o.Reason, want)
 			}
@@ -313,9 +310,7 @@ func TestReplacementThatNeverStartedTheAppDoesNotSayThatItHasTheOldValue(t *test
 	i.admin.waitForReason(operation, "permission denied")
 	time.Sleep(stuckLimit + patience) // until only the result is left to write down
 	repair()
-	if o := i.admin.ended(whole); o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(whole, "failed")
 	said := i.admin.nori("", "operation", "watch", whole).stderr
 	if want := "outdated. Nobody knows which value it has until someone applies it again: nori app apply blog/web"; !strings.Contains(said, want) {
 		t.Errorf("operation watch printed\n%s\nwant it to say %q", said, want)
@@ -339,9 +334,7 @@ func TestInterruptedChangeOfAStoppedAppEndsIfSystemdNeverReadsIt(t *testing.T) {
 
 	i.web.startAgent("agent")
 	i.admin.waitForReason(operation, "Failed to reload daemon")
-	if o := i.admin.ended(operation); o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(operation, "failed")
 }
 
 // The change had its time, and going back is a step that goes on.
@@ -360,9 +353,7 @@ func TestChangeThatStaysStuckHasTheTimeAgainToGoBack(t *testing.T) {
 	waitAtMost(t, stuckLimit+patience, "the change goes back", func() bool { return slices.Contains(i.admin.operation(operation).steps(), "going-back") })
 	i.admin.waitForReason(operation, "the container does not start")
 	repair()
-	if o := i.admin.ended(operation); o.Result != "undone" {
-		t.Errorf("the operation has %s (%s), want undone", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(operation, "undone")
 	if now := i.admin.appNow(); now.State != "healthy" {
 		t.Errorf("the app is %s, want healthy", now.State)
 	}
@@ -393,9 +384,7 @@ func TestOperationThatWentOnHasItsTimeAgain(t *testing.T) {
 	i.admin.waitForReason(operation, "Failed to get properties")
 	i.web.checksAppsWith("")
 	repair()
-	if o := i.admin.ended(operation); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(operation, "succeeded")
 }
 
 // createsWhileAway creates the app blog/web, which gets ready while its agent is away. That is
@@ -432,9 +421,7 @@ func TestInterruptedCreationGoesOnOncePodmanCanCheckTheApp(t *testing.T) {
 				i.web.startAgent("agent")
 				i.admin.waitForReason(started.ID, endsUncompared)
 				repair()
-				if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-					t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-				}
+				i.admin.checkEnds(started.ID, "succeeded")
 				if now := i.admin.appNow(); now.State != "healthy" {
 					t.Errorf("the app is %s, want healthy", now.State)
 				}
@@ -457,9 +444,7 @@ func TestInterruptedCreationGoesOnAfterAHealthCheckThatHangs(t *testing.T) {
 			}
 
 			i.web.startAgent("agent")
-			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "succeeded")
 			if now := i.admin.appNow(); now.State != "healthy" {
 				t.Errorf("the app is %s, want healthy", now.State)
 			}
@@ -505,9 +490,7 @@ func TestInterruptedCreationWaitsForASlowHealthCheck(t *testing.T) {
 			i.web.checksAppsWith("sleep 6")
 
 			i.web.startAgent("agent")
-			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "succeeded")
 			if now := i.admin.appNow(); now.State != "healthy" {
 				t.Errorf("the app is %s, want healthy", now.State)
 			}

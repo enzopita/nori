@@ -361,7 +361,7 @@ func TestAppThatNoriIsChangingHasNoDrift(t *testing.T) {
 				t.Errorf("in the middle of the operation, the app has the drift %+v, want none", drift)
 			}
 			release()
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			admin.ended(started.ID)
 			if drift := admin.appNow().Drift; len(drift) > 0 {
 				t.Errorf("after the operation, the app has the drift %+v, want none", drift)
 			}
@@ -956,11 +956,7 @@ func TestMachineDoesNotBeginToChangeAnAppWithDrift(t *testing.T) {
 	unit, containers := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID)
 	release()
 
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	o := i.admin.operation(started.ID)
-	if o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	o := i.admin.checkEnds(started.ID, "failed")
 	if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
 		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
@@ -985,11 +981,7 @@ func TestChangeDoesNotReplaceWhatSomeoneWroteWhileItDownloaded(t *testing.T) {
 	unit := web.unitOfApp(created.ID)
 	release()
 
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	o := admin.operation(started.ID)
-	if o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	o := admin.checkEnds(started.ID, "failed")
 	if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
 		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}

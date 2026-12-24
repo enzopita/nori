@@ -34,10 +34,7 @@ func TestOperationThatWaitsForAnotherAppIsCancelled(t *testing.T) {
 				if isAway {
 					w.machine().startAgent("agent")
 				}
-				o := w.ends(started.ID)
-				if o.Result != "cancelled" {
-					t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
-				}
+				o := w.admin.checkEnds(started.ID, "cancelled")
 				if want := steps[:slices.Index(steps, "waiting")+1]; !slices.Equal(o.steps(), want) {
 					t.Errorf("the operation began the steps %v, want %v", o.steps(), want)
 				}
@@ -52,7 +49,7 @@ func TestOperationThatWaitsForAnotherAppIsCancelled(t *testing.T) {
 				if len(started.Ports) > 0 {
 					w.admin.checkFree(started.Ports)
 				}
-				if o := w.ends(w.begins(action, "healthy").ID); o.Result != "succeeded" {
+				if o := w.admin.ended(w.begins(action, "healthy").ID); o.Result != "succeeded" {
 					t.Errorf("the next operation has %s (%s), want succeeded", o.Result, o.Reason)
 				}
 			})

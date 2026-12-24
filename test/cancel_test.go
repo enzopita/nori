@@ -156,10 +156,7 @@ func TestOperationIsNotCancelledOnceItsContainerStarts(t *testing.T) { //nolint:
 		})
 	}
 	release()
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "succeeded")
 	r := admin.cancel(started.ID)
 	if r.exitCode != exitConflict {
 		t.Errorf("after it ended, operation cancel exited with %d, want %d", r.exitCode, exitConflict)
@@ -209,10 +206,7 @@ func TestOperationCancelledWhileItsMachineWasAwayIsNotResumed(t *testing.T) {
 	}
 	release()
 	web.startAgent("agent")
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "cancelled" {
-		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "cancelled")
 	if downloads := web.downloads(); downloads != 1 {
 		t.Errorf("the machine downloaded the image %d times, want once", downloads)
 	}
@@ -235,9 +229,7 @@ func TestCancelledOperationStaysCancelledIfItsAgentIsKilled(t *testing.T) {
 	release()
 	i.web.startAgent("agent")
 
-	if o := i.admin.ended(started.ID); o.Result != "cancelled" {
-		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "cancelled")
 	checkNothingWasCreated(t, i.admin, i.web)
 }
 
@@ -530,11 +522,7 @@ func TestChangeIsTooLateToCancelOnceItChangesTheApp(t *testing.T) {
 			if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
 				t.Errorf("the code is %q, want %q", got, want)
 			}
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-			o := admin.operation(started.ID)
-			if o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			o := admin.checkEnds(started.ID, "succeeded")
 			if o.Made != 2 {
 				t.Errorf("the operation made the revision %d, want 2", o.Made)
 			}
@@ -679,10 +667,7 @@ func TestStartIsTooLateToCancelOnceItChangesTheMachine(t *testing.T) {
 	if got, want := parseFailure(t, r.stderr).Code, "too-late-to-cancel"; got != want {
 		t.Errorf("the code is %q, want %q", got, want)
 	}
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "succeeded")
 }
 
 // The app can only be stopped once nori gave up on its start.
@@ -763,10 +748,7 @@ func TestDeletionOfAVolumeIsTooLateToCancelOnceItBegan(t *testing.T) {
 	if err := os.Remove(held); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "succeeded")
 }
 
 func TestCancelNeedsWhatStartingTheActionNeeds(t *testing.T) {

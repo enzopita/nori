@@ -559,8 +559,7 @@ func TestImageWithMoreFoldersThanAnAppCanHaveVolumesIsRefused(t *testing.T) {
 	web.keepsDataIn(folders...)
 
 	started := admin.startsApp()
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	o := admin.operation(started.ID)
+	o := admin.ended(started.ID)
 	if o.Result != "failed" {
 		t.Errorf("the operation has %s, want failed", o.Result)
 	}
@@ -613,11 +612,7 @@ func TestVolumesThatAMachineCannotHaveCreatedAreNotKept(t *testing.T) {
 		t.Parallel()
 		admin := hostileMachine(t, created+`["/\u001b[2J"]}}`, nil)
 		started := admin.startsApp()
-		waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-		o := admin.operation(started.ID)
-		if o.Result != "abandoned" {
-			t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
-		}
+		o := admin.checkEnds(started.ID, "abandoned")
 		if len(o.Volumes) != 0 {
 			t.Errorf("the volumes are %+v, want none", o.Volumes)
 		}

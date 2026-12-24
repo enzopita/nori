@@ -297,7 +297,7 @@ func (c *computer) waitForEndOf(answer string) {
 	if err := json.Unmarshal([]byte(answer), &started); err != nil || started.Result == "" {
 		return
 	}
-	waitUntil(c.t, "the operation ends", func() bool { return c.operation(started.ID).EndedAt != "" })
+	c.ended(started.ID)
 }
 
 func withoutShownOnce(answer string) string { return shownOnce.ReplaceAllString(answer, "") }

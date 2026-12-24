@@ -185,7 +185,7 @@ func TestNoriWarnsBeforeItExposesASecret(t *testing.T) { //nolint:tparallel // a
 			if !slices.Equal(started.Exposed, step.exposes) {
 				t.Errorf("the operation says that it exposes %q, want %q", started.Exposed, step.exposes)
 			}
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			admin.ended(started.ID)
 			waitUntilForgotten(t, filepath.Dir(web.agentFile()))
 		})
 	}

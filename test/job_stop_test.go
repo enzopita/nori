@@ -114,9 +114,7 @@ func TestOperationThatGivesAJobSomethingIsNotCancelledWhileTheJobRuns(t *testing
 			}
 			checkFailureSays(t, r, "too-late-to-cancel", "it began to run the job. To stop only the job: nori app stop blog/migrate")
 			web.endsJob(started.AppID, 0)
-			if o := admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			admin.checkEnds(started.ID, "succeeded")
 		})
 	}
 }
@@ -196,10 +194,7 @@ func TestStoppedJobStaysStoppedIfItsAgentIsKilled(t *testing.T) {
 			release()
 			i.web.losesApp(started.AppID)
 			i.web.startAgent("agent")
-			o := i.admin.ended(started.ID)
-			if o.Result != want {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, want)
-			}
+			o := i.admin.checkEnds(started.ID, want)
 			if want := "interrupted"; strings.Contains(o.Reason, want) {
 				t.Errorf("the reason is %q, want it not to say %q", o.Reason, want)
 			}
@@ -217,10 +212,7 @@ func TestAppDoesNotStartAfterAJobThatSomeoneStopped(t *testing.T) {
 	waiting := readJSON[appOperation](admin, "app", "create", "blog/web", "--image", "nginx:1.29", "--depends-on", "migrate=ended-well", "--no-wait")
 	admin.waitForStep(waiting.ID, "waiting")
 	admin.changed("stop", "blog/migrate")
-	o := admin.ended(waiting.ID)
-	if o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	o := admin.checkEnds(waiting.ID, "failed")
 	if want := "it depends on blog/migrate, which did not end well"; !strings.Contains(o.Reason, want) {
 		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
@@ -240,9 +232,7 @@ func TestStoppingAJobNeedsItsMachine(t *testing.T) {
 		t.Errorf("operation cancel exited with %d, want %d: %s", r.exitCode, exitNotKnown, r.stderr)
 	}
 	i.web.startAgent("agent")
-	if o := i.admin.ended(started.ID); o.Result != "cancelled" {
-		t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "cancelled")
 }
 
 // Without a time of its own, systemd ends any container that takes 90 seconds to stop.
@@ -298,9 +288,7 @@ func TestRunThatIsCancelledBeforeItsJobStartsNeverRuns(t *testing.T) {
 
 			release()
 			i.web.startAgent("agent")
-			if o := i.admin.ended(started.ID); o.Result != "cancelled" {
-				t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "cancelled")
 			if got := i.web.containersOf(job.ID) - containers; got != 0 {
 				t.Errorf("the job ran %d times after someone cancelled that, want none", got)
 			}

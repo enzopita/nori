@@ -43,9 +43,7 @@ func TestOperationThatWaitsForAJobIsCancelled(t *testing.T) {
 			n.cancelsWaiting(action, n.begins(action))
 			n.checkUntouched(action)
 			n.machine().endsJob(running.AppID, 0)
-			if o := n.admin.ended(running.ID); o.Result != "succeeded" {
-				t.Errorf("the operation of the job has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			n.admin.checkEnds(running.ID, "succeeded")
 			n.checkUntouched(action)
 		})
 	}

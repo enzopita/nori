@@ -196,9 +196,7 @@ func TestJobThatEndedWhilePodmanCannotSayHowIsUnknown(t *testing.T) {
 				t.Errorf("the operation has %s (%s), want it to go on until Podman answers", o.Result, o.Reason)
 			}
 			repair()
-			if o := admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			admin.checkEnds(started.ID, "succeeded")
 			shown := admin.jobNow()
 			if shown.State != "finished" {
 				t.Errorf("once Podman answers, the job is %s, want finished", shown.State)

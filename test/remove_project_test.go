@@ -475,7 +475,7 @@ func TestRemovalIsNotCancelled(t *testing.T) {
 
 	check("while it goes on", "removing a project stops its apps at once")
 	web.goesOn()
-	waitUntil(t, "the removal ends", func() bool { return admin.operation(removing.ID).EndedAt != "" })
+	admin.ended(removing.ID)
 	check("after it ended", "it ended already, and its result is succeeded")
 	var denied []string
 	for _, e := range admin.auditLog()[start:] {
@@ -525,7 +525,7 @@ func TestRequestIsRepeatedWhileItsProjectIsBeingRemoved(t *testing.T) {
 		t.Errorf("the server answered\n%s\nwant\n%s", again, first)
 	}
 	web.goesOn()
-	waitUntil(t, "the removal ends", func() bool { return admin.operation(removing.ID).EndedAt != "" })
+	admin.ended(removing.ID)
 }
 
 func TestRemovalThatFailedGoesOnWithWhatIsLeft(t *testing.T) {

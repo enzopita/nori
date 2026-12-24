@@ -84,9 +84,7 @@ func TestPersonFinishesAnImportThatWasCancelled(t *testing.T) {
 	started := readJSON[appOperation](s.admin, "app", "run", "umami/migrate", "--no-wait")
 	s.admin.waitForStep(started.ID, "running")
 	s.web.endsJob(s.app("migrate").ID, 0)
-	if o := s.admin.ended(started.ID); o.Result != "succeeded" {
-		t.Errorf("the job has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	s.admin.checkEnds(started.ID, "succeeded")
 	s.admin.changed("start", "umami/web")
 	if state := s.app("web").State; state != "running" {
 		t.Errorf("the app is %s, want running", state)

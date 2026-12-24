@@ -136,10 +136,7 @@ func (i *interruption) removesHalf(created app) {
 // waitForEnd waits until the operation ends, and checks how.
 func (i *interruption) waitForEnd(result string) {
 	i.t.Helper()
-	waitUntil(i.t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
-	if o := i.admin.operation(i.operation); o.Result != result {
-		i.t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, result)
-	}
+	i.admin.checkEnds(i.operation, result)
 	i.admin.waitForMachine("web", true)
 }
 

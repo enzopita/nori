@@ -151,9 +151,7 @@ func TestAppReceivesItsSecretsOnlyWhenItStarts(t *testing.T) {
 				}
 				test.meanwhile(w, started.ID)
 
-				if o := w.ends(started.ID); o.Result != test.result {
-					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-				}
+				w.admin.checkEnds(started.ID, test.result)
 				if test.result == "succeeded" {
 					w.machine().checkReceivesSecrets(started.AppID)
 					waitUntilForgotten(t, filepath.Dir(w.machine().agentFile()))

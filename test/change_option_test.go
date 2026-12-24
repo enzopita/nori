@@ -102,10 +102,7 @@ func TestFileThatAnAgentLeftUnfinishedGoesAway(t *testing.T) {
 	i.web.write(filepath.Join(i.web.home, ".local", "share", "nori-apps", started.AppID, started.ID, "1-1662682173"), "half", 0o600)
 	i.web.startAgent("agent")
 
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	if o := i.admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "succeeded")
 	if got, want := i.web.filesOfApps(), []string{"whole"}; !slices.Equal(got, want) {
 		t.Errorf("the machine has files with %q, want %q", got, want)
 	}
@@ -257,10 +254,7 @@ func TestChangeOfFilesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			release()
 			i.web.startAgent("agent")
 
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-			if o := i.admin.operation(started.ID); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			i.admin.checkEnds(started.ID, test.result)
 			if got, want := i.web.filesOfApps(), []string{test.want}; !slices.Equal(got, want) {
 				t.Errorf("the machine has files with %q, want %q", got, want)
 			}

@@ -36,7 +36,7 @@ func TestAppThatWaitsHasItsVolumes(t *testing.T) {
 	}
 
 	w.machine().checksAppsWith("true")
-	if o := w.ends(started.ID); o.Result != "succeeded" {
+	if o := w.admin.ended(started.ID); o.Result != "succeeded" {
 		t.Fatalf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 	now := w.admin.appNow()
@@ -59,10 +59,7 @@ func TestAppWhoseDependencyDoesNotGetThereLeavesNoVolume(t *testing.T) {
 			if action == "create" {
 				args = append(args, "--image", "nginx:1.29", "--depends-on", "db")
 			}
-			o := w.ends(readJSON[appOperation](w.admin, args...).ID)
-			if o.Result != "failed" {
-				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-			}
+			o := w.admin.checkEnds(readJSON[appOperation](w.admin, args...).ID, "failed")
 			if want := "it depends on blog/db, which does not run, and nothing starts it. To start it: nori app start blog/db"; o.Reason != want {
 				t.Errorf("the reason is %q, want %q", o.Reason, want)
 			}
@@ -96,7 +93,7 @@ func TestAppThatWaitedGetsItsVolumesAfterItsAgentWasKilled(t *testing.T) {
 			w.machine().checksAppsWith("true")
 			w.machine().startAgent("agent")
 
-			if o := w.ends(started.ID); o.Result != "succeeded" {
+			if o := w.admin.ended(started.ID); o.Result != "succeeded" {
 				t.Fatalf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 			}
 			now := w.admin.appNow()
@@ -174,11 +171,9 @@ func TestAppWaitsWhileAVolumeIsDeleted(t *testing.T) {
 	started := w.begins("create", "healthy")
 	w.admin.waitForStep(started.ID, "waiting")
 	w.machine().checksAppsWith("true")
-	if o := w.ends(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	w.admin.checkEnds(started.ID, "succeeded")
 	w.machine().goesOn()
-	if o := w.ends(deleting.ID); o.Result != "succeeded" {
+	if o := w.admin.ended(deleting.ID); o.Result != "succeeded" {
 		t.Errorf("the deletion has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 }

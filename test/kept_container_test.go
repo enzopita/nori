@@ -67,9 +67,7 @@ func TestContainerThatSomeoneChangedDuringAnOperationThatLeftItIsNotReplaced(t *
 			web.updatesContainer(created.ID)
 			release()
 
-			if o := admin.ended(started.ID); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			admin.checkEnds(started.ID, test.result)
 			admin.checkKeepsWhatSomeoneChanged(web, created.ID)
 		})
 	}
@@ -89,9 +87,7 @@ func TestContainerThatSomeoneChangedWhileTheAgentWasAwayIsNotReplaced(t *testing
 	release()
 	i.web.startAgent("agent")
 
-	if o := i.admin.ended(started.ID); o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "failed")
 	i.admin.checkKeepsWhatSomeoneChanged(i.web, created.ID)
 }
 
@@ -107,9 +103,7 @@ func TestContainerThatSomeoneChangedWhileItsRestartWaitedIsNotReplaced(t *testin
 	web.updatesContainer(created.ID)
 	release()
 
-	if o := admin.ended(started.ID); o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "failed")
 	admin.checkKeepsWhatSomeoneChanged(web, created.ID)
 }
 
@@ -125,9 +119,7 @@ func TestContainerThatSomeoneChangedDuringTheReplacementOfASecretIsNotReplaced(t
 	web.updatesContainer(created.ID)
 	web.goesOn()
 
-	if o := admin.ended(started.ID); o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "failed")
 	admin.checkKeepsWhatSomeoneChanged(web, created.ID)
 }
 

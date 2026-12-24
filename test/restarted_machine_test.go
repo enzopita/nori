@@ -124,10 +124,7 @@ func (i *interruption) checkEndsAlone(operation string, changed app, result stri
 		i.t.Errorf("without the server, the app is %+v, want it to run", state)
 	}
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
-	waitUntil(i.t, "the operation ends", func() bool { return i.admin.operation(operation).EndedAt != "" })
-	if o := i.admin.operation(operation); o.Result != result {
-		i.t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, result)
-	}
+	i.admin.checkEnds(operation, result)
 }
 
 func TestAgentWaitsForTheServerWhileTheAppFromBeforeRuns(t *testing.T) {
@@ -247,10 +244,7 @@ echo >>"$HOME/checks-of-new"
 				i.web.ranFor(created.ID, test.ran)
 			}
 			i.web.startAgent("agent")
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-			if o := i.admin.operation(started.ID); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			i.admin.checkEnds(started.ID, test.result)
 			if left := time.Until(tried.Add(limit)); test.result == "undone" && left > 0 {
 				t.Errorf("nori gave up %s before the time of the app was over", left)
 			}

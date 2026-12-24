@@ -267,11 +267,7 @@ func TestResultThatAMachineCannotSayEndsTheOperationWithoutBeingShown(t *testing
 			t.Parallel()
 			admin := hostileMachine(t, progress, nil)
 			started := admin.startsApp()
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-			o := admin.operation(started.ID)
-			if o.Result != "abandoned" {
-				t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
-			}
+			o := admin.checkEnds(started.ID, "abandoned")
 			if o.Reason != refusedResult {
 				t.Errorf("the reason is %q, want %q", o.Reason, refusedResult)
 			}
@@ -349,11 +345,7 @@ func TestImportEndsIfTheMachineDoesNotSayWhichImagesItGot(t *testing.T) {
 // machine did not say which image the app has, and the server never tried to record that.
 func (c *computer) checkImageIsMissing(s *server, id string) {
 	c.t.Helper()
-	waitUntil(c.t, "the operation ends", func() bool { return c.operation(id).EndedAt != "" })
-	o := c.operation(id)
-	if o.Result != "abandoned" {
-		c.t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
-	}
+	o := c.checkEnds(id, "abandoned")
 	if o.Reason != refusedResult {
 		c.t.Errorf("the reason is %q, want %q", o.Reason, refusedResult)
 	}
