@@ -50,11 +50,9 @@ func (m *Manager) Volumes(ctx context.Context, by access.Identity) ([]Volume, er
 // access.ErrProjectNotFound if there is no such project that the access token covers,
 // and ErrVolumeNotFound if the project has no such volume.
 func (m *Manager) Volume(ctx context.Context, by access.Identity, project, name string) (Volume, error) {
-	found, err := m.control.Project(ctx, by, access.ActionReadVolume, project, app.FullName(project, name))
-	if err != nil {
-		return Volume{}, err
-	}
-	volume, err := m.control.View(by).Volume(ctx, found.ID, name)
+	volume, err := m.control.InProject(ctx, by, access.ActionReadVolume, project, app.FullName(project, name), func(view store.View, found store.Project) (Volume, error) {
+		return view.Volume(ctx, found.ID, name)
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return Volume{}, ErrVolumeNotFound
 	}

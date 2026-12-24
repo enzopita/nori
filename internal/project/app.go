@@ -130,20 +130,13 @@ func (m *Manager) AppsOfProject(ctx context.Context, by access.Identity, project
 // access.ErrProjectNotFound if there is no such project that the access token
 // covers, and ErrAppNotFound if the project has no such app.
 func (m *Manager) App(ctx context.Context, by access.Identity, project, name string) (App, error) {
-	found, err := m.find(ctx, by, access.ActionReadApp, project, name)
-	if err != nil {
-		return App{}, err
-	}
 	described, err := m.withStates(ctx, func() ([]store.App, error) {
-		again, err := m.control.View(by).App(ctx, found.Project.ID, name)
+		found, err := m.find(ctx, by, access.ActionReadApp, project, name)
 		if err != nil {
 			return nil, err
 		}
-		return []store.App{again}, nil
+		return []store.App{found}, nil
 	})
-	if errors.Is(err, store.ErrNotFound) {
-		return App{}, ErrAppNotFound // someone removed it meanwhile
-	}
 	if err != nil {
 		return App{}, err
 	}
@@ -153,11 +146,9 @@ func (m *Manager) App(ctx context.Context, by access.Identity, project, name str
 // find returns what the server keeps of an app, for an action that reads something of
 // it. It fails as App does.
 func (m *Manager) find(ctx context.Context, by access.Identity, action, project, name string) (store.App, error) {
-	found, err := m.control.Project(ctx, by, action, project, app.FullName(project, name))
-	if err != nil {
-		return store.App{}, err
-	}
-	stored, err := m.control.View(by).App(ctx, found.ID, name)
+	stored, err := m.control.InProject(ctx, by, action, project, app.FullName(project, name), func(view store.View, found store.Project) (store.App, error) {
+		return view.App(ctx, found.ID, name)
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return store.App{}, ErrAppNotFound
 	}

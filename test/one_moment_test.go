@@ -23,6 +23,8 @@ func TestProjectIsNeverSeenWithoutWhatItHad(t *testing.T) {
 	admin.addRegistryCredential("blog", "ghcr.io", "octocat", "hunter2hunter2")
 	changeData(t, data, `INSERT INTO apps (id, project_id, machine_id, name, should_run)
 		SELECT 'abcdefgh2345', projects.id, machines.id, 'api', TRUE FROM projects, machines WHERE projects.name = 'blog'`)
+	changeData(t, data, `INSERT INTO volumes (id, project_id, machine_id, name)
+		SELECT 'bcdefgh23456', project_id, machine_id, 'files' FROM apps`)
 	removeAndBringBack(t, data)
 
 	for path, has := range map[string]string{
@@ -30,6 +32,10 @@ func TestProjectIsNeverSeenWithoutWhatItHad(t *testing.T) {
 		"secrets":              `"name":"PASSWORD"`,
 		"registry-credentials": `"registry":"ghcr.io"`,
 		"contents":             `"PASSWORD"`,
+		"apps/api":             `"name":"api"`,
+		"apps/api/revisions":   `"revisions"`,
+		"secrets/PASSWORD":     `"name":"PASSWORD"`,
+		"volumes/files":        `"name":"files"`,
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
@@ -41,6 +47,9 @@ func TestProjectIsNeverSeenWithoutWhatItHad(t *testing.T) {
 				seen[response.StatusCode]++
 				if response.StatusCode == http.StatusOK && !strings.Contains(answer, has) {
 					t.Fatalf("the project exists without %s: %s", has, answer)
+				}
+				if response.StatusCode == http.StatusNotFound && !strings.Contains(answer, `"code":"project-not-found"`) {
+					t.Fatalf("the project exists without what was asked for: %s", answer)
 				}
 			}
 			if seen[http.StatusOK] == 0 {
@@ -66,6 +75,7 @@ func removeAndBringBack(t *testing.T, data string) {
 			UPDATE projects SET removed_at = ` + removedAt + ` WHERE name = 'blog';
 			UPDATE apps SET removed_at = ` + removedAt + `;
 			UPDATE secrets SET removed_at = ` + removedAt + `;
+			UPDATE volumes SET removed_at = ` + removedAt + `;
 			UPDATE registry_credentials SET project_id = (SELECT id FROM projects WHERE name = '` + owner + `');
 			COMMIT`
 	}

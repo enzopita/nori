@@ -103,11 +103,9 @@ func (m *Manager) CreateSecret(ctx context.Context, by access.Identity, project,
 // access.ErrProjectNotFound as above, and ErrSecretNotFound if the project has no such
 // secret.
 func (m *Manager) Secret(ctx context.Context, by access.Identity, project, name string) (Secret, error) {
-	found, err := m.control.Project(ctx, by, access.ActionReadSecret, project, secretTarget(project, name))
-	if err != nil {
-		return Secret{}, err
-	}
-	secret, err := m.control.View(by).Secret(ctx, found.ID, name)
+	secret, err := m.control.InProject(ctx, by, access.ActionReadSecret, project, secretTarget(project, name), func(view store.View, found store.Project) (Secret, error) {
+		return view.Secret(ctx, found.ID, name)
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return Secret{}, ErrSecretNotFound
 	}
