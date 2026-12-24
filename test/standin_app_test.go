@@ -223,12 +223,24 @@ func (s systemd) appState(unit string) appState {
 	return state
 }
 
+// keepAppState replaces the state of an app at once. An agent can ask for it at any moment,
+// and would take a file that is still empty for an app that something stopped.
 func (s systemd) keepAppState(unit string, state appState) error {
 	content, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.state(unit), content, 0o600)
+	file, err := os.CreateTemp(s.state(""), "new-state-") // a name that no pattern for apps matches
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(content); err != nil {
+		return errors.Join(err, file.Close())
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), s.state(unit))
 }
 
 // failsToRun reports whether a test makes the app of a unit end at once: every one

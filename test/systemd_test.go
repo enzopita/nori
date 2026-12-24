@@ -371,3 +371,33 @@ func TestStandInForSystemdReloadsWhileItIsAskedForMore(t *testing.T) {
 	}
 	asked.Wait()
 }
+
+func TestStandInForSystemdAlwaysKnowsWhetherAnAppRuns(t *testing.T) {
+	t.Parallel()
+	s := systemd{home: t.TempDir()}
+	const app = appPrefix + "abcdefghijkl"
+	if err := os.MkdirAll(s.state(""), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.keepAppState(app, runningApp(0)); err != nil {
+		t.Fatal(err)
+	}
+	var asked sync.WaitGroup
+	asked.Go(func() {
+		for range 1000 {
+			if state := s.appState(app).Active; state != "active" {
+				t.Errorf("while its state is written again, the app is %s, want active", state)
+				return
+			}
+		}
+	})
+	asked.Go(func() {
+		for range 1000 {
+			if err := s.keepAppState(app, runningApp(0)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	asked.Wait()
+}
