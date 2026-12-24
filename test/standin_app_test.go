@@ -51,6 +51,7 @@ const podmanForApps = `"volume ls --format json")
 		[ ! -e "$secret" ] || echo "${secret##*/secret-}"
 	done ;;
 "secret rm --ignore "*)
+	[ -e "$HOME/rm-secret.sh" ] && . "$HOME/rm-secret.sh"
 	shift 3
 	for name; do rm -f "$HOME/secret-$name"; done
 	while [ -e "$HOME/rm-secret-held" ]; do touch "$HOME/rm-secret-waits"; sleep 0.02; done ;;
