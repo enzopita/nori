@@ -2,6 +2,7 @@ package test
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,6 +98,53 @@ func TestOperationThatIsCancelledLeavesNoSecret(t *testing.T) {
 				admin.checkSecretsAreFree()
 			})
 		}
+	}
+}
+
+// Podman writes the secrets of every app of the machine over the old ones. Stopping it
+// meanwhile leaves half of the file, and no app can have a secret anymore.
+func TestPodmanEndsWhatItWritesOfSecrets(t *testing.T) {
+	t.Parallel()
+	const writing = `touch "$HOME/writes-secrets"; sleep 1; rm "$HOME/writes-secrets"`
+	for name, test := range map[string]struct {
+		slow       string // what of the stand-in takes a second
+		begins     []string
+		interrupts func(i *interruption)
+	}{
+		"while it creates them and someone cancels the operation": {
+			"secret.sh",
+			[]string{"change", "blog/web", "-e", "A=" + asSecret("TOKEN"), "--no-wait"},
+			func(i *interruption) { i.admin.cancel(i.operation) },
+		},
+		"while it creates them and the agent stops": {
+			"secret.sh",
+			[]string{"change", "blog/web", "-e", "A=" + asSecret("TOKEN"), "--no-wait"},
+			func(i *interruption) { i.agent.stop() },
+		},
+		"while it deletes them and the agent stops": {
+			"rm-secret.sh",
+			[]string{"remove", "blog/web", "--yes", "--no-wait"},
+			func(i *interruption) { i.agent.stop() },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.admin.createsSecrets()
+			i.admin.createdApp("blog/web", "-e", "A="+asSecret("PASSWORD"))
+			i.web.keepsFile(test.slow, writing)
+			i.operation = readJSON[appOperation](i.admin, append([]string{"app"}, test.begins...)...).ID
+			isWriting := func() bool {
+				_, err := os.Stat(filepath.Join(i.web.home, "writes-secrets"))
+				return err == nil
+			}
+			waitUntil(t, "Podman writes the secrets", isWriting)
+
+			test.interrupts(i)
+			if isWriting() {
+				t.Error("Nori stopped Podman while it wrote the secrets")
+			}
+		})
 	}
 }
 

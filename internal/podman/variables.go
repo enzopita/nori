@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -113,10 +115,27 @@ func (c configuration) createSecrets(ctx context.Context) error {
 // every user of the machine can read those.
 func createSecret(ctx context.Context, of app.App, name, value string) error {
 	// An agent that stopped in the middle of this operation can have left one.
-	err := act(ctx, strings.NewReader(value), "secret", "create", "--replace",
+	return writeSecrets(ctx, strings.NewReader(value), "create", "--replace",
 		"--label", appLabel+"="+of.ID, "--label", projectLabel+"="+of.Project.ID,
 		"--label", rangeLabel+"="+strconv.Itoa(of.Project.IDRange), name, "-")
-	return err
+}
+
+// writeSecrets runs a command that changes the secrets of Podman. Podman keeps the ones of every
+// app in one file, and writes it over the old one. If it is stopped meanwhile, it leaves only a
+// part of the file, and from then on no app of the machine can start with a secret or get one.
+// So once ctx ends, the command still has the checkLimit to end by itself.
+func writeSecrets(ctx context.Context, input io.Reader, args ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	limit, err := time.ParseDuration(checkLimit)
+	if err != nil {
+		return err
+	}
+	longer, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(limit, stop) })()
+	return act(longer, input, append([]string{"secret"}, args...)...)
 }
 
 // secretsOf is how the names of the secrets of an app begin.
@@ -143,7 +162,7 @@ func removeSecrets(ctx context.Context, doomed func(name string) bool) error {
 	if err != nil {
 		return err
 	}
-	command := []string{"secret", "rm", "--ignore"}
+	command := []string{"rm", "--ignore"}
 	nothing := len(command)
 	for name := range strings.FieldsSeq(string(listed)) {
 		if doomed(name) {
@@ -153,6 +172,5 @@ func removeSecrets(ctx context.Context, doomed func(name string) bool) error {
 	if len(command) == nothing {
 		return nil
 	}
-	err = act(ctx, nil, command...)
-	return err
+	return writeSecrets(ctx, nil, command...)
 }
