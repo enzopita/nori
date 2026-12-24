@@ -146,6 +146,92 @@ func TestTimeToBecomeReadyGoesOnAfterAnInterruptionOfTheFirstStart(t *testing.T)
 	}
 }
 
+// The agent is killed while the revision from before starts again, and is back after more than
+// the 3 seconds that this revision has. Its first check fails then, and the next one passes.
+func TestTimeToGoBackGoesOnAfterAnInterruptionOfItsFirstStart(t *testing.T) {
+	t.Parallel()
+	const check = `grep -q CHANGED "$HOME/.config/containers/systemd/$3.container" && exit 1
+echo >>"$HOME/checks-of-before"
+[ "$(wc -l <"$HOME/checks-of-before")" -gt 1 ]`
+	runs := func(*computer, string) {}
+	for name, test := range map[string]struct {
+		held    string // what systemd waits with when the agent is killed
+		starts  bool   // whether the app starts only after that time
+		since   func(web *computer, id string)
+		result  string
+		reboots bool
+	}{
+		"and the app runs since":                     {"answers-held", false, runs, "failed", false},
+		"and the app ended and started again":        {"answers-held", false, func(web *computer, id string) { web.startsAppAgain(id, 3) }, "failed", false},
+		"and the app waits to start again":           {"answers-held", false, func(web *computer, id string) { web.endsApp(id, 3) }, "failed", false},
+		"and the app took all that time to start":    {"starts-held", true, runs, "undone", false},
+		"and the machine started again only at last": {"answers-held", false, runs, "undone", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("")
+			created := i.admin.createdApp("blog/web", "--health-cmd", "true")
+			i.web.checksAppsWith(check)
+			started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--variable", "CHANGED=1", "--no-wait")
+			i.admin.waitForStep(started.ID, "checking")
+			release := i.web.makesSystemd(test.held)
+			waitUntil(t, "systemd is asked to start the app again", func() bool { return i.web.systemd().makesWait(test.held) })
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			const away = 3500 * time.Millisecond // more than the time that the app has
+			if test.starts {
+				time.Sleep(away)
+			}
+			release()
+			waitUntil(t, "the app runs", func() bool { return i.web.systemd().appState(appPrefix+created.ID).Active == "active" })
+			if !test.starts {
+				time.Sleep(away)
+			}
+			test.since(i.web, created.ID)
+			if test.reboots {
+				i.web.restartsMachine(func() {})
+			}
+
+			i.web.startAgent("agent")
+			o := i.admin.ended(started.ID)
+			if o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			if want := "Going back did not work either"; strings.Contains(o.Reason, want) != (test.result == "failed") {
+				t.Errorf("the reason is %q, want it to say %q only if the operation failed", o.Reason, want)
+			}
+		})
+	}
+}
+
+// systemd did not stop the container from before, which ran for an hour already. The time that
+// it has to be ready counts from when nori goes back.
+func TestAppThatNeverStoppedHasItsTimeWhenItsChangeGoesBack(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.web.checksAppsWith("")
+	created := i.admin.createdApp("blog/web", "--health-cmd", "true")
+	i.web.ranFor(created.ID, time.Hour)
+	i.web.checksAppsWith(`echo >>"$HOME/checks-of-before"
+[ "$(wc -l <"$HOME/checks-of-before")" -gt 1 ]`)
+	i.web.makesSystemd("stops-fail")
+	release := i.web.holdsStarts()
+	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--variable", "CHANGED=1", "--no-wait")
+	waitUntil(t, "systemd is asked to start the app", func() bool { return i.web.systemd().makesWait("starts-held") })
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	release()
+
+	i.web.startAgent("agent")
+	if o := i.admin.ended(started.ID); o.Result != "undone" {
+		t.Errorf("the operation has %s (%s), want undone", o.Result, o.Reason)
+	}
+	if got := i.web.containersOf(created.ID); got != 1 {
+		t.Errorf("the app had %d containers, want only the one from before", got)
+	}
+}
+
 // Podman can take minutes to prepare the files of an image. The app has 3 seconds to become
 // ready, and its container takes longer to start.
 func TestFirstStartTakesNothingOfTheTimeToBecomeReady(t *testing.T) {

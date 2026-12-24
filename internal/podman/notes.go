@@ -86,15 +86,18 @@ type Made struct {
 	Restored bool `json:"restored,omitempty"`
 	// Began is right before the operation asked systemd to start the container for the first
 	// time, and Boot is the ID that Linux gave to that start of the machine. Nothing starts a
-	// job again from then on.
-	Began time.Time `json:"began,omitzero"`
-	Boot  string    `json:"boot,omitempty"`
+	// job again from then on. BeganAgain and BootAgain are the same for the container that a
+	// change goes back to.
+	Began      time.Time `json:"began,omitzero"`
+	Boot       string    `json:"boot,omitempty"`
+	BeganAgain time.Time `json:"began_again,omitzero"`
+	BootAgain  string    `json:"boot_again,omitempty"`
 	// Tried is when the first attempt to start the container of an app that is not a job
 	// ended, or when Nori did not wait for that any longer. TriedAgain is the same for the one
 	// that a change goes back to. From then on, systemd starts it again if it ends. The time
 	// that the app has to become ready counts from there, however often the operation is
-	// interrupted. If an interruption leaves nobody who knows when the attempt ended, Tried is
-	// when it began.
+	// interrupted. If an interruption leaves nobody who knows when the attempt ended, each one
+	// is when it began.
 	Tried      time.Time `json:"tried,omitzero"`
 	TriedAgain time.Time `json:"tried_again,omitzero"`
 	// Ended says that the job ended, whether well or not, and Stopped that this was

@@ -209,7 +209,22 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 	if o.order.Stopped {
 		return nil
 	}
-	since, err := o.startOnce(ctx, func(m *Made) *time.Time { return &m.TriedAgain })
+	if err := o.findFirstAttempt(ctx, givenBack); err != nil {
+		return err
+	}
+	boot, err := bootID()
+	if err != nil {
+		return err
+	}
+	err = o.notes.Keep(func(m *Made) {
+		if m.BeganAgain.IsZero() {
+			m.BeganAgain, m.BootAgain = time.Now(), boot
+		}
+	})
+	if err != nil {
+		return err
+	}
+	since, err := o.startOnce(ctx, givenBack)
 	if err != nil {
 		return err
 	}

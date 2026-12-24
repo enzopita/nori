@@ -712,7 +712,7 @@ func stopUnit(ctx context.Context, appID string) error {
 // startUnit starts the container of an app that does not run, and returns why the
 // app did not become ready in its time, if it did not. systemd goes on trying then.
 func (o *operation) startUnit(ctx context.Context, timeout string) error {
-	if err := o.findFirstAttempt(ctx); err != nil {
+	if err := o.findFirstAttempt(ctx, given); err != nil {
 		return err
 	}
 	boot, err := bootID()
@@ -722,19 +722,39 @@ func (o *operation) startUnit(ctx context.Context, timeout string) error {
 	if err := o.notes.Start(boot); err != nil {
 		return err
 	}
-	if _, err := o.startOnce(ctx, tried); err != nil {
+	if _, err := o.startOnce(ctx, given); err != nil {
 		return err
 	}
 	return o.checkUntilReady(ctx, timeout)
 }
 
-// findFirstAttempt writes Made.Tried down if an interruption came before the end of the first
-// attempt to start an app, and that attempt ended since. systemd goes on with an app without
-// Nori, and the time that the app has must not start over because of that.
-func (o *operation) findFirstAttempt(ctx context.Context) error {
+// firstAttempt is what an operation keeps of the first attempt to start a container: when it
+// began, in which start of the machine, and when it ended.
+type firstAttempt struct {
+	began *time.Time
+	boot  *string
+	tried *time.Time
+}
+
+// given is the attempt with what the operation gives to the app.
+func given(m *Made) firstAttempt { return firstAttempt{&m.Began, &m.Boot, &m.Tried} }
+
+// givenBack is the attempt with what the app had before a change that goes back.
+func givenBack(m *Made) firstAttempt {
+	return firstAttempt{&m.BeganAgain, &m.BootAgain, &m.TriedAgain}
+}
+
+// findFirstAttempt writes down when the first attempt to start an app ended, if an
+// interruption came before that end and the attempt ended since. systemd goes on with an app
+// without Nori, and the time that the app has must not start over because of that.
+func (o *operation) findFirstAttempt(ctx context.Context, of func(*Made) firstAttempt) error {
 	made, err := o.notes.Made()
-	if err != nil || made.Began.IsZero() || !made.Tried.IsZero() {
+	if err != nil {
 		return err
+	}
+	first := of(&made)
+	if first.began.IsZero() || !first.tried.IsZero() {
+		return nil
 	}
 	now, err := look(ctx, o.order.App.ID)
 	if err != nil {
@@ -744,30 +764,30 @@ func (o *operation) findFirstAttempt(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	tried := made.Began
+	tried := *first.began
 	switch {
-	case boot != made.Boot, now.phase == waiting:
+	case boot != *first.boot, now.phase == waiting:
 	case now.phase == ended, now.failures == 0 && now.phase != running:
 		return nil // systemd never heard of it, or the attempt goes on
 	case now.failures == 0:
-		tried = time.Now().Add(-now.ran)
+		// If a change goes back before it stopped the app, the app can run since long before.
+		if since := time.Now().Add(-now.ran); since.After(tried) {
+			tried = since
+		}
 	}
-	return o.notes.Keep(func(m *Made) { m.Tried = tried })
+	return o.notes.Keep(func(m *Made) { *of(m).tried = tried })
 }
-
-// tried is Made.Tried, for keptTime.
-func tried(m *Made) *time.Time { return &m.Tried }
 
 // startOnce starts the container of an app, and returns when the first attempt ended, or when
 // it took all of startLimit, and keeps that. An operation that did it before it was
 // interrupted does it again only if systemd does not run the app anymore, as after the
 // machine started again.
-func (o *operation) startOnce(ctx context.Context, of func(*Made) *time.Time) (time.Time, error) {
+func (o *operation) startOnce(ctx context.Context, of func(*Made) firstAttempt) (time.Time, error) {
 	made, err := o.notes.Made()
 	if err != nil {
 		return time.Time{}, err
 	}
-	if kept := *of(&made); !kept.IsZero() {
+	if kept := *of(&made).tried; !kept.IsZero() {
 		now, err := look(ctx, o.order.App.ID)
 		if err != nil {
 			return time.Time{}, err
@@ -790,7 +810,7 @@ func (o *operation) startOnce(ctx context.Context, of func(*Made) *time.Time) (t
 		// systemd says of the app decides.
 		slog.Warn("an app did not start at once", "app", o.order.App.ID, "error", err)
 	}
-	return o.keptTime(of)
+	return o.triedAt(of)
 }
 
 // checkUntilReady waits until an app is ready, unless it became so before the operation was
@@ -803,10 +823,10 @@ func (o *operation) checkUntilReady(ctx context.Context, timeout string) error {
 	if err != nil || made.Stays {
 		return err
 	}
-	if err := o.findFirstAttempt(ctx); err != nil {
+	if err := o.findFirstAttempt(ctx, given); err != nil {
 		return err
 	}
-	since, err := o.keptTime(tried)
+	since, err := o.triedAt(given)
 	if err != nil {
 		return err
 	}
@@ -821,17 +841,18 @@ func (o *operation) staysFromNowOn() error {
 	return o.notes.Keep(func(m *Made) { m.Stays = true })
 }
 
-// keptTime returns a time of an operation, which is now if the operation has none yet.
-func (o *operation) keptTime(of func(*Made) *time.Time) (time.Time, error) {
+// triedAt returns when the first attempt to start a container ended, which is now if the
+// operation has no time of it yet.
+func (o *operation) triedAt(of func(*Made) firstAttempt) (time.Time, error) {
 	made, err := o.notes.Made()
 	if err != nil {
 		return time.Time{}, err
 	}
-	if kept := *of(&made); !kept.IsZero() {
+	if kept := *of(&made).tried; !kept.IsZero() {
 		return kept, nil
 	}
 	now := time.Now()
-	if err := o.notes.Keep(func(m *Made) { *of(m) = now }); err != nil {
+	if err := o.notes.Keep(func(m *Made) { *of(m).tried = now }); err != nil {
 		return time.Time{}, err
 	}
 	return now, nil
