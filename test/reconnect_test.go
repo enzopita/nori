@@ -65,7 +65,7 @@ func TestMachineThatComesBackSaysWhichPodmanItHasNow(t *testing.T) {
 
 // podmanInterval is how long the list can take to show another version of Podman
 // on a machine that stays connected.
-const podmanInterval = 30*time.Second + patience
+var podmanInterval = 30*time.Second + patience
 
 func TestListShowsThePodmanThatWasUpdatedUnderTheAgent(t *testing.T) {
 	t.Parallel()
