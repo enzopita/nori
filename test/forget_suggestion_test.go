@@ -21,10 +21,20 @@ func (c *computer) saidOf(operation string) string {
 }
 
 // checkSuggestions runs each command that nori suggests in what it says of an operation,
-// which it returns.
+// which it returns. The reasons of the machines are not in it: they stay as they were
+// written, also if what they suggest does not exist anymore.
 func (c *computer) checkSuggestions(operation string) string {
 	c.t.Helper()
-	said := c.saidOf(operation)
+	said, o := c.saidOf(operation), c.operation(operation)
+	reasons := []string{o.Reason}
+	for _, part := range o.Parts {
+		reasons = append(reasons, part.Reason)
+	}
+	for _, reason := range reasons {
+		if reason != "" {
+			said = strings.ReplaceAll(said, strings.TrimSuffix(reason, "."), "<reason>")
+		}
+	}
 	for _, command := range suggestion.FindAllString(said, -1) {
 		r := c.nori("", append(strings.Fields(command)[1:], "--json")...)
 		if r.exitCode != 0 && strings.HasSuffix(parseFailure(c.t, r.stderr).Code, "-not-found") {
@@ -54,7 +64,7 @@ func TestNothingIsSuggestedForWhatWasForgotten(t *testing.T) {
 			operation := admin.noWait("app", "change", "blog/web", "--image", "nginx:2")
 			admin.waitForStep(operation, "downloading")
 			return operation
-		}, "the machine was forgotten before it said how the operation ended. The project does not have the app anymore\n", "nori app"},
+		}, "The project does not have the app anymore\n", "nori app"},
 		"a deletion of a volume that did not end": {func(admin, web *computer) string {
 			admin.createdApp("blog/web", "--volume", "data:/data")
 			admin.changed("remove", "blog/web", "--yes")
@@ -86,23 +96,6 @@ func TestNothingIsSuggestedForWhatWasForgotten(t *testing.T) {
 			web.failsToRunApps()
 			return parseFailure(admin.t, admin.nori("", "app", "restart", "blog/web", "--json").stderr).Operation
 		}, "the app blog/web did not become ready: ", "goes on starting it"},
-		"an app that was not created because of another one": {func(admin, _ *computer) string {
-			admin.createdApp("blog/db")
-			admin.changed("stop", "blog/db")
-			return parseFailure(admin.t, admin.nori("", "app", "create", "blog/web", "--image", "nginx", "--depends-on", "db", "--json").stderr).Operation
-		}, "the app blog/web was not created: it depends on blog/db, which does not run, and nothing starts it\n", "To start it"},
-		"an app whose creation left something because of another one": {func(admin, web *computer) string {
-			admin.createdApp("blog/db")
-			admin.changed("stop", "blog/db")
-			web.breaksPodmanFor(`secret\ ls\ *|volume\ ls\ *`, failsWith(saysOther, 125))
-			return parseFailure(admin.t, admin.nori("", "app", "create", "blog/web", "--image", "nginx", "--depends-on", "db", "--json").stderr).Operation
-		}, "which does not run, and nothing starts it. exit status 125: " + saysOther + ". " + endsUnclean, "To start it"},
-		"an app whose image was damaged": {func(admin, web *computer) string {
-			admin.createdApp("blog/web")
-			admin.changed("stop", "blog/web")
-			web.damagesImage(version1, unreadable)
-			return parseFailure(admin.t, admin.nori("", "app", "start", "blog/web", "--json").stderr).Operation
-		}, ": Podman could not read the image of blog/web.\n", "This replaces"},
 		"a job that was changed": {func(admin, _ *computer) string {
 			admin.createdApp("blog/web", "--job")
 			admin.changed("change", "blog/web", "-e", "A=1")
@@ -123,6 +116,24 @@ func TestNothingIsSuggestedForWhatWasForgotten(t *testing.T) {
 				t.Errorf("printed\n%s\nwant it without %q", said, test.not)
 			}
 		})
+	}
+}
+
+// It is what happened then, and the line after it says that the app is gone.
+func TestReasonStaysAsItWasWrittenOnceTheAppsAreForgotten(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/db")
+	admin.changed("stop", "blog/db")
+	operation := parseFailure(t, admin.nori("", "app", "create", "blog/web", "--image", "nginx", "--depends-on", "db", "--json").stderr).Operation
+	before := admin.operation(operation).Reason
+	if want := "To start it: nori app start blog/db"; !strings.Contains(before, want) {
+		t.Fatalf("the reason is %q, want it to have %q", before, want)
+	}
+
+	admin.forgetMachine()
+	if after := admin.operation(operation).Reason; after != before {
+		t.Errorf("the reason is %q, want %q", after, before)
 	}
 }
 

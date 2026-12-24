@@ -3,10 +3,8 @@ package project
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/enzopita/nori/internal/access"
-	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/store"
 )
 
@@ -37,7 +35,8 @@ func Subject(o Operation) string {
 }
 
 // AsNow finds out what became of what an operation is about, if the operation ended. The
-// reasons that the machines gave then lose the commands about an app that is gone.
+// reasons that the machines gave stay as they were written, also with a command about an app
+// that is gone.
 func (m *Manager) AsNow(ctx context.Context, by access.Identity, o Operation) (EndedOperation, error) {
 	found := EndedOperation{Operation: o, exists: map[string]bool{}}
 	if o.EndedAt.IsZero() {
@@ -58,9 +57,8 @@ func (o EndedOperation) asIn(ctx context.Context, view store.View) (EndedOperati
 	if err != nil {
 		return EndedOperation{}, err
 	}
-	named := map[string]bool{"": o.exists[of.ID]} // for a command about the project
 	for i := range apps {
-		o.exists[apps[i].ID], named[apps[i].Name] = true, true
+		o.exists[apps[i].ID] = true
 	}
 	if o.Deletes.ID != "" {
 		volume, err := view.Volume(ctx, of.ID, o.Deletes.Name)
@@ -76,27 +74,5 @@ func (o EndedOperation) asIn(ctx context.Context, view store.View) (EndedOperati
 		}
 		o.exists[secret.ID] = err == nil
 	}
-	dropAdvice(&o.Operation, named)
 	return o, nil
-}
-
-// dropAdvice drops from the reasons of an operation the advice about each app that is not
-// among the ones with these names. The reason of a whole one has the ones of its parts.
-func dropAdvice(o *Operation, named map[string]bool) {
-	without := func(reason string) string {
-		return app.WithoutAdvice(reason, func(name string) bool { return named[name] })
-	}
-	if len(o.Parts) == 0 {
-		o.Reason = without(o.Reason)
-	}
-	for i := range o.Parts {
-		part := &o.Parts[i]
-		reason := without(part.Reason)
-		if reason == part.Reason {
-			continue
-		}
-		// The reason of the whole operation joins them without their last period.
-		o.Reason = strings.Replace(o.Reason, strings.TrimSuffix(part.Reason, "."), strings.TrimSuffix(reason, "."), 1)
-		part.Reason = reason
-	}
 }
