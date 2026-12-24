@@ -210,14 +210,7 @@ func answerOperationFailure(w http.ResponseWriter, err error) {
 
 // Kept asks the agent which operations it has that the server did not close.
 func (a *Agent) Kept(ctx context.Context) (app.Kept, error) {
-	kept, err := ask[app.Kept](ctx, a, operationsPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := kept.Check(); err != nil {
-		return nil, err
-	}
-	return kept, nil
+	return checked(ask[app.Kept](ctx, a, operationsPath))
 }
 
 // Accept gives an order to the agent. The agent wrote it down if this returns no
@@ -268,7 +261,7 @@ func (a *Agent) Progress(ctx context.Context, operation string, seen int) (app.P
 		if progress.Outcome != nil {
 			err = fmt.Errorf("%w: %w", app.ErrWrongOutcome, err)
 		}
-		return app.Progress{}, err
+		return app.Progress{}, briefly(err)
 	}
 	return progress, nil
 }
@@ -288,30 +281,14 @@ func (a *Agent) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, err
 	for _, port := range ports {
 		asked.Add(portParameter, strconv.Itoa(port))
 	}
-	used, err := ask[[]app.UsedPort](ctx, a, portsPath+"?"+asked.Encode())
-	if err != nil {
-		return nil, err
-	}
-	for _, port := range used {
-		if err := port.Check(); err != nil {
-			return nil, err
-		}
-	}
-	return used, nil
+	return checkedEach(ask[[]app.UsedPort](ctx, a, portsPath+"?"+asked.Encode()))
 }
 
 // States asks the agent for the status of each app that did not end for good, or that is
 // not as the server recorded it. The answer is safe to show, even if someone else
 // controls the machine.
 func (a *Agent) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
-	statuses, err := askAbout[app.Statuses](ctx, a, appsPath, recorded)
-	if err != nil {
-		return nil, err
-	}
-	if err := statuses.Check(); err != nil {
-		return nil, err
-	}
-	return statuses, nil
+	return checked(askAbout[app.Statuses](ctx, a, appsPath, recorded))
 }
 
 func pathOf(operation string) string { return pathAbout(operationPath, operation) }

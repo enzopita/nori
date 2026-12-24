@@ -386,29 +386,38 @@ func (a *Agent) KeepNumber(ctx context.Context, number int64) error {
 // Describe asks the agent about its machine. The answer is safe to show, even if
 // someone else controls the machine.
 func (a *Agent) Describe(ctx context.Context) (api.MachineDescription, error) {
-	machine, err := ask[api.MachineDescription](ctx, a, describePath)
-	if err != nil {
-		return api.MachineDescription{}, err
-	}
-	if err := machine.Check(); err != nil {
-		return api.MachineDescription{}, err
-	}
-	return machine, nil
+	return checked(ask[api.MachineDescription](ctx, a, describePath))
 }
 
 // Containers asks the agent for the containers of its machine. The answer is safe
 // to show, even if someone else controls the machine.
 func (a *Agent) Containers(ctx context.Context) ([]api.ContainerDescription, error) {
-	containers, err := ask[[]api.ContainerDescription](ctx, a, containersPath)
+	return checkedEach(ask[[]api.ContainerDescription](ctx, a, containersPath))
+}
+
+// checked returns what an agent answered if it is safe to keep and to show, or only an error.
+func checked[T interface{ Check() error }](answer T, err error) (T, error) {
+	if err == nil {
+		err = briefly(answer.Check())
+	}
+	if err != nil {
+		var nothing T
+		return nothing, err
+	}
+	return answer, nil
+}
+
+// checkedEach does what checked does, for a list.
+func checkedEach[T interface{ Check() error }](answers []T, err error) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, container := range containers {
-		if err := container.Check(); err != nil {
-			return nil, err
+	for _, answer := range answers {
+		if err := answer.Check(); err != nil {
+			return nil, briefly(err)
 		}
 	}
-	return containers, nil
+	return answers, nil
 }
 
 // ask calls an operation of the agent and returns its answer, or only an error.
@@ -467,7 +476,7 @@ func (a *Agent) tell(ctx context.Context, method, path string, value any) error 
 	if response.StatusCode != http.StatusNoContent {
 		err = failed(response)
 	}
-	return errors.Join(err, response.Body.Close())
+	return errors.Join(err, briefly(response.Body.Close()))
 }
 
 // failed returns what an agent that did not do what it was asked said.
@@ -488,7 +497,7 @@ func read[T any](body io.Reader) (T, error) {
 	content, err := io.ReadAll(io.LimitReader(body, maxAnswer))
 	if err != nil {
 		var nothing T
-		return nothing, err
+		return nothing, briefly(err)
 	}
 	return decode[T](content)
 }
@@ -508,8 +517,32 @@ func (a *Agent) call(ctx context.Context, method, path string, body io.Reader) (
 	if err != nil {
 		return nil, err
 	}
-	return a.http.RoundTrip(request)
+	response, err := a.http.RoundTrip(request)
+	return response, briefly(err)
 }
+
+// briefError is an error that an agent can have a part in, for the log. Someone else may
+// control its machine, and must not be able to fill the log. The end of the message stays,
+// because it says what is wrong with what the agent said.
+type briefError struct{ error }
+
+func briefly(err error) error {
+	if err == nil {
+		return nil
+	}
+	return briefError{err}
+}
+
+func (e briefError) Error() string {
+	const most = 500 // characters of the beginning, and of the end
+	message := e.error.Error()
+	if len(message) <= 2*most {
+		return message
+	}
+	return fmt.Sprintf("%s [characters left out: %d] %s", message[:most], len(message)-2*most, message[len(message)-most:])
+}
+
+func (e briefError) Unwrap() error { return e.error }
 
 // http2Only lets many calls share one connection. The connection is encrypted
 // already, so HTTP does not encrypt it again.
