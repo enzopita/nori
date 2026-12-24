@@ -155,6 +155,7 @@ func TestPlanIsTheSameWithAnyValueOfTheEnv(t *testing.T) {
 		"a test of a job that is turned off":     {service: "restart: 'no', healthcheck: {test: ping, disable: '${V}'}", values: flags},
 		"a check of a job that is turned off":    {service: "restart: 'no', healthcheck: {disable: '${V}'}", values: flags},
 		"a test with a secret that is off":       {service: "healthcheck: {test: 'ping ${PASSWORD:-hunter2hunter2}', disable: '${V}'}", values: flags},
+		"a test of one word that is off":         {service: "healthcheck: {test: ['${V}'], disable: true}", values: "NONE CMD"},
 		"who runs a test":                        {service: "healthcheck: {test: ['${V}', ping, a]}", values: "CMD CMD-SHELL"},
 		"new privileges":                         {service: "security_opt: ['no-new-privileges:${V}']", values: flags},
 		"new privileges in another way":          {service: "security_opt: ['no-new-privileges=${V}']", values: flags},

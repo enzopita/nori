@@ -319,10 +319,16 @@ func (s *service) givenIn(key said, item any, name string) []string {
 func (o option) given() []string {
 	var names []string
 	for _, text := range o.texts {
-		for _, name := range text.Hidden() {
-			if !slices.Contains(names, name) {
-				names = append(names, name)
-			}
+		names = withNames(names, text.Hidden())
+	}
+	return names
+}
+
+// withNames returns names with the ones of more that are not there yet.
+func withNames(names, more []string) []string {
+	for _, name := range more {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
 	return names
@@ -578,11 +584,7 @@ func setLimit[T int64 | float64](s *service, key said, limit *Number[T], wanted 
 	if wanted.Value != 0 {
 		limit.Value = wanted.Value
 	}
-	for _, name := range wanted.Given {
-		if !slices.Contains(limit.Given, name) {
-			limit.Given = append(limit.Given, name)
-		}
-	}
+	limit.Given = withNames(limit.Given, wanted.Given)
 }
 
 // checkProcesses says that an app has a limit of processes also if the file wants none. It

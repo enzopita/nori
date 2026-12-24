@@ -326,8 +326,11 @@ func (s *service) healthCheck(key said, value any) {
 	}
 	given := func(name string) []string { return s.givenIn(key, configuration, name) }
 	check := &HealthCheck{Test: test, Disabled: Number[bool]{found.Disable, given("disable")}}
-	if len(test) == 1 && test[0].Value() == "NONE" {
-		check.Test, check.Disabled = nil, Number[bool]{true, test[0].Hidden()}
+	if len(test) == 1 { // NONE says that there is none. If the .env decides that, the plan shows neither
+		check.Disabled = Number[bool]{found.Disable || test[0].Value() == "NONE", withNames(check.Disabled.Given, test[0].Hidden())}
+		if test[0].Value() == "NONE" && !test[0].has(givenPart) {
+			check.Test = nil
+		}
 	}
 	if len(check.Test) == 0 && !check.Disabled.Value && (len(times) != 1 || times["disable"] == nil) {
 		s.stopAt("healthcheck.test", "it is missing, and Nori does not know the one of the image")
