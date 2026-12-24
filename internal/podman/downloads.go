@@ -186,7 +186,11 @@ func flush(ctx context.Context) error {
 // storagePath returns how the names of the folders begin in which Podman keeps its images,
 // such as /home/nori/.local/share/containers/storage/overlay.
 func storagePath(ctx context.Context) (string, error) {
-	output, err := run(ctx, "info", "--format", "{{.Store.GraphRoot}}/{{.Store.GraphDriverName}}")
+	var output []byte
+	err := answeredSoon(ctx, func(ctx context.Context) (err error) {
+		output, err = run(ctx, "info", "--format", "{{.Store.GraphRoot}}/{{.Store.GraphDriverName}}")
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
