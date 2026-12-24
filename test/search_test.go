@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -124,7 +125,8 @@ func checkNoSecret(t *testing.T, where string, texts ...[]byte) {
 }
 
 // checkNoSecretIn does the same in every file of a directory, besides the ones that
-// stand for the secrets of Podman.
+// stand for the secrets of Podman. If a program that runs gives one another name meanwhile,
+// it looks at all of them again, because it can have passed that name already.
 func checkNoSecretIn(t *testing.T, dir string) {
 	t.Helper()
 	searchedMutex.Lock()
@@ -133,20 +135,23 @@ func checkNoSecretIn(t *testing.T, dir string) {
 	if nothing {
 		return
 	}
-	err := filepath.WalkDir(dir, func(path string, file fs.DirEntry, err error) error {
-		if err != nil || !file.Type().IsRegular() || strings.HasPrefix(file.Name(), "secret-") || slices.Contains(exposed, file.Name()) {
-			return err
+	waitUntil(t, "no file of "+dir+" goes away while the test looks for its secrets", func() bool {
+		err := filepath.WalkDir(dir, func(path string, file fs.DirEntry, err error) error {
+			if err != nil || !file.Type().IsRegular() || strings.HasPrefix(file.Name(), "secret-") || slices.Contains(exposed, file.Name()) {
+				return err
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			checkNoSecret(t, path, content)
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("could not look for the secrets of the test: %v", err)
 		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		checkNoSecret(t, path, content)
-		return nil
+		return err == nil
 	})
-	if err != nil {
-		t.Errorf("could not look for the secrets of the test: %v", err)
-	}
 }
 
 // dataOf returns the directory that a command uses for its data, if it says so.
