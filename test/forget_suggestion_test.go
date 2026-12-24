@@ -140,7 +140,7 @@ func TestNothingIsSuggestedForAnOutdatedAppThatWasForgotten(t *testing.T) {
 		t.Fatalf("secret replace exited with %d: %s", r.exitCode, r.stderr)
 	}
 	replacement := admin.lastReplacement()
-	if said, want := admin.checkSuggestions(replacement), "someone applies it again: nori app apply blog/api\n"; !strings.Contains(said, want) {
+	if said, want := admin.checkSuggestions(replacement), "To give it that, apply it again: nori app apply blog/api\n"; !strings.Contains(said, want) {
 		t.Errorf("printed\n%s\nwant it to have %q", said, want)
 	}
 	if r := admin.nori("", "machine", "forget", "db", "--yes"); r.exitCode != 0 {
