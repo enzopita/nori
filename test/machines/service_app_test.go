@@ -237,13 +237,15 @@ podman ps --all --format "{{.Names}}"; podman network ls --format "{{.Name}}"'`
 
 func TestAppsComeBack(t *testing.T) {
 	home := machines[0]
+	const firewall = "/etc/containers/containers.conf.d/99-fix-firewall.conf"
+	deletedAtTheEnd(t, machines, firewall)
 	// Every system starts the apps with a systemd and a Podman of its own.
 	stepOnEach(t, "prepare", func(t *testing.T, m *machine) {
 		m.prepare(t)
 		m.createImage(t)
 		// People who also have Docker are told to do this, and it must not open the projects.
 		m.must(t, `sudo mkdir -p /etc/containers/containers.conf.d &&
-printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/containers.conf.d/99-fix-firewall.conf`)
+printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee `+firewall)
 	})
 	i := install(t, home, machines...)
 	apps := map[*machine]*appsOf{}
