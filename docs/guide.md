@@ -440,7 +440,7 @@ nori secret delete blog/DB_PASSWORD
 
 A new secret with the name of a deleted one is another secret. To give a secret another value, [replace it](#replacing-a-secret).
 
-The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`. If that key or the database is damaged, an operation that needs a secret waits, and `nori operation show` says why. Then cancel the operation and [replace the secret](#replacing-a-secret).
+The server keeps secrets encrypted, and no command and no answer of the API shows one again. The data of the server reveals none without its key, `nori.key`, and the server does not start without the right one. If the database is damaged, an operation that needs a secret waits, and `nori operation show` says why. Then cancel the operation and [replace the secret](#replacing-a-secret).
 
 This has limits:
 
@@ -533,7 +533,7 @@ nori registry remove blog ghcr.io
 
 The server keeps the password encrypted, and no command shows it. A machine receives it only to download an image, in memory, and keeps nothing of it. A download always asks the registry, so another project cannot use a private image just because the machine has it, and what you did with `podman login` on a machine does not count. The apps that exist go on without the credential and without the registry, also when they restart with their machine.
 
-If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer. If the server cannot read a credential anymore, for example because `nori.key` or the database is damaged, an operation that needs it waits, and `nori operation show` says why. It goes on once you replace or remove the credential.
+If the image cannot be downloaded, the error says whether the registry refused the credential, the project has none, or the registry does not answer. If the server cannot read a credential anymore because the database is damaged, an operation that needs it waits, and `nori operation show` says why. It goes on once you replace or remove the credential.
 
 ### Remove a project
 
