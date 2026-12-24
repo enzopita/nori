@@ -1,6 +1,11 @@
 package test
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
 
 // checkRuns ends the job of the import, which has to run, and checks that all of it worked
 // with an image that is not damaged.
@@ -51,4 +56,47 @@ func TestImportGoesOnAfterItsMachineLostPowerDuringTheDownloads(t *testing.T) {
 	s.losesPower(version1)
 	s.agent = s.web.startAgent("agent")
 	s.checkRuns()
+}
+
+// The plan of the import goes by what the server has beside each document, so only the machine
+// would need the one that is damaged.
+func TestImportGoesOnWithoutAnAppWhoseDocumentIsDamaged(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	release := i.web.holdsDownloads()
+	started := i.admin.startsImport(fmt.Sprintf(`services:
+  db: {image: postgres}
+  web: {image: nginx, ports: ["%d:80"], volumes: [pages:/pages]}
+volumes: {pages: }
+`, freePort(t)), nil)
+	waitUntil(t, "the downloads begin", func() bool {
+		return len(i.admin.importNow(started.ID).part("").Steps) != 0
+	})
+	changeData(t, i.data, `UPDATE documents SET content = '{' WHERE outline LIKE '%nginx%'`)
+	release()
+
+	o := i.admin.endedImport(started.ID)
+	if o.Result != "failed" {
+		t.Errorf("the import has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if db := o.part("db"); db.Result != "succeeded" {
+		t.Errorf("the part of the other app has %s (%s), want succeeded", db.Result, db.Reason)
+	}
+	web := o.part("web")
+	if web.Result != "failed" {
+		t.Errorf("the part of the app has %s, want failed", web.Result)
+	}
+	if want := "the server could not let the machine begin, and nothing changed. The log of the server says why"; web.Reason != want {
+		t.Errorf("the reason is %q, want %q", web.Reason, want)
+	}
+	if r := i.admin.nori("", "app", "show", "umami/web", "--json"); parseFailure(t, r.stderr).Code != "app-not-found" {
+		t.Errorf("app show printed %q and %q, want no app", r.stdout, r.stderr)
+	}
+	if volumes := i.web.keptVolumes(); len(volumes) != 0 {
+		t.Errorf("the machine has the volumes %q, want none", volumes)
+	}
+	units := slices.DeleteFunc(i.web.traces(), func(name string) bool { return !strings.HasSuffix(name, ".container") })
+	if want := []string{appPrefix + readJSON[app](i.admin, "app", "show", "umami/db").ID + ".container"}; !slices.Equal(units, want) {
+		t.Errorf("the machine has the units %q, want only the one of the other app: %q", units, want)
+	}
 }
