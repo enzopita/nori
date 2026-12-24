@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
@@ -37,9 +36,6 @@ type downloaded struct {
 	// Names are the ones that Nori gave to the image. It can have lost some since,
 	// because a name is of one image at a time.
 	Names []string `json:"names"`
-	// Indexes has the exact name of each manifest of the image that came with a tag, with the
-	// one of the index that came with it, or nothing if none did. The newest index stays.
-	Indexes map[string]string `json:"indexes,omitempty"`
 	// Held has when each import downloaded the image for an app that it did not create
 	// yet, by the ID of the import.
 	Held map[string]time.Time `json:"held,omitempty"`
@@ -120,28 +116,6 @@ func (i *images) add(id, name string, isNew bool) error {
 	return i.keep(kept)
 }
 
-// addIndex writes down that a manifest of an image came with a tag, and which index came with
-// it, by their exact names. Without an index, the one from before stays. It returns
-// downloaded.Indexes as it is then.
-func (i *images) addIndex(id, manifest, index string) (map[string]string, error) {
-	i.writing.Lock()
-	defer i.writing.Unlock()
-	kept, err := i.kept()
-	if err != nil {
-		return nil, err
-	}
-	image := kept[id]
-	if before, isKnown := image.Indexes[manifest]; isKnown && (index == "" || index == before) {
-		return image.Indexes, nil
-	}
-	if image.Indexes == nil {
-		image.Indexes = map[string]string{}
-	}
-	image.Indexes[manifest] = index
-	kept[id] = image
-	return image.Indexes, i.keep(kept)
-}
-
 // hold keeps images that an import downloaded until its apps have them.
 func (i *images) hold(importing string, ids []string) error {
 	i.writing.Lock()
@@ -180,18 +154,9 @@ func (i *images) letGo(importing, name string) error {
 
 // listedImage is what Podman says of an image when it lists them.
 type listedImage struct {
-	ID          string   `json:"Id"`
-	Names       []string `json:"Names"`       // none if another image has all of its names now
-	RepoDigests []string `json:"RepoDigests"` // as of inspected, so none without a name either
-	Containers  int      `json:"Containers"`
-}
-
-// mayHaveDigest reports whether the machine can have the image with a digest already.
-func (i listedImage) mayHaveDigest(digest string) bool {
-	if i.ID != "" && len(i.RepoDigests) == 0 {
-		return true // Podman does not say it
-	}
-	return slices.ContainsFunc(i.RepoDigests, func(name string) bool { return strings.HasSuffix(name, "@"+digest) })
+	ID         string   `json:"Id"`
+	Names      []string `json:"Names"` // none if another image has all of its names now
+	Containers int      `json:"Containers"`
 }
 
 // listImages returns every image that the machine has, by ID.
