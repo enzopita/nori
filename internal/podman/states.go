@@ -27,6 +27,14 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 	if err != nil {
 		return nil, err
 	}
+	for id, now := range seen {
+		if unit, isRecorded := recorded[id]; isRecorded && !unit.Starts && now.phase == ended {
+			// An app that someone stopped did not fail, also if it did not end with 0 then. The
+			// server knows how a job ended.
+			now.failed, now.failures = false, 0
+			seen[id] = now
+		}
+	}
 	limited, cancel := context.WithTimeout(ctx, statesLimit)
 	defer cancel()
 	found, err := healthOf(limited, seen)

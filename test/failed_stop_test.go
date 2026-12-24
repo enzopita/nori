@@ -1,6 +1,9 @@
 package test
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // systemd says of an app that did not end with 0 when it stopped it that it failed, as of one
 // that it cannot start. Many programs end with 143 when someone asks them to stop.
@@ -57,6 +60,39 @@ func TestAppThatDidNotEndWellWhenItStoppedStartsAgain(t *testing.T) {
 			}
 			if len(now.Drift) != 0 {
 				t.Errorf("the app has the drift %+v, want none", now.Drift)
+			}
+		})
+	}
+}
+
+func TestAppThatNoriStoppedIsStoppedHoweverItEnded(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		happens func(web *computer, id string) // once it is stopped
+		drift   []string
+	}{
+		"and nothing else happened":      {func(*computer, string) {}, nil},
+		"and someone changed its unit":   {func(web *computer, id string) { web.editsUnit(id, "RestartSec=1", "RestartSec=9") }, []string{"unit-changed"}},
+		"and Podman lists no containers": {func(web *computer, _ string) { web.breaksPodman(saysDamagedLater) }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, admin, web := startServerWithMachine(t)
+			created := admin.createdApp("blog/web")
+			web.startsAppAgain(created.ID, 2) // systemd keeps the count until the next start
+			web.endsStoppedAppsWith(143)
+			admin.changed("stop", "blog/web")
+			test.happens(web, created.ID)
+
+			now := admin.appNow()
+			if now.State != "stopped" {
+				t.Errorf("the app is %s, want stopped", now.State)
+			}
+			if now.Failures != 0 {
+				t.Errorf("the app failed %d times, want 0", now.Failures)
+			}
+			if got := kindsOf(now.Drift); !slices.Equal(got, test.drift) {
+				t.Errorf("the app has the drift %v, want %v", got, test.drift)
 			}
 		})
 	}
