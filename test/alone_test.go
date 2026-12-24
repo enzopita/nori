@@ -1,6 +1,9 @@
 package test
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -190,6 +193,73 @@ func TestAgentAsksTheServerBeforeItRunsWhatSomeoneChanged(t *testing.T) {
 	}
 }
 
+// Someone stopped the app and changed a config file while neither side did anything. The unit
+// names the file and says how Nori left it, so it is the same one as before.
+func TestAgentAsksTheServerBeforeItRunsAChangedConfigFile(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		leaves func(i *interruption) (operation string)
+		file   string // the content of the one that someone changes
+	}{
+		"in a restart":                             {(*interruption).leavesAnUnreadyRestart, "level=1"},
+		"in a change":                              {(*interruption).leavesAChangeOfAFile, "level=2"},
+		"in a change, to which it can go back":     {(*interruption).leavesAChangeOfAFile, "level=1"},
+		"in a change that goes back":               {(*interruption).leavesAChangeThatGoesBack, "level=1"},
+		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, "level=1"},
+		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, "level=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("")
+			i.admin.createSecret("blog/PASSWORD", secretValue)
+			created := i.admin.createdApp("blog/web", "--health-cmd", "true", "--ready-timeout", "1m", "-e", "A="+asSecret("PASSWORD"),
+				"--file", i.admin.personFile("x.conf", "level=1", 0o600)+":/etc/x.conf")
+			i.web.checksAppsWith("exit 1")
+			operation := test.leaves(i)
+			i.stopsBothSides()
+			i.web.asksSystemd("stop", created.ID)
+			i.web.editsFileOfApp(created.ID, test.file, "level=9")
+			i.web.checksAppsWith("")
+			containers := i.web.containersOf(created.ID)
+
+			i.checkWaitsForServer(i.web.startAgentOffline(), operation)
+			if got := i.web.containersOf(created.ID); got != containers {
+				t.Errorf("without the server, the app had %d containers, want still %d", got, containers)
+			}
+			if state := i.web.systemd().appState(appPrefix + created.ID); state != stoppedApp {
+				t.Errorf("without the server, the app is %+v, want it stopped", state)
+			}
+		})
+	}
+}
+
+// editsFileOfApp changes the config files of an app that have a text, as a person would.
+func (c *computer) editsFileOfApp(id, from, to string) {
+	c.t.Helper()
+	files, err := filepath.Glob(filepath.Join(c.home, ".local", "share", "nori-apps", id, "*", "1"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	edited := 0
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		if string(content) != from {
+			continue
+		}
+		if err := errors.Join(os.Remove(file), os.WriteFile(file, []byte(to), 0o444)); err != nil {
+			c.t.Fatal(err)
+		}
+		edited++
+	}
+	if edited == 0 {
+		c.t.Fatalf("none of the files %q has %q", files, from)
+	}
+}
+
 // The app stopped, and what replaced it is not ready yet.
 
 func (i *interruption) leavesAnUnreadyRestart() string {
@@ -226,4 +296,9 @@ func (i *interruption) leavesAChangeThatGoesBack() string {
 	started := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--ready-timeout", "", "--variable", "B=1", "--no-wait")
 	i.web.waitForRecord(started.ID, `"tried_again"`)
 	return started.ID
+}
+
+func (i *interruption) leavesAChangeOfAFile() string {
+	i.t.Helper()
+	return i.leavesUnready("change", "--file", i.admin.personFile("new.conf", "level=2", 0o600)+":/etc/x.conf")
 }

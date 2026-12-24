@@ -247,8 +247,8 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 //
 // What it wrote down is not enough, also if it is the last one that changed the app, as
 // ReachOf says: the container can still run, and someone can have changed the app since. So
-// the app has to be as the operation left it, without what someone added to its unit, and,
-// unless it is a job, one that someone wants to run.
+// the app has to be as the operation left it, without what someone added to its unit, with
+// the config files that Nori wrote, and, unless it is a job, one that someone wants to run.
 func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	unit, err := readUnit(order.App.ID)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -262,6 +262,13 @@ func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	}
 	if !isUnitLeftBy(order, made, unit) || !strings.HasSuffix(unit, installSection) {
 		return false, nil
+	}
+	needed := unit
+	if made.canGoBack(order) {
+		needed += made.Unit
+	}
+	if changed, err := compareFiles(order.App.ID, needed); err != nil || len(changed) > 0 {
+		return false, err
 	}
 	now, err := look(ctx, order.App.ID)
 	if err != nil {

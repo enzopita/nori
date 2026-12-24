@@ -120,6 +120,12 @@ func (m Made) gaveContainer(applied bool) bool {
 	return applied && !m.Began.IsZero() || m.Replaced && m.Restored
 }
 
+// canGoBack reports whether a change can still give its app the unit from before.
+func (m Made) canGoBack(order app.Order) bool {
+	staysAnyway := m.Replaced && order.Document != nil && order.Document.StayAfterFailure
+	return m.Unit != "" && !m.Stays && !staysAnyway
+}
+
 // withImage returns an outcome that also says what the server records of the image.
 func (m Made) withImage(outcome app.Outcome) app.Outcome {
 	outcome.Image, outcome.DataFolders, outcome.ImageHasCheck = m.Image, m.DataFolders, m.ImageHasCheck
