@@ -108,7 +108,7 @@ var steps = []struct {
 	}},
 	{"the revision that it made", func(t *testing.T, change *store.OperationChange) error {
 		t.Helper()
-		return change.AddRevision(t.Context(), "docker.io/library/nginx@sha256:1", true, true)
+		return change.AddRevision(t.Context(), app.Outcome{Result: app.Succeeded, Image: "docker.io/library/nginx@sha256:1"}, true)
 	}},
 	{"the ports that it keeps", func(t *testing.T, change *store.OperationChange) error {
 		t.Helper()
@@ -116,7 +116,7 @@ var steps = []struct {
 	}},
 	{"how it ended", func(t *testing.T, change *store.OperationChange) error {
 		t.Helper()
-		return change.End(t.Context(), app.Succeeded, "")
+		return change.End(t.Context(), app.Outcome{Result: app.Succeeded})
 	}},
 }
 
@@ -244,7 +244,7 @@ func TestWriteDoesNotReadADocumentThatItDoesNotNeed(t *testing.T) {
 				return err
 			}
 			return change.ForgetMachine(t.Context(), found, func(change *store.OperationChange) error {
-				return change.End(t.Context(), app.Abandoned, "")
+				return change.End(t.Context(), app.Outcome{Result: app.Abandoned})
 			})
 		}),
 		"replacing a secret": func(t *testing.T, d data, created store.Operation) error {
@@ -295,7 +295,7 @@ func TestWriteDoesNotReadADocumentThatItDoesNotNeed(t *testing.T) {
 				if err := change.UndoImport(t.Context()); err != nil {
 					return err
 				}
-				return change.End(t.Context(), app.Cancelled, "")
+				return change.End(t.Context(), app.Outcome{Result: app.Cancelled})
 			})
 		},
 	} {

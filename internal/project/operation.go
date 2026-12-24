@@ -798,148 +798,141 @@ func end(ctx context.Context, change *store.OperationChange, outcome app.Outcome
 	if err := settle(ctx, change, outcome); err != nil {
 		return err
 	}
-	if err := change.End(ctx, outcome.Result, outcome.Reason); err != nil || change.Operation.PartOf == "" {
+	if err := change.End(ctx, outcome); err != nil || change.Operation.PartOf == "" {
 		return err
 	}
 	return endWhole(ctx, change)
 }
 
 // settle changes what the server keeps of the app, of the volume or of the project to what
-// an operation left. Each action decides here what its outcomes mean. Nobody knows what an
-// abandoned operation left, so its outcome says that it was applied, without an image. The
-// server then keeps what a person wanted, but it never forgets an app or a volume that a
-// machine can still have.
-//
-// An operation that was applied and that runs a job ran it.
+// an operation left.
 func settle(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
-	if change.Operation.Run != 0 && !outcome.Applied {
-		if err := change.ForgetRun(ctx); err != nil {
-			return err
-		}
+	var err error
+	switch {
+	case outcome.Result == app.Abandoned:
+		err = settleAbandoned(ctx, change, outcome)
+	case outcome.Applied:
+		err = settleApplied(ctx, change, outcome)
+	default:
+		err = settleUnapplied(ctx, change, outcome)
 	}
-	if err := settleApp(ctx, change, outcome); err != nil {
-		return err
-	}
-	if outcome.Unrestored {
-		if err := change.MarkUnrestored(ctx); err != nil {
-			return err
-		}
-	}
-	if outcome.Unit == nil {
-		return nil // the one from before counts, unless nobody knows, and then the machine shows it
+	if err != nil || outcome.Unit == nil {
+		return err // without a unit, the one from before counts, or nobody knows, and then the machine shows it
 	}
 	return change.SetUnit(ctx, *outcome.Unit)
 }
 
-func settleApp(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
-	switch action := change.Operation.Action; action {
-	case app.Create:
-		if !outcome.Applied { // neither the app nor its new volumes exist on the machine
-			if err := change.RemoveApp(ctx); err != nil {
-				return err
-			}
-			return change.RemoveCreatedVolumes(ctx)
+// settleUnapplied is for an operation that left what was there before it. One that was to run
+// a job did not.
+func settleUnapplied(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	if err := change.ForgetRun(ctx); err != nil {
+		return err
+	}
+	switch action := change.Operation.Action; {
+	case action == app.Create: // neither the app nor its new volumes exist on the machine
+		if err := change.RemoveApp(ctx); err != nil {
+			return err
 		}
-		started := !isOfImport(change.Operation) || replaces(change.Operation) || outcome.Result == app.Abandoned
-		if !started {
+		return change.RemoveCreatedVolumes(ctx)
+	case action.Changes():
+		if err := change.ReturnPorts(ctx); err != nil {
+			return err
+		}
+		if outcome.KeepsVolumes {
+			return change.AddDataVolumes(ctx, outcome.DataFolders)
+		}
+		return change.RemoveCreatedVolumes(ctx)
+	default:
+		return nil
+	}
+}
+
+// settleAbandoned is for an operation of which nobody knows what it left. The server keeps
+// what a person wanted, and an app or a volume that the machine can still have. All else
+// stays as it was: of a change, only the revision from before is known, and the machine can
+// have the ports of both.
+func settleAbandoned(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	switch change.Operation.Action {
+	case app.Create:
+		return addRevision(ctx, change, outcome, true)
+	case app.Start, app.Restart:
+		return started(ctx, change, false)
+	case app.Run:
+		return change.MarkTried(ctx, false)
+	case app.Stop:
+		return change.SetShouldRun(ctx, false)
+	default:
+		return nil
+	}
+}
+
+// settleApplied is for an operation that did what a person asked for, also if the app does
+// not work like that.
+func settleApplied(ctx context.Context, change *store.OperationChange, outcome app.Outcome) error {
+	operation, worked := &change.Operation, outcome.Result == app.Succeeded
+	switch operation.Action {
+	case app.Create:
+		if isOfImport(*operation) && !replaces(*operation) { // it is there, and was not started
 			if err := change.SetShouldRun(ctx, false); err != nil {
 				return err
 			}
 			if err := change.ForgetRun(ctx); err != nil {
 				return err
 			}
+			return addRevision(ctx, change, outcome, false)
 		}
-		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil {
-			return err
-		}
-		return addRevision(ctx, change, outcome, started)
-	case app.Import:
-		return nil // its parts did all
-	case app.Download:
-		if outcome.Result != app.Succeeded {
-			return nil
-		}
-		return change.KeepImages(ctx, outcome.Images)
+		return addRevision(ctx, change, outcome, true)
 	case app.Change, app.GoBack, app.UpdateImage:
-		if outcome.Result == app.Abandoned {
-			return nil // only the revision from before is known, and the machine can have the ports of both
+		if operation.Action == app.UpdateImage && outcome.Image == operation.App.Revision.Image {
+			return change.AddDataVolumes(ctx, outcome.DataFolders) // there is no newer image, so the machine changed nothing
 		}
-		if !outcome.Applied {
-			if err := change.ReturnPorts(ctx); err != nil {
-				return err
-			}
-		}
-		if !outcome.Applied && !outcome.KeepsVolumes {
-			return change.RemoveCreatedVolumes(ctx)
-		}
-		if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil || !outcome.Applied {
-			return err
-		}
-		if action == app.UpdateImage && outcome.Image == change.Operation.App.Revision.Image {
-			return nil // there is no newer image, so the machine changed nothing
-		}
-		if err := addRevision(ctx, change, outcome, change.Operation.App.ShouldRun || change.Operation.Run != 0); err != nil {
+		if err := addRevision(ctx, change, outcome, operation.App.ShouldRun || operation.Run != 0); err != nil {
 			return err
 		}
 		return change.KeepPorts(ctx)
 	case app.Start, app.Restart:
-		if !outcome.Applied {
-			return nil
+		return started(ctx, change, worked)
+	case app.Stop:
+		return change.SetShouldRun(ctx, false)
+	case app.Apply, app.ReplaceSecret, app.Run:
+		if operation.ReplacesSecret() {
+			return nil // each part decides about its app
 		}
-		if err := change.SetShouldRun(ctx, true); err != nil {
-			return err
-		}
-		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
-	case app.Run:
-		if !outcome.Applied {
-			return nil
-		}
-		if change.Operation.RunsAnew && outcome.Result != app.Abandoned {
+		if operation.GivesAgain() {
 			if err := keepGivenAgain(ctx, change, outcome); err != nil {
 				return err
 			}
 		}
-		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
-	case app.Stop:
-		if !outcome.Applied {
+		if !operation.App.ShouldRun && operation.Run == 0 {
 			return nil
 		}
-		return change.SetShouldRun(ctx, false)
-	case app.Apply, app.ReplaceSecret:
-		if change.Operation.ReplacesSecret() {
-			return nil // each part decides about its app
-		}
-		if !outcome.Applied || outcome.Result == app.Abandoned {
-			return nil // the machine shows whether the app is as it was recorded, unless it has older secrets
-		}
-		if err := keepGivenAgain(ctx, change, outcome); err != nil {
-			return err
-		}
-		if !change.Operation.App.ShouldRun {
-			return nil
-		}
-		return change.MarkTried(ctx, outcome.Result == app.Succeeded)
+		return change.MarkTried(ctx, worked)
 	case app.Remove:
-		if !outcome.Applied || outcome.Result == app.Abandoned {
-			return nil // what is left of it, if anything, can be removed again
-		}
 		return change.RemoveApp(ctx)
 	case app.DeleteVolume:
-		if !outcome.Applied || outcome.Result == app.Abandoned {
-			return nil // it can be deleted again, also if the machine does not have it
-		}
 		return change.RemoveDeletedVolume(ctx)
+	case app.Download:
+		return change.KeepImages(ctx, outcome.Images)
 	case app.RemoveProject:
-		if outcome.Result != app.Succeeded {
+		switch {
+		case !worked:
 			return nil // removing it again goes on with what is left
-		}
-		if change.Operation.PartOf != "" {
+		case operation.PartOf != "":
 			return change.RemoveFromMachine(ctx)
+		default:
+			return change.RemoveProject(ctx)
 		}
-		return change.RemoveProject(ctx)
 	default:
-		return fmt.Errorf("nobody knows what the action %q leaves", action)
+		return fmt.Errorf("nobody knows what the action %q leaves", operation.Action)
 	}
+}
+
+// started records that a person wants the app to run, and whether it became ready.
+func started(ctx context.Context, change *store.OperationChange, ready bool) error {
+	if err := change.SetShouldRun(ctx, true); err != nil {
+		return err
+	}
+	return change.MarkTried(ctx, ready)
 }
 
 // keepGivenAgain records what an app has of the revision that an operation gave it again.
@@ -959,14 +952,11 @@ func keepGivenAgain(ctx context.Context, change *store.OperationChange, outcome 
 // addRevision makes a revision of what an operation gave to its app, which was started
 // with it or not.
 func addRevision(ctx context.Context, change *store.OperationChange, outcome app.Outcome, tried bool) error {
-	if err := change.AddRevision(ctx, outcome.Image, tried, tried && outcome.Result == app.Succeeded); err != nil {
+	if err := change.AddDataVolumes(ctx, outcome.DataFolders); err != nil {
 		return err
 	}
-	if err := change.KeepSecrets(ctx); err != nil {
+	if err := change.AddRevision(ctx, outcome, tried); err != nil {
 		return err
 	}
-	if outcome.Image == "" {
-		return nil // nobody knows what the image has
-	}
-	return change.SetImageHasCheck(ctx, outcome.ImageHasCheck)
+	return change.KeepSecrets(ctx)
 }

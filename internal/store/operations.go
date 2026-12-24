@@ -543,23 +543,15 @@ func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 
 // AddRevision gives the app the document of the operation, as its new current
 // revision. It says whether the app was tried with it, and whether it became ready.
-func (c *OperationChange) AddRevision(ctx context.Context, image string, tried, ready bool) error {
-	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document_id, image, tried_at, ready, created_at)
-		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document_id, ?,
-			iif(?, unixepoch(), NULL), ?, unixepoch()
-		FROM operations WHERE id = ?`, image, tried, ready, c.Operation.ID)
+func (c *OperationChange) AddRevision(ctx context.Context, outcome app.Outcome, tried bool) error {
+	_, err := c.tx.ExecContext(ctx, `INSERT INTO revisions (app_id, number, operation_id, document_id, image, image_has_check, tried_at, ready, created_at)
+		SELECT app_id, 1 + coalesce((SELECT max(number) FROM revisions WHERE app_id = operations.app_id), 0), id, document_id, ?1,
+			iif(?1 = '', NULL, ?2), iif(?3, unixepoch(), NULL), ?4, unixepoch()
+		FROM operations WHERE id = ?5`, outcome.Image, outcome.ImageHasCheck, tried, tried && outcome.Result == app.Succeeded, c.Operation.ID)
 	if err != nil {
 		return err
 	}
 	_, err = c.tx.ExecContext(ctx, `UPDATE apps SET revision = (SELECT max(number) FROM revisions WHERE app_id = apps.id) WHERE id = ?`, c.Operation.App.ID)
-	return err
-}
-
-// SetImageHasCheck records whether the image of the current revision of the app has a
-// health check.
-func (c *OperationChange) SetImageHasCheck(ctx context.Context, has bool) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE revisions SET image_has_check = ?2
-		WHERE app_id = ?1 AND number = (SELECT revision FROM apps WHERE id = ?1)`, c.Operation.App.ID, has)
 	return err
 }
 
@@ -575,12 +567,6 @@ func (c *OperationChange) SetShouldRun(ctx context.Context, shouldRun bool) erro
 func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
 	id := c.Operation.App.ID
 	_, err := c.tx.ExecContext(ctx, `UPDATE apps SET sealed_unit = ?, starts = ? WHERE id = ?`, c.sealer.seal(unitLabel(id), []byte(unit.Digest)), unit.Starts, id)
-	return err
-}
-
-// MarkUnrestored records that the app can still have something of the operation that failed.
-func (c *OperationChange) MarkUnrestored(ctx context.Context) error {
-	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET unrestored = TRUE WHERE id = ?`, c.Operation.ID)
 	return err
 }
 
@@ -629,9 +615,9 @@ func removeApp(ctx context.Context, tx *sql.Tx, id string) error {
 // End records how the operation ended, and why if it did not succeed. The entry that it adds
 // to the audit log is of whoever started the operation. A part adds none, because the
 // audit log has the whole operation.
-func (c *OperationChange) End(ctx context.Context, result app.Result, reason string) error {
-	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, reason = ?, ended_at = unixepoch() WHERE id = ?`,
-		result, reason, c.Operation.ID); err != nil {
+func (c *OperationChange) End(ctx context.Context, outcome app.Outcome) error {
+	if _, err := c.tx.ExecContext(ctx, `UPDATE operations SET result = ?, reason = ?, unrestored = ?, ended_at = unixepoch() WHERE id = ?`,
+		outcome.Result, outcome.Reason, outcome.Unrestored, c.Operation.ID); err != nil {
 		return err
 	}
 	if c.Operation.PartOf != "" {
@@ -643,6 +629,6 @@ func (c *OperationChange) End(ctx context.Context, result app.Result, reason str
 		Scan(&entry.User, &entry.AccessTokenName, &entry.AccessTokenID, &entry.AccessTokenScope, &entry.Action, &entry.Target, &entry.Relaxed); err != nil {
 		return err
 	}
-	entry.Operation, entry.Result = c.Operation.ID, string(result)
+	entry.Operation, entry.Result = c.Operation.ID, string(outcome.Result)
 	return addAuditEntry(ctx, c.tx, entry)
 }
