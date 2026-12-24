@@ -23,7 +23,20 @@ import (
 	"time"
 )
 
-const patience = 10 * time.Second
+// patience is how long a test waits for what takes much less.
+var patience = longerWithRaces(10 * time.Second)
+
+// longerWithRaces returns a time that a test waits at most. A nori that looks for data
+// races needs several times as long for its work, and leaves no processor free.
+func longerWithRaces(limit time.Duration) time.Duration {
+	if looksForRaces() {
+		return 3 * limit
+	}
+	return limit
+}
+
+// looksForRaces returns whether the nori of the tests stops at a data race.
+func looksForRaces() bool { return os.Getenv("NORI_TEST_RACE") != "" }
 
 var (
 	noriBinary   string
@@ -149,7 +162,7 @@ func buildNori() error {
 		fmt.Fprintf(&shorter, " -X github.com/enzopita/nori/internal/%s=%s", name, value)
 	}
 	flags, cgo := []string{"build", "-ldflags", shorter.String()}, "CGO_ENABLED=0"
-	if os.Getenv("NORI_TEST_RACE") != "" {
+	if looksForRaces() {
 		flags, cgo = append(flags, "-race"), "CGO_ENABLED=1" // the race detector needs it
 	}
 	build := exec.Command("go", append(flags, "-o", noriBinary, "../cmd/nori")...)
@@ -253,8 +266,9 @@ func (c *computer) command(ctx context.Context, args ...string) *exec.Cmd {
 	if c.real {
 		cmd.Env = os.Environ()
 	}
-	// This is for a nori built to detect data races: it reports them there.
-	cmd.Env = append(cmd.Env, "GORACE=log_path="+raceReports)
+	// This is for a nori built to detect data races: it reports them there. By default, it
+	// also sleeps for a second whenever it ends, in case another goroutine still finds one.
+	cmd.Env = append(cmd.Env, "GORACE=atexit_sleep_ms=0 log_path="+raceReports)
 	return cmd
 }
 

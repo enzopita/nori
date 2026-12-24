@@ -135,7 +135,7 @@ func (tool *tool) createLarge(machine *computer, name, document string) {
 
 // largePatience is how long an operation with a large document can take. With the race
 // detector and 4 CPUs, the largest one takes 13 seconds alone, and CI runs other tests too.
-const largePatience = time.Minute
+var largePatience = longerWithRaces(time.Minute)
 
 // waitForLarge waits until the app of an operation that began is ready with a large
 // document, and the machine has nothing left to do for it. It looks for that on the

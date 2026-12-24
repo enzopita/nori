@@ -33,5 +33,5 @@ listed=$(go test -list "$names" "$packages") || fail "go cannot list the tests: 
 chosen=$(printf '%s\n' "$listed" | grep -E "$names" | LC_ALL=C sort -u |
   awk -v part="$part" -v parts="$parts" 'NR % parts == part % parts' | paste -sd '|' -)
 [ -n "$chosen" ] || fail "part $part of $parts has no tests"
-# With the race detector, a part takes almost the default of 10 minutes in CI.
+# With the race detector, a part takes more than the default of 10 minutes in CI.
 exec go test -count=1 -timeout 20m -run "^($chosen)\$" "$@" "$packages"

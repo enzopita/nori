@@ -12,7 +12,7 @@ import (
 )
 
 // lettingIn is more than it takes for an agent that was refused to connect again.
-const lettingIn = 30*time.Second + patience
+var lettingIn = 30*time.Second + patience
 
 // refuseRestored joins a machine as web, restores its agent from a backup of before its
 // last connection, and returns the agent once the server refused it.
