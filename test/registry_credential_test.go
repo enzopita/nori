@@ -574,7 +574,7 @@ func TestReasonWhyARegistryGivesNoImageHasNothingThatTheRegistryWrote(t *testing
 				"app create": r.stderr, "operation show": shown,
 				"the log of the server": s.stderr.String(), "the log of the agent": agent.stderr.String(),
 			} {
-				for _, written := range []string{"walrus", "gir", "b2N0b2Nhd"} {
+				for _, written := range []string{"walrus", "and gir", "giraffe", "b2N0b2Nhd"} { // an ID can have "gir"
 					if strings.Contains(text, written) {
 						t.Errorf("%s has %s, which the registry wrote: %s", where, written, text)
 					}
