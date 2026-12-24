@@ -46,7 +46,7 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	cleanBefore(ctx, o.order)
+	cleanBefore(ctx, o.order, made.Next)
 	return made.withImage(outcome), nil
 }
 
@@ -117,15 +117,11 @@ func clearAgain(ctx context.Context, order app.Order) error {
 // systemd stopped the app, nothing that Podman cannot do keeps it from starting again, also
 // if an interruption came before the operation wrote that down.
 func (o *operation) replaceAll(ctx context.Context, made Made) error {
-	content := []byte(made.Next)
-	if !o.order.Stopped {
-		content = startingWithMachine(made.Next)
-	}
 	if made.Installed { // before an interruption, so the app can be stopped already
 		if err := refuseFoundContainerOfOthers(ctx, o.order.App.ID); err != nil {
 			return err
 		}
-	} else if err := o.replaceUnit(ctx, content); err != nil {
+	} else if err := o.replaceUnit(ctx, o.unitFor(made.Next)); err != nil {
 		return err
 	}
 	if err := stopUnit(ctx, o.order.App.ID); err != nil {

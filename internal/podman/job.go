@@ -78,7 +78,11 @@ func (o *operation) runAgain(ctx context.Context) (applied bool, err error) {
 		}
 	}
 	if made.Began.IsZero() && o.order.GivesAgain() {
-		cleanBefore(ctx, o.order)
+		content, err := o.contentOfRunAnew(ctx)
+		if err != nil {
+			return false, err
+		}
+		cleanBefore(ctx, o.order, string(content))
 	}
 	err = o.runJob(ctx)
 	return !errors.Is(err, ErrNeverStarted), err
@@ -199,7 +203,7 @@ func (o *operation) changeJob(ctx context.Context, made Made) (app.Outcome, erro
 		}
 	}
 	if made.Began.IsZero() {
-		cleanBefore(ctx, o.order)
+		cleanBefore(ctx, o.order, made.Next)
 	}
 	var err error
 	if !o.order.Stopped {

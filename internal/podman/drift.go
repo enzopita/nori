@@ -67,11 +67,11 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, 
 		}
 		found = append(found, changed)
 	}
-	more, err := unitAdditions(appID)
+	additions, err := additionsTo(appID, now)
 	if err != nil {
 		return nil, err
 	}
-	for _, file := range slices.Concat(now.changes, more) {
+	for _, file := range additions {
 		// One that is gone since, or that Nori cannot read, still changes the app.
 		added, _ := os.ReadFile(file) //nolint:errcheck // see above
 		found = append(found, app.Drift{Kind: app.UnitChanged, File: app.Printable(file), Options: changedOptions(nil, linesOf(string(added)))})
@@ -90,6 +90,13 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, 
 		found = append(found, app.Drift{Kind: app.UnitChanged, File: path, Options: []string{"WantedBy"}})
 	}
 	return found[:min(len(found), app.MaxDrift-1)], nil
+}
+
+// additionsTo returns the files that change how an app runs, besides its unit: the ones that
+// systemd read last, and the ones of unitAdditions.
+func additionsTo(appID string, now appearance) ([]string, error) {
+	more, err := unitAdditions(appID)
+	return slices.Concat(now.changes, more), err
 }
 
 // unitAdditions returns the files that Quadlet adds to the unit of an app alone. Nori

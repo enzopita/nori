@@ -49,7 +49,7 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 	if made.Failure == "" {
 		err := o.applyChange(ctx, made)
 		if err == nil {
-			cleanBefore(ctx, o.order)
+			cleanBefore(ctx, o.order, made.Next)
 			return made.withImage(app.Outcome{Result: app.Succeeded, Applied: true}), nil
 		}
 		if interrupted(ctx) {
@@ -64,7 +64,7 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 		}
 	}
 	if made.Replaced && o.order.Document.StayAfterFailure {
-		cleanBefore(ctx, o.order)
+		cleanBefore(ctx, o.order, made.Next)
 		return made.withImage(app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true}), nil
 	}
 	err = o.goBack(ctx, made)
@@ -77,7 +77,7 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 	}
 	isAsBefore := now.Restored || !now.Replaced && hasUnit(o.order.App.ID, now.Unit)
 	if isAsBefore { // otherwise, the app can still need what the change gave it
-		cleanAfter(ctx, o.order, ofOperation(o.order))
+		cleanAfter(ctx, o.order, made.Unit, ofOperation(o.order))
 	}
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
@@ -190,11 +190,7 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 		return err
 	}
 	if !made.Restored {
-		unit := []byte(made.Unit)
-		if !o.order.Stopped {
-			unit = startingWithMachine(made.Unit)
-		}
-		if err := writeUnit(ctx, o.order.App.ID, unit); err != nil {
+		if err := writeUnit(ctx, o.order.App.ID, o.unitFor(made.Unit)); err != nil {
 			return err
 		}
 		if made.Replaced { // otherwise, the container from before can still run
@@ -278,8 +274,8 @@ func LeftBy(ctx context.Context, order app.Order, made Made) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	added, err := unitAdditions(order.App.ID)
-	if err != nil || len(added) > 0 || len(now.changes) > 0 {
+	added, err := additionsTo(order.App.ID, now)
+	if err != nil || len(added) > 0 {
 		return false, err
 	}
 	if made.Replaced || now.phase == ended || now.phase == waiting {
@@ -336,6 +332,15 @@ func startOfSystemd(ctx context.Context) (time.Time, error) {
 	return time.Now().Add(time.Duration(started)*time.Microsecond - time.Duration(on.Nano())), nil
 }
 
+// unitFor returns a unit as the operation gives it to the app, which starts with the machine
+// if someone wants it to run.
+func (o *operation) unitFor(unit string) []byte {
+	if o.order.Stopped {
+		return []byte(unit)
+	}
+	return startingWithMachine(unit)
+}
+
 // startingWithMachine returns a unit that makes the app start with the machine.
 func startingWithMachine(unit string) []byte {
 	if !strings.Contains(unit, "\n[Install]") {
@@ -345,13 +350,24 @@ func startingWithMachine(unit string) []byte {
 }
 
 // cleanBefore is cleanAfter for a change that stays: what the app had before it goes.
-func cleanBefore(ctx context.Context, order app.Order) {
-	cleanAfter(ctx, order, func(name string) bool { return ofApp(order.App.ID)(name) && !ofOperation(order)(name) })
+func cleanBefore(ctx context.Context, order app.Order, unit string) {
+	cleanAfter(ctx, order, unit, func(name string) bool { return ofApp(order.App.ID)(name) && !ofOperation(order)(name) })
 }
 
 // cleanAfter removes the secrets and the config files that the app does not need after a
-// change. If that fails, they stay until the app is changed again or removed.
-func cleanAfter(ctx context.Context, order app.Order, doomed func(name string) bool) {
+// change, with the unit that the change left. If someone changed that since, or if nobody can
+// tell, the app can need any of them. Then, or if this fails, they stay until the app is
+// applied or changed again, or removed.
+func cleanAfter(ctx context.Context, order app.Order, unit string, doomed func(name string) bool) {
+	now, err := look(ctx, order.App.ID)
+	var added []string
+	if err == nil {
+		added, err = additionsTo(order.App.ID, now)
+	}
+	if err != nil || len(added) > 0 || !hasUnit(order.App.ID, unit) {
+		slog.Warn("an app keeps the secrets and the config files from before, because someone changed the app, or nobody can tell", "app", order.App.ID, "error", err)
+		return
+	}
 	if err := errors.Join(removeSecrets(ctx, doomed), removeFilesOf(order.App.ID, doomed)); err != nil {
 		slog.Error("could not remove the secrets and the config files that an app does not need anymore", "app", order.App.ID, "error", err)
 	}
