@@ -167,6 +167,20 @@ secrets: {key: {content: hunter2hunter2}}
 	}
 }
 
+// The plan says that a file without a mode has the usual one, with which everyone can read it.
+func TestPlanShowsThatNobodyCanReadASecret(t *testing.T) {
+	t.Parallel()
+	const file = "{services: {web: {image: nginx, secrets: [{source: a, mode: 0}]}}, secrets: {a: {file: ./a}}}"
+	plan := planOf(t, source(file, map[string]string{"a": "a"}), compose.Choices{})
+	files := appOf(t, plan, "web").Shown.SecretFiles
+	if len(files) != 1 {
+		t.Fatalf("the plan shows the files %+v, want one", files)
+	}
+	if got, want := files[0].Mode, "0000"; got != want {
+		t.Errorf("the plan shows the mode %q, want %q", got, want)
+	}
+}
+
 func TestAppsAreCreatedWithWhatTheEnvDecides(t *testing.T) {
 	t.Parallel()
 	off := &app.HealthCheck{Disabled: true}
