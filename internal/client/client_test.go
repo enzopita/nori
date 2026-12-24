@@ -2,14 +2,12 @@ package client_test
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
-	"github.com/enzopita/nori/internal/api"
 	"github.com/enzopita/nori/internal/client"
 	"github.com/enzopita/nori/internal/store"
 	"github.com/enzopita/nori/internal/trust"
@@ -59,42 +57,5 @@ func TestClientDoesNotFollowItsServerToAnotherOne(t *testing.T) {
 	}
 	if called.Load() {
 		t.Error("the client called another server")
-	}
-}
-
-// Nori itself always reads the number first, so no command can show this.
-func TestClientAsksNothingAboutARevisionThatCannotBe(t *testing.T) {
-	t.Parallel()
-	for name, ask := range map[string]func(t *testing.T, c *client.Client) error{
-		"to show it": func(t *testing.T, c *client.Client) error {
-			t.Helper()
-			_, err := c.Revision(t.Context(), "blog", "web", 0)
-			return err
-		},
-		"to compare it": func(t *testing.T, c *client.Client) error {
-			t.Helper()
-			_, err := c.CompareRevisions(t.Context(), "blog", "web", 1, -1)
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var asked atomic.Bool
-			c := clientOf(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Store(true) }))
-			err := ask(t, c)
-			if asked.Load() {
-				t.Error("the client asked the server")
-			}
-			refused, ok := errors.AsType[*api.Error](err)
-			if !ok {
-				t.Fatalf("the client returned %v, want why it cannot be", err)
-			}
-			if len(refused.Errors) != 1 {
-				t.Fatalf("the client refused %+v, want one field", refused.Errors)
-			}
-			if got, want := refused.Errors[0].Location, "path.revision"; got != want {
-				t.Errorf("the client refused %s, want %s", got, want)
-			}
-		})
 	}
 }

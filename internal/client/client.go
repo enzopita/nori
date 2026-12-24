@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -174,35 +175,17 @@ func (c *Client) Machines(ctx context.Context) (api.Machines, error) {
 
 // Project returns the project with a name.
 func (c *Client) Project(ctx context.Context, name string) (api.Project, error) {
-	path, err := pathOfProject(name)
-	if err != nil {
-		return api.Project{}, err
-	}
-	return fetch[api.Project](ctx, c, path)
-}
-
-func pathOfProject(name string) (string, error) {
-	if err := api.InvalidField("path.project", api.ProjectName(name).Check()); err != nil {
-		return "", err
-	}
-	return api.ProjectsPath + "/" + url.PathEscape(name), nil
+	return fetch[api.Project](ctx, c, projectPath, api.ProjectName(name))
 }
 
 // ProjectContents returns what removing the project with a name deletes.
 func (c *Client) ProjectContents(ctx context.Context, name string) (api.ProjectContents, error) {
-	path, err := pathOfProject(name)
-	if err != nil {
-		return api.ProjectContents{}, err
-	}
-	return fetch[api.ProjectContents](ctx, c, path+"/contents")
+	return fetch[api.ProjectContents](ctx, c, projectPath+"/contents", api.ProjectName(name))
 }
 
 // MachineContents returns what projects have on the machine with a name.
 func (c *Client) MachineContents(ctx context.Context, name string) (api.MachineContents, error) {
-	if err := api.InvalidField("path.name", api.MachineName(name).Check()); err != nil {
-		return api.MachineContents{}, err
-	}
-	return fetch[api.MachineContents](ctx, c, api.MachinesPath+"/"+url.PathEscape(name)+"/contents")
+	return fetch[api.MachineContents](ctx, c, machinePath+"/contents", api.MachineName(name))
 }
 
 // Projects lists the projects that the access token covers.
@@ -217,66 +200,35 @@ func (c *Client) Apps(ctx context.Context) (api.Apps, error) {
 
 // App returns the app with a name of a project.
 func (c *Client) App(ctx context.Context, project, name string) (api.App, error) {
-	path, err := pathOfApp(project, name)
-	if err != nil {
-		return api.App{}, err
-	}
-	return fetch[api.App](ctx, c, path)
+	return fetch[api.App](ctx, c, appPath, api.ProjectName(project), api.AppName(name))
 }
 
 // Revisions lists the revisions of an app, without their documents.
 func (c *Client) Revisions(ctx context.Context, project, name string) (api.Revisions, error) {
-	path, err := pathOfApp(project, name)
-	if err != nil {
-		return api.Revisions{}, err
-	}
-	return fetch[api.Revisions](ctx, c, path+"/revisions")
+	return fetch[api.Revisions](ctx, c, appPath+"/revisions", api.ProjectName(project), api.AppName(name))
 }
 
 // Revision returns all of a revision of an app.
 func (c *Client) Revision(ctx context.Context, project, name string, number int64) (api.WholeRevision, error) {
-	path, err := pathOfRevision(project, name, number)
-	if err != nil {
-		return api.WholeRevision{}, err
-	}
-	return fetch[api.WholeRevision](ctx, c, path)
-}
-
-func pathOfRevision(project, name string, number int64) (string, error) {
-	path, err := pathOfApp(project, name)
-	if err != nil {
-		return "", err
-	}
-	if number < 1 {
-		return "", api.InvalidField("path.revision", errors.New("the first revision has the number 1"))
-	}
-	return path + "/revisions/" + strconv.FormatInt(number, 10), nil
+	return fetch[api.WholeRevision](ctx, c, revisionPath, api.ProjectName(project), api.AppName(name), revisionNumber(number))
 }
 
 // CompareRevisions says what the revision to of an app has in another way than the
 // revision from.
 func (c *Client) CompareRevisions(ctx context.Context, project, name string, from, to int64) (api.RevisionDifferences, error) {
-	path, err := pathOfRevision(project, name, to)
-	if err != nil {
-		return api.RevisionDifferences{}, err
-	}
-	return fetch[api.RevisionDifferences](ctx, c, fmt.Sprintf("%s/differences?from=%d", path, from))
+	return fetch[api.RevisionDifferences](ctx, c, revisionPath+"/differences?from="+strconv.FormatInt(from, 10), api.ProjectName(project), api.AppName(name), revisionNumber(to))
 }
 
 // Logs returns the newest lines that the app with a name of a project wrote, among
 // those that the query allows. It asks the server for as many parts as it needs.
 func (c *Client) Logs(ctx context.Context, project, name string, query LogQuery) (api.Logs, error) {
-	path, err := pathOfApp(project, name)
-	if err != nil {
-		return api.Logs{}, err
-	}
 	parameters := query.parameters()
 	left := query.Lines
 	var parts [][]api.LogLine // newest first
 	var newest api.LogPosition
 	for {
 		parameters.Set("lines", strconv.Itoa(min(left, api.LogMaxLines)))
-		part, err := fetch[api.Logs](ctx, c, path+"/logs?"+parameters.Encode())
+		part, err := fetch[api.Logs](ctx, c, appPath+"/logs?"+parameters.Encode(), api.ProjectName(project), api.AppName(name))
 		if err != nil {
 			return api.Logs{}, err
 		}
@@ -325,103 +277,24 @@ func (q LogQuery) parameters() url.Values {
 	return parameters
 }
 
-// pathOfApp returns the path of an app of a project.
-func pathOfApp(project, name string) (string, error) {
-	path, err := appsOf(project)
-	if err != nil {
-		return "", err
-	}
-	if err := api.InvalidField("path.app", api.AppName(name).Check()); err != nil {
-		return "", err
-	}
-	return path + "/" + url.PathEscape(name), nil
-}
-
 // RegistryCredentials lists the registry credentials of a project.
 func (c *Client) RegistryCredentials(ctx context.Context, project string) (api.RegistryCredentials, error) {
-	path, err := registryCredentialsOf(project)
-	if err != nil {
-		return api.RegistryCredentials{}, err
-	}
-	return fetch[api.RegistryCredentials](ctx, c, path)
-}
-
-// registryCredentialOf returns the path of the credential of a project for a registry.
-func registryCredentialOf(project, registry string) (string, error) {
-	path, err := registryCredentialsOf(project)
-	if err != nil {
-		return "", err
-	}
-	if err := api.InvalidField("path.registry", api.RegistryName(registry).Check()); err != nil {
-		return "", err
-	}
-	return path + "/" + url.PathEscape(registry), nil
-}
-
-// registryCredentialsOf returns the path of the registry credentials of a project.
-func registryCredentialsOf(project string) (string, error) {
-	path, err := pathOfProject(project)
-	if err != nil {
-		return "", err
-	}
-	return path + "/registry-credentials", nil
+	return fetch[api.RegistryCredentials](ctx, c, registryCredentialsPath, api.ProjectName(project))
 }
 
 // Secrets lists the secrets of a project, without their values.
 func (c *Client) Secrets(ctx context.Context, project string) (api.Secrets, error) {
-	path, err := secretsOf(project)
-	if err != nil {
-		return api.Secrets{}, err
-	}
-	return fetch[api.Secrets](ctx, c, path)
+	return fetch[api.Secrets](ctx, c, secretsPath, api.ProjectName(project))
 }
 
 // Secret returns the secret with a name of a project, without its value.
 func (c *Client) Secret(ctx context.Context, project string, name api.SecretName) (api.Secret, error) {
-	path, err := pathOfSecret(project, name)
-	if err != nil {
-		return api.Secret{}, err
-	}
-	return fetch[api.Secret](ctx, c, path)
+	return fetch[api.Secret](ctx, c, secretPath, api.ProjectName(project), name)
 }
 
 // SecretUses returns the apps that get a new value of the secret with a name.
 func (c *Client) SecretUses(ctx context.Context, project string, name api.SecretName) (api.SecretUses, error) {
-	path, err := pathOfSecret(project, name)
-	if err != nil {
-		return api.SecretUses{}, err
-	}
-	return fetch[api.SecretUses](ctx, c, path+"/uses")
-}
-
-// pathOfSecret returns the path of a secret of a project.
-func pathOfSecret(project string, name api.SecretName) (string, error) {
-	path, err := secretsOf(project)
-	if err != nil {
-		return "", err
-	}
-	if err := api.InvalidField("path.secret", name.Check()); err != nil {
-		return "", err
-	}
-	return path + "/" + url.PathEscape(string(name)), nil
-}
-
-// secretsOf returns the path of the secrets of a project.
-func secretsOf(project string) (string, error) {
-	path, err := pathOfProject(project)
-	if err != nil {
-		return "", err
-	}
-	return path + "/secrets", nil
-}
-
-// appsOf returns the path of the apps of a project.
-func appsOf(project string) (string, error) {
-	path, err := pathOfProject(project)
-	if err != nil {
-		return "", err
-	}
-	return path + "/apps", nil
+	return fetch[api.SecretUses](ctx, c, secretPath+"/uses", api.ProjectName(project), name)
 }
 
 // Volumes lists the volumes of every project that the access token covers.
@@ -431,30 +304,12 @@ func (c *Client) Volumes(ctx context.Context) (api.Volumes, error) {
 
 // Volume returns the volume with a name of a project.
 func (c *Client) Volume(ctx context.Context, project, name string) (api.Volume, error) {
-	path, err := pathOfVolume(project, name)
-	if err != nil {
-		return api.Volume{}, err
-	}
-	return fetch[api.Volume](ctx, c, path)
-}
-
-func pathOfVolume(project, name string) (string, error) {
-	path, err := pathOfProject(project)
-	if err != nil {
-		return "", err
-	}
-	if err := api.InvalidField("path.volume", api.VolumeName(name).Check()); err != nil {
-		return "", err
-	}
-	return path + "/volumes/" + url.PathEscape(name), nil
+	return fetch[api.Volume](ctx, c, volumePath, api.ProjectName(project), api.VolumeName(name))
 }
 
 // Operation returns the operation with an ID, as it is now.
 func (c *Client) Operation(ctx context.Context, id string) (api.Operation, error) {
-	if err := api.InvalidField("path.operation", api.OperationID(id).Check()); err != nil {
-		return api.Operation{}, err
-	}
-	return fetch[api.Operation](ctx, c, api.OperationsPath+"/"+url.PathEscape(id))
+	return fetch[api.Operation](ctx, c, operationPath, api.OperationID(id))
 }
 
 // PlanImport returns what importing a Compose file would create, and creates nothing.
@@ -495,9 +350,60 @@ func (c *Client) Join(ctx context.Context, machine api.JoiningMachine) (api.Join
 	return joined, nil
 }
 
+// The paths of what a name leads to, as pathOf takes them.
+const (
+	projectPath             = api.ProjectsPath + "/{project}"
+	appsPath                = projectPath + "/apps"
+	appPath                 = appsPath + "/{app}"
+	revisionPath            = appPath + "/revisions/{revision}"
+	volumePath              = projectPath + "/volumes/{volume}"
+	secretsPath             = projectPath + "/secrets"
+	secretPath              = secretsPath + "/{secret}"
+	registryCredentialsPath = projectPath + "/registry-credentials"
+	registryCredentialPath  = registryCredentialsPath + "/{registry}"
+	machinePath             = api.MachinesPath + "/{name}"
+	accessTokenPath         = api.AccessTokensPath + "/{name}"
+	operationPath           = api.OperationsPath + "/{operation}"
+	requestKeyPath          = api.RequestKeysPath + "/{key}"
+)
+
+// segment is a value for a part of a path, which knows what the API would refuse.
+type segment interface{ Check() error }
+
+// pathOf puts each value in the place of the next name in brackets of a path. It checks
+// them, because the server cleans a path before it can check what is in it.
+func pathOf(path string, values []segment) (string, error) {
+	var whole strings.Builder
+	for _, value := range values {
+		before, rest, _ := strings.Cut(path, "{")
+		name, after, _ := strings.Cut(rest, "}")
+		if err := api.InvalidField("path."+name, value.Check()); err != nil {
+			return "", err
+		}
+		whole.WriteString(before + url.PathEscape(fmt.Sprint(value)))
+		path = after
+	}
+	return whole.String() + path, nil
+}
+
+// revisionNumber is the number of a revision in a path.
+type revisionNumber int64
+
+// Check returns why no revision has the number, if none can.
+func (n revisionNumber) Check() error {
+	if n < 1 {
+		return errors.New("the first revision has the number 1")
+	}
+	return nil
+}
+
 // fetch asks the server something and returns its answer, or only an error.
-func fetch[T any](ctx context.Context, c *Client, path string) (T, error) {
+func fetch[T any](ctx context.Context, c *Client, path string, in ...segment) (T, error) {
 	var answer T
+	path, err := pathOf(path, in)
+	if err != nil {
+		return answer, err
+	}
 	if err := c.call(ctx, http.MethodGet, path, nil, nil, &answer); err != nil {
 		var nothing T
 		return nothing, err
