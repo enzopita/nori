@@ -632,3 +632,25 @@ func TestOperationThatStoppedTheAppStartsItOnceTheMachineAnswers(t *testing.T) {
 		})
 	}
 }
+
+// What it could not write down does not count, so it goes on as if it had not done it.
+func TestOperationThatCannotWriteDownWhatItDidStopsNoApp(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.hasEditableApp()
+	release := i.web.makesSystemd("reloads-held")
+	operation := readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+	waitUntil(t, "systemd reads the unit", func() bool { return i.web.systemd().makesWait("reloads-held") })
+	repair := i.web.keepsRecordAsItIs(operation)
+	release()
+
+	waitUntil(t, "the agent says that it cannot write", func() bool { return strings.Contains(i.agent.stderr.String(), "permission denied") })
+	repair()
+	i.web.waitForRecord(operation, `"closed":true`)
+	if o := i.admin.operation(operation); o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	if now := i.admin.appNow(); now.State != "healthy" {
+		t.Errorf("the app is %s, want healthy", now.State)
+	}
+}

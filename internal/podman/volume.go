@@ -213,8 +213,8 @@ func finishDeleting(ctx context.Context, order app.Order, name string) error {
 
 // doom writes down that an operation deletes volumes from now on.
 func (o *operation) doom(names ...string) error {
-	return o.notes.Keep(func(m *Made) {
-		m.Doomed = append(m.Doomed, names...)
+	return o.keep(func(m *Made) {
+		m.Doomed = slices.Concat(m.Doomed, names)
 		slices.Sort(m.Doomed)
 		m.Doomed = slices.Compact(m.Doomed)
 	})
@@ -288,11 +288,7 @@ func (o *operation) deleteUnlisted(ctx context.Context, name string) (applied bo
 	if !hasFiles {
 		return true, nil
 	}
-	made, err := o.notes.Made()
-	if err != nil {
-		return false, err
-	}
-	if !slices.Contains(made.Doomed, name) {
+	if !slices.Contains(o.made.Doomed, name) {
 		return false, lostVolumesError{[]string{name}}
 	}
 	if err := finishDeleting(ctx, o.order, name); err != nil {

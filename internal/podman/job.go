@@ -28,18 +28,13 @@ func (o *operation) runJob(ctx context.Context) error {
 	if err := o.notes.Begin(app.RunningJob); err != nil {
 		return err
 	}
-	made, err := o.notes.Made()
-	if err != nil {
-		return err
-	}
-	if !made.Ended {
-		stopped, failure, err := waitForJob(ctx, o.order.App.ID, made, o.notes.Stopped())
+	if !o.made.Ended {
+		stopped, failure, err := waitForJob(ctx, o.order.App.ID, o.made, o.notes.Stopped())
 		if err != nil {
 			return err
 		}
-		made.Ended, made.Stopped, made.Failure = true, stopped, failure
 		// systemd forgets it once the service stops, and the machine once it starts again.
-		if err := o.notes.Keep(func(m *Made) { *m = made }); err != nil {
+		if err := o.keep(func(m *Made) { m.Ended, m.Stopped, m.Failure = true, stopped, failure }); err != nil {
 			return err
 		}
 	}
@@ -47,10 +42,10 @@ func (o *operation) runJob(ctx context.Context) error {
 		slog.Error("could not remove what is left of a job that ended", "app", o.order.App.ID, "error", err)
 	}
 	switch {
-	case made.Stopped:
+	case o.made.Stopped:
 		return errJobStopped
-	case made.Failure != "":
-		return answerError{errors.New(made.Failure)}
+	case o.made.Failure != "":
+		return answerError{errors.New(o.made.Failure)}
 	default:
 		return nil
 	}
@@ -63,11 +58,7 @@ func (o *operation) runJob(ctx context.Context) error {
 // If someone stops the job before it begins, nothing of the operation was applied: the job
 // did not run, although its unit can be the one of the operation already.
 func (o *operation) runAgain(ctx context.Context) (applied bool, err error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return false, err
-	}
-	if made.Began.IsZero() && !made.Stays {
+	if o.made.Began.IsZero() && !o.made.Stays {
 		if o.order.GivesAgain() {
 			err = o.prepareRunAnew(ctx)
 		} else {
@@ -77,7 +68,7 @@ func (o *operation) runAgain(ctx context.Context) (applied bool, err error) {
 			return false, err
 		}
 	}
-	if made.Began.IsZero() && o.order.GivesAgain() {
+	if o.made.Began.IsZero() && o.order.GivesAgain() {
 		content, err := o.contentOfRunAnew(ctx)
 		if err != nil {
 			return false, err
@@ -137,18 +128,14 @@ func (o *operation) prepareRunAnew(ctx context.Context) error {
 // unitBefore returns the unit that an app had before its operation wrote one, also if an
 // interruption came after that.
 func (o *operation) unitBefore() (string, error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return "", err
-	}
-	if made.Unit != "" {
-		return made.Unit, nil
+	if o.made.Unit != "" {
+		return o.made.Unit, nil
 	}
 	unit, err := readUnit(o.order.App.ID)
 	if err != nil {
 		return "", err
 	}
-	if err := o.notes.Keep(func(m *Made) { m.Unit = unit }); err != nil {
+	if err := o.keep(func(m *Made) { m.Unit = unit }); err != nil {
 		return "", err
 	}
 	return unit, nil
@@ -157,22 +144,15 @@ func (o *operation) unitBefore() (string, error) {
 // contentOfRunAnew returns the unit that prepareRunAnew gives to a job, once the machine
 // has all that it needs.
 func (o *operation) contentOfRunAnew(ctx context.Context) ([]byte, error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return nil, err
-	}
-	if !made.isPrepared() {
+	if !o.made.isPrepared() {
 		if err := o.prepareAgain(ctx); err != nil {
-			return nil, err
-		}
-		if made, err = o.notes.Made(); err != nil {
 			return nil, err
 		}
 	}
 	if err := o.notes.Commit(); err != nil {
 		return nil, err
 	}
-	return marked(made.Next, o.order.Operation)
+	return marked(o.made.Next, o.order.Operation)
 }
 
 // replaceUnitOfJob gives a job that does not run another unit. If it fails, the job gets the
@@ -195,18 +175,18 @@ func (o *operation) replaceUnitOfJob(ctx context.Context, before string, content
 
 // changeJob gives a job that is prepared its new unit, and runs it if the order says so.
 // Whatever the job then does, the change stays.
-func (o *operation) changeJob(ctx context.Context, made Made) (app.Outcome, error) {
-	if !made.Stays {
-		if isAsBefore, err := o.configureJob(ctx, made); err != nil {
+func (o *operation) changeJob(ctx context.Context) (app.Outcome, error) {
+	if !o.made.Stays {
+		if isAsBefore, err := o.configureJob(ctx); err != nil {
 			outcome, interruption := o.outcomeOf(ctx, false, err)
 			if interruption == nil && !isAsBefore {
-				outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, true
+				outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, o.made.DataFolders, true
 			}
 			return outcome, interruption
 		}
 	}
-	if made.Began.IsZero() {
-		cleanBefore(ctx, o.order, made.Next)
+	if o.made.Began.IsZero() {
+		cleanBefore(ctx, o.order, o.made.Next)
 	}
 	var err error
 	if !o.order.Stopped {
@@ -216,16 +196,16 @@ func (o *operation) changeJob(ctx context.Context, made Made) (app.Outcome, erro
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	return made.withImage(outcome), nil
+	return o.made.withImage(outcome), nil
 }
 
 // configureJob gives a job that does not run its new unit. If it fails, it says whether the
 // job is as it was.
-func (o *operation) configureJob(ctx context.Context, made Made) (isAsBefore bool, err error) {
+func (o *operation) configureJob(ctx context.Context) (isAsBefore bool, err error) {
 	if err := o.notes.Commit(); err != nil {
 		return false, err
 	}
-	if isAsBefore, err := o.replaceUnitOfJob(ctx, made.Unit, []byte(made.Next), clearChange); err != nil {
+	if isAsBefore, err := o.replaceUnitOfJob(ctx, o.made.Unit, []byte(o.made.Next), clearChange); err != nil {
 		return isAsBefore, err
 	}
 	return false, o.staysFromNowOn()
@@ -234,15 +214,10 @@ func (o *operation) configureJob(ctx context.Context, made Made) (isAsBefore boo
 // startJob starts the container of a job, unless the operation did that before. If something
 // interrupts it right before the start, the job counts as one that began.
 func (o *operation) startJob(ctx context.Context) error {
-	made, err := o.notes.Made()
-	if err != nil || !made.Began.IsZero() {
-		return err
+	if !o.made.Began.IsZero() {
+		return nil
 	}
-	boot, err := bootID()
-	if err != nil {
-		return err
-	}
-	if err := o.notes.Start(boot); err != nil {
+	if err := o.beginStart(); err != nil {
 		return err
 	}
 	if _, err := systemd.Control(ctx, "start", service(o.order.App.ID)); err != nil {

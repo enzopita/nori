@@ -16,10 +16,6 @@ import (
 // from changing anything. Doing it again after it failed removes what is left.
 func (o *operation) removeProject(ctx context.Context) (applied bool, err error) {
 	project := o.order.App.Project
-	made, err := o.notes.Made()
-	if err != nil {
-		return false, err
-	}
 	kept, lost, err := o.apps.volumesOfProject(ctx, project)
 	if err != nil {
 		return false, err
@@ -28,7 +24,7 @@ func (o *operation) removeProject(ctx context.Context) (applied bool, err error)
 		return false, fmt.Errorf("the machine has volumes that the server did not know, and nobody confirmed that their data goes too, so nothing was removed there. "+
 			"Removing the project with --delete-volumes deletes them: %s", strings.Join(kept, ", "))
 	}
-	isDoomed := func(name string) bool { return slices.Contains(made.Doomed, name) }
+	isDoomed := func(name string) bool { return slices.Contains(o.made.Doomed, name) }
 	if unknown := slices.DeleteFunc(slices.Clone(lost), isDoomed); len(unknown) > 0 {
 		return false, lostVolumesError{unknown} // some of them can be of the project
 	}

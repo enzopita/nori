@@ -26,9 +26,8 @@ const arrivalTime = time.Minute
 // In an import, it first waits until the operation of each of those apps ends, because an
 // app that started can still turn out not to be ready.
 func (o *operation) waitForDependencies(ctx context.Context) error {
-	made, err := o.notes.Made()
-	if err != nil || made.CanStart || o.order.Stopped {
-		return err
+	if o.made.CanStart || o.order.Stopped {
+		return nil
 	}
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {

@@ -18,10 +18,9 @@ type Notes interface {
 	// that changes an app without any such step: from here on, it is too late to cancel.
 	Commit() error
 	// Start does what Begin does for the step in which the operation starts the container
-	// that it gives the app, and writes Made.Began and Made.Boot down with it. If the
-	// operation has to start nothing else, it fails with ErrNeverStarted, and the container
-	// must not start. It does nothing if the operation did that before.
-	Start(boot string) error
+	// that it gives the app, and what Keep does with it. If the operation has to start nothing
+	// else, it fails with ErrNeverStarted, and the container must not start.
+	Start(made Made) error
 	// Stuck says to whoever looks at the operation why it does not go on now, until it writes
 	// something new down. It returns since when the operation does not.
 	Stuck(reason string) time.Time
@@ -34,10 +33,9 @@ type Notes interface {
 	// operation began to download, as app.Confidential says. It returns nil if the project has
 	// none anymore, and fails if ctx ends first.
 	Credential(ctx context.Context) (*app.RegistryCredential, error)
-	// Made returns what the operation did until now that its steps do not say.
-	Made() (Made, error)
-	// Keep changes what Made returns.
-	Keep(change func(*Made)) error
+	// Keep writes down what the operation did until now that its steps do not say. CarryOut
+	// gets it back after an interruption.
+	Keep(made Made) error
 	// Others returns the steps that the other operations of this machine began, by the ID
 	// of their app. It has the ones that did not end and that can start their app.
 	Others() (map[string][]app.Step, error)
