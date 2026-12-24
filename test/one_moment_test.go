@@ -114,28 +114,62 @@ func TestOperationSaysWhatIsGoneAsItWasAtOneMoment(t *testing.T) {
 	}
 }
 
+// A removal that a machine began stays unfinished while that machine is offline, and ends as
+// abandoned once someone forgets the machine. The project was removed in part before and after
+// that, so nobody ever sees that it is being removed.
+func TestProjectRemovedInPartIsNeverSeenAsBeingRemoved(t *testing.T) {
+	t.Parallel()
+	admin, data := newComputer(t), t.TempDir()
+	s := admin.startServer("--data", data)
+	admin.signIn(s)
+	admin.joinByHand(s, "web") // which has no agent, so it is offline
+	admin.createProject("blog")
+	changeData(t, data, `INSERT INTO operations (id, project_id, action, steps, result, reason, created_at)
+		SELECT 'abcdefgh2345', id, 'remove-project', '[]', 'running', '', 1 FROM projects`)
+	changeData(t, data, `INSERT INTO operations (id, part_of, project_id, machine_id, action, steps, result, reason, created_at, allowed_at)
+		SELECT 'bcdefgh23456', 'abcdefgh2345', projects.id, machines.id, 'remove-project', '[{"step":"deleting","at":1}]', 'running', '', 1, 1 FROM projects, machines`)
+	changeBackAndForth(t, data, `UPDATE operations SET result = 'abandoned', ended_at = 1`, `UPDATE operations SET result = 'running', ended_at = NULL`)
+
+	for name, path := range map[string]string{"show": "/api/v1/projects/blog", "list": "/api/v1/projects"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tool, token := newTool(t, s), "Bearer "+s.token()
+			for range 300 {
+				if answer := readAll(t, tool.call(http.MethodGet, path, token)); !strings.Contains(answer, `"state":"partly-removed"`) {
+					t.Fatalf("the project is not partly-removed: %s", answer)
+				}
+			}
+		})
+	}
+}
+
 // removeAndBringBack removes the project blog with all that it has, and brings everything
-// back, again and again until the test ends. Each one is a single change of the data.
+// back, again and again until the test ends.
 func removeAndBringBack(t *testing.T, data string) {
+	t.Helper()
+	change := func(removedAt, owner string) string {
+		return `UPDATE projects SET removed_at = ` + removedAt + ` WHERE name = 'blog';
+			UPDATE apps SET removed_at = ` + removedAt + `;
+			UPDATE secrets SET removed_at = ` + removedAt + `;
+			UPDATE volumes SET removed_at = ` + removedAt + `;
+			UPDATE registry_credentials SET project_id = (SELECT id FROM projects WHERE name = '` + owner + `')`
+	}
+	changeBackAndForth(t, data, change("1", "attic"), change("NULL", "blog"))
+}
+
+// changeBackAndForth changes the data of a server in two ways, one after the other, again and
+// again until the test ends. Each one is a single change of the data.
+func changeBackAndForth(t *testing.T, data, there, back string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(data, "nori.db")+"?_pragma=busy_timeout(5000)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	change := func(removedAt, owner string) string {
-		return `BEGIN IMMEDIATE;
-			UPDATE projects SET removed_at = ` + removedAt + ` WHERE name = 'blog';
-			UPDATE apps SET removed_at = ` + removedAt + `;
-			UPDATE secrets SET removed_at = ` + removedAt + `;
-			UPDATE volumes SET removed_at = ` + removedAt + `;
-			UPDATE registry_credentials SET project_id = (SELECT id FROM projects WHERE name = '` + owner + `');
-			COMMIT`
-	}
 	stop, stopped := make(chan struct{}), make(chan error, 1)
 	go func() {
 		for {
-			for _, statement := range []string{change("1", "attic"), change("NULL", "blog")} {
-				if _, err := db.Exec(statement); err != nil {
+			for _, statements := range []string{there, back} {
+				if _, err := db.Exec("BEGIN IMMEDIATE; " + statements + "; COMMIT"); err != nil {
 					stopped <- err
 					return
 				}
