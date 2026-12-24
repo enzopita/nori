@@ -2,6 +2,7 @@ package test
 
 import (
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
@@ -178,7 +179,11 @@ func TestCommandRepeatedWithItsKeyAnswersTheSameAndChangesNothing(t *testing.T) 
 // Whatever comes in stdin is no answer to a question that nobody saw.
 func TestCommandThatAsksNeedsYesOutsideATerminal(t *testing.T) {
 	t.Parallel()
-	for name, test := range changingCommands {
+	commands := maps.Clone(changingCommands)
+	withVolumes := commands["project remove"]
+	withVolumes.args = append(slices.Clone(withVolumes.args), "--delete-volumes") // which confirms nothing
+	commands["project remove --delete-volumes"] = withVolumes
+	for name, test := range commands {
 		if !slices.Contains(test.args, "--yes") || name == "import" { // which then only shows its plan
 			continue
 		}

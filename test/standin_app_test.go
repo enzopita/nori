@@ -387,6 +387,28 @@ func (c *computer) containersOf(id string) int {
 	return c.counted("containers-of-" + appPrefix + id)
 }
 
+// lifeOfApp is what an app did until now.
+type lifeOfApp struct {
+	containers int // as containersOf returns them
+	state      appState
+}
+
+// livesOfApps returns the ones of every app that had a container, by its unit.
+func (c *computer) livesOfApps() map[string]lifeOfApp {
+	c.t.Helper()
+	const prefix = "containers-of-"
+	counts, err := filepath.Glob(c.systemd().state(prefix + "*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	lives := map[string]lifeOfApp{}
+	for _, count := range counts {
+		unit := strings.TrimPrefix(filepath.Base(count), prefix)
+		lives[unit] = lifeOfApp{c.counted(prefix + unit), c.systemd().appState(unit)}
+	}
+	return lives
+}
+
 // waitForStarts waits until nori asked systemd so many times to start the app with an ID.
 func (c *computer) waitForStarts(id string, times int) {
 	c.t.Helper()

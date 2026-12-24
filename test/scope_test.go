@@ -589,7 +589,7 @@ func TestDeniedRequestChangesNothing(t *testing.T) {
 			}[operation.needs]()
 			admin.createProject("internal")
 			another := admin.createProjectToken("of-another-project", "admin", "internal")
-			traces, start := web.traces(), len(admin.auditLog())
+			traces, lives, start := web.traces(), web.livesOfApps(), len(admin.auditLog())
 
 			status, answer := newTool(t, s).sendWithKey(request, "Bearer "+almost, "key-1")
 			checkRefused(t, status, answer, http.StatusForbidden, "permission-denied")
@@ -601,6 +601,9 @@ func TestDeniedRequestChangesNothing(t *testing.T) {
 			}
 			if now := web.traces(); !slices.Equal(now, traces) {
 				t.Errorf("the machine has %v, want what it had: %v", now, traces)
+			}
+			if now := web.livesOfApps(); !maps.Equal(now, lives) {
+				t.Errorf("the apps are %+v, want them as they were: %+v", now, lives)
 			}
 			denied := admin.auditLog()[start:]
 

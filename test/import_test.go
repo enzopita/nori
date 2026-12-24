@@ -1363,6 +1363,19 @@ services:
 	}
 }
 
+func TestImportPrintsNoPlanToWhoCannotImport(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := startServerWithMachine(t)
+	owner := signedInWith(t, admin.createProjectToken("owner", "admin", "blog"), s)
+	r := owner.nori("", "import", owner.writeCompose(umami, besideUmami), "--json")
+	if r.exitCode != exitDenied {
+		t.Errorf("import exited with %d, want %d: %s", r.exitCode, exitDenied, r.stderr)
+	}
+	if r.stdout != "" {
+		t.Errorf("import printed %s", r.stdout)
+	}
+}
+
 func TestImportNeedsAMachineThatTheServerCanTell(t *testing.T) {
 	t.Parallel()
 	_, admin := startServerAndSignIn(t)
