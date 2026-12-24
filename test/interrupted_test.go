@@ -256,8 +256,12 @@ func TestPrivateImageIsDownloadedAfterItsAgentWasKilled(t *testing.T) {
 func (i *interruption) startsPrivate(step string, release func(), args ...string) {
 	i.t.Helper()
 	defer release()
+	before := i.web.downloads()
 	i.operation = readJSON[appOperation](i.admin, append(append([]string{"app"}, args...), "--no-wait")...).ID
 	i.admin.waitForStep(i.operation, step)
+	if step == "downloading" { // which the agent writes down right before it asks Podman
+		waitUntil(i.t, "Podman downloads the image", func() bool { return i.web.downloads() > before })
+	}
 	kill(i.agent.cmd)
 	<-i.agent.exited
 }
