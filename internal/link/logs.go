@@ -128,7 +128,7 @@ func (a *Agent) Logs(ctx context.Context, query app.LogQuery) (app.Logs, error) 
 		return app.Logs{}, logsFailure(err)
 	}
 	if err := logs.Check(query); err != nil {
-		return app.Logs{}, err
+		return app.Logs{}, briefly(err)
 	}
 	return logs, nil
 }
@@ -176,13 +176,10 @@ func (a *Agent) FollowLogs(ctx context.Context, source app.LogSource, after app.
 // controls the machine. It fails once the stream ends, because the agent never ends it.
 func (s *LogStream) Next() (line app.LogLine, more bool, err error) {
 	if err := s.readRecord(); err != nil {
-		return app.LogLine{}, false, fmt.Errorf("the agent does not go on with a log: %w", err)
+		return app.LogLine{}, false, fmt.Errorf("the agent does not go on with a log: %w", briefly(err))
 	}
-	line, err = decode[app.LogLine](s.record)
+	line, err = checked(decode[app.LogLine](s.record))
 	if err != nil {
-		return app.LogLine{}, false, err
-	}
-	if err := line.Check(); err != nil {
 		return app.LogLine{}, false, err
 	}
 	return line, s.read.Buffered() > 0, nil

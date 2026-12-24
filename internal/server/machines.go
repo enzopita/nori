@@ -34,7 +34,7 @@ type machines struct {
 func (m machines) serve(ctx context.Context, conn *tls.Conn) {
 	err := m.keep(ctx, conn)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, errRemoved) {
-		slog.Error("an agent was disconnected", "address", conn.RemoteAddr(), "error", brief(err))
+		slog.Error("an agent was disconnected", "address", conn.RemoteAddr(), "error", err)
 	}
 }
 
@@ -178,7 +178,7 @@ func (m machines) follow(ctx context.Context, fingerprint trust.Fingerprint, age
 			// The machine stays connected if one of these fails, as while its Podman
 			// is being updated, because both happen again later.
 			if err := m.update(ctx, fingerprint, agent); err != nil && ctx.Err() == nil {
-				slog.Error("could not ask a machine what it has now", "machine", name, "error", brief(err))
+				slog.Error("could not ask a machine what it has now", "machine", name, "error", err)
 			}
 			if err := m.control.SawMachine(ctx, fingerprint, agent.LastSeen()); err != nil {
 				slog.Error("could not keep when a machine was last seen", "error", err)

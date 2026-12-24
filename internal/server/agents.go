@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -143,7 +142,7 @@ func (a *connectedAgents) Containers(ctx context.Context, machine access.Machine
 	containers, err := agent.Containers(ctx)
 	if err != nil {
 		if ctx.Err() == nil { // otherwise, whoever asked hung up
-			slog.Error("could not list the containers of a machine", "machine", machine.Name, "error", brief(err))
+			slog.Error("could not list the containers of a machine", "machine", machine.Name, "error", err)
 		}
 		return nil, false
 	}
@@ -163,52 +162,6 @@ func (a *connectedAgents) Of(machine trust.Fingerprint) (project.Agent, error) {
 	default:
 		return agent, nil
 	}
-}
-
-// The errors of these methods are for the log.
-
-func (a *connectedAgent) Accept(ctx context.Context, order app.Order) error {
-	return briefly(a.Agent.Accept(ctx, order))
-}
-
-func (a *connectedAgent) Cancel(ctx context.Context, operation string) error {
-	return briefly(a.Agent.Cancel(ctx, operation))
-}
-
-func (a *connectedAgent) StopJob(ctx context.Context, operation string) error {
-	return briefly(a.Agent.StopJob(ctx, operation))
-}
-
-func (a *connectedAgent) Allow(ctx context.Context, operation string, confidential app.Confidential) error {
-	return briefly(a.Agent.Allow(ctx, operation, confidential))
-}
-
-func (a *connectedAgent) Progress(ctx context.Context, operation string, seen int) (app.Progress, error) {
-	progress, err := a.Agent.Progress(ctx, operation, seen)
-	if err != nil {
-		return app.Progress{}, briefly(err)
-	}
-	return progress, nil
-}
-
-func (a *connectedAgent) CloseOperation(ctx context.Context, operation string) error {
-	return briefly(a.Agent.CloseOperation(ctx, operation))
-}
-
-func (a *connectedAgent) UsedPorts(ctx context.Context, ports []int) ([]app.UsedPort, error) {
-	used, err := a.Agent.UsedPorts(ctx, ports)
-	if err != nil {
-		return nil, briefly(err)
-	}
-	return used, nil
-}
-
-func (a *connectedAgent) States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
-	statuses, err := a.Agent.States(ctx, recorded)
-	if err != nil {
-		return app.Statuses{}, briefly(err)
-	}
-	return statuses, nil
 }
 
 // CheckAgain ends the connection, which the agent then opens again.
@@ -259,36 +212,9 @@ func logsFailure(ended <-chan struct{}, agent *connectedAgent, err error) error 
 	case <-ended:
 	case <-time.After(endOfConnection):
 	}
-	return briefly(err)
+	return err
 }
 
 // endOfConnection is more than it takes to notice that a connection ended, once what
 // went over it failed.
 const endOfConnection = time.Second
-
-// briefError says of another error what brief does.
-type briefError struct{ error }
-
-func (e briefError) Error() string { return brief(e.error) }
-
-func (e briefError) Unwrap() error { return e.error }
-
-// briefly returns an error for whoever writes it to the log later.
-func briefly(err error) error {
-	if err == nil {
-		return nil
-	}
-	return briefError{err}
-}
-
-// brief is what the log says of an error that an agent can have a part in. Someone
-// else may control its machine, and must not be able to fill the log. The end of
-// the message stays, because it says what is wrong with what the agent said.
-func brief(err error) string {
-	const most = 500 // characters of the beginning, and of the end
-	message := err.Error()
-	if len(message) <= 2*most {
-		return message
-	}
-	return fmt.Sprintf("%s [characters left out: %d] %s", message[:most], len(message)-2*most, message[len(message)-most:])
-}
