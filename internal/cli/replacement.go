@@ -186,6 +186,8 @@ func replacedText(o api.Operation) string {
 			happened = "not ready. It has the new value, and its machine goes on starting it"
 		case a.Result == api.SecretPrepared:
 			happened = "prepared: " + a.Reason
+		case a.Unrestored:
+			happened = "outdated. Nobody knows which value it has until someone applies it again: " + applyCommand(o, a)
 		case a.Result == api.SecretOutdated:
 			happened = "outdated. It has the value from before until someone applies it again: " + applyCommand(o, a)
 		case a.Result == api.SecretUnknown:

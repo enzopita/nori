@@ -104,7 +104,7 @@ The value from before is gone for good, every running app that uses the secret g
   nori secret replace blog/SESSION_KEY --generate --yes --json
   ```
 
-The `apps` of the operation say what happened to each one. An app that is `outdated` runs with the value from before, and `nori app apply blog/web` gives it the new one.
+The `apps` of the operation say what happened to each one. An app that is `outdated` runs with the value from before, and `nori app apply blog/web` gives it the new one. If it is also `unrestored`, someone changed it on its machine meanwhile: nobody knows which value it has, and it can be stopped. Applying it again loses that change, so ask the person first.
 
 ## Import a Compose file
 

@@ -322,7 +322,8 @@ const (
 	SecretNotReady SecretResult = "not-ready"
 	// SecretPrepared means that the app gets the new value the next time that it starts.
 	SecretPrepared SecretResult = "prepared"
-	// SecretOutdated means that the app has the value from before until it is applied again.
+	// SecretOutdated means that the app has the value from before until it is applied again,
+	// or, if it is Unrestored, that nobody knows which value it has until then.
 	SecretOutdated SecretResult = "outdated"
 	// SecretUnknown means that nobody knows which value the app has.
 	SecretUnknown SecretResult = "unknown"
@@ -333,6 +334,7 @@ type ReplacedApp struct {
 	ID, Name, Machine string
 	Result            SecretResult
 	Reason            string // for a person, unless the app runs with the new value
+	Unrestored        bool   // the one of app.Outcome, with which an outdated app can also have the new value
 }
 
 // ReplacedApps says what an operation that replaces a secret did to each app that used it
@@ -344,7 +346,7 @@ func ReplacedApps(o Operation) []ReplacedApp {
 	apps := make([]ReplacedApp, 0, len(o.Parts)+len(o.WithoutPart))
 	for i := range o.Parts {
 		part := &o.Parts[i]
-		replaced := ReplacedApp{part.App.ID, part.App.Name, part.App.Machine.Name, resultOfPart(*part), part.Reason}
+		replaced := ReplacedApp{part.App.ID, part.App.Name, part.App.Machine.Name, resultOfPart(*part), part.Reason, part.Unrestored}
 		switch {
 		case replaced.Result != SecretPrepared:
 		case part.App.Document.Job:
@@ -356,10 +358,10 @@ func ReplacedApps(o Operation) []ReplacedApp {
 	}
 	for _, a := range o.WithoutPart {
 		if a.Runs {
-			apps = append(apps, ReplacedApp{a.ID, a.Name, a.Machine, SecretPrepared, "it is a job that runs now with the value from before, and gets the new value the next time that it runs"})
+			apps = append(apps, ReplacedApp{a.ID, a.Name, a.Machine, SecretPrepared, "it is a job that runs now with the value from before, and gets the new value the next time that it runs", false})
 			continue
 		}
-		apps = append(apps, ReplacedApp{a.ID, a.Name, a.Machine, SecretOutdated, "its machine was offline"})
+		apps = append(apps, ReplacedApp{a.ID, a.Name, a.Machine, SecretOutdated, "its machine was offline", false})
 	}
 	slices.SortFunc(apps, func(a, b ReplacedApp) int { return strings.Compare(a.Name, b.Name) })
 	return apps
@@ -376,7 +378,7 @@ func resultOfPart(part Operation) SecretResult {
 		}
 		return SecretPrepared
 	case app.Failed, app.Cancelled, app.Undone:
-		if started {
+		if started && !part.Unrestored {
 			return SecretNotReady
 		}
 		return SecretOutdated

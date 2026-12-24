@@ -160,7 +160,7 @@ func TestAgentAsksTheServerBeforeItRunsWhatSomeoneChanged(t *testing.T) {
 		"in a change":                              {(*interruption).leavesAnUnreadyChange, edited, unit},
 		"in a change that goes back":               {(*interruption).leavesAChangeThatGoesBack, edited, unitAndContainer},
 		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, edited, []string{}},
-		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, edited, unit},
+		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, edited, []string{"unit-changed", "stopped"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

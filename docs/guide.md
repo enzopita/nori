@@ -470,7 +470,7 @@ The apps that run get a new container with the new value, each one after the [ot
 | `updated` | runs with the new value |
 | `prepared` | is stopped or a job, and gets the new value once it starts or runs |
 | `not-ready` | has the new value, and did not become ready with it. Its machine goes on starting it |
-| `outdated` | has the value from before |
+| `outdated` | has the value from before, or was [changed by hand meanwhile](#an-app-that-is-not-as-nori-recorded-it) |
 | `unknown` | nobody knows which value it has, because its machine did not say how it ended |
 
 If an app did not become ready or did not receive the value, the command exits with 7. **Nothing is undone**, because the old password may not work anymore: the secret keeps the new value.
@@ -510,7 +510,7 @@ nori app apply blog/web
 
 That gives the app its current revision with a new container, and loses what is different on the machine: what was changed by hand, or what an abandoned change did. It receives its [secrets](#secrets) again too, with the values of now, also if someone deleted them from Podman. Its volumes stay the same ones, with their data. If the machine does not have one of them anymore, nothing changes, and the error names it. Its ports stay the same ones too. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
 
-If the agent stops in the middle of this, someone can change the app before it is back. The app then loses that change too.
+If the agent stops in the middle of an operation, someone can change the app before it is back. An app that was being applied again loses that change too. While a [secret](#secrets) is replaced, the app stays as that person left it, running or stopped, and is `outdated`: nobody knows which value it has until you apply it again.
 
 ### Private images
 

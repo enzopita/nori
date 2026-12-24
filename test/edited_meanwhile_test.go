@@ -3,7 +3,10 @@ package test
 import (
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -110,6 +113,133 @@ func TestInterruptedApplyDiscardsWhatSomeoneChanged(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Whoever replaces a secret asks for another value, and not to lose what someone did by hand.
+func TestInterruptedReplacementKeepsWhatSomeoneChanged(t *testing.T) {
+	t.Parallel()
+	for moment, stops := range stopsWhile {
+		for name, edit := range editsMeanwhile {
+			t.Run(name+" "+moment, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				created := i.hasEditableApp()
+				before := i.web.unitOfApp(created.ID)
+				var whole appOperation
+				operation := stops(i, created.ID, func() string {
+					whole = i.admin.startsReplacement()
+					return whole.partOf("web")
+				})
+				edit(i.web, created.ID, before)
+				state, units := i.web.systemd().appState(appPrefix+created.ID), i.web.unitsOfApp(created.ID)
+				containers := i.web.containersOf(created.ID)
+
+				i.web.startAgent("agent")
+				i.web.waitForRecord(operation, `"closed":true`)
+				i.admin.waitForResult(whole.ID, "failed")
+				o := i.admin.operation(whole.ID)
+				if got := o.results()["web"]; got != "outdated" {
+					t.Errorf("the part of web has %q, want outdated", got)
+				}
+				is := "It is stopped"
+				if state.Active == "active" {
+					is = "It runs, and nobody knows with which value"
+				}
+				if want := "so Nori left it as it is. " + is; !strings.Contains(o.Reason, want) {
+					t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
+				}
+				if got := i.web.systemd().appState(appPrefix + created.ID); got != state {
+					t.Errorf("the app is %+v, want it as someone left it, %+v", got, state)
+				}
+				if got := i.web.containersOf(created.ID); got != containers {
+					t.Errorf("the app had %d containers, want still %d", got, containers)
+				}
+				if got := i.web.unitsOfApp(created.ID); !slices.Equal(got, units) {
+					t.Errorf("the app has the units %q, want them as someone left them, %q", got, units)
+				}
+				if got := i.web.valuesInPodman(); !slices.Contains(got, secretValue) || !slices.Contains(got, newSecretValue) {
+					t.Errorf("the machine has the values %q, want the one from before and the new one", got)
+				}
+				watched := i.admin.nori("", "operation", "watch", whole.ID)
+				if watched.exitCode != exitNotDone {
+					t.Errorf("operation watch exited with %d, want %d", watched.exitCode, exitNotDone)
+				}
+				if want := "web on web: outdated. Nobody knows which value it has until someone applies it again: nori app apply blog/web"; !strings.Contains(watched.stderr, want) {
+					t.Errorf("operation watch printed %q, want it to say %q", watched.stderr, want)
+				}
+				i.checkOutdated("blog/web", "PASSWORD")
+
+				i.admin.changed("apply", "blog/web")
+				i.checkOutdated("blog/web")
+				now := i.admin.appNow()
+				if now.State != "healthy" {
+					t.Errorf("once it is applied again, the app is %s, want healthy", now.State)
+				}
+				if len(now.Drift) != 0 {
+					t.Errorf("once it is applied again, the app has the drift %+v, want none", now.Drift)
+				}
+				if got, want := i.web.unitInContainer(created.ID), i.web.unitOfApp(created.ID); got != want {
+					t.Errorf("once it is applied again, the container has the unit\n%s\nwant the one of the app:\n%s", got, want)
+				}
+				if got := i.web.variablesInSecrets(created.ID)["A"]; got != newSecretValue {
+					t.Errorf("once it is applied again, the app receives %q, want the new value", got)
+				}
+				if got := i.web.valuesInPodman(); !slices.Equal(got, []string{newSecretValue}) {
+					t.Errorf("once it is applied again, the machine has the values %q, want only the new one", got)
+				}
+			})
+		}
+	}
+}
+
+// The unit from before is the right one until the operation wrote another one, and nobody can
+// have the new value yet.
+func TestReplacementInterruptedBeforeTheAppHasItsUnit(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		happens        func(web *computer, id, before string)
+		result, reason string
+		drift, values  []string
+	}{
+		"nothing happened":                     {func(*computer, string, string) {}, "updated", "", []string{}, []string{newSecretValue}},
+		"the machine has the unit from before": {editsMeanwhile["put the unit back"], "updated", "", []string{}, []string{newSecretValue}},
+		"someone edited the unit": {
+			editsMeanwhile["edited the unit"], "outdated", "the app is not as Nori recorded it, so nothing changed", []string{"unit-changed"}, []string{secretValue, newSecretValue},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.hasEditableApp()
+			before := i.web.unitOfApp(created.ID)
+			release := i.web.makesSystemd("reloads-held")
+			whole := i.admin.startsReplacement()
+			waitUntil(t, "systemd reads the units", func() bool { return i.web.systemd().makesWait("reloads-held") })
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			test.happens(i.web, created.ID, before)
+
+			i.web.startAgent("agent")
+			o := i.admin.ended(whole.ID)
+			if got := o.results()["web"]; got != test.result {
+				t.Errorf("the part of web has %q (%s), want %q", got, o.Reason, test.result)
+			}
+			if !strings.Contains(o.Reason, test.reason) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
+			}
+			now := i.admin.appNow()
+			if now.State != "healthy" {
+				t.Errorf("the app is %s, want healthy", now.State)
+			}
+			if got := kindsOf(now.Drift); !slices.Equal(got, test.drift) {
+				t.Errorf("the app has the drift %q, want %q", got, test.drift)
+			}
+			if got := i.web.valuesInPodman(); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(test.values))) {
+				t.Errorf("the machine has the values %q, want %q", got, test.values)
+			}
+		})
 	}
 }
 
@@ -263,4 +393,24 @@ func (c *computer) nextUnitOf(operation string) string {
 		c.t.Fatalf("the agent wrote no unit down for the operation: %s", c.record(operation))
 	}
 	return kept.Made.Next
+}
+
+// unitsOfApp returns the unit of an app and what someone added to it, or nothing if there is none.
+func (c *computer) unitsOfApp(id string) []string {
+	c.t.Helper()
+	units := []string{}
+	for _, pattern := range []string{c.unitPath(id), c.unitPath(id) + ".d/*"} {
+		paths, err := filepath.Glob(pattern)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		for _, path := range paths {
+			content, err := os.ReadFile(path)
+			if err != nil {
+				c.t.Fatal(err)
+			}
+			units = append(units, string(content))
+		}
+	}
+	return units
 }

@@ -578,7 +578,7 @@ func (c *OperationChange) SetUnit(ctx context.Context, unit app.Unit) error {
 	return err
 }
 
-// MarkUnrestored records that the app can still have something of the change that failed.
+// MarkUnrestored records that the app can still have something of the operation that failed.
 func (c *OperationChange) MarkUnrestored(ctx context.Context) error {
 	_, err := c.tx.ExecContext(ctx, `UPDATE operations SET unrestored = TRUE WHERE id = ?`, c.Operation.ID)
 	return err

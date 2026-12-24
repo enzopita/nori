@@ -3,6 +3,7 @@ package podman
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 
@@ -34,10 +35,10 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
-	} else if o.order.Action == app.Apply {
-		if made, err = o.goOn(ctx, made); err != nil {
-			return outcomeOf(ctx, false, err)
-		}
+	} else if made, err = o.goOn(ctx, made); err != nil {
+		outcome, err := outcomeOf(ctx, false, err)
+		outcome.Unrestored = err == nil && o.order.Action == app.ReplaceSecret && made.Installed
+		return outcome, err
 	}
 	if !made.Replaced {
 		if err := o.replaceAll(ctx, made); err != nil {
@@ -60,7 +61,8 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 // systemd reads the units again before that, because it starts what it read last.
 //
 // If not, whoever applied the app again asked for what the server recorded, so the app gets
-// everything again.
+// everything again. Whoever replaced a secret asked only for another value, so this fails, and
+// the app stays as that person left it.
 func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
 	id := o.order.App.ID
 	if _, err := systemd.Control(ctx, "daemon-reload"); err != nil {
@@ -76,6 +78,16 @@ func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
 	}
 	unit, err := readUnit(id)
 	isAsPrepared := err == nil && unit == string(o.unitFor(made.Next)) && len(added) == 0
+	if o.order.Action == app.ReplaceSecret {
+		switch {
+		case isAsPrepared:
+			return made, nil
+		case !made.Installed: // so the one from before is right
+			return made, refuseDrift(ctx, o.order)
+		default:
+			return made, changedMeanwhileError{o.order.App.FullName(), now.phase != ended}
+		}
+	}
 	changed, err := compareFiles(id, made.Next)
 	if err != nil {
 		return made, err
@@ -96,6 +108,22 @@ func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
 		return made, err
 	}
 	return o.notes.Made()
+}
+
+// changedMeanwhileError means that someone changed an app on its machine while the operation
+// that replaces a secret was interrupted.
+type changedMeanwhileError struct {
+	app  string // such as blog/web
+	runs bool
+}
+
+func (e changedMeanwhileError) Error() string {
+	is := "is stopped"
+	if e.runs {
+		is = "runs, and nobody knows with which value"
+	}
+	return fmt.Sprintf("someone changed the app on the machine before it got the new value, so Nori left it as it is. It %s. "+
+		"To see what is different, run nori app show %s. To give it the new value, which loses those changes, run nori app apply %[2]s", is, e.app)
 }
 
 // prepareAgain does all that comes before apply changes something that the app has. It
