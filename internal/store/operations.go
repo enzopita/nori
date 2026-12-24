@@ -279,8 +279,8 @@ func (e BusyError) Error() string {
 // operation that did not end.
 func (c *ProjectChange) StartOperation(ctx context.Context, appID string, action app.Action, document *app.Document) (Operation, error) {
 	id := newID()
-	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, part_of, app_id, action, steps, result, reason, created_at)
-		SELECT ?, nullif(?, ''), id, ?, '[]', ?, '', unixepoch() FROM apps WHERE id = ? AND project_id = ?
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, part_of, app_id, action, steps, result, reason, unrestored, created_at)
+		SELECT ?, nullif(?, ''), id, ?, '[]', ?, '', FALSE, unixepoch() FROM apps WHERE id = ? AND project_id = ?
 		ON CONFLICT (app_id) WHERE ended_at IS NULL DO NOTHING`, id, c.partOf, action, app.Running, appID, c.Project.ID)
 	if err != nil {
 		return Operation{}, err
